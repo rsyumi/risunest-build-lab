@@ -294,28 +294,25 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         let tokens = input.current_tokens - config.max_response;
         let mut start = 0;
         let mut deducted = 0;
-        if !memory.summaries.as_slice().is_empty() {
-            // The latest summarized message that still exists.
+        if let Some(last) = memory.last_memo(budget)? {
             if let Some(HypaV3PreparedHistory::Boundary { boundary_memo, history_start_index, .. }) = &config.prepared {
-                let mut surviving = KeyIndex::new();
-                for memo in effective { surviving.first(Key::text(memo, budget)?, 0, budget)?; }
-                let last = memory.latest_memo(|memo| Ok(match memo {
-                    Value::Text(memo) if surviving.get(&Key::text(memo, budget)?, budget)?.is_some() => Some(memo.equals(boundary_memo)),
-                    _ => None,
-                }), budget)?;
-                if last != Some(true) {
+                let current = match last {
+                    Value::Text(last) => { budget.work(last.len_units())?; last.equals(boundary_memo) }
+                    _ => false,
+                };
+                if !current {
                     let error = text("[HypaV3] Prepared history summary boundary became stale", budget)?;
                     return Ok(Err(MemoryOutput { chats: input.chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) }));
                 }
                 start = *history_start_index;
                 deducted = start.min(input.chats.len());
             } else {
-                let last = memory.latest_memo(|memo| Ok(match memo {
-                    // Unlike the Set used for orphan cleanup, the boundary uses strict equality.
-                    Value::Number(value) if value.is_nan() => None,
-                    memo => match Key::of(memo, budget)? { Some(key) => memos.get(&key, budget)?, None => None },
-                }), budget)?;
-                if let Some(position) = last { start = position + 1; deducted = start; }
+                // Unlike the Set used for orphan cleanup, the boundary uses strict equality.
+                if !matches!(last, Value::Number(value) if value.is_nan()) {
+                    if let Some(key) = Key::of(last, budget)? {
+                        if let Some(position) = memos.get(&key, budget)? { start = position + 1; deducted = start; }
+                    }
+                }
             }
         }
         drop(memos);

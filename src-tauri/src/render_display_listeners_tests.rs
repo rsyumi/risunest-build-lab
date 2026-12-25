@@ -365,7 +365,7 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
     });
 }
 
-/// The page looks the closest asset names up, after the scripts and only where they would run.
+/// The page looks the closest asset names up after the scripts, also without any, and not in display recovery.
 #[test]
 fn the_page_gets_the_text_that_may_name_missing_assets() {
     on_stack(|| {
@@ -378,7 +378,9 @@ fn the_page_gets_the_text_that_may_name_missing_assets() {
         assert_eq!(shown(true, false, json!([rule("Hi", "Hey")])), (json!("Hey."), true));
         assert_eq!(shown(false, false, json!([rule("Hi", "Hey")])), (json!("Hey."), false));
         assert_eq!(shown(true, true, json!([rule("Hi", "Hey")])), (json!("Hi."), false));
-        assert_eq!(shown(true, false, json!([])), (json!("Hi."), false));
+        assert_eq!(shown(true, false, json!([])), (json!("Hi."), true));
+        assert_eq!(shown(false, false, json!([])), (json!("Hi."), false));
+        assert_eq!(shown(true, true, json!([])), (json!("Hi."), false));
     });
 }
 

@@ -63,7 +63,7 @@ type TextCase = OracleCase & {
     | ({ kind: 'scripts' } & client.EditProcessInput)
     | { kind: 'display'; text: string }
     | { kind: 'lore' }
-    | { kind: 'markdown'; texts: string[]; postTranslation?: true; tex: string[][]; code: [string, string][][] }
+    | { kind: 'markdown'; texts: string[]; postTranslation?: true; inline?: true; tex: string[][]; code: [string, string][][] }
 )
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Defaults = { now: number; timeZone: string; viewport: [number, number] }
@@ -140,7 +140,7 @@ async function sent(entry: TextCase) {
     else if (entry.kind === 'display') await client.runEditDisplay(entry.text)
     else if (entry.kind === 'lore') await client.activateLore()
     else if (entry.postTranslation) await client.renderPostTranslation(entry.texts[0])
-    else await client.renderMarkdownTexts(entry.texts)
+    else await client.renderMarkdownTexts(entry.texts, entry.inline && { inline: true })
     const { target, ...request } = plain(bridge.request!) as { target?: RecordValue } & RecordValue
     if (!target) return { request }
     const { unsaved, ...rest } = target
@@ -187,7 +187,7 @@ async function evaluate(entry: TextCase) {
         }
     }
     return {
-        html: entry.postTranslation ? [await web.renderPostTranslation(entry.texts[0])] : web.renderMarkdownTexts(entry.texts),
+        html: entry.postTranslation ? [await web.renderPostTranslation(entry.texts[0])] : web.renderMarkdownTexts(entry.texts, { inline: entry.inline }),
         math: entry.tex.map((formulas) => formulas.map(renderMath)),
         highlights: await Promise.all(entry.code.map((blocks) => Promise.all(blocks.map(([language, code]) => highlight(language, code))))),
     }

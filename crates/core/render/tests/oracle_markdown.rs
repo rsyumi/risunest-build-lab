@@ -1,15 +1,15 @@
 //! Replays `tests/fixtures/rust-core/render/markdown.*.json`, recorded from markdown-it 14.3.2 under the app's
 //! configuration by `benchmarks/rust-core-oracles/render-markdown.oracle.test.ts`.
 //!
-//! Every case renders through each engine and must give the same UTF-16 units as `md.render`, `mdHighlight.render` and
-//! the `render` of the release notes. A case marked `decline` must answer that `Unsupported` from `md` and
-//! `mdHighlight`; the release notes may render it, since most of what declines is a rule they leave out. No other case
-//! may decline. A case with `caseUnicode` renders for an engine with those case tables; the others for the recording's
+//! Every case renders through each engine and must give the same UTF-16 units as `md.render`, `mdHighlight.render`, the
+//! `render` of the release notes and `md.renderInline`. A case marked `decline` must answer that `Unsupported` from `md`
+//! and `mdHighlight`; the release notes and the inline render may render it, since most of what declines is a rule they
+//! leave out. No other case may decline. A case with `caseUnicode` renders for an engine with those case tables; the others for the recording's
 //! Unicode 16 engine.
 
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::text::Text;
-use risunest_render::{render_markdown, Engine, JsEngine, RenderError, UnicodeVersion};
+use risunest_render::{render_markdown, render_markdown_inline, Engine, JsEngine, RenderError, UnicodeVersion};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -60,7 +60,7 @@ struct ExpectedCase { id: String, result: Recorded }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Recorded { md: Units, highlight: Units, notes: Units }
+struct Recorded { md: Units, highlight: Units, notes: Units, inline: Units }
 
 fn budget() -> Budget {
     let limits = Limits {
@@ -74,10 +74,11 @@ fn budget() -> Budget {
     Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
 }
 
-fn render(source: &[u16], engine: Engine, js: &JsEngine) -> Result<Vec<u16>, RenderError> {
+fn render(source: &[u16], engine: Engine, inline: bool, js: &JsEngine) -> Result<Vec<u16>, RenderError> {
     let budget = budget();
     let source = Text::from_units(source, &budget).expect("source text");
-    render_markdown(&source, engine, js, &budget).map(|text| text.units().collect())
+    let render = if inline { render_markdown_inline } else { render_markdown };
+    render(&source, engine, js, &budget).map(|text| text.units().collect())
 }
 
 fn js_engine(case: &Case) -> JsEngine {
@@ -116,11 +117,12 @@ fn replay() {
         let category = case.id.split('-').next().expect("id");
         let source = case.source.units();
         let result = &recorded.result;
-        for (engine, js) in [(Engine::Markdown, &result.md), (Engine::Highlight, &result.highlight), (Engine::Notes, &result.notes)] {
-            let outcome = render(&source, engine, &js_engine(case));
+        for (engine, inline, js) in [(Engine::Markdown, false, &result.md), (Engine::Highlight, false, &result.highlight),
+            (Engine::Notes, false, &result.notes), (Engine::Markdown, true, &result.inline)] {
+            let outcome = render(&source, engine, inline, &js_engine(case));
             let failure = match (&case.decline, outcome) {
                 (Some(name), Err(RenderError::Unsupported(found))) if found == name => None,
-                (Some(_), Ok(units)) if engine == Engine::Notes && units == js.units() => None,
+                (Some(_), Ok(units)) if (inline || engine == Engine::Notes) && units == js.units() => None,
                 (Some(name), other) => Some(format!("expected decline {name}, got {:?}", other.map(|units| show(&units)))),
                 (None, Err(error)) => Some(format!("{error:?}")),
                 (None, Ok(units)) => {
@@ -128,7 +130,7 @@ fn replay() {
                     (units != js).then(|| format!("rendered\n  rust {:?}\n  js   {:?}", show(&units), show(&js)))
                 }
             };
-            if let Some(failure) = failure { failures.push(format!("{} ({engine:?}): {failure}", case.id)); }
+            if let Some(failure) = failure { failures.push(format!("{} ({engine:?}{}): {failure}", case.id, if inline { ", inline" } else { "" })); }
         }
         let entry = counts.entry(category).or_default();
         if case.decline.is_some() { entry.1 += 1 } else { entry.0 += 1 }

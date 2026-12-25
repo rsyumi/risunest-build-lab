@@ -3,8 +3,8 @@
   "generator": "benchmarks/rust-core-oracles/render-post-sanitize.oracle.test.ts",
   "fixtureSha256": "267f2607a149788461708a2f2e73da678c31b87060ef6a0ba05f9a3f9f7c3188",
   "tsSourceSha256": {
-    "src/ts/parser/parser.svelte.ts": "d9b302ecc8a15525bc13a8a59443c3029c1d63673ad620b8ef3d4aff5f5815b7",
-    "src/ts/parser/cbsSyntax.ts": "5604d0a0006b4687920ed2b738d81691640841e51dd2b3988eab672ccf4227c9",
+    "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
+    "src/ts/parser/cbsSyntax.ts": "b5c085a0d4fe83b3e00b8c35d8db33903d1804ce151c6188afc3a2e2d059ae34",
     "src/ts/process/files/inlayRenderSource.ts": "698af8a928379230b46ad4a0aa1bffe97c15fead22f3679cc9044bf8b153d847",
     "src/ts/process/files/imageGeometryRender.ts": "026f6736f0599b1d095c60573c4c8c03d5f0fd4b75a8e0b65061e68f3b87f2b1",
     "src/ts/storage/imageGeometry.ts": "a355dc96042c77b620157993ad1a1a4bde67fd1386478377357b2d9585b53907"

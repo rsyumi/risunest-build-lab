@@ -105,7 +105,8 @@
       "id": "handshake-prompted",
       "answers": [
         "  typed-key  ",
-        "\ttyped-engine\n"
+        "\ttyped-engine\n",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "replies": [
         {
@@ -151,7 +152,8 @@
       },
       "answers": [
         "new-key",
-        "new-engine"
+        "new-engine",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "ops": [
         {
@@ -166,7 +168,8 @@
       },
       "answers": [
         "new-key",
-        "new-engine"
+        "new-engine",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "ops": [
         {
@@ -182,7 +185,8 @@
       },
       "answers": [
         "new-key",
-        "new-engine"
+        "new-engine",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "ops": [
         {
@@ -258,7 +262,8 @@
       "answers": [
         "",
         " second-key ",
-        " second-engine "
+        " second-engine ",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "replies": [
         {
@@ -341,7 +346,8 @@
       "id": "close-then-handshake",
       "answers": [
         "typed-key",
-        "typed-engine"
+        "typed-engine",
+        "https://customsearch.googleapis.com/customsearch/v1"
       ],
       "replies": [
         {
@@ -373,6 +379,1264 @@
         },
         {
           "op": "close"
+        },
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "http://127.0.0.1:8080/customsearch/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-untrimmed",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": " \thttps://search.synthetic.test/v1\n"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-default",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "https://customsearch.googleapis.com/customsearch/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-upper-case-scheme",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "HTTPS://Search.synthetic.test/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-with-query",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "https://search.synthetic.test/v1?tenant=a b"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-without-path",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "https://search.synthetic.test"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-empty",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": ""
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-blank",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": " \t"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": null
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-other-scheme",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "ftp://search.synthetic.test/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-without-scheme",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "search.synthetic.test/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-one-slash",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "https:/search.synthetic.test/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": 7
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-without-key",
+      "db": {
+        "risunestGoogleSearchEngineId": "only-engine",
+        "risunestGoogleSearchBaseUrl": "https://search.synthetic.test/old"
+      },
+      "answers": [
+        "new-key",
+        "new-engine",
+        "https://customsearch.googleapis.com/customsearch/v1"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "base-typed",
+      "answers": [
+        "typed-key",
+        "typed-engine",
+        "  http://127.0.0.1:8080/customsearch/v1 "
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-typed-blank",
+      "answers": [
+        "typed-key",
+        "typed-engine",
+        "  "
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-typed-empty",
+      "answers": [
+        "typed-key",
+        "typed-engine",
+        ""
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "base-typed-other-scheme",
+      "answers": [
+        "typed-key",
+        "typed-engine",
+        "javascript:alert(1)"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-typed-again-after-refusal",
+      "answers": [
+        "typed-key",
+        "typed-engine",
+        "localhost:8080",
+        " next-key ",
+        " next-engine ",
+        "http://localhost:8080/v1"
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base-stored-then-close",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine",
+        "risunestGoogleSearchBaseUrl": "https://search.synthetic.test/v1"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "close"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
         },
         {
           "op": "connect"

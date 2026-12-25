@@ -3,13 +3,13 @@
   "generator": "benchmarks/rust-core-oracles/formats-wiring.oracle.test.ts",
   "fixtureSha256": "174dfbdf814e79b219a5c6f4f8102e0c4217176daa2478710c4f46212eb5d4bb",
   "tsSourceSha256": {
-    "src/ts/storage/nativeCharacterContentActivation.ts": "316e78793dbe17c6313932a885574e3dbc0dd8762f76074fa26db789b9bb66bb",
-    "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45",
+    "src/ts/storage/nativeCharacterContentActivation.ts": "86fd3be3b1e8a2ac5fb5f92dc6c6c9817489c16247ba821b00ed87a2d800a624",
+    "src/ts/characterCards.ts": "39d9af7c38912dc8e4bae3db19c59665d34366b556d3533c97c4903f095a10f0",
     "src/ts/storage/nativePngCardAdapter.ts": "6dd099daa117c7540fc44718edaf8891553b643329660153e767dcab3f603f7d",
-    "src/ts/storage/nativeModuleContentActivation.ts": "16c16b5854f152d9ab455c4d1bd60ac48079baca8413b4c9a348d9ef1c97baac",
-    "src/ts/storage/saveCoordinatorHelpers.ts": "940363ed788bfb97a4b089d8e4d103d98ffc6ef0456ceecc1e20e28efd044b80",
-    "src/ts/interchangeability.ts": "e5642066a1dfd630ef083b7ededfb66ea46d26bd08b582229911c8be15158e54",
-    "src/ts/contentUpdate/merge.ts": "11c5545f61bfa7f75ce5a26fb27eb7ea97ffac3aed419a3a321c41fd20121b4d"
+    "src/ts/storage/nativeModuleContentActivation.ts": "7a765198663d922b56b9fcb9f8ac76662392f72e6dee315893e041a9b88c1824",
+    "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
+    "src/ts/interchangeability.ts": "244f393f0a3af37c2ecb7fac10fae4de86d38a20b3fdec226e421bacaa555405",
+    "src/ts/contentUpdate/merge.ts": "37943d2640e692ccf7d1d1e5ddefe059b004461c1db9779eb8107236fe10ede7"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

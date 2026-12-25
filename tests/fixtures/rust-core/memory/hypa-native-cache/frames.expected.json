@@ -7,7 +7,6 @@
     "src/ts/runtimePerformanceProfile.ts": "c78f4d0c12dcd0c0feddf54dcb689f56804885d3325b7ee56da684d515a50f50"
   },
   "node": "v24.12.0",
-  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {

@@ -141,6 +141,7 @@ write('dice', cases)
 // internal:googlesearch
 
 const STORED = { risunestGoogleSearchApiKey: 'synthetic-key', risunestGoogleSearchEngineId: 'synthetic-engine' }
+const GOOGLE = 'https://customsearch.googleapis.com/customsearch/v1'
 const connect = { op: 'connect' }
 const close = { op: 'close' }
 const web = (args, extra = {}) => ({ op: 'callTool', name: 'google_search', args, ...extra })
@@ -173,18 +174,47 @@ const google = [
     // The handshake.
     { id: 'handshake-stored', db: STORED, replies: [json(page(2))], ops: [connect, web({ query: 'cats' })] },
     { id: 'handshake-stored-untrimmed', db: { risunestGoogleSearchApiKey: '  padded-key  ', risunestGoogleSearchEngineId: '\tpadded-engine ' }, replies: [none], ops: [connect, web({ query: 'dogs' })] },
-    { id: 'handshake-prompted', answers: ['  typed-key  ', '\ttyped-engine\n'], replies: [json(page(1))], ops: [connect, web({ query: 'birds' })] },
-    { id: 'handshake-key-only-stored', db: { risunestGoogleSearchApiKey: 'only-key' }, answers: ['new-key', 'new-engine'], ops: [connect] },
-    { id: 'handshake-engine-only-stored', db: { risunestGoogleSearchEngineId: 'only-engine' }, answers: ['new-key', 'new-engine'], ops: [connect] },
-    { id: 'handshake-empty-stored', db: { risunestGoogleSearchApiKey: '', risunestGoogleSearchEngineId: '' }, answers: ['new-key', 'new-engine'], ops: [connect] },
+    { id: 'handshake-prompted', answers: ['  typed-key  ', '\ttyped-engine\n', GOOGLE], replies: [json(page(1))], ops: [connect, web({ query: 'birds' })] },
+    { id: 'handshake-key-only-stored', db: { risunestGoogleSearchApiKey: 'only-key' }, answers: ['new-key', 'new-engine', GOOGLE], ops: [connect] },
+    { id: 'handshake-engine-only-stored', db: { risunestGoogleSearchEngineId: 'only-engine' }, answers: ['new-key', 'new-engine', GOOGLE], ops: [connect] },
+    { id: 'handshake-empty-stored', db: { risunestGoogleSearchApiKey: '', risunestGoogleSearchEngineId: '' }, answers: ['new-key', 'new-engine', GOOGLE], ops: [connect] },
     { id: 'handshake-empty-key-answer', answers: [''], ops: [connect, web({ query: 'cats' })] },
     { id: 'handshake-blank-key-answer', answers: [' \t\n　'], ops: [connect] },
     { id: 'handshake-empty-engine-answer', answers: ['typed-key', ''], ops: [connect, web({ query: 'cats' })] },
     { id: 'handshake-blank-engine-answer', db: { risunestGoogleSearchApiKey: 'only-key' }, answers: ['typed-key', '  '], ops: [connect] },
-    { id: 'handshake-again-after-failure', answers: ['', ' second-key ', ' second-engine '], replies: [json(page(1))], ops: [connect, connect, web({ query: 'cats' })] },
+    { id: 'handshake-again-after-failure', answers: ['', ' second-key ', ' second-engine ', GOOGLE], replies: [json(page(1))], ops: [connect, connect, web({ query: 'cats' })] },
     { id: 'handshake-twice', db: STORED, ops: [connect, connect] },
     { id: 'close-clears-credentials', db: STORED, ops: [connect, close, web({ query: 'cats' })] },
-    { id: 'close-then-handshake', answers: ['typed-key', 'typed-engine'], replies: [json(page(1))], ops: [connect, close, connect, web({ query: 'cats' })] },
+    { id: 'close-then-handshake', answers: ['typed-key', 'typed-engine', GOOGLE], replies: [json(page(1))], ops: [connect, close, connect, web({ query: 'cats' })] },
+
+    // The address of the search API.
+    ...[
+        ['base-stored', 'http://127.0.0.1:8080/customsearch/v1'],
+        ['base-stored-untrimmed', ' \thttps://search.synthetic.test/v1\n'],
+        ['base-stored-default', GOOGLE],
+        ['base-stored-upper-case-scheme', 'HTTPS://Search.synthetic.test/v1'],
+        ['base-stored-with-query', 'https://search.synthetic.test/v1?tenant=a b'],
+        ['base-stored-without-path', 'https://search.synthetic.test'],
+        ['base-stored-empty', ''],
+        ['base-stored-blank', ' \t'],
+        ['base-stored-null', null],
+        // A refused address leaves the client with the stored pair and Google's address.
+        ['base-stored-other-scheme', 'ftp://search.synthetic.test/v1'],
+        ['base-stored-without-scheme', 'search.synthetic.test/v1'],
+        ['base-stored-one-slash', 'https:/search.synthetic.test/v1'],
+        ['base-stored-number', 7],
+    ].map(([id, base]) => ({
+        id, db: { ...STORED, risunestGoogleSearchBaseUrl: base }, replies: [json(page(1)), json(page(1, imageItem))],
+        ops: [connect, web({ query: 'cats' }), image({ query: 'cats' })],
+    })),
+    { id: 'base-stored-without-key', db: { risunestGoogleSearchEngineId: 'only-engine', risunestGoogleSearchBaseUrl: 'https://search.synthetic.test/old' }, answers: ['new-key', 'new-engine', GOOGLE], ops: [connect] },
+    { id: 'base-typed', answers: ['typed-key', 'typed-engine', '  http://127.0.0.1:8080/customsearch/v1 '], replies: [none], ops: [connect, web({ query: 'cats' })] },
+    { id: 'base-typed-blank', answers: ['typed-key', 'typed-engine', '  '], replies: [none], ops: [connect, web({ query: 'cats' })] },
+    { id: 'base-typed-empty', answers: ['typed-key', 'typed-engine', ''], ops: [connect] },
+    { id: 'base-typed-other-scheme', answers: ['typed-key', 'typed-engine', 'javascript:alert(1)'], ops: [connect, web({ query: 'cats' })] },
+    { id: 'base-typed-again-after-refusal', answers: ['typed-key', 'typed-engine', 'localhost:8080', ' next-key ', ' next-engine ', 'http://localhost:8080/v1'], replies: [none], ops: [connect, connect, web({ query: 'cats' })] },
+    { id: 'base-stored-then-close', db: { ...STORED, risunestGoogleSearchBaseUrl: 'https://search.synthetic.test/v1' }, replies: [none], ops: [connect, close, web({ query: 'cats' }), connect, web({ query: 'cats' })] },
+
     { id: 'call-before-handshake', db: STORED, ops: [web({ query: 'cats' }), image({ query: 'cats' })] },
     { id: 'unknown-tool', db: STORED, ops: [connect, { op: 'callTool', name: 'google_maps', args: { query: 'cats' } }] },
     { id: 'unknown-tool-empty-name', ops: [{ op: 'callTool', name: '' }] },

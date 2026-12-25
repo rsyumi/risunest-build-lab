@@ -3,11 +3,13 @@
 //! from `streamingThoughtPreview.ts`) and `encodeStyle`. What they read from storage, the language file or the DOM
 //! comes in as arguments.
 
+use crate::assets::HIDDEN_IMAGE_SRC;
 use crate::display::{code_point_len, substitute};
 use crate::error::{RenderError, Result};
 use crate::js_engine::{JsEngine, UnicodeVersion};
 use crate::meter::Meter;
 use crate::utils::{find, find_units, s, starts_with, units_of, Units};
+use risunest_ir::thoughts::replace_thought_blocks;
 use risunest_ir::{Budget, Text};
 use std::collections::HashMap;
 
@@ -182,15 +184,6 @@ pub fn find_inlays(data: &Text, budget: &Budget) -> Result<Vec<Text>> {
 /// Whether `units` holds `{{inlay`, which every match text starts with.
 fn holds_opener(units: &[u16]) -> bool { units.windows(7).any(|window| starts_with(window, "{{inlay")) }
 
-/// Whether `text` ends with the start of an opener, which the text after an empty replacement could complete.
-fn ends_in_opener(text: &[u16]) -> bool {
-    (1..=text.len().min(15)).any(|length| {
-        let tail = &text[text.len() - length..];
-        ["{{inlay::", "{{inlayed::", "{{inlayeddata::"].iter()
-            .any(|opener| opener.len() >= length && tail.iter().zip(opener.bytes()).all(|(unit, byte)| *unit == byte as u16))
-    })
-}
-
 /// [`substitute`] for a match whose text before it is all of `out` so far and whose text after it is `after`.
 fn substitute_after(replacement: &[u16], matched: &[u16], after: &[u16], out: &mut Units) {
     let before = out.len();
@@ -221,15 +214,14 @@ fn charge_growth(meter: &Meter, buffer: &Units, held: &mut usize) -> Result<()> 
 }
 
 /// `parseInlayAssets(data, registry, hideAllImages)`: each `{{inlay::id}}`, `{{inlayed::id}}` or
-/// `{{inlayeddata::id}}` with a stored image, video or audio becomes its deferred markup, the first occurrence of the
-/// match text at a time, as `data.replace(inlay, markup)` does.
+/// `{{inlayeddata::id}}` with a stored image, video or audio becomes its deferred markup, or the placeholder image when
+/// images are hidden, the first occurrence of the match text at a time, as `data.replace(inlay, markup)` does.
 ///
 /// Each match is the first occurrence of its text, so one pass writes the result, until the text before the next
-/// match could hold an earlier one: a skipped match or a replacement holding `{{inlay`, or an empty replacement right
-/// after the start of an opener. Every other place an occurrence could start is one where the regex was tried and
-/// failed. This depends on [`inlay_markup`] and the `inlayed` wrapper starting with `<` and ending with `>` or a line
-/// break, which no opener holds, so no opener spans the edges of a replacement. From there each replacement searches
-/// the whole text, as JS does.
+/// match could hold an earlier one: a skipped match or a replacement holding `{{inlay`. Every other place an occurrence
+/// could start is one where the regex was tried and failed. This depends on every replacement starting with `<` and
+/// ending with `>` or a line break, which no opener holds, so no opener spans its edges. From there each replacement
+/// searches the whole text, as JS does.
 pub fn parse_inlay_assets(data: &Text, inputs: &InlayInputs, budget: &Budget) -> Result<InlayResult> {
     let meter = Meter::new(budget);
     let source: Units = units_of(&data);
@@ -267,15 +259,17 @@ pub fn parse_inlay_assets(data: &Text, inputs: &InlayInputs, budget: &Budget) ->
             continue;
         };
         replacement.clear();
-        if !(entry.source.kind == InlayKind::Image && inputs.hide_all_images) {
-            if inlayed { replacement.extend(s("<div class=\"risu-inlay-image\">")); }
+        if inlayed { replacement.extend(s("<div class=\"risu-inlay-image\">")); }
+        if entry.source.kind == InlayKind::Image && inputs.hide_all_images {
+            replacement.extend(s(&format!("<img src=\"{HIDDEN_IMAGE_SRC}\" alt=\"\"/>")));
+        } else {
             inlay_markup(id, &entry.source, next_slot, inputs.image_reservation, &mut replacement);
             if let Some(slot) = next_slot {
                 registrations.push(InlayRegistration { slot, id: entry.id.copy(budget)? });
                 next_slot = Some(slot + 1);
             }
-            if inlayed { replacement.extend(s("</div>\n\n")); }
         }
+        if inlayed { replacement.extend(s("</div>\n\n")); }
         if !general {
             text.extend_from_slice(&source[cursor..start]);
             let at = text.len();
@@ -283,9 +277,8 @@ pub fn parse_inlay_assets(data: &Text, inputs: &InlayInputs, budget: &Budget) ->
             meter.work(start - cursor + text.len() - at)?;
             cursor = end;
             meter.text(text.len() + source.len() - cursor)?;
-            debug_assert!(replacement.is_empty() || (replacement[0] == 0x3c && matches!(replacement.last(), Some(0x3e | 0x0a))),
-                "an opener could span the edges of the markup");
-            if if replacement.is_empty() { ends_in_opener(&text) } else { holds_opener(&text[at..]) } {
+            debug_assert!(replacement[0] == 0x3c && matches!(replacement.last(), Some(0x3e | 0x0a)), "an opener could span the edges of the markup");
+            if holds_opener(&text[at..]) {
                 text.extend_from_slice(&source[cursor..]);
                 cursor = source.len();
                 general = true;
@@ -472,6 +465,23 @@ fn render_preview(preview: &Preview, label: &[u16]) -> Units {
     out
 }
 
+/// `openThoughtDepth(data)`: the `<Thoughts>` levels still open at the end of `data`.
+fn open_thought_depth(data: &[u16]) -> usize {
+    let (open, close) = (s(OPEN_TAG), s(CLOSE_TAG));
+    let (mut depth, mut at) = (0usize, 0);
+    while let Some(next) = crate::utils::find_unit(data, 0x3c, at) {
+        let rest = &data[next..];
+        at = next + if rest.starts_with(&open) {
+            depth += 1;
+            open.len()
+        } else if rest.starts_with(&close) {
+            depth = depth.saturating_sub(1);
+            close.len()
+        } else { 1 };
+    }
+    depth
+}
+
 /// `parseThoughtsAndTools(data, thoughtMode)`: the streaming preview in `recent` mode, each `<Thoughts>` block as a
 /// `<details>`, and each `<tool_call>` as its notice. The preview drops the first grapheme cluster of a truncated
 /// window with the `Intl.Segmenter` of `js`.
@@ -484,48 +494,24 @@ pub fn parse_thoughts_and_tools(data: &Text, mode: ThoughtMode, labels: &Thought
     if mode == ThoughtMode::Recent {
         if let Some(preview) = streaming_preview(&data, js.segmenter)? { data = render_preview(&preview, &cot); }
     }
-    meter.alloc(2 * data.len())?;
-    let open = s(OPEN_TAG);
-    let close = s(CLOSE_TAG);
-    let mut result = Units::with_capacity(data.len());
-    let mut i = 0;
-    while i < data.len() {
-        meter.work(1)?;
-        let Some(start) = find(&data, OPEN_TAG, i) else {
-            result.extend_from_slice(&data[i..]);
-            break;
-        };
-        result.extend_from_slice(&data[i..start]);
-        i = start;
-        let mut j = i + 10;
-        let mut depth = 1;
-        while depth > 0 {
-            match crate::utils::find_unit(&data, 0x3c, j) {
-                None => {
-                    j = data.len();
-                    break;
-                }
-                Some(at) => j = at,
-            }
-            if data[j..].starts_with(&open) { depth += 1 } else if data[j..].starts_with(&close) { depth -= 1 }
-            j += 1;
-        }
-        if depth == 0 || mode == ThoughtMode::Collapsed {
-            let content_end = if depth == 0 { j - 1 } else { data.len() };
-            result.extend(s("<details data-risu-thought"));
-            if mode == ThoughtMode::Collapsed { result.extend(s(" data-risu-streaming-thought")); }
-            result.extend(s("><summary>"));
-            result.extend_from_slice(&cot);
-            result.extend(s("</summary>"));
-            result.extend_from_slice(&data[(i + 10).min(content_end)..content_end]);
-            result.extend(s("</details>"));
-            i = if depth == 0 { j + 10 } else { data.len() };
-            meter.alloc(2 * (cot.len() + 60))?;
-            continue;
-        }
-        result.push(data[i]);
-        i += 1;
+    let collapsed = mode == ThoughtMode::Collapsed;
+    if collapsed {
+        // A block that is still being streamed runs to the end of the text.
+        let depth = open_thought_depth(&data);
+        meter.alloc(2 * CLOSE_TAG.len() * depth)?;
+        for _ in 0..depth { data.extend(s(CLOSE_TAG)); }
     }
+    meter.alloc(2 * data.len())?;
+    let result = replace_thought_blocks(&data, false, |content, out| {
+        out.extend(s("<details data-risu-thought"));
+        if collapsed { out.extend(s(" data-risu-streaming-thought")); }
+        out.extend(s("><summary>"));
+        out.extend_from_slice(&cot);
+        out.extend(s("</summary>"));
+        out.extend_from_slice(content);
+        out.extend(s("</details>"));
+        meter.alloc(2 * (cot.len() + 60))
+    }, budget)?;
     drop(data);
     let text = tool_calls(&result, labels.tool_called, &meter)?;
     meter.text(text.len())?;
@@ -805,20 +791,20 @@ mod tests {
             let id = &inlay[colon + 2..inlay.len() - 2];
             let Some(entry) = inputs.sources.iter().find(|entry| entry.id.units().eq(id.iter().copied())) else { continue };
             let mut replacement = Units::new();
+            let inlayed = starts_with(&inlay, "{{inlayed");
+            if inlayed { replacement.extend(s("<div class=\"risu-inlay-image\">")); }
             match entry.source.kind {
                 InlayKind::Signature => continue,
-                InlayKind::Image if inputs.hide_all_images => {}
+                InlayKind::Image if inputs.hide_all_images => replacement.extend(s("<img src=\"/hidden-image.svg\" alt=\"\"/>")),
                 _ => {
-                    let inlayed = starts_with(&inlay, "{{inlayed");
-                    if inlayed { replacement.extend(s("<div class=\"risu-inlay-image\">")); }
                     inlay_markup(id, &entry.source, next_slot, inputs.image_reservation, &mut replacement);
                     if let Some(slot) = next_slot {
                         registrations.push((slot, id.to_vec()));
                         next_slot = Some(slot + 1);
                     }
-                    if inlayed { replacement.extend(s("</div>\n\n")); }
                 }
             }
+            if inlayed { replacement.extend(s("</div>\n\n")); }
             let Some(start) = (0..=text.len().saturating_sub(inlay.len())).find(|&index| text[index..].starts_with(&inlay)) else { continue };
             let mut next = text[..start].to_vec();
             substitute(&replacement, &text, start, start + inlay.len(), &mut next);
@@ -849,8 +835,8 @@ mod tests {
             state ^= state << 17;
             (state % bound as u64) as usize
         };
-        // A match, a match whose id holds an opener, an opener split around a match that an empty replacement removes,
-        // and an id whose `$&` copies the match into its markup.
+        // A match, a match whose id holds an opener, an opener split around a match, and an id whose `$&` copies the
+        // match into its markup.
         let shape = |kind: usize, id: &str| match kind {
             0 => format!("{{{{inlay::{id}}}}}"),
             1 => format!("{{{{inlay::{{{{inlay::{id}}}}}"),

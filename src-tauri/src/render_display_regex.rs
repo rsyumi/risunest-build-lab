@@ -300,10 +300,10 @@ fn config(input: &PromptInput, lists: Option<&AssetLists>, modules: &SelectedMod
 }
 
 // For a pass that loads what it reads: no other engine displays its row, so what this one declines is left out. The asset
-// names stay with the page; true when it has to look them up after the scripts.
+// names stay with the page; true when it has to look them up after the scripts, also when there are none.
 fn without_other_engine(config: &mut ScriptRunnerConfig) -> bool {
     config.skip_declined = true;
-    std::mem::take(&mut config.dynamic_assets) && config.dynamic_assets_edit_display && !config.scripts.is_empty() && !config.display_recovery
+    std::mem::take(&mut config.dynamic_assets) && config.dynamic_assets_edit_display && !config.display_recovery
 }
 
 fn greeting(input: &PromptInput, budget: &Budget) -> Result<Value, StageError> {
