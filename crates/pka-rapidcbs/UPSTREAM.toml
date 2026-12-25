@@ -21,7 +21,9 @@ modified_files = [
   "src/engine/builtin/host.rs",
   "src/engine/builtin/mod.rs",
   "src/engine/builtin/ops.rs",
+  "src/engine/builtin/random.rs",
   "src/engine/builtin/text.rs",
+  "src/engine/builtin/time.rs",
   "src/engine/builtin/vars.rs",
   "src/engine/control/each.rs",
   "src/engine/control/func.rs",
@@ -30,6 +32,7 @@ modified_files = [
   "src/engine/state.rs",
   "src/error.rs",
   "src/input.rs",
+  "src/jsimpl/json.rs",
   "src/jsimpl/jsstr.rs",
   "src/lib.rs",
 ]
@@ -48,6 +51,41 @@ change = "No single text of a run grows past this many bytes, apart from the tot
 point = "Replacer::push_within"
 files = ["src/engine/builtin/mod.rs", "src/engine/builtin/text.rs", "src/engine/control/each.rs", "src/engine/control/func.rs", "src/jsimpl/jsstr.rs"]
 change = "replace, #each and call:: stop while a replacement grows past the budget. Before, the budget was checked after the whole result was built."
+
+[[patch]]
+point = "json::List and JsStr::split_js_into"
+files = ["src/engine/builtin/array.rs", "src/engine/builtin/random.rs", "src/engine/control/each.rs", "src/jsimpl/json.rs", "src/jsimpl/jsstr.rs"]
+change = "A list argument and the pieces of split are read one at a time, so the memory of a list function follows the text limit and not the number of elements. Before, each one collected every element first, at about 24 bytes for each."
+
+[[patch]]
+point = "JsStr::push_replace_within"
+files = ["src/engine/builtin/text.rs", "src/jsimpl/jsstr.rs"]
+change = "replace writes each match of a text over 256 bytes as it is found and keeps no list of the matches."
+
+[[patch]]
+point = "control::when::eval"
+files = ["src/engine/control/when.rs"]
+change = "#when keeps the end of each part of its condition in place of a slice, 4 bytes for 16."
+
+[[patch]]
+point = "json::Moves"
+files = ["src/jsimpl/json.rs"]
+change = "Nested objects whose members change their order in JSON.stringify are rewritten together, before the records of their members take more room than their text. Before, each level of nested index or repeated keys copied everything inside it."
+
+[[patch]]
+point = "range, arrayassert and objectassert past the limit"
+files = ["src/engine/builtin/array.rs"]
+change = "A list that never ends or that the text limit cannot hold is not built and its tag stays, as where the original throws. Before, it ended the run with Error::Limit."
+
+[[patch]]
+point = "Context::clamps_search"
+files = ["src/engine/builtin/chat.rs", "src/engine/builtin/time.rs", "src/input.rs"]
+change = "A host can let previouscharchat, previoususerchat and messageidleduration search back from the last message when the index is past it. The default throws, as before."
+
+[[patch]]
+point = "Context::push_msg_time"
+files = ["src/engine/builtin/chat.rs", "src/input.rs", "src/jsimpl/json.rs"]
+change = "messageunixtimearray lists the text the host gives for a stored time that is no number. The default is the number of get_msg_time."
 
 [[patch]]
 point = "Context::first_loaded"
