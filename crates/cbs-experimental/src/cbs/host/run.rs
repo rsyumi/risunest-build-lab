@@ -59,7 +59,13 @@ struct Run<'a> {
     counted: bool,
 }
 
-fn js(units: &[u16]) -> JsString { JsString::from_utf16(units) }
+fn js(units: &[u16]) -> JsString {
+    // ASCII, one byte a unit, needs no decoding.
+    if units.iter().all(|&unit| unit < 128) {
+        return String::from_utf8(units.iter().map(|&unit| unit as u8).collect()).expect("ASCII").into();
+    }
+    JsString::from_utf16(units)
+}
 
 fn local(data: &Data) -> Result<&LocalTime, String> { data.local_time.as_ref().ok_or_else(|| "local-time".into()) }
 
@@ -102,9 +108,12 @@ impl Run<'_> {
     fn row_text(&mut self, key: ListContext, at: usize) -> Option<&JsStr> {
         if !self.rows.contains_key(&(key, at)) {
             let text = self.row(at, |row| match key {
-                ListContext::MessageTexts => stored_text(Some(&row.data)).map(|text| js(&text)),
+                ListContext::MessageTexts => match &row.data {
+                    Json::Str(text) => Some(js(text)),
+                    data => stored_text(Some(data)).map(|text| js(&text)),
+                },
                 ListContext::MessageRoles => row.role.as_deref().map(js),
-                _ => Some(js(&json_string(&Json::Obj(row.fields.clone())))),
+                _ => Some(js(&json_object(&row.fields))),
             })?;
             if at >= FOUND { return Some(self.answer(text)); }
             self.rows.insert((key, at), text);

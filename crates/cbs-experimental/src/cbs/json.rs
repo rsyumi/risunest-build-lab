@@ -17,6 +17,12 @@ pub(super) fn json_string(value: &Json) -> Units {
     write(&mut out, value);
     out
 }
+/// `JSON.stringify` of an object with these fields.
+pub(super) fn json_object(fields: &[(Units, Json)]) -> Units {
+    let mut out = Vec::new();
+    write_object(&mut out, fields);
+    out
+}
 
 fn write(out: &mut Units, value: &Json) {
     match value {
@@ -32,21 +38,23 @@ fn write(out: &mut Units, value: &Json) {
             }
             out.push(93);
         }
-        Json::Obj(fields) => {
-            // Integer keys come first, in ascending order.
-            let mut order: Vec<_> = (0..fields.len()).collect();
-            order.sort_by_key(|&i| index_key(&fields[i].0).map_or((1, i), |n| (0, n as usize)));
-            out.push(123);
-            for (n, i) in order.into_iter().enumerate() {
-                if n > 0 { out.push(44); }
-                let (name, value) = &fields[i];
-                quote(out, name);
-                out.push(58);
-                write(out, value);
-            }
-            out.push(125);
-        }
+        Json::Obj(fields) => write_object(out, fields),
     }
+}
+
+fn write_object(out: &mut Units, fields: &[(Units, Json)]) {
+    // Integer keys come first, in ascending order.
+    let mut order: Vec<_> = (0..fields.len()).collect();
+    order.sort_by_key(|&i| index_key(&fields[i].0).map_or((1, i), |n| (0, n as usize)));
+    out.push(123);
+    for (n, i) in order.into_iter().enumerate() {
+        if n > 0 { out.push(44); }
+        let (name, value) = &fields[i];
+        quote(out, name);
+        out.push(58);
+        write(out, value);
+    }
+    out.push(125);
 }
 
 fn index_key(name: &[u16]) -> Option<u32> {

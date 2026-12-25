@@ -1,7 +1,7 @@
 // The records a parse reads: the selected character with its loaded conversation or the call's prepared history access,
 // the prompt texts and settings, lorebooks, modules, assets and model metadata, the clock in the captured local time and
 // the variables, with the edits a run makes of them.
-use super::json::{json_string, Json};
+use super::json::{json_object, json_string, Json};
 use super::local_time::{self, time_clip};
 use super::processor::{AssetEntries, AssetReader, CallArgs, Database, HistoryRead, LocalTime, Platform};
 use super::{number_string, units, Units};
