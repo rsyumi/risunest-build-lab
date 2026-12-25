@@ -18795,14 +18795,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 189418,
-      "sha256": "e5ae3ab4b4a73f0684d20f9bd1150da6c0614a5a1749913be7949212f52e1101"
+      "bytes": 189651,
+      "sha256": "313a1a5c375c6be0c52b769d87376784aafbbf48ad28eb5201d89fbe23debd40"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 282736,
-      "sha256": "abb9489c2e08273a76dfa86cb8e994087bcb6006ae5bef47f6fb54a9e092b2b5"
+      "bytes": 287103,
+      "sha256": "1f9cd9bae3d307a232c3160a7a0a8985324fefec808c0b652647730e9ea996b0"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -34701,20 +34701,20 @@
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 28519,
-      "sha256": "a63e8e38b8442c174e256e6b755dcacbbb0600b5b64220694aa242cabf30846f"
+      "bytes": 28514,
+      "sha256": "3494a30c58b782200e6323e1f870780b492e663a80292e9bf8ea01f508421fa1"
     },
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 17558,
-      "sha256": "afbb3ed89cec8152ee3628b84c6c577ff3e3aeca667c5b4cd911bd444d0784b5"
+      "bytes": 16872,
+      "sha256": "9b2846ce6e1efae7794439d067f007e298522aed7c9759b068f41bc44dad7b86"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 12408,
-      "sha256": "4c1f68995c80dfe7922cba8d3baf95868e530d2880ce11a897e26425c84fcf87"
+      "bytes": 11881,
+      "sha256": "03e5795ddd26f1919b729a864d7768747dccdf64d8065373619094c59c9d17ba"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -34737,8 +34737,8 @@
     {
       "path": "tests/native/app-run/apple/observe.mjs",
       "mode": "100644",
-      "bytes": 3642,
-      "sha256": "6a22394bbeeab3bcd4885d032994685b6f66b18cf1349ec9e583c25fb2dd3ed9"
+      "bytes": 3500,
+      "sha256": "64c931c42cb0e31a489587e43c02d35fd77117b2a282d7073c7b46b677afee6d"
     },
     {
       "path": "tests/native/app-run/apple/phone.mjs",
@@ -34749,20 +34749,14 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 121570,
-      "sha256": "a0abfd529abf71dfe198b4aa35bc4d6c7de925d8fcead359f91290173bbd9c1b"
-    },
-    {
-      "path": "tests/native/app-run/files.mjs",
-      "mode": "100644",
-      "bytes": 2484,
-      "sha256": "51279e725623a35959ee9fa3e1d2694069bbde13714f200e88411b81a5463b99"
+      "bytes": 107598,
+      "sha256": "eddfd1cb2237f8b2c005fef0f3f293ed1699c3a70776db378f044793f3ff9efc"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 15425,
-      "sha256": "b6a5b46c7d45202567a88c42b5890e196f8ecebbea85e7a5868490e68107ae5f"
+      "bytes": 14168,
+      "sha256": "574de4ad8d24a19b93dfd2f4455be70edc6488101afa3739f3f0565f2d3a66ca"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",
@@ -34791,8 +34785,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 10210,
-      "sha256": "f423f3e033f4c50932e4bd9c062a04146ed4b5279addc884ec3cb3d5bc138eb7"
+      "bytes": 9455,
+      "sha256": "8edb6ce7f94d9e18dbf99ce90324d62a8463d3903e058a53cd895222c7a3468c"
     },
     {
       "path": "tests/native/app-run/provider.mjs",
@@ -34815,8 +34809,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 15399,
-      "sha256": "b740925c1f8b211d9d801cea1996ccf66ca2aa3418b16c089a6d87553660a84b"
+      "bytes": 14415,
+      "sha256": "ebb94941701e1e45ea93156d80a34e1744a7d2cc30404f04c3bfef9e81ce0388"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -36471,8 +36465,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 7253,
-      "sha256": "6bb3c7f56255edc1a252ea8f019bfd299b4afcc8732e27c60e9656e83ec1bc34",
+      "bytes": 6977,
+      "sha256": "7942ffb8924b9efb5ae7551e90d20cbfa1555f19a0dab20cd93d41358850bbff",
       "reason": "explanatory-document"
     },
     {

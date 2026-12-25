@@ -136,17 +136,6 @@ await Risuai.registerButton({ name: 'Append a note', icon: '', iconType: 'none',
 /** A character with an emotion view beside a chat of 2,000 messages. */
 export const feeling = () => character('feeling', 'Feeling', [chat('feeling-long', 'Feeling long', longChat('L', 2000))],
     { viewScreen: 'emotion', emotionImages: Object.entries(emotions), image: 'app-run-portrait.png', ccAssets: [{ type: 'icon', uri: 'app-run-other.png', name: 'other', ext: 'png' }] })
-/** The pictures of `kept`, which are in the store. */
-export const pictures = { portrait: { key: 'assets/app-run-keeper.png', data: pixel(20, 120, 220) }, glad: { key: 'assets/app-run-glad.png', data: pixel(220, 120, 20) } }
-/** A character with everything that its exports take along. */
-export const kept = () => character('kept', 'Keeper', [chat('kept-chat', 'Kept chat', longChat('S', 40))],
-    { image: pictures.portrait.key, emotionImages: [['glad', pictures.glad.key]] })
-export const keptModule = { id: 'app-run-kept', name: 'Kept module', description: 'Synthetic lines.', regex: [], trigger: [],
-    lorebook: [{ key: 'harbour', secondkey: '', insertorder: 100, comment: 'Harbour', content: 'The harbour freezes in winter.', mode: 'normal', alwaysActive: false, selective: false }] }
-/** Bookmarks of a long chat, each of them far from its end. */
-export const farBookmarks = [3, 700, 1800, 3000, 3900]
-export const distant = () => character('distant', 'Distant', [chat('distant-long', 'Four thousand', longChat('V', 4000),
-    { bookmarks: farBookmarks.map(index => `v-${index}`), bookmarkNames: Object.fromEntries(farBookmarks.map(index => [`v-${index}`, `Mark ${index}`])) })])
 /** Short chats for the automatic translation, without a greeting that would be translated as well. */
 export const translatedChats = () => character('translated', 'Translated', [
     chat('translated-here', 'Four here', longChat('N', 4)), chat('translated-away', 'Four away', longChat('Q', 4)), chat('translated-between', 'One between', longChat('R', 1)),
@@ -178,8 +167,8 @@ export const templated = () => character('templated', 'Templated', [
 ], { customscript: [{ comment: 'window', type: 'editdisplay', in: '\\[\\[window\\]\\]', flag: 'g', ableFlag: true,
     out: 'of {{arraylength::{{userhistory}}}}: {{#each {{userhistory}} as item}}{{#when::{{endswith::{{dictelement::{{slot::item}}::chatId}}::98}}::is::1}}({{dictelement::{{slot::item}}::chatId}}){{/when}}{{/each}} of {{arraylength::{{history}}}}' }] })
 
-/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters and `stored` the pictures they show. */
-export function library(origin, { root = {}, preset = {}, more = [], stored = [] } = {}) {
+/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters. */
+export function library(origin, { root = {}, preset = {}, more = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
     const presetValue = {
         id: 'preset-a', name: 'Synthetic preset', aiModel: 'reverse_proxy', subModel: 'reverse_proxy', customAPIFormat: 0,
@@ -218,6 +207,5 @@ export function library(origin, { root = {}, preset = {}, more = [], stored = []
         },
         presets: [presetValue],
         characters,
-        stored,
     }
 }

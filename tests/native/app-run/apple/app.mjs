@@ -153,18 +153,6 @@ export class AppleApp extends App {
         return { reached }
     }
 
-    async holdAt(command) {
-        await this.evaluate(name => { globalThis.__appRunHold = { command: name, calls: [] } }, command)
-        return {
-            held: () => until(() => this.evaluate(() => globalThis.__appRunHold.calls.length), `the call of ${command}`, 60_000),
-            release: () => this.evaluate(() => {
-                const { calls } = globalThis.__appRunHold
-                globalThis.__appRunHold = undefined
-                for (const release of calls) release()
-            }),
-        }
-    }
-
     async placed() {}
 }
 

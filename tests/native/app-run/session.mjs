@@ -7,19 +7,6 @@ import { startProvider } from './provider.mjs'
 const stopButton = 'button[aria-labelledby="cancel"]'
 const composer = 'textarea.text-input-area'
 
-/** Puts pictures into the store with a library that names them by their keys. */
-async function putPictures(app, stagingId, pictures) {
-    const sessionId = await app.invoke('asset_cas_job_begin', { kind: 'direct-asset-or-inlay-write' })
-    const aliases = []
-    for (const { key, data } of pictures) {
-        const { contentHash, byteSize } = await app.invoke('asset_cas_job_prepare', { sessionId, role: 'direct-object', data: [...Buffer.from(data, 'base64')] })
-        aliases.push({ key, objectHash: contentHash, kind: 'asset', size: byteSize, mime: 'image/png', name: key.split('/').at(-1), ext: 'png' })
-    }
-    await app.invoke('asset_cas_job_seal', { sessionId })
-    await app.invoke('pds_replace_put_asset_aliases', { stagingId, aliases })
-    return sessionId
-}
-
 /** One synthetic library in one app, driven through what the screen offers and read back from the store. */
 export class Session {
     constructor(app, route) {
@@ -40,14 +27,12 @@ export class Session {
         await app.invoke('native_startup_status')
         await until(() => app.invoke('pds_open'), 'the store', 60_000)
         this.library = library(this.provider.origin, options(this.provider.origin))
-        const { root, presets, characters, stored } = this.library
+        const { root, presets, characters } = this.library
         const { stagingId } = await app.invoke('pds_replace_begin')
         await app.invoke('pds_replace_put_root', { stagingId, root })
         await app.invoke('pds_replace_put_presets', { stagingId, presets })
         for (const character of characters) await app.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
-        const pictures = stored.length && await putPictures(app, stagingId, stored)
         await app.invoke('pds_replace_commit', { stagingId, expectedRevision: null })
-        if (pictures) await app.invoke('asset_cas_job_release', { sessionId: pictures, outcome: 'committed' })
         const setting = async (key, value) => {
             await app.invoke('pds_set_device_setting', { key, value })
             assert.equal(await app.invoke('pds_get_device_setting', { key }), value)

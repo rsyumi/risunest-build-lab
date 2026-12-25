@@ -27,8 +27,6 @@ export function observePage() {
         } else if (init?.body) call.raw = init.body.byteLength
         const id = `${prefix}-${++sequence}`
         post({ kind: 'call', id, at: Date.now(), ...call })
-        const hold = globalThis.__appRunHold
-        if (hold?.command === call.command) await new Promise(accept => hold.calls.push(accept))
         const end = globalThis.__appRunEnd
         if (end?.command === call.command) {
             globalThis.__appRunEnd = undefined

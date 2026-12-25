@@ -3203,6 +3203,29 @@ describe('Chats imperative mount lifecycle', () => {
             await vi.waitFor(() => expect(shows(36)).toBe(true))
         })
 
+        test('is given up when the user scrolls during the lookup of its message', async () => {
+            await open()
+            target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            found(0)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            expect(shows(35)).toBe(false)
+        })
+
+        test('is given up when the user goes to the reply at the end during the lookup of its message', async () => {
+            await open()
+            onTestFinished(startWholeReply(character, makeMessage(200), false))
+            const reply = await vi.waitFor(() => {
+                const row = target.querySelector<HTMLElement>('[data-native-live-reply]')
+                expect(row).not.toBeNull()
+                return row!
+            })
+            reply.getBoundingClientRect = () => ({ top: 400, bottom: 800, height: 400 }) as DOMRect
+            await expect(chat().navigateMessage('next')).resolves.toBe(true)
+            found(0)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            expect(shows(35)).toBe(false)
+        })
+
         test.each<[string, () => unknown]>([
             ['the user scrolled', () => target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))],
             ['another jump was made', () => chat().jumpTo(120)],
@@ -3324,11 +3347,43 @@ describe('Chats imperative mount lifecycle', () => {
             expect(offset()).toBe(place)
         })
 
-        test('gives way to a scroll of the user', async () => {
-            const { scrollParent, scroll, place, offset } = await reopen()
-            scrollParent.dispatchEvent(new Event('touchmove'))
+        test.each<[string, (row: HTMLElement) => unknown]>([
+            ['a scroll of the user', (row) => row.dispatchEvent(new Event('touchmove', { bubbles: true }))],
+            ['a field that takes the focus', (row) => row.appendChild(document.createElement('textarea')).focus()],
+        ])('gives way to %s', async (_name, act) => {
+            const { row, scroll, place, offset } = await reopen()
+            act(row(100)!)
             await scroll(-300)
             expect(offset()).toBe(place + 300)
+        })
+
+        test('gives way to a later scroll while a reply is written', async () => {
+            const { settle, scroll, offset } = await reopen()
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            const chat = mounted as HarnessInstance
+            chat.setStreaming(true)
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            onTestFinished(() => { vi.useRealTimers() })
+            await chat.jumpTo(100)
+            for (let part = 0; part < 3; part++) {
+                vi.advanceTimersByTime(900)
+                chat.updateMessage(199, `reply ${part}`)
+                await domSettled()
+                await nextFrame()
+            }
+            expect(offset()).toBe(0)
+            await scroll(-300)
+            expect(offset()).toBe(300)
+        })
+
+        test('gives way to a step to the reply that is written at the end', async () => {
+            const { scroll, place, offset } = await reopen({ replying: true })
+            target.querySelector<HTMLElement>('[data-native-live-reply]')!.getBoundingClientRect = () => ({ top: 400, bottom: 800, height: 400 }) as DOMRect
+            await expect((mounted as HarnessInstance).navigateMessage('next')).resolves.toBe(true)
+            expect(offset()).toBe(place - 300)
+            await scroll(0)
+            expect(offset()).toBe(place - 300)
         })
 
         test('stays when an older position comes back, until the rows are at rest', async () => {
@@ -4057,6 +4112,29 @@ describe('Chats imperative mount lifecycle', () => {
         } finally {
             align.mockRestore()
         }
+    })
+
+    test.each(['read', 'drawn'] as const)('jumps to the end of a windowed history while its last message is written and the rows are %s', async (stage) => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        let read: Promise<void> | undefined
+        const source = makePersistentViewportSource(messages, () => read ?? Promise.resolve())
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source } })
+        await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-199')).toBe(true))
+        const instance = mounted as HarnessInstance
+        await instance.jumpTo(100)
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        scrollParent.scrollTop = -4_000
+        const rows = deferred<void>()
+        if (stage === 'read') read = rows.promise
+        const jump = instance.jumpToBottom()
+        for (let part = 1; part <= 3; part++) {
+            source.applyOptimisticRange(199, 1, [makeMessage(199, { data: `message-199 part ${part}` })])
+            await (stage === 'read' ? new Promise((resolve) => setImmediate(resolve)) : new Promise((resolve) => requestAnimationFrame(resolve)))
+        }
+        rows.resolve()
+        await expect(jump).resolves.toBe(true)
+        expect(scrollParent.scrollTop).toBe(0)
+        expect(probeElements(target).some((node) => node.dataset.message === 'message-199 part 3')).toBe(true)
     })
 
     test('jumps to the conversation start and back to the bottom of a windowed history', async () => {
