@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import type { Message } from '../../storage/database.svelte'
+import { IndexedDbPersistentDataStore } from '../../storage/indexedDbPersistentDataStore'
+import type { NativeGenerationProof } from '../../storage/nativeGenerationPort'
+import { capturePersistentRoot, createPersistentDataRuntime, type PersistentDataRuntime } from '../../storage/persistentDataRuntime'
+import { makeConversation, makeDatabase } from '../../storage/tests/selectedConversationEvictionFixture'
 import { ActiveConversationSession } from '../../storage/activeConversationSession'
 import { doingChat as generationDoingChat } from '../../process/generationState'
 import {
@@ -16,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     database: null as any,
     selectedId: 0,
     authorityEpoch: 0,
+    runtime: null as PersistentDataRuntime | null,
     session: null as any,
     selectedTarget: null as any,
     acquireCompleteConversation: vi.fn(),
@@ -64,13 +71,18 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', async () => (await import
     getPersistentRevision: () => 1,
     commitPersistentUnitIntent: vi.fn(async () => {}),
     acquireCompleteConversation: mocks.acquireCompleteConversation,
-    captureSelectedConversationTarget: () => mocks.selectedTarget,
+    captureSelectedConversationTarget: () => mocks.runtime ? mocks.runtime.captureSelectedConversationTarget() : mocks.selectedTarget,
+    getPersistentNavigationGeneration: () => mocks.runtime?.getNavigationGeneration() ?? 0,
     assertPersistentMutationAllowed: (epoch = mocks.authorityEpoch) => {
         if (epoch !== mocks.authorityEpoch) throw new Error('Persistent mutation fenced')
     },
     getPersistentStorageAuthorityEpoch: () => mocks.authorityEpoch,
-    getActiveConversationSession: () => mocks.session,
-    getPersistentDataRuntime: vi.fn(),
+    getActiveConversationSession: () => mocks.runtime ? mocks.runtime.getActiveConversationSession() : mocks.session,
+    getPersistentDataRuntime: () => mocks.runtime ?? {
+        getSelectedConversationMode: () => 'complete',
+        getActiveConversationSession: () => mocks.session,
+        captureSelectedConversationAuthority: () => null,
+    },
 }))
 vi.mock('../pluginDatabaseAccess', async () => (await import('./v3Host.testSupport')).pluginDatabaseAccessModule())
 
@@ -281,7 +293,143 @@ describe('Plugin v3 sendChat generation end event', () => {
     })
 
     afterEach(() => {
+        mocks.runtime = null
         for (const stop of stopListening.splice(0)) stop()
+    })
+
+    it.each([
+        { input: '', outcome: 'success' },
+        { input: '  {{user}}  ', outcome: 'success' },
+        { input: '  {{user}}  ', outcome: 'decline' },
+        { input: '  {{user}}  ', outcome: 'throw' },
+        { input: '  {{user}}  ', outcome: 'flush failure' },
+    ])('keeps a windowed send of "$input" through native adoption and $outcome', async ({ input, outcome }) => {
+        const name = `plugin-window-${crypto.randomUUID()}`
+        const factory = new IDBFactory()
+        const open = async () => {
+            const store = new IndexedDbPersistentDataStore(name, factory, IDBKeyRange)
+            await store.open()
+            return store
+        }
+        const store = await open()
+        const history = makeConversation(130, [])
+        history.message[128].data = input
+        const initial = makeDatabase(history)
+        await store.replaceFromDatabase(initial)
+        mocks.database = structuredClone(initial)
+        const owner = () => mocks.database.characters[0]
+        const ticket = { epoch: '1', sequence: '1' }
+        let proof!: NativeGenerationProof
+        const runtime = createPersistentDataRuntime({
+            store,
+            clock: { setTimeout: () => Symbol(), clearTimeout: () => {} },
+            state: {
+                captureWorkingSetDatabase: () => mocks.database,
+                captureRoot: () => capturePersistentRoot(mocks.database),
+                captureSelectedCharacter: owner,
+                captureCharacter: id => owner().chaId === id ? owner() : null,
+                getSelectedCharacterId: () => owner().chaId,
+                getSelectedConversationId: () => owner().chats[0].id,
+                replaceDatabase: next => { mocks.database = next },
+                publishCharacter: next => { mocks.database.characters[0] = next },
+                publishConversation: (_, chat, next) => {
+                    if (next) mocks.database.characters[0] = next
+                    else owner().chats[0] = chat
+                },
+                canUseWindowedSelectedConversation: () => true,
+                conversationViewportRowBudget: 64,
+            },
+            prepareDatabase: async value => value,
+            getNativeGenerationPort: () => ({
+                active: async () => [],
+                proof: async () => proof,
+                status: async () => { throw new Error('Unexpected poll') },
+                stream: async () => { throw new Error('Unexpected stream') },
+                cancel: async () => { throw new Error('Unexpected cancellation') },
+            }),
+        })
+        await runtime.initializeActiveWorkingSet(mocks.database)
+        await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'))
+        await runtime.flushPendingDataLocally('initial')
+        mocks.runtime = runtime
+        mocks.session = null
+        const selected = runtime.captureSelectedConversationTarget()!
+        const { characterId, conversationId } = selected
+        const target = { characterId, conversationId }
+        const reads = [vi.spyOn(store, 'readConversation')]
+        const flushFails = outcome === 'flush failure'
+        let unavailable: Error | undefined
+        const acquire: typeof store.acquireRevision = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            if (unavailable) {
+                const error = unavailable
+                unavailable = new Error('revision still unavailable during rollback')
+                throw error
+            }
+            const lease = await acquire(revision)
+            reads.push(vi.spyOn(lease, 'readConversation'))
+            return lease
+        })
+        const records = listenGenerationEnd()
+        const sizes: number[] = []
+        const size = () => runtime.getActiveConversationViewportSource()!.snapshot().totalMessages
+        stopListening.push(subscribeGenerationEnd(() => sizes.push(size())))
+        const failure = new Error(flushFails ? 'revision unavailable during flush' : 'after adoption')
+        const reply = { role: 'char' as const, chatId: 'reply', data: 'answer' }
+        const appended: Message[] = []
+        mocks.processSendChat.mockImplementation(async () => {
+            noteGenerationStarted(target)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            if (flushFails) unavailable = failure
+            await runtime.withPausedPersistentWrites('native-send', async token => {
+                const start = history.message.length
+                const tail = (await store.readConversationWindow({ ...target, startIndex: start - 1, limit: 2 }))!.value
+                expect(tail.totalMessages).toBe(start + Number(Boolean(input)))
+                if (input) {
+                    const row = tail.messages[1]
+                    expect(row).toMatchObject({ role: 'user', data: input, time: expect.any(Number), chatId: expect.any(String) })
+                    appended.push(row)
+                }
+                runtime.installNativeGenerationGuard(ticket, target)
+                const { revision } = await store.commit({
+                    expectedRevision: token.revision,
+                    conversations: [{ type: 'replace-range', ...target, start: tail.totalMessages, deleteCount: 0, messages: [reply] }],
+                })
+                proof = { ticket, revision, at: 'completed', affectedUnitKeys: [JSON.stringify(['messages', characterId, conversationId])] }
+            })
+            expect(await runtime.settleNativeGeneration({
+                ...target, ticket, phase: 'completed', output: 'committed', pendingCommit: false,
+                streaming: false, committedRevision: proof.revision,
+            })).toBe('released')
+            noteGenerationMessage(target, reply.chatId)
+            if (outcome === 'throw') throw failure
+            return outcome === 'success'
+        })
+
+        const sent = mocks.api.sendChat(input)
+        const rejection = flushFails ? await sent.then(() => null, (error: unknown) => error) : undefined
+        unavailable = undefined
+        if (outcome === 'throw') await expect(sent).rejects.toBe(failure)
+        else if (!flushFails) await expect(sent).resolves.toBe(outcome === 'success')
+
+        const expected = flushFails ? history.message : [...history.message, ...(outcome === 'success' ? appended : []), reply]
+        expect(records).toEqual([{
+            ...target, status: outcome === 'success' ? 'completed' : 'failed',
+            reroll: false, messageIds: flushFails ? [] : [reply.chatId], busy: false, released: 0,
+        }])
+        expect(sizes).toEqual([expected.length])
+        if (flushFails) {
+            expect(rejection).toBe(failure)
+            const source = runtime.getActiveConversationViewportSource()!
+            await source.ensureRange({ startIndex: 128, limit: 2, reason: 'viewport' })
+            expect(source.snapshot().rowAt(128)?.message).toEqual(history.message[128])
+            expect(source.snapshot().rowAt(129)?.message).toEqual(history.message[129])
+        }
+        await runtime.flushPendingDataLocally('after-plugin')
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        for (const read of reads) expect(read).not.toHaveBeenCalled()
+        const reader = await open()
+        expect((await reader.readConversation(characterId, conversationId))!.value.message).toEqual(expected)
     })
 
     it('reports a completed generation once after releasing it', async () => {

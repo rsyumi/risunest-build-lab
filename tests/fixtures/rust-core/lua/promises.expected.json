@@ -1,0 +1,1813 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-promises.oracle.test.ts",
+  "fixtureSha256": "3edc2276e9f260beafbd3cfd877d05db520cf7b2b2b2196e4fba005056010dab",
+  "tsSourceSha256": {
+    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
+    "src/ts/process/luaAsyncifyRuntime.ts": "3c3c18f851c8604868ada786255334fc07cea85963228f0936c2b158d3ed70bf",
+    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "helper",
+      "result": null
+    },
+    {
+      "id": "value-list",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "create {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "resolve {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "next {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "argument '{[i:1]='a' [i:2]='b' [i:3]='c'}'",
+            "all {[i:1]='a' [i:2]='b' [i:3]='c'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-map",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}",
+            "create {[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}",
+            "resolve {[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}",
+            "next {[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}",
+            "argument '{[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}'",
+            "all {[s:a]=i:1 [s:b]='x' [s:c]=true [s:d]=false}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-mixed",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}",
+            "create {[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}",
+            "resolve {[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}",
+            "next {[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}",
+            "argument '{[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}'",
+            "all {[s:1]=i:1 [s:2]=i:2 [s:a]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-nested",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}",
+            "create {[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}",
+            "resolve {[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}",
+            "next {[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}",
+            "argument '{[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}'",
+            "all {[s:a]={[s:b]={[i:1]=i:1 [i:2]={[s:c]=i:2}}} [s:list]={[i:1]={[s:x]=i:1} [i:2]={[s:x]=i:2}}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-empty",
+      "result": {
+        "both": {
+          "seen": [
+            "async {}",
+            "create {}",
+            "resolve {}",
+            "next {}",
+            "argument '{}'",
+            "all {}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-empty-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]={} [s:list]={[i:1]={} [i:2]={}}}",
+            "create {[s:a]={} [s:list]={[i:1]={} [i:2]={}}}",
+            "resolve {[s:a]={} [s:list]={[i:1]={} [i:2]={}}}",
+            "next {[s:a]={} [s:list]={[i:1]={} [i:2]={}}}",
+            "argument '{[s:a]={} [s:list]={[i:1]={} [i:2]={}}}'",
+            "all {[s:a]={} [s:list]={[i:1]={} [i:2]={}}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-text-keys",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]='a'}",
+            "create {[i:1]='a'}",
+            "resolve {[i:1]='a'}",
+            "next {[i:1]='a'}",
+            "argument '{[i:1]='a'}'",
+            "all {[i:1]='a'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-both-keys",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1]='b'}",
+            "create {[s:1]='b'}",
+            "resolve {[s:1]='b'}",
+            "next {[s:1]='b'}",
+            "argument '{[s:1]='b'}'",
+            "all {[s:1]='b'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-backwards",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "create {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "resolve {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "next {[i:1]='a' [i:2]='b' [i:3]='c'}",
+            "argument '{[i:1]='a' [i:2]='b' [i:3]='c'}'",
+            "all {[i:1]='a' [i:2]='b' [i:3]='c'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-backwards-long",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "create {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "resolve {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "next {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "argument '{[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}'",
+            "all {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-forwards-long",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "create {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "resolve {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "next {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}",
+            "argument '{[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}'",
+            "all {[i:1]=i:1 [i:10]=i:10 [i:11]=i:11 [i:12]=i:12 [i:13]=i:13 [i:14]=i:14 [i:15]=i:15 [i:16]=i:16 [i:17]=i:17 [i:18]=i:18 [i:19]=i:19 [i:2]=i:2 [i:20]=i:20 [i:21]=i:21 [i:22]=i:22 [i:23]=i:23 [i:24]=i:24 [i:25]=i:25 [i:26]=i:26 [i:27]=i:27 [i:28]=i:28 [i:29]=i:29 [i:3]=i:3 [i:30]=i:30 [i:31]=i:31 [i:32]=i:32 [i:33]=i:33 [i:34]=i:34 [i:35]=i:35 [i:36]=i:36 [i:37]=i:37 [i:38]=i:38 [i:39]=i:39 [i:4]=i:4 [i:40]=i:40 [i:5]=i:5 [i:6]=i:6 [i:7]=i:7 [i:8]=i:8 [i:9]=i:9}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-removed",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1]=i:1 [s:3]=i:3}",
+            "create {[s:1]=i:1 [s:3]=i:3}",
+            "resolve {[s:1]=i:1 [s:3]=i:3}",
+            "next {[s:1]=i:1 [s:3]=i:3}",
+            "argument '{[s:1]=i:1 [s:3]=i:3}'",
+            "all {[s:1]=i:1 [s:3]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-holes",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1]=i:1 [s:3]=i:3}",
+            "create {[s:1]=i:1 [s:3]=i:3}",
+            "resolve {[s:1]=i:1 [s:3]=i:3}",
+            "next {[s:1]=i:1 [s:3]=i:3}",
+            "argument '{[s:1]=i:1 [s:3]=i:3}'",
+            "all {[s:1]=i:1 [s:3]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-leading-nil",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:2]=i:2}",
+            "create {[s:2]=i:2}",
+            "resolve {[s:2]=i:2}",
+            "next {[s:2]=i:2}",
+            "argument '{[s:2]=i:2}'",
+            "all {[s:2]=i:2}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-trailing-nil",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:2]=i:2}",
+            "create {[i:1]=i:1 [i:2]=i:2}",
+            "resolve {[i:1]=i:1 [i:2]=i:2}",
+            "next {[i:1]=i:1 [i:2]=i:2}",
+            "argument '{[i:1]=i:1 [i:2]=i:2}'",
+            "all {[i:1]=i:1 [i:2]=i:2}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-from-zero",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:0]='a'}",
+            "create {[s:0]='a'}",
+            "resolve {[s:0]='a'}",
+            "next {[s:0]='a'}",
+            "argument '{[s:0]='a'}'",
+            "all {[s:0]='a'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-one-high-key",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:3]='c'}",
+            "create {[s:3]='c'}",
+            "resolve {[s:3]='c'}",
+            "next {[s:3]='c'}",
+            "argument '{[s:3]='c'}'",
+            "all {[s:3]='c'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-other-keys",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1.5]='half' [s:true]='yes'}",
+            "create {[s:1.5]='half' [s:true]='yes'}",
+            "resolve {[s:1.5]='half' [s:true]='yes'}",
+            "next {[s:1.5]='half' [s:true]='yes'}",
+            "argument '{[s:1.5]='half' [s:true]='yes'}'",
+            "all {[s:1.5]='half' [s:true]='yes'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-float-key",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}",
+            "create {[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}",
+            "resolve {[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}",
+            "next {[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}",
+            "argument '{[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}'",
+            "all {[s:-1]='below' [s:0.1]='tenth' [s:1e+300]='large'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-large-keys",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1000000000000000]='round' [s:9007199254740993]='odd'}",
+            "create {[s:1000000000000000]='round' [s:9007199254740993]='odd'}",
+            "resolve {[s:1000000000000000]='round' [s:9007199254740993]='odd'}",
+            "next {[s:1000000000000000]='round' [s:9007199254740993]='odd'}",
+            "argument '{[s:1000000000000000]='round' [s:9007199254740993]='odd'}'",
+            "all {[s:1000000000000000]='round' [s:9007199254740993]='odd'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-shared",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]={[s:n]=i:1} [s:b]=#2}",
+            "create {[s:a]={[s:n]=i:1} [s:b]=#2}",
+            "resolve {[s:a]={[s:n]=i:1} [s:b]=#2}",
+            "next {[s:a]={[s:n]=i:1} [s:b]=#2}",
+            "argument '{[s:a]={[s:n]=i:1} [s:b]=#2}'",
+            "all {[s:a]={[s:n]=i:1} [s:b]=#2}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-cyclic",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:n]=i:1 [s:self]=#1}",
+            "create {[s:n]=i:1 [s:self]=#1}",
+            "resolve {[s:n]=i:1 [s:self]=#1}",
+            "next {[s:n]=i:1 [s:self]=#1}",
+            "argument '{[s:n]=i:1 [s:self]=#1}'",
+            "all {[s:n]=i:1 [s:self]=#1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-cyclic-list",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]={[i:1]=#1}}",
+            "create {[i:1]={[i:1]=#1}}",
+            "resolve {[i:1]={[i:1]=#1}}",
+            "next {[i:1]={[i:1]=#1}}",
+            "argument '{[i:1]={[i:1]=#1}}'",
+            "all {[i:1]={[i:1]=#1}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-metatable",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:hp]=i:5}",
+            "create {[s:hp]=i:5}",
+            "resolve {[s:hp]=i:5}",
+            "next {[s:hp]=i:5}",
+            "argument '{[s:hp]=i:5}'",
+            "all {[s:hp]=i:5}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-key-metatable",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:named]=i:1}",
+            "create {[s:named]=i:1}",
+            "resolve {[s:named]=i:1}",
+            "next {[s:named]=i:1}",
+            "argument '{[s:named]=i:1}'",
+            "all {[s:named]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-functions",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:f]=function [s:n]=i:1}",
+            "create {[s:f]=function [s:n]=i:1}",
+            "resolve {[s:f]=function [s:n]=i:1}",
+            "next {[s:f]=function [s:n]=i:1}",
+            "argument '{[s:f]=function [s:n]=i:1}'",
+            "all {[s:f]=function [s:n]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-function",
+      "result": {
+        "both": {
+          "seen": [
+            "async function",
+            "create function",
+            "resolve function",
+            "next function",
+            "argument 'function'",
+            "all function"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-null",
+      "result": {
+        "both": {
+          "seen": [
+            "async null",
+            "create null",
+            "resolve null",
+            "next null",
+            "argument 'null'",
+            "all null"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-null-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}",
+            "create {[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}",
+            "resolve {[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}",
+            "next {[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}",
+            "argument '{[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}'",
+            "all {[s:a]=null [s:list]={[i:1]=i:1 [i:2]=null}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-json-null",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}",
+            "create {[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}",
+            "resolve {[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}",
+            "next {[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}",
+            "argument '{[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}'",
+            "all {[s:list]={[s:1]=i:1 [s:3]=i:3} [s:n]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-json-list",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}",
+            "create {[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}",
+            "resolve {[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}",
+            "next {[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}",
+            "argument '{[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}'",
+            "all {[i:1]=i:1 [i:2]=f:2.5 [i:3]='x' [i:4]={} [i:5]={}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-nil",
+      "result": {
+        "both": {
+          "seen": [
+            "async null",
+            "create null",
+            "resolve null",
+            "next null",
+            "argument 'null'",
+            "all null"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-nothing",
+      "result": {
+        "both": {
+          "seen": [
+            "async null",
+            "create nil",
+            "resolve nil",
+            "next null",
+            "argument 'null'",
+            "all null"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-several",
+      "result": {
+        "both": {
+          "seen": [
+            "async i:1",
+            "create i:1",
+            "resolve i:1",
+            "next i:1",
+            "argument 'i:1'",
+            "all i:1"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-integers",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}",
+            "create {[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}",
+            "resolve {[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}",
+            "next {[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}",
+            "argument '{[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}'",
+            "all {[i:1]=i:1 [i:2]=i:0 [i:3]=i:-1 [i:4]=i:9007199254740992 [i:5]=i:9007199254740992}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-whole-floats",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}",
+            "create {[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}",
+            "resolve {[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}",
+            "next {[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}",
+            "argument '{[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}'",
+            "all {[i:1]=i:1 [i:2]=i:1000000000000000 [i:3]=i:0 [i:4]=i:9007199254740992}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-floats",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}",
+            "create {[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}",
+            "resolve {[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}",
+            "next {[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}",
+            "argument '{[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}'",
+            "all {[i:1]=f:2.5 [i:2]=f:0.10000000000000001 [i:3]=f:1e-300 [i:4]=f:0.33333333333333331}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-integer-ends",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}",
+            "create {[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}",
+            "resolve {[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}",
+            "next {[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}",
+            "argument '{[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}'",
+            "all {[i:1]=i:9223372036854774784 [i:2]=i:-9223372036854775808}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-integer-end",
+      "result": {
+        "both": {
+          "seen": [
+            "async i:-9223372036854775808",
+            "create i:-9223372036854775808",
+            "resolve i:-9223372036854775808",
+            "next i:-9223372036854775808",
+            "argument 'i:-9223372036854775808'",
+            "all i:-9223372036854775808"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-large-number",
+      "result": {
+        "both": {
+          "seen": [
+            "async i:0",
+            "create i:0",
+            "resolve i:0",
+            "next i:0",
+            "argument 'i:0'",
+            "all i:0"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-large-number-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}",
+            "create {[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}",
+            "resolve {[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}",
+            "next {[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}",
+            "argument '{[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}'",
+            "all {[s:damage]=i:-8446744073709551616 [s:less]=i:8446744073709551616}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-not-finite",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=f:inf [i:2]=f:-inf}",
+            "create {[i:1]=f:inf [i:2]=f:-inf}",
+            "resolve {[i:1]=f:inf [i:2]=f:-inf}",
+            "next {[i:1]=f:inf [i:2]=f:-inf}",
+            "argument '{[i:1]=f:inf [i:2]=f:-inf}'",
+            "all {[i:1]=f:inf [i:2]=f:-inf}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-not-a-number",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[i:1]=nan}",
+            "create {[i:1]=nan}",
+            "resolve {[i:1]=nan}",
+            "next {[i:1]=nan}",
+            "argument '{[i:1]=nan}'",
+            "all {[i:1]=nan}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-text-with-zero",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:1]='a' [s:k]=i:1}",
+            "create {[s:1]='a' [s:k]=i:1}",
+            "resolve {[s:1]='a' [s:k]=i:1}",
+            "next {[s:1]='a' [s:k]=i:1}",
+            "argument '{[s:1]='a' [s:k]=i:1}'",
+            "all {[s:1]='a' [s:k]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-text-with-zero-alone",
+      "result": {
+        "both": {
+          "seen": [
+            "async 'a'",
+            "create 'a'",
+            "resolve 'a'",
+            "next 'a'",
+            "argument ''a''",
+            "all 'a'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-broken-text",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}",
+            "create {[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}",
+            "resolve {[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}",
+            "next {[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}",
+            "argument '{[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}'",
+            "all {[s:a]='x\\f3\\b9\\ba\\a1b' [s:b]='\\c3\\a8' [s:c]='\\f0\\90\\80\\a1' [s:d]='\\f1\\80\\80\\80!' [s:e]='x\\c3\\80'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-text",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}",
+            "create {[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}",
+            "resolve {[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}",
+            "next {[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}",
+            "argument '{[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}'",
+            "all {[s:face]='\\f0\\9f\\98\\80' [s:lines]='a\\0ab' [s:name]='\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-long-text",
+      "result": {
+        "both": {
+          "seen": [
+            "async '\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend'",
+            "create '\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend'",
+            "resolve '\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend'",
+            "next '\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend'",
+            "argument ''\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend''",
+            "all '\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\acend'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-long-cut-text",
+      "result": {
+        "both": {
+          "seen": [
+            "async '\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd'",
+            "create '\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd'",
+            "resolve '\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd'",
+            "next '\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd'",
+            "argument ''\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd''",
+            "all '\\ef\\bf\\bd\\ef\\bf\\bd\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\eb\\b0\\94\\ec\\82\\ac\\ea\\b0\\80\\eb\\82\\98\\eb\\8b\\a4\\eb\\9d\\bc\\eb\\a7\\88\\ef\\bf\\bd'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-coroutine",
+      "result": {
+        "both": {
+          "seen": [
+            "async thread",
+            "create thread",
+            "resolve thread",
+            "next thread",
+            "argument 'thread'",
+            "all thread"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-promise-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:p]=promise}",
+            "create {[s:p]=promise}",
+            "resolve {[s:p]=promise}",
+            "next {[s:p]=promise}",
+            "argument '{[s:p]=promise}'",
+            "all {[s:p]=promise}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-error-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:e]=error(inside)}",
+            "create {[s:e]=error(inside)}",
+            "resolve {[s:e]=error(inside)}",
+            "next {[s:e]=error(inside)}",
+            "argument '{[s:e]=error(inside)}'",
+            "all {[s:e]=error(inside)}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-error",
+      "result": {
+        "both": {
+          "seen": [
+            "async error(alone)",
+            "create error(alone)",
+            "resolve error(alone)",
+            "next error(alone)",
+            "argument 'error(alone)'",
+            "all error(alone)"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-thenable",
+      "result": {
+        "both": {
+          "seen": [
+            "async 'given'",
+            "create 'given'",
+            "resolve 'given'",
+            "next 'given'",
+            "argument ''given''",
+            "all 'given'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "value-then-text",
+      "result": {
+        "both": {
+          "seen": [
+            "async {[s:then]='later'}",
+            "create {[s:then]='later'}",
+            "resolve {[s:then]='later'}",
+            "next {[s:then]='later'}",
+            "argument '{[s:then]='later'}'",
+            "all {[s:then]='later'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-table",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised {[s:code]=i:7 [s:list]={[i:1]=i:1}}",
+            "reject raised {[s:code]=i:7 [s:list]={[i:1]=i:1}}",
+            "catch '{[s:code]=i:7 [s:list]={[i:1]=i:1}}'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-empty-table",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised {}",
+            "reject raised {}",
+            "catch '{}'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-text",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised '[string \"...\"]:260: plain'",
+            "reject raised 'plain'",
+            "catch ''plain''"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-number",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised i:5",
+            "reject raised i:5",
+            "catch 'i:5'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-zero",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised error(promise rejected with no error)",
+            "reject raised error(promise rejected with no error)",
+            "catch 'i:0'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-nil",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised error(promise rejected with no error)",
+            "reject raised error(promise rejected with no error)",
+            "catch 'null'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-false",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised error(promise rejected with no error)",
+            "reject raised error(promise rejected with no error)",
+            "catch 'false'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-true",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised true",
+            "reject raised true",
+            "catch 'true'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-named",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised {[s:code]=i:7}",
+            "reject raised {[s:code]=i:7}",
+            "catch '{[s:code]=i:7}'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "failure-error",
+      "result": {
+        "both": {
+          "seen": [
+            "error raised error(made)",
+            "reject raised error(made)",
+            "catch 'error(made)'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "copy-is-separate",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:n]=i:1}{[s:n]=i:2}false"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "copy-is-taken-at-once",
+      "result": {
+        "page": {
+          "seen": [
+            "{[s:n]=i:1}"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [
+            "{[s:n]=i:2}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "copy-twice",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:n]=i:1}false"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "shared-in-all",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]={[s:n]=i:1} [i:2]=#2 [i:3]={[i:1]=#2}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "all-in-all",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]={[i:1]=i:1 [i:2]={[i:1]=i:2}} [i:2]={}}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "all-with-names",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]=false [i:2]=error(argument must be an array of promises)}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "all-empty",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]=false [i:2]=error(argument must be an array of promises)}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "all-rejects",
+      "result": {
+        "both": {
+          "seen": [
+            "false{[s:code]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "returns-of-await",
+      "result": {
+        "both": {
+          "seen": [
+            "11"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "methods-are-lost",
+      "result": {
+        "both": {
+          "seen": [
+            "nil1",
+            "false'[string \"...\"]:267: attempt to call a nil value (method 'name')'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "method-inside",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]='ada' [i:2]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "function-result",
+      "result": {
+        "page": {
+          "seen": [
+            "i:3"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [
+            "promise"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "function-result-awaited",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "[string \"...\"]:266: attempt to index a number value"
+        },
+        "worker": {
+          "seen": [
+            "i:3"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "function-arguments",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:n]=i:2}nulli:2",
+            "{[s:n]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "function-that-fails",
+      "result": {
+        "both": {
+          "seen": [
+            "falseerror([string \"...\"]:264: inside)"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "helper-in-helper",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:1]={[s:value]=i:2} [s:2]={[s:value]=i:3} [s:last]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "helper-that-waits",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:one]={[s:value]=i:2} [s:word]='word'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "wrapped-coroutine",
+      "result": {
+        "both": {
+          "seen": [
+            "userdata",
+            "nil",
+            "nil"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "yield-to-a-helper",
+      "result": {
+        "both": {
+          "seen": [
+            "{[i:1]='nil' [i:2]='nil'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "loop-of-helpers",
+      "result": {
+        "both": {
+          "seen": [
+            "210"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "await-in-protected-call",
+      "result": {
+        "both": {
+          "seen": [
+            "true{[s:value]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-await",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "{[s:value]=i:3}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-host-await",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "'word'",
+            "after"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-two-awaits",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "one",
+            "two"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-await-fails",
+      "result": {
+        "page": {
+          "seen": [
+            "before"
+          ],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "before"
+          ],
+          "failed": "[string \"...\"]:264: inside"
+        }
+      }
+    },
+    {
+      "id": "plain-await-table-failure",
+      "result": {
+        "page": {
+          "seen": [
+            "false'attempt to yield across a C-call boundary'"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [
+            "false{[s:code]=i:7}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-returns-promise",
+      "result": {
+        "both": {
+          "seen": [
+            "word"
+          ],
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "plain-returns-table",
+      "result": {
+        "both": {
+          "seen": [
+            "ran"
+          ],
+          "value": "object"
+        }
+      }
+    },
+    {
+      "id": "plain-returns-false",
+      "result": {
+        "both": {
+          "seen": [
+            "ran"
+          ],
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "plain-await-in-coroutine",
+      "result": {
+        "both": {
+          "seen": [
+            "userdata"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-await-in-sort",
+      "result": {
+        "both": {
+          "seen": [
+            "false'attempt to yield across a C-call boundary'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-await-in-gsub",
+      "result": {
+        "both": {
+          "seen": [
+            "false'attempt to yield across a C-call boundary'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-yield",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "resumed"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-create",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "{[s:value]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "plain-create-late",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "'late'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "next-awaits",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "{[s:value]=i:2}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "next-host-awaits",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "'ab'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "catch-awaits",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "'b'"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "finally-awaits",
+      "result": {
+        "page": {
+          "seen": [
+            "start"
+          ],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "start",
+            "end",
+            "{[s:value]=i:5}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "create-awaits",
+      "result": {
+        "page": {
+          "seen": [],
+          "failed": "attempt to yield across a C-call boundary"
+        },
+        "worker": {
+          "seen": [
+            "{[i:1]='c'}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "create-fails",
+      "result": {
+        "page": {
+          "seen": [
+            "falseerror([string \"...\"]:266: broken)"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [],
+          "stuck": true
+        }
+      }
+    },
+    {
+      "id": "resolver-is-kept",
+      "result": {
+        "page": {
+          "seen": [
+            "{[i:1]=i:1}"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [],
+          "failed": "[string \"...\"]:266: attempt to call a nil value (local 'open')"
+        }
+      }
+    },
+    {
+      "id": "forgotten-helper",
+      "result": {
+        "both": {
+          "seen": [
+            "early",
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-helper-plain",
+      "result": {
+        "both": {
+          "seen": [
+            "early",
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-helper-then-await",
+      "result": {
+        "both": {
+          "seen": [
+            "early",
+            "late",
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-next",
+      "result": {
+        "page": {
+          "seen": [
+            "end",
+            "late"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-host",
+      "result": {
+        "both": {
+          "seen": [
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-host-await",
+      "result": {
+        "both": {
+          "seen": [
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-failure",
+      "result": {
+        "both": {
+          "seen": [
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "forgotten-many",
+      "result": {
+        "both": {
+          "seen": [
+            "early",
+            "early",
+            "early",
+            "early",
+            "early",
+            "end"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "create-without-function",
+      "result": {
+        "both": {
+          "seen": [
+            "falseuserdata",
+            "falseuserdata"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "resolve-without-value",
+      "result": {
+        "both": {
+          "seen": [
+            "nil",
+            "null"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "next-without-function",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:value]=i:1}",
+            "{[s:value]=i:1}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "create-without-function-text",
+      "result": {
+        "both": {
+          "seen": [
+            "error(Promise resolver x is not a function)|error(Promise resolver 5 is not a function)|error(Promise resolver true is not a function)|error(Promise resolver #<Object> is not a function)|error(Promise resolver [object Array] is not a function)|error(Promise resolver undefined is not a function)|error(Promise resolver null is not a function)"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "await-of-a-value",
+      "result": {
+        "both": {
+          "seen": [
+            "false"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "await-called-with-a-table",
+      "result": {
+        "both": {
+          "seen": [
+            "falseerror(promise method called without self instance)"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "never-settles",
+      "result": {
+        "both": {
+          "seen": [
+            "before"
+          ],
+          "stuck": true
+        }
+      }
+    },
+    {
+      "id": "await-while-loading",
+      "result": {
+        "both": {
+          "seen": [
+            "'top'",
+            "loaded",
+            "ran"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "helper-while-loading",
+      "result": {
+        "both": {
+          "seen": [
+            "{[s:value]=i:9}",
+            "{[s:value]=i:9}"
+          ],
+          "value": null
+        }
+      }
+    },
+    {
+      "id": "helper-forgotten-while-loading",
+      "result": {
+        "page": {
+          "seen": [
+            "early",
+            "loaded",
+            "late",
+            "ran"
+          ],
+          "value": null
+        },
+        "worker": {
+          "seen": [
+            "early",
+            "loaded",
+            "ran"
+          ],
+          "value": null
+        }
+      }
+    }
+  ]
+}

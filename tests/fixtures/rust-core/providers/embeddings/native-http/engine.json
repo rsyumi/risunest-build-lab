@@ -1,0 +1,9 @@
+{
+  "node": "v24.12.0",
+  "v8": "13.6.233.17-node.37",
+  "unicode": "16.0",
+  "environment": "node-native-fetch-with-synthetic-ui-dom",
+  "webViewEquivalent": false,
+  "installedPluginVersion": "2.8.0",
+  "installedPluginRawSha256": "5957f67bbf606e06613b3ad52ba7cbc7a43e137d5ba29c8b418eeb14f30b4fcf"
+}

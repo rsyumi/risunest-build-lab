@@ -25,6 +25,10 @@ describe('backgroundErrorMessage', () => {
         expect(backgroundErrorMessage(error)).toBe(fallback)
     })
 
+    it('says that saving waits for another operation', () => {
+        expect(backgroundErrorMessage({ code: 'saving-delayed' })).toBe(language.risuNest.savingDelayed)
+    })
+
     it('reads a native error that arrived as JSON text', () => {
         expect(backgroundErrorMessage('{"code":"commit-busy"}')).toBe(fallback)
         expect(backgroundErrorMessage('{"code":"store-error","message":"disk full"}')).toBe('disk full')

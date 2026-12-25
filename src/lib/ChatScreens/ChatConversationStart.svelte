@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { character } from 'src/ts/storage/database.svelte'
+    import type { character, Chat as StoredChat } from 'src/ts/storage/database.svelte'
     import { language } from 'src/lang'
     import Chat from './Chat.svelte'
     import CreatorQuote from './CreatorQuote.svelte'
@@ -9,6 +9,7 @@
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
     import type { ConversationViewportSnapshot } from 'src/ts/conversationViewportSource'
     import { CbsHistoryDependencies, hasCbsHistoryChanges } from 'src/ts/cbsHistoryAccess'
+    import { supersededReason } from 'src/ts/abortSignals'
 
     let {
         currentCharacter,
@@ -24,7 +25,9 @@
         onDisplaySettled,
         displayRequestOrder,
     }: {
-        currentCharacter: character
+        currentCharacter: Pick<character, 'chaId' | 'name' | 'virtualscript' | 'customscript' | 'additionalAssets'
+            | 'emotionImages' | 'triggerscript' | 'creatorNotes' | 'removedQuotes' | 'firstMessage'
+            | 'alternateGreetings' | 'largePortrait' | 'chatPage'> & { chats: Pick<StoredChat, 'fmIndex'>[] }
         resolvedImage: string
         showAiWarning: boolean
         totalMessages: number
@@ -67,8 +70,8 @@
     }
 
     async function prepareParser(retries = 2): Promise<void> {
-        preparingController?.abort()
-        parserController?.abort()
+        preparingController?.abort(supersededReason)
+        parserController?.abort(supersededReason)
         parserLease?.release()
         parserLease = null
         const generation = ++parserRequestGeneration
@@ -132,9 +135,9 @@
         void prepareParser()
         return () => {
             destroyed = true
-            preparingController?.abort()
+            preparingController?.abort(supersededReason)
             parserRequestGeneration += 1
-            parserController?.abort()
+            parserController?.abort(supersededReason)
             parserLease?.release()
             parserLease = null
         }
