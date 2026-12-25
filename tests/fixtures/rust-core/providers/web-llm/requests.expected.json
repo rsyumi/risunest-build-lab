@@ -3,8 +3,8 @@
   "generator": "benchmarks/rust-core-oracles/providers-web-llm.oracle.test.ts",
   "fixtureSha256": "ea922c365cd76313f16d502a8fad827a312a28f76a663f75b0df6c3176920eea",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
-    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
     "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286"

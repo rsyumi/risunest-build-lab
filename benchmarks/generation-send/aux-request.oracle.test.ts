@@ -280,11 +280,18 @@ const cases: Case[] = [
         messages: [{ role: 'user', content: 'Literal \uE9B8hello\uE9B9.' }] },
     { ...row('direct-separate', 'memory', { ...separate, fallbackModels: fallback('gpt4o') },
         { blockPlugins: false, staticModel: '', expectedModel: defaults.seperateModels.memory }), direct: true },
+    { ...row('direct-finish-reason', 'model', {}, { blockPlugins: true, expectedModel: defaults.aiModel },
+        [{ status: 200, body: { choices: [{ message: { role: 'assistant', content: 'Accep' }, finish_reason: 'length' }] } }]), direct: true },
     { ...row('direct-failure', 'model', { requestRetrys: 2 }, { blockPlugins: true, expectedModel: defaults.aiModel }, [failure]), direct: true },
     { ...row('direct-multigen-chat', 'model', { ...structured, genTime: 2 }, { blockPlugins: true, expectedModel: defaults.aiModel },
         [{ status: 200, body: { choices: [
             { message: { role: 'assistant', content: '' } },
             { message: { role: 'assistant', content: '{"answer":"Second choice"}' } },
+        ] } }]), direct: true },
+    { ...row('direct-multigen-reasons', 'model', { genTime: 2 }, { blockPlugins: true, staticModel: 'gpt4o' },
+        [{ status: 200, body: { choices: [
+            { message: { role: 'assistant', content: 'First tide.' } },
+            { message: { role: 'assistant', content: 'Second tide.' }, finish_reason: 'stop' },
         ] } }]), direct: true },
     { ...row('direct-multigen-empty', 'model', { genTime: 2 }, { blockPlugins: true, staticModel: 'gpt4o' },
         [{ status: 200, body: { choices: [] } }]), direct: true },
@@ -403,7 +410,7 @@ const cases: Case[] = [
     } }, { maxTokens: 70 }, []), plugin: 'provider' },
 ]
 
-const choices: Reply = { status: 200, body: { choices: ['First tide.', 'Second tide.'].map(content => ({ message: { role: 'assistant', content } })) } }
+const choices: Reply = { status: 200, body: { choices: ['First tide.', 'Second tide.'].map(content => ({ message: { role: 'assistant', content }, finish_reason: 'stop' })) } }
 const batching = { claudeBatching: true, useStreaming: false, subModel: 'claude-sonnet-4-6' }
 const batchId = 'msgbatch_synthetic'
 const batchStatus = (processing_status: string): Reply => ({ status: 200, body: { id: batchId, processing_status } })
@@ -687,8 +694,10 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
                     json_schema: { name: 'format', strict: true, schema: JSON.parse(structured.jsonSchema) },
                 },
             })
-            expect(outcome).toEqual({ result: { type: 'multiline', result: [['char', ''], ['char', 'Second choice']] } })
+            expect(outcome).toEqual({ result: { type: 'multiline', result: [['char', ''], ['char', 'Second choice']], finishReasons: [undefined, undefined] } })
         }
+        if (entry.id === 'direct-finish-reason') expect(outcome).toMatchObject({ result: { type: 'success', finishReason: 'length' } })
+        if (entry.id === 'direct-multigen-reasons') expect(outcome).toMatchObject({ result: { finishReasons: [undefined, 'stop'] } })
         if (entry.id === 'direct-novellist') {
             expect(requests[0].body).toMatchObject({ model: 'damsel', text: expect.stringContaining('Synthetic Character 「Hello.」\n\nSynthetic User 「The tide rose.」') })
             expect(outcome).toEqual({ result: { type: 'multiline', result: [['char', '「Welcome.」'], ['user', '「Thanks.」']] } })

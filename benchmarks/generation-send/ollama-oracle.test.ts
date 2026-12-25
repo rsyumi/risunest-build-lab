@@ -97,6 +97,7 @@ function outputObservation(value: unknown, from: number, to: number) {
         generationInfo: info ? {
             keys: Object.keys(info), model: info.model,
             inputTokens: info.inputTokens, outputTokens: info.outputTokens, maxContext: info.maxContext,
+            stopReason: info.stopReason ?? null, truncated: info.truncated ?? null, tokenBreakdown: info.tokenBreakdown ?? null,
             stageTimingKeys: Object.keys(timing),
             stageTimingWholeMilliseconds: Object.values(timing).every(stage => Number.isInteger(stage) && (stage as number) >= 0),
             stage2: timing.stage2 ?? null,

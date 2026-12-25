@@ -196,7 +196,7 @@ async fn replay_send_oracle() {
         if let Some(text) = output["text"].as_str() {
             assert_labeled_output_row(&harness, &ticket, &execution, text, output["generationInfo"]["model"].as_str().unwrap());
             let row = rows.last().unwrap();
-            for field in ["inputTokens", "outputTokens", "maxContext"] {
+            for field in ["inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
                 assert_eq!(row["generationInfo"][field], output["generationInfo"][field], "{id}: {field}");
             }
             if let Some(time) = created_at {
