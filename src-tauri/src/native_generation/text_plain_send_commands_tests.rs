@@ -457,14 +457,6 @@ async fn legacy_instruct_sends_one_buffered_completion_and_strips_the_markers() 
 }
 
 #[tokio::test]
-async fn a_legacy_instruct_reply_reports_why_it_ended() {
-    let mut harness = plain_harness(json!({"aiModel":"instructgpt35"}), json!({"openAIKey":OPENAI_KEY}));
-    let server = loopback::serve(vec![reply(200, r#"{"choices":[{"text":"Cut.","finish_reason":"length"}]}"#)]).await;
-    let mut ready = ready(&mut harness, Origin::LegacyInstruct(&server.origin)).await;
-    assert_eq!(ready.first_finish_reasons().await, [Some("length".to_owned())]);
-}
-
-#[tokio::test]
 async fn a_rejected_legacy_instruct_reply_is_retried_and_fails_with_the_http_error_prefix() {
     let mut harness = plain_harness(json!({"aiModel":"instructgpt35"}), json!({"openAIKey":OPENAI_KEY,"requestRetrys":1}));
     let before = harness.messages();

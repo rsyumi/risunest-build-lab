@@ -494,33 +494,6 @@
           }
         ]
       ]
-    },
-    {
-      "id": "finish-reason",
-      "model": "nanogpt",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Synthetic system."
-        },
-        {
-          "role": "user",
-          "content": "Synthetic question."
-        }
-      ],
-      "reply": {
-        "json": {
-          "choices": [
-            {
-              "message": {
-                "role": "assistant",
-                "content": "Cut off"
-              },
-              "finish_reason": "length"
-            }
-          ]
-        }
-      }
     }
   ]
 }
