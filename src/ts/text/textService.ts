@@ -71,7 +71,7 @@ export interface TextInput {
 
 export interface TextOptions { consistantChar?: boolean, tokenizeAccurate?: boolean }
 
-/** `writes` are the chat variables a `runVar` text sets, to apply in order: each `setChatVar` call on the web, the last value of each variable natively. */
+/** `writes` are the `setChatVar` calls of a `runVar` text in order. They have not been applied. */
 export interface EvaluatedText { text: string, writes: [string, string | null][] }
 
 export type EditProcessInput = Pick<TextInput, 'text' | 'index' | 'conditions'>

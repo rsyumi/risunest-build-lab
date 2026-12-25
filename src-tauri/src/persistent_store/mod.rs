@@ -3052,30 +3052,14 @@ impl PersistentStore {
         &mut self,
         revision: i64,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        self.pin_risu_save_export(Some(revision))
-    }
-
-    /// Pins what the export of one record reads: the revision that the page pinned as `lease`, which then belongs to
-    /// the export, or else the current one.
-    pub(crate) fn prepare_record_export(
-        &mut self,
-        lease: Option<&str>,
-    ) -> StoreResult<PreparedRisuSaveExport> {
-        match lease {
-            Some(lease) => self.detach_risu_save_export(lease),
-            None => self.pin_risu_save_export(None),
-        }
-    }
-
-    fn pin_risu_save_export(&mut self, expected: Option<i64>) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            expected,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_asset_roots()?;
         Ok(PreparedRisuSaveExport {
-            revision: reader.target.revision,
+            revision,
             lease,
             snapshots_dir: self.snapshots_dir.clone(),
             database_path: self.database_path.clone(),

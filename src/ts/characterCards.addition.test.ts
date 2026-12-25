@@ -1149,7 +1149,7 @@ describe('character card additions', () => {
         expect(mocks.alertNormal).not.toHaveBeenCalled()
     })
 
-    it.each(['saved', 'cancelled', 'failed'] as const)('keeps a %s CCv2 PNG export on its native route', async outcome => {
+    it.each(['saved', 'cancelled', 'stale'] as const)('keeps a %s CCv2 PNG export on its native route', async outcome => {
         dismissNativeFileOperationOutcome()
         const selected = { name: 'Before dialog', chaId: 'native-v2', image: '', globalLore: [] }
         const pinned = {
@@ -1166,9 +1166,9 @@ describe('character card additions', () => {
             mocks.database.characters = [{ name: 'Different character', chaId: 'other' }, pinned]
             return { type: 'ccv2' }
         })
-        const failure = new Error('Selected character is missing')
+        const stale = Object.assign(new Error('Revision changed'), { code: 'revision-conflict' })
         if (outcome === 'cancelled') mocks.exportNativeCharacterCardFromPicker.mockResolvedValueOnce(null)
-        if (outcome === 'failed') mocks.exportNativeCharacterCardFromPicker.mockRejectedValueOnce(failure)
+        if (outcome === 'stale') mocks.exportNativeCharacterCardFromPicker.mockRejectedValueOnce(stale)
 
         await expect(exportChar(0)).resolves.toBe('')
 
@@ -1194,7 +1194,7 @@ describe('character card additions', () => {
         expect(mocks.saveAsset).not.toHaveBeenCalled()
         expect(mocks.pngWrites).toEqual([])
         expect(mocks.alertNormal).not.toHaveBeenCalled()
-        if (outcome === 'failed') expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(failure)
+        if (outcome === 'stale') expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(stale)
         else expect(mocks.alertError).not.toHaveBeenCalled()
     })
 
