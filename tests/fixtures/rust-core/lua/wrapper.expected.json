@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-edit.oracle.test.ts",
+  "fixtureSha256": "0726472e19479e3bdcd33f049e443211383135ee17ef701e18c2ac5597404349",
+  "tsSourceSha256": {
+    "src/ts/process/scriptings.ts": "87560188967f8ba59cc5956d27be5be449fbe9cd82a51266c7094ecf4b4281a3",
+    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
+    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
+    "src/ts/process/scriptConversationAccess.ts": "6d00d004af84c76c5660a1db4582426dfb3242f53e1af6e7bed58e415c222507",
+    "src/ts/storage/activeConversationSession.ts": "0ebae0038328936a26c53f7793a10d9809040c2577814e12b2baecbae1326e1c",
+    "src/ts/storage/saveCoordinatorHelpers.ts": "940363ed788bfb97a4b089d8e4d103d98ffc6ef0456ceecc1e20e28efd044b80",
+    "src/ts/storage/indexedDbPersistentDataStore.ts": "808b7891e996b96fe6d02e20512a6395703becb44255179269fdd5e52d77eff4",
+    "src/ts/process/conversationOperationContext.ts": "e7c41fd6380b0a20795d1fd31ceabf5db692e3fb603f26a9211f4c20b1f80575",
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
+    "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/storage/nativePersistenceValue.ts": "4aafec4240a458b6a0d9f2fed62eacc2883250ef5fd6474795b54e5dc83b04de"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "empty-code",
+      "result": "3071e86c0908403a4784d020b619dd46e4db890e4d6f86b33d07ddea5858dfce"
+    }
+  ]
+}

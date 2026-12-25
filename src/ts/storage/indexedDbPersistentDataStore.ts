@@ -1,3 +1,4 @@
+import { hasCbsSyntax } from '../parser/cbsSyntax'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { PersistentStorageQuotaError } from './persistentDataStore'
 import isEqual from 'lodash/isEqual'
@@ -719,7 +720,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     ...(role === undefined ? {} : { role }),
                     ...(disabled === undefined ? {} : { disabled }),
                     parserInert: typeof data === 'string'
-                        && !data.includes('{{')
+                        && !hasCbsSyntax(data)
                         && !data.includes('}}')
                         && !data.includes('<Thoughts>')
                         && !data.includes('</Thoughts>'),
@@ -1419,7 +1420,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                             ...(role === undefined ? {} : { role }),
                             ...(disabled === undefined ? {} : { disabled }),
                             parserInert: typeof data === 'string'
-                                && !data.includes('{{')
+                                && !hasCbsSyntax(data)
                                 && !data.includes('}}')
                                 && !data.includes('<Thoughts>')
                                 && !data.includes('</Thoughts>'),
