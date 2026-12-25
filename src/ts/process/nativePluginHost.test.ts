@@ -1049,6 +1049,26 @@ describe('native plugin host exchange', () => {
         expect(next).not.toHaveBeenCalled()
     })
 
+    it('answers a failure with the error that the provider streamed as text before the stream broke off', async () => {
+        const chunks = ['Synthetic ', 'error']
+        const stream = new ReadableStream<string>({
+            pull(controller) {
+                if (chunks.length) controller.enqueue(chunks.shift()!)
+                else controller.error(new Error('Synthetic break'))
+            },
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        api.addProvider('synthetic', async () => ({ success: false, content: stream }))
+        const answers: unknown[] = []
+        await serve(({ serve, answer }) => {
+            if (!serve) return observation.promise
+            if (!answer) return providerRequest()
+            answers.push(JSON.parse(answer.text))
+            return closed
+        }).finished
+        expect(answers).toEqual([{ ok: true, value: { kind: 'fail', value: 'Synthetic error' } }])
+    })
+
     it('waits for the delta acknowledgement while serving an editoutput preview on the held provider', async () => {
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({

@@ -24,6 +24,7 @@ import { requestClaude } from './anthropic';
 import { requestGoogleCloudVertex } from './google';
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests";
 import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly, type ModelModeExtended } from './shared';
+import { readPluginError } from "./pluginError"
 import { holdModelCall } from '../generationBackground';
 import { runOutputPluginRequest, type OutputPluginRequestBoundary, type ScriptStreamCollector } from './outputPluginRequest';
 
@@ -950,24 +951,6 @@ async function requestOoba(arg:RequestDataArgumentExtended):Promise<requestDataR
         finishReason: response.data.choices[0].finish_reason
     }
     
-}
-
-/** The error a plugin streams as text or bytes, up to where the stream broke if it did. Only an abort rejects. */
-async function readPluginError(content: ReadableStream<string | Uint8Array>, signal?: AbortSignal): Promise<string> {
-    const reader = (signal ? content.pipeThrough(new TransformStream(), { signal }) : content).getReader()
-    const decoder = new TextDecoder()
-    let text = ''
-    try {
-        for (;;) {
-            const { done, value } = await reader.read()
-            if (done) return text + decoder.decode()
-            text += typeof value === 'string' ? value : decoder.decode(value, { stream: true })
-        }
-    } catch (error) {
-        if (signal?.aborted) throw error
-        console.error(error)
-        return text || String(error)
-    }
 }
 
 async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () => Promise<void>):Promise<requestDataResponse> {

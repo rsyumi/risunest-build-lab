@@ -14,8 +14,8 @@ import { isMetadataOnlySelectedConversation } from '../storage/selectedConversat
 import { evaluateTexts, selectedTextTarget, type TextInput } from '../text/textService'
 import { encodeWithTokenizer, tokenize } from '../tokenizer'
 import { yieldToMainThread } from '../ui/yieldToUi'
-import { findCharacterbyId, getPersonaPrompt, getUserName, prebuiltAssetCommand } from '../util'
-import { exampleMessage } from './exampleMessages'
+import { findCharacterbyId, getPersonaPrompt, prebuiltAssetCommand } from '../util'
+import { splitExampleMessages } from './exampleMessageSplit'
 import { selectHistoryWindow, type HistoryWindowReader } from './historyWindowSelection'
 import { getModuleLorebooks } from './modules'
 import type { PromptItem } from './prompt'
@@ -217,7 +217,10 @@ function collectPromptSources(db: Database, chara: character, chat: Chat): Promp
     }
 
     if (chara.exampleMessage) {
-        sources.push({ bucket: 'exampleMessages', read: () => exampleMessage(chara, getUserName()) })
+        sources.push({
+            bucket: 'exampleMessages',
+            read: (parse) => splitExampleMessages(chara).map(({ content, name }) => ({ content: parse(content), name })),
+        })
     }
 
     const usingPromptTemplate = !!db.promptTemplate

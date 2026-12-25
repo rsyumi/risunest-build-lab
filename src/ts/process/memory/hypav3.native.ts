@@ -1,4 +1,5 @@
 import { getDatabase } from 'src/ts/storage/database.svelte'
+import { replaceThoughtBlocks } from 'src/ts/parser/thoughts'
 import { parseChatMLText } from 'src/ts/text/chatML'
 import { inlayTokenRegex } from 'src/ts/util/inlayTokens'
 import type { OpenAIChat } from '../index.svelte'
@@ -63,7 +64,7 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize = false
         signal?.throwIfAborted()
         if (response.type === 'streaming' || response.type === 'multiline') throw new Error('Unexpected response type')
         if (response.type === 'fail') throw new Error(response.result)
-        return withoutThoughts(response.result, /<Thoughts>[\s\S]*?<\/Thoughts>/g, 'thoughts')
+        return withoutThoughts(response.result, (text) => replaceThoughtBlocks(text, () => ''), 'thoughts')
     }
 
     // A WebLLM model takes the system message first.
@@ -73,12 +74,12 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize = false
         max_tokens: 8192, temperature: 0, extra_body: { enable_thinking: false },
     })
     signal?.throwIfAborted()
-    return withoutThoughts(content, /<think>[\s\S]*?<\/think>/g, 'think')
+    return withoutThoughts(content, (text) => text.replace(/<think>[\s\S]*?<\/think>/g, ''), 'think')
 }
 
-function withoutThoughts(summary: string, thoughts: RegExp, name: string): string {
+function withoutThoughts(summary: string, strip: (text: string) => string, name: string): string {
     if (!summary || summary.trim().length === 0) throw new Error('Empty summary returned')
-    const result = summary.replace(thoughts, '').trim()
+    const result = strip(summary).trim()
     if (result.length === 0) throw new Error(`Empty summary after removing ${name} content`)
     return result
 }

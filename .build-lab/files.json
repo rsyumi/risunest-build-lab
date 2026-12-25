@@ -19245,8 +19245,8 @@
     {
       "path": "src/lib/Others/Onboarding/Onboarding.import.test.ts",
       "mode": "100644",
-      "bytes": 30113,
-      "sha256": "e062178a16b842848ad8763e9d2e96e98fa303fa8a69ac7df584bd4eb8b15fbe"
+      "bytes": 30240,
+      "sha256": "25e4a64de5551bd273201944fa98c1714d3855cd762e155743d085a857276d3a"
     },
     {
       "path": "src/lib/Others/Onboarding/Onboarding.svelte",
@@ -24973,10 +24973,16 @@
       "sha256": "f9d38f3e7145e2ff2251430528843ac725dda22882cd0d0de0089f881f1816ad"
     },
     {
+      "path": "src/ts/process/exampleMessageSplit.ts",
+      "mode": "100644",
+      "bytes": 1727,
+      "sha256": "7b64514b48763db0088b2ea459e27847e94ef66fca7b3f45a2d8a3f18c97c8ad"
+    },
+    {
       "path": "src/ts/process/exampleMessages.ts",
       "mode": "100644",
-      "bytes": 1891,
-      "sha256": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b"
+      "bytes": 522,
+      "sha256": "c0605eee696237d631c826eb631bb67e1f7c1b002ac7a8aab43054dbf0937c30"
     },
     {
       "path": "src/ts/process/files/attachableMedia.ts",
@@ -25881,14 +25887,14 @@
     {
       "path": "src/ts/process/memory/hypamemory.native.test.ts",
       "mode": "100644",
-      "bytes": 7804,
-      "sha256": "0ba5c5935057f96c815958881a3369884ebead4df531d528b62ee7a04285bd9a"
+      "bytes": 8053,
+      "sha256": "aea1b756947857c9eecff13bf943fbe9f40bf23cae1b61bde9d2823a262ad173"
     },
     {
       "path": "src/ts/process/memory/hypamemory.native.ts",
       "mode": "100644",
-      "bytes": 3645,
-      "sha256": "622f7ecdc9b3b988af08d6301030fc623e3a1b4b7c9be1e4e66f04b78875467b"
+      "bytes": 3936,
+      "sha256": "21ef060e61cf9cdd7a63b60ea49e1a1e86e21aa9a6fd514ccc2d1bd2adf361be"
     },
     {
       "path": "src/ts/process/memory/hypamemory.ts",
@@ -25929,8 +25935,8 @@
     {
       "path": "src/ts/process/memory/hypav3.native.ts",
       "mode": "100644",
-      "bytes": 4145,
-      "sha256": "79fb612d6221fe338604016eb898928e8e534214f058ee616801071cf80a2b2c"
+      "bytes": 4248,
+      "sha256": "b113fe7414e6ddd87cd52b5cded5e455b1d32cd4d1fdb9abe3e4cca503f80579"
     },
     {
       "path": "src/ts/process/memory/hypav3.ts",
@@ -26115,8 +26121,8 @@
     {
       "path": "src/ts/process/nativePluginHost.test.ts",
       "mode": "100644",
-      "bytes": 80727,
-      "sha256": "428b54a57f8a658b79addcb05c545b21b3e13a669df6714146498725296a6360"
+      "bytes": 81681,
+      "sha256": "c243c7335bb3bdf07af91e837ded9712f7aa07db200e9f79cf9a960b5f9ee34c"
     },
     {
       "path": "src/ts/process/nativePluginHost.ts",
@@ -26133,8 +26139,8 @@
     {
       "path": "src/ts/process/nativePluginHostCalls.ts",
       "mode": "100644",
-      "bytes": 31547,
-      "sha256": "9d47f687448e23d624827f0e16280edc0c6edfc968bb98e78a1f6b7b675a9b78"
+      "bytes": 31560,
+      "sha256": "530c8c256765ff7ea486e37a76390f4188ae018ffa4489bf3f0ba1c815936bc1"
     },
     {
       "path": "src/ts/process/nativePluginHostPreview.ts",
@@ -26259,8 +26265,8 @@
     {
       "path": "src/ts/process/promptOverhead.ts",
       "mode": "100644",
-      "bytes": 20941,
-      "sha256": "cbb2052543621767bb79c4594797a8493e64d5295da45149a0a78c3243624b89"
+      "bytes": 21031,
+      "sha256": "f9ad58a09ad5eeb8892fbc35e59ba56eae03067426a377a798c4c9141240138d"
     },
     {
       "path": "src/ts/process/promptSearch.test.ts",
@@ -26437,6 +26443,12 @@
       "sha256": "d23363af43aa589274dab3fc1a80f04f6dc7dad9ef1147280c27a1cb5499de91"
     },
     {
+      "path": "src/ts/process/request/pluginError.ts",
+      "mode": "100644",
+      "bytes": 784,
+      "sha256": "b641d7cc430d4a1b75f64acf7df52ff11f9d07d4562be7322d8fe178dfa16410"
+    },
+    {
       "path": "src/ts/process/request/request.native.ts",
       "mode": "100644",
       "bytes": 1588,
@@ -26457,8 +26469,8 @@
     {
       "path": "src/ts/process/request/request.ts",
       "mode": "100644",
-      "bytes": 56040,
-      "sha256": "ec2ed4abb2f813a225a9bbb6f5b89efd1008108c88ac707f9736f1b7383f04ff"
+      "bytes": 55310,
+      "sha256": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60"
     },
     {
       "path": "src/ts/process/request/shared.ts",
@@ -34935,8 +34947,8 @@
     {
       "path": "tests/nativeBundle.mjs",
       "mode": "100644",
-      "bytes": 7717,
-      "sha256": "9290aa7026cbcb1c1fc17c3d25714ad171aba0733ebbc858068e4a74abee51fb"
+      "bytes": 7708,
+      "sha256": "f11223d425a6a2f51d623097be687ab376437088229502b72ab2e8f73822a56a"
     },
     {
       "path": "tests/nativeCommands.node-test.mjs",

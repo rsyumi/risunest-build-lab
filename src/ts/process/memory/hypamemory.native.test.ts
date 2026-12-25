@@ -89,10 +89,13 @@ it.each<[engine.HypaModel | 'auto', string | undefined, string | undefined]>([
     native = () => ({ scored: [] })
     const [ours, theirs] = [new HypaProcesser(model, url), new engine.HypaProcesser(model, url)]
     expect([ours.model, ours.customEmbeddingUrl]).toEqual([theirs.model, theirs.customEmbeddingUrl])
+    // Settings changed after the construction can belong to another server.
+    DBState.db.hypaCustomSettings = { url: 'https://later.invalid', model: 'later-model', key: 'later-key' }
     ours.oaikey = key
     await ours.similaritySearch('q')
     expect(requests[0].settings).toMatchObject({
-        hypaModel: theirs.model, hypaCustomSettings: { url: theirs.customEmbeddingUrl }, supaMemoryKey: key?.trim() || 'synthetic-memory-key',
+        hypaModel: theirs.model, supaMemoryKey: key?.trim() || 'synthetic-memory-key',
+        hypaCustomSettings: { url: theirs.customEmbeddingUrl, model: 'synthetic-model', key: 'synthetic-custom-key' },
     })
 })
 

@@ -312,6 +312,7 @@ it.each([
     configureNativeOfficialAccountFlow(createNativeOfficialAccountFlow({
         initialCredential: credential,
         credentialVault: { read: async () => null, write: async () => {}, clear: async () => {} },
+        sionywVault: { read: async () => null, write: async () => {}, clear: async () => {} }, endSionywLogin: async () => {},
         adapter, restart,
         flushPendingData: reason => runtime.flushPendingData(reason), getRevision: () => runtime.revision,
         setRouting() {}, clearLegacyFallback() {}, flushMetadata: async () => {}, clearMetadata: async () => {}, resetAccountSession() {},

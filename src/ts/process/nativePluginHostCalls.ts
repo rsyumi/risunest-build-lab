@@ -10,6 +10,7 @@ import { openNativeOutputRead } from './generationRequestPhase'
 import { bodyIntercepterStore, selectedCharID } from '../stores.svelte'
 import { findCharacterById } from './scriptCharacterLookup'
 import { runLocalChat } from './nativeLocalChat'
+import { readPluginError } from './request/pluginError'
 import {
     nativeGenerationProof, retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
     type NativeHostCall, type NativeHostExchange,
@@ -296,7 +297,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         const { content } = result
         if (!result.success) {
             const value = content instanceof ReadableStream
-                ? await new Response(content.pipeThrough(new TransformStream(), { signal })).text() : content
+                ? await readPluginError(content, signal) : content
             yield { kind: 'fail', value }
             return
         }

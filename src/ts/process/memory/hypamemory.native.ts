@@ -20,6 +20,8 @@ export class HypaProcesser {
     vectors: memoryVector[]
     model: HypaModel
     customEmbeddingUrl: string
+    customKey: string
+    customModel: string
     private documents: string[] = []
 
     constructor(model: HypaModel | 'auto' = 'auto', customEmbeddingUrl?: string) {
@@ -27,6 +29,9 @@ export class HypaProcesser {
         const db = getDatabase()
         this.model = model === 'auto' ? db.hypaModel || 'MiniLM' : model
         this.customEmbeddingUrl = customEmbeddingUrl?.trim() || db.hypaCustomSettings?.url?.trim() || ''
+        // Kept with the URL, since settings changed later can belong to another server.
+        this.customKey = db.hypaCustomSettings?.key?.trim() || ''
+        this.customModel = db.hypaCustomSettings?.model?.trim() || ''
     }
 
     async embedDocuments(texts: string[]): Promise<VectorArray[]> {
@@ -68,7 +73,7 @@ export class HypaProcesser {
             hypaModel: this.model,
             supaMemoryKey: this.oaikey?.trim() || db.supaMemoryKey,
             voyageApiKey: db.voyageApiKey,
-            hypaCustomSettings: { ...db.hypaCustomSettings, url: this.customEmbeddingUrl },
+            hypaCustomSettings: { url: this.customEmbeddingUrl, key: this.customKey, model: this.customModel },
         }
         const host = startNativeEmbeddingHost(operation, signal)
         try {

@@ -10,7 +10,7 @@ const engineModules = [
   /^src\/etc\/o200k_base\.json$/,
   /^src\/ts\/(?:cbs|cbsPure|tokenizer|tokenizer\/gemmaTokenizer)\.ts$/,
   /^src\/ts\/parser\/(?:parser\.svelte|chatML)\.ts$/,
-  /^src\/ts\/process\/(?:index\.svelte|scripts|scriptings|triggers|lorebook\.svelte|exampleMessages|stringlize|displayCbsCompiler|cbsArithmetic|infunctions|pyworker)\.ts$/,
+  /^src\/ts\/process\/(?:index\.svelte|scripts|scriptings|triggers|lorebook\.svelte|exampleMessages|stringlize|displayCbsCompiler|cbsArithmetic|infunctions)\.ts$/,
   /^src\/ts\/process\/(?:lua(?!DisplayTimeouts)|regex(?!Import|TimeoutScope))[A-Z]\w*\.ts$/,
   /^src\/ts\/process\/memory\/(?:hypamemory|hypamemoryv2|hypav2|hypav3|hanuraiMemory|supaMemory|contextualEmbedding)\.ts$/,
   /^src\/ts\/process\/request\/(?:request|anthropic|google|outputPluginRequest|openAI\/.*)\.ts$/,
