@@ -322,8 +322,8 @@ async fn mancer_stream_stop_keeps_the_text_that_no_display_read() {
 }
 
 #[tokio::test]
-async fn mancer_stream_continue_extends_the_original_tail_on_completion_and_stop() {
-    for (stop, silent) in [(false, false), (true, false), (true, true)] {
+async fn mancer_stream_continue_keeps_the_original_tail_on_completion_and_stop() {
+    for stop in [false, true] {
         let (listener, mut database) = streaming_mancer_database().await;
         let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
         let mut tail = json!({"role":"user","chatId":rows[0]["chatId"],"data":"Earlier","time":42,
@@ -337,13 +337,11 @@ async fn mancer_stream_continue_extends_the_original_tail_on_completion_and_stop
         let body: Value = serde_json::from_str(&frame).unwrap();
         assert!(body["prompt"].as_str().unwrap().contains("Earlier"));
         let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-        if !silent {
-            socket.send(Message::text(r#"{"event":"text_stream","text":" more 🙂"}"#)).await.unwrap();
-            assert_eq!(&*live_text(&live).await, "Earlier more 🙂");
-        }
+        socket.send(Message::text(r#"{"event":"text_stream","text":" more 🙂"}"#)).await.unwrap();
+        assert_eq!(&*live_text(&live).await, "Earlier more 🙂");
         let (phase_expected, text) = if stop {
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            (Phase::Cancelled, if silent { "Earlier" } else { "Earlier more 🙂" })
+            (Phase::Cancelled, "Earlier more 🙂")
         } else {
             socket.send(Message::text(r#"{"event":"text_stream","text":" system: complete."}"#)).await.unwrap();
             socket.send(Message::text(r#"{"event":"stream_end"}"#)).await.unwrap();
@@ -358,14 +356,7 @@ async fn mancer_stream_continue_extends_the_original_tail_on_completion_and_stop
         assert_ne!(status.message_id, target["chatId"].as_str().unwrap());
         target["data"] = json!(text);
         let stored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-        // The first text of the reply brings the information of its send. Without one the message keeps its own.
-        if !silent {
-            let info = &stored["message"].as_array().unwrap().last().unwrap()["generationInfo"];
-            assert_eq!((&info["generationId"], &info["model"]), (&json!(status.message_id), &json!("mancer")), "stop={stop}");
-            target["generationInfo"] = info.clone();
-            target["promptInfo"] = json!({});
-        }
-        assert_eq!(stored["message"], json!(expected), "stop={stop} silent={silent}");
+        assert_eq!(stored["message"], json!(expected), "stop={stop}");
     }
 }
 

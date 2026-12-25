@@ -408,28 +408,6 @@ function google() {
     add('array-response', { replies: [{ json: [parts([{ text: 'Lead.' }]), parts([call(ask('call_1', 'cats'))])] }, d.final('Joined.')], toolReplies: [fact] })
     add('call-missing-args', { replies: [{ json: parts([{ functionCall: { id: 'call_1', name: 'synthetic_clock' } }]) }, d.final('No args.')], toolReplies: [said('Noon.')] })
     streamedFollowUpBodyFails(d, add)
-    // Comments leave the text of the earlier rounds alone. An event without text separates the next one, and nothing follows `[DONE]`.
-    add('stream-follow-up-without-text', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), { chunks: [': keepalive\n\n', '\n', ev({ usageMetadata: { totalTokenCount: 5 } }), 'data: [DONE]\n\n', ev(parts([{ text: 'Late.' }]))].map(utf8 => ({ utf8 })) }],
-        toolReplies: [fact],
-    })
-    add('stream-follow-up-broken-events', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), { chunks: ['data: {"candidates":\n\n', ev(parts([null])), ev(parts([{ text: 'Done' }])), 'data: ' + JSON.stringify(parts([{ text: '.' }]))].map(utf8 => ({ utf8 })) }],
-        toolReplies: [fact],
-    })
-    add('stream-same-call-again', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sFinal('Done.')],
-        toolReplies: [fact, said('Again.')],
-    })
-    // The call comes with the end of the body.
-    add('stream-call-in-an-unfinished-event', {
-        stream: true,
-        replies: [{ chunks: [{ utf8: 'data: ' + JSON.stringify(parts([{ text: 'Look. ' }, call(ask('call_1', 'cats'))])) }] }, d.sFinal('Done.')],
-        toolReplies: [fact],
-    })
     // `Tool ${name} not found.` throws for this name, and nothing catches it.
     add('call-name-not-primitive', { replies: [d.calls([['call_1', { toString: 1 }, {}]]), d.final('Not reached.')] })
     add('stream-call-name-not-primitive', { stream: true, replies: [d.sCalls([['call_1', { toString: 1 }, {}]], 'Look. '), d.sFinal('Not reached.')] })

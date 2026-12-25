@@ -726,8 +726,6 @@ impl OutputSink for CheckpointSink {
         let (streaming, plugins, limits) = (stream_context.is_some(), response.has_edit_output(), *self.budget.limits());
         let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
         let (first, mut info) = (self.first_choice.clone(), self.info.clone());
-        info.finish = snapshot.finish.to_vec();
-        info.empty = matches!(snapshot.value, ir::Value::Undefined);
         let (refused_reply, dispatched) = (self.refused_reply.clone(), self.dispatched);
         let tool_calls = self.tool_calls.clone();
         // Gallery deletion can race listener edits, the first visible choice or the final write after a wait.
@@ -759,11 +757,8 @@ impl OutputSink for CheckpointSink {
             // The reply as far as its scripts got. A stream stores its first row with `text`.
             let save = |store: &mut PersistentStore, text: Option<&str>| {
                 let progress = progress.borrow();
-                // Until a stream has its first row, its last scripts still run and Stop keeps a partial reply.
-                let ended = !streaming || text.is_some();
                 let Some(text) = text.filter(|_| streaming).or(progress.as_ref().map(|reply| reply.text.as_str())) else { return true };
-                let mut output = ClosingOutput { text: text.into(), info: timed(), prepared_inlays: Some(inlays.borrow().as_slice().into()) };
-                if !ended { output.info.finish.clear(); }
+                let output = ClosingOutput { text: text.into(), info: timed(), prepared_inlays: Some(inlays.borrow().as_slice().into()) };
                 let variants = progress.as_ref().map(|reply| reply.variants.as_slice()).unwrap_or_default();
                 let graph = tool_calls.as_ref().and_then(|records| records.graph());
                 save_held_reply(store, &owner, &lifecycle_id, &output, graph.as_deref(), (!streaming).then_some((role, variants)))
@@ -834,7 +829,7 @@ impl OutputSink for CheckpointSink {
             }
             Ok((storage, shown, info, inlays.into_inner()))
         }).await;
-        let (storage, mut info, inlays) = match storage {
+        let (storage, info, inlays) = match storage {
             Ok((Ok(storage), _, info, inlays)) => (storage, info, inlays),
             Ok((Err(error), shown, _, _)) => {
                 self.failure_message = shown;
@@ -854,8 +849,6 @@ impl OutputSink for CheckpointSink {
         self.pending_count = storage.count.map(Box::new);
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
-        // A stream says why it ended only when its scripts went through the whole reply.
-        if streaming && storage.raw { info.finish.clear(); }
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
             stage4_started: storage.failure.is_none().then(Instant::now), ..info };

@@ -329,8 +329,8 @@ async fn a_reply_after_a_tool_round_keeps_the_reason_of_its_last_answer() {
             stream_reply(vec![chat("delta", json!({"content":"Second"}), "length")], End::Finish), "length"),
         ("gpt-5-mini-response-api", RESPONSES_PATH, true, stream_reply(vec![response("response.completed", json!({"status":"completed","output":[
                 {"type":"function_call","name":"unknown","call_id":"call_1","arguments":"{}"}]}))], End::Finish),
-            stream_reply(vec![response("response.incomplete", json!({"status":"incomplete","output_text":"Second",
-                "incomplete_details":{"reason":"max_output_tokens"}}))], End::Finish), "max_output_tokens"),
+            stream_reply(vec![response_frame(json!({"type":"response.output_text.delta","delta":"Second"})),
+                response("response.incomplete", json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}))], End::Finish), "max_output_tokens"),
     ];
     for (model, path, streaming, first, second, reason) in cases {
         let server = serve(move |_, _| vec![first, second]).await;
@@ -365,6 +365,29 @@ async fn responses_silent_stream_publishes_an_empty_reply() {
     let [terminal] = sink.0.as_slice() else { panic!("expected one terminal reply") };
     assert!(terminal.terminal && !terminal.terminal_repeat);
     assert_eq!(text_value(&terminal.value), Some(""));
+}
+
+#[tokio::test]
+async fn a_stream_shows_the_event_that_its_body_ends_in() {
+    for responses in [false, true] {
+        let delta = |text: &str| response_frame(if responses { json!({"type":"response.output_text.delta","delta":text}) }
+            else { json!({"choices":[{"index":0,"delta":{"content":text}}]}) });
+        // The body ends right after the data of its last event, without a line end or a blank line.
+        let server = serve(|_, _| vec![stream_reply(vec![delta("First."), delta(" Last.").trim_ascii_end().to_vec()], End::Finish)]).await;
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let cfg = if responses {
+            let mut cfg = responses_config("gpt-5-mini-response-api", true, &context.budget);
+            cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
+            cfg
+        } else { config(&format!("{}{PATH}", server.origin), json!({}), &context.budget).with_streaming(true, None) };
+        let mut sink = Sink::default();
+        let (outcome, _) = generate_streamed(messages(&context.budget), &cfg, limits.transport, &context, &mut sink).await;
+        assert!(matches!(outcome.settlement, Settlement::Normal), "responses {responses}: {outcome:?}");
+        let terminal = sink.0.last().unwrap();
+        assert!(terminal.terminal, "responses {responses}");
+        assert_eq!(text_value(&terminal.value), Some("First. Last."), "responses {responses}");
+    }
 }
 
 #[tokio::test]

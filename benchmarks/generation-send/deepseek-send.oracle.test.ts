@@ -240,7 +240,8 @@ it('captures stock DeepSeek, DeepInfra and custom-tokenizer Send with bundled to
         const wireModel = { deepseek: profile.model, deepinfra: profile.model.replace(/^deepinfra_/, ''), reverse_proxy: 'synthetic-proxy-model' }
         expect(body, id).toMatchObject({ model: wireModel[provider], stream: streaming, max_tokens: 64 })
         expect(body.thinking, id).toEqual(profile.effort === 'off' ? { type: 'disabled' }
-            : profile.effort ? { type: 'enabled', reasoning_effort: profile.effort } : undefined)
+            : profile.effort ? { type: 'enabled' } : undefined)
+        expect(body.reasoning_effort, id).toBe(profile.effort === 'off' ? undefined : profile.effort)
         if (profile.effort && profile.effort !== 'off') {
             for (const field of ['temperature', 'top_p', 'presence_penalty', 'frequency_penalty']) expect(body, id).not.toHaveProperty(field)
         }
