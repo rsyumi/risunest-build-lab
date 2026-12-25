@@ -3,12 +3,12 @@
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
   "fixtureSha256": "8088d27f1a4ba2698152b5dcca232d8aca697358a93a7658181665e3006ba106",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
     "src/ts/process/mcp/mcp.ts": "d13da399be16834b12b451eaaebb4e08753c55d1c7e8b09329d6616b46556aac",
     "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
     "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e"
   },
   "node": "v24.12.0",

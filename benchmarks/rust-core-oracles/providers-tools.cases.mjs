@@ -184,34 +184,6 @@ function openai() {
     // `'No tool found with name: ' + name` throws for this name, and the call's catch reports it.
     add('call-name-not-primitive', { replies: [d.calls([['call_1', { toString: 1 }, {}]]), d.final('Odd name.')] })
     streamedFollowUpBodyFails(d, add)
-    // The reply carries the reason of its last answer; one without a reason leaves the earlier one to the reader.
-    const ended = (reply, finish_reason) => ({ chunks: [...reply.chunks.slice(0, -1), { utf8: ev({ choices: [{ index: 0, delta: {}, finish_reason }] }) }, { utf8: done }] })
-    add('stream-finish-reasons', s({ replies: [ended(d.sCalls([ask('call_1', 'cats')], 'Look. '), 'tool_calls'), ended(d.sFinal('Cut off'), 'length')], toolReplies: [fact] }))
-    add('stream-finish-reason-missing-in-the-last', s({ replies: [ended(d.sCalls([ask('call_1', 'cats')], 'Look. '), 'tool_calls'), d.sFinal('Done.')], toolReplies: [fact] }))
-    add('finish-reason-follow-up-fails', { db: { requestRetrys: 0 }, replies: [d.calls([ask('call_1', 'cats')], 'Looking.'), d.down()], toolReplies: [fact] })
-    // A follow-up without text ends the reply after the tool codes, and the same call asked again runs again.
-    const doneOnly = { chunks: [{ utf8: ': keepalive\n\n' }, { utf8: 'data: [DO' }, { utf8: 'NE]\n\n' }] }
-    add('stream-follow-up-only-done', s({ replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), doneOnly], toolReplies: [fact] }))
-    add('stream-follow-up-only-done-without-prefix', s({ rememberToolUsage: false, replies: [d.sCalls([ask('call_1', 'cats')]), doneOnly], toolReplies: [fact] }))
-    add('stream-follow-up-empty-text', s({ replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sFinal('')], toolReplies: [fact] }))
-    add('stream-same-call-again', s({ replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sFinal('Done.')], toolReplies: [fact, said('Again.')] }))
-    // The cache point of an answer with remembered calls belongs to the last message it splits into.
-    const marked = text => ({ ...bot(text), cachePoint: true })
-    const history = { hist_1: d.record('hist_1', 'synthetic_lookup', { query: 'old' }, said('Old fact.')), hist_2: d.record('hist_2', 'synthetic_clock', {}, said('Noon.')) }
-    add('history-cache-point-on-text', {
-        model: 'gpt-5.6', history, messages: [sys('Be brief.'), user('Find it.'), marked(`Earlier.${marker('hist_1', 'synthetic_lookup')}Between.${marker('hist_2', 'synthetic_clock')}Found it.`), user('Again.')],
-        replies: [d.final('Cached.')],
-    })
-    add('history-cache-point-on-tool-result', {
-        model: 'gpt-5.6', history, messages: [sys('Be brief.'), user('Find it.'), marked(`Earlier.${marker('hist_1', 'synthetic_lookup')}`), user('Again.')],
-        replies: [d.calls([ask('call_1', 'cats')]), d.final('Cached.')], toolReplies: [fact],
-    })
-    // Reasoning blocks of the model's own text, one inside another.
-    add('stream-nested-thoughts', s({
-        db: { enableCustomFlags: true, customFlags: [6, 28] },
-        replies: [d.sCalls([ask('call_1', 'cats')], '<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\nLook. <Thoughts>d</Thoughts>\n'), d.sFinal('Done.')],
-        toolReplies: [fact],
-    }))
     return { baseDb: baseDbOf('openai-compatible'), cases }
 }
 
@@ -345,10 +317,6 @@ function responses() {
     // `'No tool found with name: ' + name` throws for this name, and the call's catch reports it.
     add('call-name-not-primitive', { replies: [d.calls([['call_1', { toString: 1 }, {}]]), d.final('Odd name.')] })
     streamedFollowUpBodyFails(d, add)
-    // Only an answer without calls passes on the reason it was cut off for.
-    const cut = (...chunks) => ({ chunks: [...chunks, ev('response.incomplete', { response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } })].map(utf8 => ({ utf8 })) })
-    add('stream-incomplete-follow-up', s({ replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), cut(delta('Cut off'))], toolReplies: [fact] }))
-    add('stream-incomplete-with-calls', s({ replies: [cut(delta('Look. '), ev('response.output_item.done', { output_index: 1, item: item(ask('call_1', 'cats'), 0) })), d.sFinal('Done.')], toolReplies: [fact] }))
     return { baseDb: baseDbOf('openai-responses'), cases }
 }
 
@@ -405,28 +373,6 @@ function google() {
     add('array-response', { replies: [{ json: [parts([{ text: 'Lead.' }]), parts([call(ask('call_1', 'cats'))])] }, d.final('Joined.')], toolReplies: [fact] })
     add('call-missing-args', { replies: [{ json: parts([{ functionCall: { id: 'call_1', name: 'synthetic_clock' } }]) }, d.final('No args.')], toolReplies: [said('Noon.')] })
     streamedFollowUpBodyFails(d, add)
-    // Comments leave the text of the earlier rounds alone. An event without text separates the next one, and nothing follows `[DONE]`.
-    add('stream-follow-up-without-text', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), { chunks: [': keepalive\n\n', '\n', ev({ usageMetadata: { totalTokenCount: 5 } }), 'data: [DONE]\n\n', ev(parts([{ text: 'Late.' }]))].map(utf8 => ({ utf8 })) }],
-        toolReplies: [fact],
-    })
-    add('stream-follow-up-broken-events', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), { chunks: ['data: {"candidates":\n\n', ev(parts([null])), ev(parts([{ text: 'Done' }])), 'data: ' + JSON.stringify(parts([{ text: '.' }]))].map(utf8 => ({ utf8 })) }],
-        toolReplies: [fact],
-    })
-    add('stream-same-call-again', {
-        stream: true,
-        replies: [d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sCalls([ask('call_1', 'cats')], 'Look. '), d.sFinal('Done.')],
-        toolReplies: [fact, said('Again.')],
-    })
-    // The call comes with the end of the body.
-    add('stream-call-in-an-unfinished-event', {
-        stream: true,
-        replies: [{ chunks: [{ utf8: 'data: ' + JSON.stringify(parts([{ text: 'Look. ' }, call(ask('call_1', 'cats'))])) }] }, d.sFinal('Done.')],
-        toolReplies: [fact],
-    })
     // `Tool ${name} not found.` throws for this name, and nothing catches it.
     add('call-name-not-primitive', { replies: [d.calls([['call_1', { toString: 1 }, {}]]), d.final('Not reached.')] })
     add('stream-call-name-not-primitive', { stream: true, replies: [d.sCalls([['call_1', { toString: 1 }, {}]], 'Look. '), d.sFinal('Not reached.')] })

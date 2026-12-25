@@ -44,12 +44,11 @@ vi.mock('../../src/ts/process/generationResponseApplication', async (original) =
     const observeStream = (options: Options, record: { stream?: unknown }): Options => {
         const { response } = options
         if (response.type !== 'streaming') return options
-        const stream: { raw: string[]; published: { index: number; output: string }[]; finishReason?: string } = { raw: [], published: [] }
+        const stream = { raw: [] as string[], published: [] as { index: number; output: string }[] }
         record.stream = stream
         const result = response.result.pipeThrough(new TransformStream<Record<string, string>, Record<string, string>>({
             transform(value, controller) {
-                stream.raw.push(value[Object.keys(value).find((key) => !key.startsWith('__'))!] || '')
-                if (value['__finish_reason']) stream.finishReason = value['__finish_reason']
+                stream.raw.push(value[Object.keys(value)[0]] || '')
                 controller.enqueue(value)
             },
         }))
@@ -131,8 +130,7 @@ type Case = {
     id: string
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: unknown[]
     continue?: boolean
-    reply: { content: unknown; thinking?: string; finish?: string } | { multiline: string[]; finish?: (string | null)[] }
-        | { stream: string[]; finish?: string }
+    reply: { content: unknown; thinking?: string } | { multiline: string[] } | { stream: string[] }
     hooks?: number
     replies?: Reply[]
     listeners?: number
@@ -242,18 +240,10 @@ const novelList = {
     flags: [], url: 'https://synthetic-novellist.invalid/api', key: '', params: '',
 }
 
-function openAIReply(contents: string[], finish: (string | null)[] = contents.map(() => 'stop')) {
+function openAIReply(contents: string[]) {
     return new Response(JSON.stringify({
-        choices: contents.map((content, index) => ({ index, message: { role: 'assistant', content }, finish_reason: finish[index] })),
+        choices: contents.map((content, index) => ({ index, message: { role: 'assistant', content }, finish_reason: 'stop' })),
     }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-}
-
-// The last chunk of text comes with the finish reason.
-function openAIStream(chunks: string[], finish: string) {
-    const events = chunks.map((content, index) => `data: ${JSON.stringify({
-        choices: [{ index: 0, delta: { content }, finish_reason: index === chunks.length - 1 ? finish : null }],
-    })}\n\n`)
-    return new Response(`${events.join('')}data: [DONE]\n\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
 }
 
 afterEach(() => {
@@ -317,11 +307,7 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
                     return Response.json({ data: [''] })
                 }
                 expect(url).toBe('https://api.openai.com/v1/chat/completions')
-                return openAIReply(reply.multiline, reply.finish)
-            }
-            if (reply.finish) {
-                expect(url).toBe('https://api.openai.com/v1/chat/completions')
-                return 'stream' in reply ? openAIStream(reply.stream, reply.finish) : openAIReply([String(reply.content)], [reply.finish])
+                return openAIReply(reply.multiline)
             }
             expect(url).toBe('http://synthetic-ollama.invalid:80/api/chat')
             if ('stream' in reply) return ollamaStream(reply.stream)
@@ -363,7 +349,6 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
     for (const entry of applicationSet.cases) {
         const reply = entry.reply
         const multiline = 'multiline' in reply
-        const openAI: Partial<Case> = !multiline && reply.finish ? { root: { usePlainFetch: true }, preset: { aiModel: 'gpt-5.4' } } : {}
         const settings: Partial<Case> = multiline && !reply.multiline.length
             // NovelList drops a trailing speaker name, here the whole prefix it gives the empty reply.
             ? { ...entry, preset: { aiModel: novelList.id, ...entry.preset }, root: {
@@ -373,9 +358,8 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
             : multiline
             ? { ...entry, root: { genTime: 2, usePlainFetch: true, ...entry.root }, preset: { aiModel: 'gpt-5.4', ...entry.preset } }
             : 'stream' in reply
-                ? { ...entry, root: { ...openAI.root, useStreaming: true, streamingDisplayOptimizationMode: 'off', ...entry.root },
-                    preset: { ...openAI.preset, useStreaming: true, ...entry.preset } }
-                : { ...entry, root: { ...openAI.root, ...entry.root }, preset: { ...openAI.preset, ...entry.preset } }
+                ? { ...entry, root: { useStreaming: true, streamingDisplayOptimizationMode: 'off', ...entry.root }, preset: { useStreaming: true, ...entry.preset } }
+                : entry
         applications.push(await run(entry.id, settings, entry.messages ?? base.messages, reply))
     }
     expect(settleOracle(applicationSet, applications, { generator: import.meta.url, tsSources, write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)
