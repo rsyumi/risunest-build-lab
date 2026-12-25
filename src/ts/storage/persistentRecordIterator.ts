@@ -7,7 +7,6 @@ import type {
     PersistentDataStore,
     PersistentRevisionLease,
 } from './persistentDataStore'
-import { RevisionConflictError } from './persistentDataStore'
 import type { ScopedRevisionReader } from './storeSelectors'
 
 const PINNED_RECORD_PAGE_SIZE = 128
@@ -50,21 +49,6 @@ export function releasePersistentRevisionLease(
     lease: Pick<PersistentRevisionLease, 'release'>,
 ): Promise<void> {
     return retryPersistentRevisionRelease(() => lease.release())
-}
-
-export async function acquireCurrentRevisionWithRetry<Lease>(
-    acquireRevision: (revision: DataRevision) => Promise<Lease>,
-    readCurrentRevision: () => Promise<DataRevision>,
-    attempts = 3,
-): Promise<Lease> {
-    for (let attempt = 0; ; attempt++) {
-        const revision = await readCurrentRevision()
-        try {
-            return await acquireRevision(revision)
-        } catch (error) {
-            if (!(error instanceof RevisionConflictError) || attempt >= attempts - 1) throw error
-        }
-    }
 }
 
 export async function withPersistentRevisionLease<T, Lease extends Pick<PersistentRevisionLease, 'release'> = PersistentRevisionLease>(

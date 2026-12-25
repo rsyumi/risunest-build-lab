@@ -16,7 +16,7 @@ codes!(Intent { Normal, Continue, Reroll });
 codes!(DisplayMode { Off, Normal, Strong });
 codes!(Profile { Normal, LowSpec });
 codes!(Route { Complete, Windowed, HistoryWindow, SummaryAware, Unknown });
-codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown,
+codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown, NativePresetUnavailable,
     SelectedConversationUnavailable, StandardHypaV3Disabled, SelectedConversationNotWindowed,
     CustomOrRemoteTokenizer, ExperimentalHypaV3, PluginEditprocess, PluginEditoutput,
     PluginChatOutput, GenerationTrigger, HistoryRegex, OldHistoryLorebookConsumer,

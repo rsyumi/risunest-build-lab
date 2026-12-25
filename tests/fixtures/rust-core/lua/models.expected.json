@@ -1,0 +1,452 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
+  "fixtureSha256": "487440b534196bffbea05297e0a7fe3d75e5e811bfc17ab8cfb66dbd414459d3",
+  "tsSourceSha256": {
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
+    "src/ts/process/scriptings.ts": "87560188967f8ba59cc5956d27be5be449fbe9cd82a51266c7094ecf4b4281a3",
+    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
+    "src/ts/process/luaLocalOutputExecutor.ts": "6f3b0e2274c642f105e13850b9b0631cd93bf23fe624422d65103588ae9f282e",
+    "src/ts/process/luaAsyncifyModule.ts": "a24f0ebf1b8932a697bf88f8ddb84610f8c01bcc5b310d6fe94f0cb27959bc8a",
+    "src/ts/process/luaAsyncifyRuntime.ts": "3c3c18f851c8604868ada786255334fc07cea85963228f0936c2b158d3ed70bf",
+    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
+    "src/ts/process/scriptConversationAccess.ts": "6d00d004af84c76c5660a1db4582426dfb3242f53e1af6e7bed58e415c222507",
+    "src/ts/storage/activeConversationSession.ts": "0ebae0038328936a26c53f7793a10d9809040c2577814e12b2baecbae1326e1c",
+    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
+    "src/ts/process/outputScriptConversation.ts": "6530cfaea02201daeac66d4013296a809e6426132703437801c4dcef79dc2987"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "chat-roles",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Be brief.",
+                "role": "system"
+              },
+              {
+                "content": "Hi. {{user}}",
+                "role": "user"
+              },
+              {
+                "content": "Hello.",
+                "role": "assistant"
+              },
+              {
+                "content": "Is it high tide?",
+                "role": "user"
+              },
+              {
+                "content": "No.",
+                "role": "assistant"
+              },
+              {
+                "content": "Answer.",
+                "role": "system"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "Low tide."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "chat-stream",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              true,
+              true
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "Low tide."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "auxiliary",
+      "result": {
+        "requests": [
+          {
+            "mode": "otherAx",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "Low tide."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "auxiliary-options",
+      "result": {
+        "requests": [
+          {
+            "mode": "submodel",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "Low tide."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "auxiliary-fail",
+      "result": {
+        "requests": [
+          {
+            "mode": "otherAx",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "false",
+          "$result": "Error: Error: error in request:Synthetic rejection"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "auxiliary-unknown-mode",
+      "result": {
+        "requests": [],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "false",
+          "$result": "Error: Invalid axLLM mode: model"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "chat-throw",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$ok": "false"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "chat-throw-ends",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Hi.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "chat-invalid-prompt",
+      "result": {
+        "requests": [],
+        "scriptstate": {
+          "$before": "yes",
+          "$ok": "false",
+          "$object": "false"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "chat-inlays",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "See  and .",
+                "role": "user",
+                "multimodals": [
+                  {
+                    "type": "image",
+                    "base64": "data:image/png;base64,AAAA",
+                    "width": 2,
+                    "height": 1
+                  },
+                  {
+                    "type": "image",
+                    "base64": "data:image/png;base64,AAEC",
+                    "width": 2,
+                    "height": 1
+                  }
+                ]
+              },
+              {
+                "content": "Yes.",
+                "role": "assistant"
+              },
+              {
+                "content": "Which?",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "The first."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "simple",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "role": "user",
+                "content": "Hi. {{user}}"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$success": "true",
+          "$result": "Low tide."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "two-calls",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "role": "user",
+                "content": "First."
+              }
+            ]
+          },
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "After One.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$before": "yes",
+          "$first": "One.",
+          "$success": "true",
+          "$result": "Two."
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "without-access",
+      "result": {
+        "requests": [],
+        "scriptstate": {
+          "$before": "yes"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "simple-without-access",
+      "result": {
+        "requests": [],
+        "scriptstate": {
+          "$before": "yes",
+          "$reply": "nil"
+        },
+        "messages": [
+          "First question."
+        ]
+      }
+    },
+    {
+      "id": "output",
+      "result": {
+        "requests": [
+          {
+            "mode": "model",
+            "streaming": [
+              false,
+              false
+            ],
+            "messages": [
+              {
+                "content": "Reply.",
+                "role": "user"
+              }
+            ]
+          }
+        ],
+        "scriptstate": {
+          "$success": "true",
+          "$result": "Rated."
+        },
+        "messages": [
+          "First question.",
+          "Reply."
+        ]
+      }
+    },
+    {
+      "id": "edit-output",
+      "result": {
+        "requests": [],
+        "scriptstate": {},
+        "messages": [
+          "First question.",
+          "Reply."
+        ]
+      }
+    }
+  ]
+}
