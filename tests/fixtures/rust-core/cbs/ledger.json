@@ -2,8 +2,8 @@
  "schema": "risunest-cbs-ledger/1",
  "generator": "benchmarks/rust-cbs/ledger.mjs",
  "sourceSha256": {
-  "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-  "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
+  "src/ts/cbs.ts": "b56f4bd8aba12032c4c79dae7aafacd811d131e088733ffa4cd243fdc23e331b",
+  "src/ts/parser/parser.svelte.ts": "de53094046b85b8587a681915c5472b9ee4e0b104bb8768345639396f6f29570",
   "src/ts/gui/codearea/cbsMonaco.ts": "8beab542eac49d2501286fc589bdbdb2671e5156a6518dfbd5bb10c5d9016844"
  },
  "counts": {

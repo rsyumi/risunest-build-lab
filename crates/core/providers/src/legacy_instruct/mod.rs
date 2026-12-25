@@ -9,7 +9,7 @@ mod replay;
 
 use crate::common::built::{finish, utf8, BuiltRequest};
 use crate::common::js::{self, J};
-use crate::common::jsprop::{read, stringify, Failed};
+use crate::common::jsprop::{finish_reason, read, stringify, Failed};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
 use crate::common::params;
 use crate::common::BuildError;
@@ -104,6 +104,8 @@ pub struct LegacyInstructBuffered {
     pub result: LegacyInstructOutcome,
     /// Set when the outcome is a failure.
     pub failure: Option<ProviderFailure>,
+    /// `finishReason`.
+    pub finish: Option<Text>,
 }
 
 /// `text.replace(/##\n/g, '')`.
@@ -133,10 +135,10 @@ pub fn read_buffered(reply: &BufferedReply<'_>, http_error: &Text, budget: &Budg
             (_, None) => Some(bound_message(&text, budget)?),
         };
         let failure = buffered_failure(classified.category.clone(), classified.status, message);
-        return Ok(LegacyInstructBuffered { result: LegacyInstructOutcome::Fail(text), failure: Some(failure) });
+        return Ok(LegacyInstructBuffered { result: LegacyInstructOutcome::Fail(text), failure: Some(failure), finish: None });
     }
     let choices = read(Some(&data), "choices").map_err(Failed::from)?;
     let first = read(choices, "0").map_err(Failed::from)?;
     let Some(J::Str(text)) = read(first, "text").map_err(Failed::from)? else { return Err(BuildError::Unsupported("result-text-not-text")) };
-    Ok(LegacyInstructBuffered { result: LegacyInstructOutcome::Success(without_markers(text, budget)?), failure: None })
+    Ok(LegacyInstructBuffered { result: LegacyInstructOutcome::Success(without_markers(text, budget)?), failure: None, finish: finish_reason(first, budget)? })
 }

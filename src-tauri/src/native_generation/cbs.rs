@@ -181,7 +181,7 @@ impl TextProcessor for ScopedText {
 }
 
 impl Calculator for ScopedText {
-    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.text.calc_string(expression, budget).map_err(refusal)
     }
 }
@@ -259,13 +259,13 @@ mod tests {
         let map = |values: &HashMap<Units, Units>| {
             format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
         };
-        let Snapshot { user, source, consistant_char, tokenize_accurate, declined } = snapshot;
+        let Snapshot { user, source, consistant_char, tokenize_accurate, arg, declined } = snapshot;
         let Source::Database(database) = source else { panic!("a send snapshot without a database") };
         let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
             global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
             model_info, language, platform, local_time } = *database;
         let mut out = String::new();
-        writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate}", text(&user)).unwrap();
+        writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate} arg={arg:?}", text(&user)).unwrap();
         writeln!(out, "declined={declined:?}").unwrap();
         writeln!(out, "persona_prompt={:?} main_prompt={} jailbreak={} global_note={}", text(&persona_prompt), opt(&main_prompt),
             opt(&jailbreak), opt(&global_note)).unwrap();
