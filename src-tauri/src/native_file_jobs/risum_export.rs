@@ -121,7 +121,6 @@ fn write_rpack(
 pub(crate) fn export_risu_module(
     prepared: PreparedRisuSaveExport,
     module_index: u64,
-    module_id: &str,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -130,7 +129,6 @@ pub(crate) fn export_risu_module(
     export_risu_module_with_release(
         prepared,
         module_index,
-        module_id,
         owned_directory,
         handoff_directory,
         destination_path,
@@ -143,7 +141,6 @@ pub(crate) fn export_risu_module(
 fn export_risu_module_with_release<F>(
     mut prepared: PreparedRisuSaveExport,
     module_index: u64,
-    module_id: &str,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -175,7 +172,6 @@ where
                 &prepared.snapshots_dir,
                 &reader.target,
                 module_index,
-                module_id,
             )
             .map_err(store_error)?;
             write_projected_risum(
@@ -643,7 +639,6 @@ pub(super) mod tests {
             let error = export_risu_module_with_release(
                 prepared,
                 0,
-                "module-0",
                 &owned,
                 &handoffs,
                 (!portable).then_some(destination.as_path()),
@@ -666,8 +661,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn risum_cancellation_does_not_publish() {
+    fn risum_cancellation_and_stale_revision_do_not_publish() {
         let (directory, mut store, revision, _) = publication_fixture();
+        assert!(matches!(
+            store.prepare_risu_save_export(revision + 1).err().unwrap(),
+            StoreError::RevisionConflict { .. }
+        ));
         let prepared = store.prepare_risu_save_export(revision).unwrap();
         let owned = directory.path().join("owned");
         let chosen = directory.path().join("chosen");
@@ -683,7 +682,6 @@ pub(super) mod tests {
         let error = export_risu_module(
             prepared,
             0,
-            "module-0",
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),
@@ -717,7 +715,6 @@ pub(super) mod tests {
             let error = export_risu_module(
                 prepared,
                 0,
-                "module-0",
                 &owned,
                 &directory.path().join("handoffs"),
                 None,
@@ -807,7 +804,6 @@ pub(super) mod tests {
         export_risu_module(
             prepared,
             1,
-            "module-1",
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),
@@ -866,7 +862,7 @@ pub(super) mod tests {
             let prepared = store.prepare_risu_save_export(revision).unwrap();
             let job = JobRegistry::default().create(JobKind::ExportRisuModule).unwrap();
             let owned = super::super::create_owned_directory(&jobs, &job.id()).unwrap();
-            export_risu_module(prepared, 0, "module-0", &owned, &directory.path().join("handoffs"), Some(&destination), &job).unwrap();
+            export_risu_module(prepared, 0, &owned, &directory.path().join("handoffs"), Some(&destination), &job).unwrap();
             super::super::cleanup_one_owned_directory(&jobs, &owned, &job.id()).unwrap();
             assert!(fs::metadata(&destination).unwrap().len() > 0);
             assert_eq!(fs::read_dir(output.path()).unwrap().count(), 1);
@@ -890,7 +886,6 @@ pub(super) mod tests {
         export_risu_module(
             prepared,
             0,
-            "module-0",
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),
@@ -951,7 +946,6 @@ pub(super) mod tests {
         export_risu_module(
             prepared,
             0,
-            module["id"].as_str().unwrap(),
             &owned,
             &directory.path().join("handoffs"),
             Some(&destination),

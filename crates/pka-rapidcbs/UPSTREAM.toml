@@ -69,6 +69,11 @@ files = ["src/engine/control/when.rs"]
 change = "#when keeps the end of each part of its condition in place of a slice, 4 bytes for 16."
 
 [[patch]]
+point = "json::Item::push_json and Item::push_string"
+files = ["src/engine/builtin/array.rs", "src/engine/builtin/mod.rs", "src/engine/builtin/random.rs", "src/engine/builtin/vars.rs", "src/engine/control/each.rs", "src/jsimpl/json.rs"]
+change = "They take the text limit of the caller and stop at the first element past it. Before, a list or object inside a list was written whole, at up to five times its length, before the limit was looked at. Item::to_number keeps no text of a list with several elements, and #each writes no element that its body does not show."
+
+[[patch]]
 point = "json::JsonParser::stringify_assigned"
 files = ["src/engine/control/mod.rs", "src/jsimpl/json.rs"]
 change = "An assigned member gets its new value in its place. Before, the old value was written, the new one added as a repeated key, and the object rewritten, for every message of a rendered history."

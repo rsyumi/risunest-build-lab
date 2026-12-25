@@ -38,9 +38,13 @@ pub(super) fn close<'eng>(
 	for item in List::parse(list) {
 		let item: &JsStr = match &item {
 			Item::Str(s) => s,
+			// no slot shows it
+			_ if replacer.is_empty() => JsStr::from_str(""),
 			_ => {
 				text.clear();
-				item.push_json(&mut text);
+				if item.push_json(&mut text, left).is_none() {
+					return Err(state.alloc_err());
+				}
 				&text
 			}
 		};
