@@ -479,7 +479,7 @@ const starts = [
 ]
 
 /** What needs a program of a desktop or its dialogs. */
-const desktopOnly = /^(?:3\.7|7\.6|7\.7|8\.)/
+const desktopOnly = /^(?:3\.7|7\.6|7\.7|8\.|13\.)/
 export const androidGroups = groups => [
     ...groups.map(group => ({ ...group, checks: group.checks.filter(([id]) => !desktopOnly.test(id)) })).filter(({ checks }) => checks.length),
     { id: 'android', short: true, checks: android },

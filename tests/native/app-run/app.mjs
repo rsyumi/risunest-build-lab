@@ -299,6 +299,21 @@ export class App {
         return { reached }
     }
 
+    /** Holds the next call of a command back from the core until it is released. */
+    async holdAt(command) {
+        const calls = []
+        this.paused = requestId => calls.push(requestId)
+        await this.send('Fetch.enable', { patterns: [{ urlPattern: `*://ipc.localhost/${command}*`, requestStage: 'Request' }] })
+        return {
+            held: () => until(() => calls.length, `the call of ${command}`, 60_000),
+            release: async () => {
+                this.paused = undefined
+                for (const requestId of calls) await this.send('Fetch.continueRequest', { requestId })
+                await this.send('Fetch.disable')
+            },
+        }
+    }
+
     kill() { if (this.child) spawnSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true }) }
 
     async restart() {

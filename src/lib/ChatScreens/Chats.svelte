@@ -2036,8 +2036,7 @@
 
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
-        // A reply that is drawn again and again has its height already.
-        if (heldPlace && elements.some((element) => element.dataset.chatHeightPending === 'true')) holdPlace(heldPlace)
+        if (heldPlace) holdPlace(heldPlace)
         const anchor = initialLatestFollow || currentPendingJump() ? null : readingAnchor()
         const keepLivePlace = heldPlace ? null : holdLivePlace()
         const containerRect = scrollContainer?.getBoundingClientRect()
@@ -2767,7 +2766,7 @@
         for (;;) {
             const source = activeViewportSource
             const generation = navigationGeneration
-            const isCurrent = () => isOpen() && pendingReturn === thisReturn && generation === navigationGeneration
+            const isCurrent = () => isOpen() && generation === navigationGeneration
             await domSettled()
             const index = isCurrent() ? await locate() : null
             if (isCurrent()) {
@@ -3601,9 +3600,6 @@
             sourceSnapshot: null as ConversationViewportSnapshot | null,
             message: null as Readonly<Message> | null,
         }
-        // The last message can still be written while the jump goes there.
-        const isTarget = (message: Readonly<Message> | undefined) =>
-            options.latest || !jump.message || isEqual(jump.message, message)
         pendingJump = jump
         cancelStaleRowMountWaiters()
         let rowsPin: ConversationSourcePin | null = null
@@ -3664,7 +3660,8 @@
                         return false
                     const row = currentSnapshot.rowAt(index)
                     if (!row) return false
-                    if (!isTarget(row.message)) return false
+                    if (jump.message && !isEqual(jump.message, row.message))
+                        return false
                     jump.sourceSnapshot = currentSnapshot
                     jump.message = cloneDeep(row.message)
                 }
@@ -3683,7 +3680,14 @@
                 if (followsCommit(jump, options.latest)) continue
                 if (!rowMounted || currentPendingJump() !== jump || generation !== navigationGeneration || scope !== currentChatScope()) return false
                 if (!isPendingJumpSourceCurrent(jump)) return false
-                if (!isTarget(currentSourceSnapshot()?.rowAt(index)?.message)) return false
+                if (
+                    jump.message &&
+                    !isEqual(
+                        currentSourceSnapshot()?.rowAt(index)?.message,
+                        jump.message,
+                    )
+                )
+                    return false
                 const element = mountedElements.get(key)
                 if (!element) return false
                 suppressScroll = true
@@ -3847,8 +3851,6 @@
                 pendingJump = null
                 cancelStaleRowMountWaiters()
             }
-            pendingReturn = null
-            releasePlace()
             scrollRowIntoView(liveElement, options)
             lastScrollTop = scrollContainer.scrollTop
             viewportAnchor = captureDomAnchor()
