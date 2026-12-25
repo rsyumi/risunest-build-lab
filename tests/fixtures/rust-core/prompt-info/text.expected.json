@@ -3,12 +3,12 @@
   "generator": "benchmarks/rust-core-oracles/prompt-info.oracle.test.ts",
   "fixtureSha256": "ac08da5c1b8ec2ba65658762ba94b40965c0d7bcaa17b5c59cc57bc65d42cd23",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
+    "src/ts/process/index.svelte.ts": "02387a3abac8415980e5607b4a71ab4696173a0c6475965087e7300ce9c4659b",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
     "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
-    "src/ts/storage/effectiveIdentityState.ts": "0200ba56b1771e75c5e3b7ba3d0973d593a34fb7d413809343abbce1caff6006",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7"
+    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
