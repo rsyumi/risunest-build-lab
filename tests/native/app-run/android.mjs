@@ -223,8 +223,7 @@ export class AndroidApp extends App {
     /** Presses the button of the system's file dialog that keeps the suggested name. */
     async saveFile() {
         const button = await until(async () => {
-            // The file of an earlier dialog would stay when this one cannot be read yet.
-            await this.shell('rm -f /sdcard/app-run.xml; uiautomator dump /sdcard/app-run.xml')
+            await this.shell('uiautomator dump /sdcard/app-run.xml')
             const xml = await this.shell('cat /sdcard/app-run.xml')
             return /<node\b[^>]*resource-id="android:id\/button1"[^>]*>/.exec(xml)?.[0]
         }, 'the file dialog', 60_000)

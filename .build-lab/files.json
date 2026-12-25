@@ -34695,14 +34695,14 @@
     {
       "path": "tests/native/app-run/android.mjs",
       "mode": "100644",
-      "bytes": 13191,
-      "sha256": "37fbebc4dc1e42bf82fe2f7519e1ef6c43e7596fa77a66cf94baba62fb6c4e6d"
+      "bytes": 13074,
+      "sha256": "7b4e1acff0be1ccfd659af3480771d814f66f22b52ecdb6e5c0dc847f0efce4f"
     },
     {
       "path": "tests/native/app-run/androidChecks.mjs",
       "mode": "100644",
-      "bytes": 42988,
-      "sha256": "fd62bac2a75d0da2e5af32e5e0fc5d42b67bc62e2a7be0bcafe384b4d158340c"
+      "bytes": 28519,
+      "sha256": "a63e8e38b8442c174e256e6b755dcacbbb0600b5b64220694aa242cabf30846f"
     },
     {
       "path": "tests/native/app-run/app.mjs",
@@ -34749,14 +34749,20 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 107640,
-      "sha256": "b330b5f5e71282a342d4ef340cb5c144c0a975b60146b03583a8f0e2e27db9a8"
+      "bytes": 120566,
+      "sha256": "311259867564b65b152d5435139f20cfed0397ad822ab3d475539aace48c3c2b"
+    },
+    {
+      "path": "tests/native/app-run/files.mjs",
+      "mode": "100644",
+      "bytes": 2513,
+      "sha256": "f98aa2934ea1ffa7ef0e4293b68b949678f1538e07ccdd5e053d29828ba8f430"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 14646,
-      "sha256": "fdf0235a1fd1fe0381b71d467509026ee73994e8a73b53b10a7179384debb2a0"
+      "bytes": 15425,
+      "sha256": "b6a5b46c7d45202567a88c42b5890e196f8ecebbea85e7a5868490e68107ae5f"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",
@@ -34785,8 +34791,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 9455,
-      "sha256": "8edb6ce7f94d9e18dbf99ce90324d62a8463d3903e058a53cd895222c7a3468c"
+      "bytes": 10210,
+      "sha256": "f423f3e033f4c50932e4bd9c062a04146ed4b5279addc884ec3cb3d5bc138eb7"
     },
     {
       "path": "tests/native/app-run/provider.mjs",
@@ -34797,8 +34803,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 12351,
-      "sha256": "0c353138c4457b393e379f025c14b6f5b88e92b1dd1ad729d38b793b3e825fa0"
+      "bytes": 12334,
+      "sha256": "8aa7246324956d89e49baad6d3189022095a182af20cfa5d637a4e63cc5194d9"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -34809,8 +34815,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 14415,
-      "sha256": "ebb94941701e1e45ea93156d80a34e1744a7d2cc30404f04c3bfef9e81ce0388"
+      "bytes": 15399,
+      "sha256": "b740925c1f8b211d9d801cea1996ccf66ca2aa3418b16c089a6d87553660a84b"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -36465,8 +36471,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 6977,
-      "sha256": "7942ffb8924b9efb5ae7551e90d20cbfa1555f19a0dab20cd93d41358850bbff",
+      "bytes": 7253,
+      "sha256": "6bb3c7f56255edc1a252ea8f019bfd299b4afcc8732e27c60e9656e83ec1bc34",
       "reason": "explanatory-document"
     },
     {
