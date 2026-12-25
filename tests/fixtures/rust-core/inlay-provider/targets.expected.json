@@ -3,8 +3,8 @@
   "generator": "benchmarks/rust-core-oracles/inlay-provider.oracle.test.ts",
   "fixtureSha256": "54c38464c687a98ec5231761dbe10a2a04e438c3d25ee250427dbcf6cd0da25b",
   "tsSourceSha256": {
-    "src/ts/process/files/inlayProviderImage.ts": "fc1780e27c4647e50394144faea1d04e7950780f798fa0292d1ff87883ac3abe",
-    "src/ts/process/files/inlayImageEncoding.ts": "8eb3e1225c478463439ea2d9b3f0dd6a615d5255c5376ab2cbea4d64a280165d"
+    "src/ts/process/files/inlayProviderImage.ts": "da3a67dd720e1b54f83f83dbe5b32fa6b7829473bfb00a78655ea345ce003c89",
+    "src/ts/process/files/inlayImageEncoding.ts": "49df472fdb061111afaeb8732a7cad2731635b5ce7fb2c20a7df775eb4405b1d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

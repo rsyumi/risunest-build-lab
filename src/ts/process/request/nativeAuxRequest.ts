@@ -231,7 +231,6 @@ async function sendNativeAux(
         if ('thrown' in reply) throw new Error(reply.result)
         const { images = [], ...answer } = reply
         for (const image of images) await storeReplyImage(image, inlayMetadata)
-        if (answer.type === 'multiline' && answer.finishReasons) answer.finishReasons = answer.finishReasons.map(reason => reason ?? undefined)
         return answer
     } catch (error) {
         if (cancelled) return ended()

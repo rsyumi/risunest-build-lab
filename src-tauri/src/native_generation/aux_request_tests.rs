@@ -283,7 +283,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
-        "direct-finish-reason", "direct-multigen-chat", "direct-multigen-reasons", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
+        "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "direct-image-address", "direct-foreign-messages", "script-foreign-roles", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
         "choices-chat", "choices-unchanged", "choices-responses", "choices-novellist", "claude-batch-text", "claude-batch-errored",
@@ -452,16 +452,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             }
         }
         let expected = if let Some(thrown) = case.get("thrown") { json!({"type":"fail","result":thrown,"thrown":true}) }
-            else {
-                let mut result = case["result"].clone();
-                // The page answers `false` for a plugin that leaves the retry open, which a native reply leaves out.
-                if result["noRetry"] == false { result.as_object_mut().unwrap().remove("noRetry"); }
-                // No caller in the app reads why the model ended its reply, so only the reply for a plugin says it.
-                if case["direct"] != true {
-                    if let Some(fields) = result.as_object_mut() { fields.retain(|name, _| !matches!(name.as_str(), "finishReason" | "finishReasons")); }
-                }
-                result
-            };
+            else { case["result"].clone() };
         let response = images.iter().enumerate().fold(serde_json::to_string(&response).unwrap(),
             |text, (index, key)| text.replace(key, &format!("image-{index}")));
         assert_eq!(serde_json::from_str::<Json>(&response).unwrap(), expected, "{id}");

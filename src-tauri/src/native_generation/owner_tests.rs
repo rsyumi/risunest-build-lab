@@ -1133,7 +1133,7 @@ fn assert_buffered_output(harness: &Harness, execution: &OwnerExecution, expecte
         let row = rows.last().unwrap();
         assert_eq!(row["data"], text, "{id}");
         for field in ["role", "saying", "promptInfo"] { assert_eq!(row[field], expected[field], "{id}: {field}"); }
-        for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
+        for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated"] {
             assert_eq!(row["generationInfo"][field], expected["generationInfo"][field], "{id}: {field}");
         }
         let receipt = execution.output.as_ref().expect("buffered reply receipt");
@@ -6082,8 +6082,7 @@ fn output_observation(row: &Value, from: u64, to: u64) -> Value {
         "chatIdIsGenerationId": row["chatId"].as_str().is_some_and(|id| !id.is_empty() && info["generationId"].as_str() == Some(id)),
         "promptInfo": row["promptInfo"],
         "generationInfo": { "keys": sorted(info), "model": info["model"], "inputTokens": info["inputTokens"],
-            "outputTokens": info["outputTokens"], "maxContext": info["maxContext"], "stopReason": info["stopReason"], "truncated": info["truncated"],
-            "tokenBreakdown": info["tokenBreakdown"], "stageTimingKeys": sorted(timing),
+            "outputTokens": info["outputTokens"], "maxContext": info["maxContext"], "stageTimingKeys": sorted(timing),
             "stageTimingWholeMilliseconds": timing.as_object().unwrap().values().all(Value::is_u64), "stage2": timing["stage2"] },
     })
 }

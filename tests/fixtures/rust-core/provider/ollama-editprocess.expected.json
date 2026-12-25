@@ -3,11 +3,11 @@
   "generator": "benchmarks/generation-send/ollama-editprocess-oracle.test.ts",
   "fixtureSha256": "364e4a5d790c818b1edcacdaf582fc20e62885b467c77ac18cd012d51c35dd74",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
-    "src/ts/plugins/plugins.svelte.ts": "cb5fbbd02a0079394cbc5e9705ab97bb71e8559eacabbd1a2601e0b490839a92",
-    "src/ts/plugins/apiV3/v3.svelte.ts": "55cc612f765ab10a5f514e6a3468604824c3f68c04f9408586e8be8d840f410e",
-    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4"
+    "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
+    "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
+    "src/ts/plugins/plugins.svelte.ts": "515f4d958da97d68ba15c4860b7bf08d5231badc260f74d802db82d22f0f31b6",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "65c07f040f18ec730c46aff9f5e3335213de105acd68ce1a2ca69fcdf763d1db",
+    "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -198,10 +198,9 @@
           ],
           "globalscript": [],
           "sendWithEnter": true,
-          "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+          "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
           "autoSuggestPrefix": "",
           "OAIPrediction": "",
-          "requestLocation": "",
           "autoSuggestClean": true,
           "imageCompression": true,
           "enableBlockPartialEdit": false,
@@ -254,12 +253,9 @@
           },
           "openrouterKey": "",
           "openrouterRequestModel": "openai/gpt-3.5-turbo",
-          "openrouterRequestModelName": "",
-          "openrouterInputMode": "list",
           "nanogptKey": "",
           "nanogptRequestModel": "",
           "nanogptRequestModelName": "",
-          "nanogptInputMode": "list",
           "nanogptProvider": "",
           "nanogptSubscriptionState": "",
           "nanogptUseSubscriptionEndpoint": false,
@@ -283,7 +279,6 @@
           },
           "assetWidth": -1,
           "animationSpeed": 0.4,
-          "radiusScale": 1,
           "colorScheme": {
             "bgcolor": "#282a36",
             "darkbg": "#21222c",
@@ -429,25 +424,12 @@
           "vertexPrivateKey": "",
           "vertexRegion": "global",
           "seperateParametersEnabled": false,
-          "seperateModels": {
-            "memory": "",
-            "emotion": "",
-            "translate": "",
-            "otherAx": ""
-          },
           "seperateParameters": {
             "memory": {},
             "emotion": {},
             "translate": {},
             "otherAx": {},
             "overrides": {}
-          },
-          "fallbackModels": {
-            "memory": [],
-            "emotion": [],
-            "translate": [],
-            "otherAx": [],
-            "model": []
           },
           "customFlags": [],
           "enableCustomFlags": false,
@@ -647,6 +629,13 @@
               "action": "loadout"
             }
           ],
+          "fallbackModels": {
+            "memory": [],
+            "emotion": [],
+            "translate": [],
+            "otherAx": [],
+            "model": []
+          },
           "customModels": [],
           "authRefreshes": [],
           "openAIFlexProcessing": false,
@@ -720,6 +709,12 @@
           "thinkingTokens": null,
           "outputImageModal": false,
           "seperateModelsForAxModels": false,
+          "seperateModels": {
+            "memory": "",
+            "emotion": "",
+            "translate": "",
+            "otherAx": ""
+          },
           "fallbackWhenBlankResponse": false,
           "botPresets": [
             {
@@ -1300,10 +1295,9 @@
           ],
           "globalscript": [],
           "sendWithEnter": true,
-          "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+          "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
           "autoSuggestPrefix": "",
           "OAIPrediction": "",
-          "requestLocation": "",
           "autoSuggestClean": true,
           "imageCompression": true,
           "enableBlockPartialEdit": false,
@@ -1356,12 +1350,9 @@
           },
           "openrouterKey": "",
           "openrouterRequestModel": "openai/gpt-3.5-turbo",
-          "openrouterRequestModelName": "",
-          "openrouterInputMode": "list",
           "nanogptKey": "",
           "nanogptRequestModel": "",
           "nanogptRequestModelName": "",
-          "nanogptInputMode": "list",
           "nanogptProvider": "",
           "nanogptSubscriptionState": "",
           "nanogptUseSubscriptionEndpoint": false,
@@ -1385,7 +1376,6 @@
           },
           "assetWidth": -1,
           "animationSpeed": 0.4,
-          "radiusScale": 1,
           "colorScheme": {
             "bgcolor": "#282a36",
             "darkbg": "#21222c",
@@ -1531,25 +1521,12 @@
           "vertexPrivateKey": "",
           "vertexRegion": "global",
           "seperateParametersEnabled": false,
-          "seperateModels": {
-            "memory": "",
-            "emotion": "",
-            "translate": "",
-            "otherAx": ""
-          },
           "seperateParameters": {
             "memory": {},
             "emotion": {},
             "translate": {},
             "otherAx": {},
             "overrides": {}
-          },
-          "fallbackModels": {
-            "memory": [],
-            "emotion": [],
-            "translate": [],
-            "otherAx": [],
-            "model": []
           },
           "customFlags": [],
           "enableCustomFlags": false,
@@ -1749,6 +1726,13 @@
               "action": "loadout"
             }
           ],
+          "fallbackModels": {
+            "memory": [],
+            "emotion": [],
+            "translate": [],
+            "otherAx": [],
+            "model": []
+          },
           "customModels": [],
           "authRefreshes": [],
           "openAIFlexProcessing": false,
@@ -1822,6 +1806,12 @@
           "thinkingTokens": null,
           "outputImageModal": false,
           "seperateModelsForAxModels": false,
+          "seperateModels": {
+            "memory": "",
+            "emotion": "",
+            "translate": "",
+            "otherAx": ""
+          },
           "fallbackWhenBlankResponse": false,
           "botPresets": [
             {

@@ -3,9 +3,8 @@
   "generator": "benchmarks/rust-core-oracles/services-translation.oracle.test.ts",
   "fixtureSha256": "3600596f13f6808e7fec0cfef2b7ace5c292ac005b1b09f99bacd4fbd8eb6978",
   "tsSourceSha256": {
-    "src/ts/translator/translator.ts": "4ca5571af4b97e02ba2cdecce5e970540179c25eca1468fe9ed9e2432d02ee6a",
-    "src/ts/translator/webTranslator.ts": "1c13fa5087b73648335e9799fc12873f671149439a9c5633b88f2b558278a229",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/translator/translator.ts": "7e71f724d5a615f60aeb800a24ff944590cfcecab1bf70a6df8df8feb70a6231",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
     "src/ts/util/byteBudgetLru.ts": "d1177bf0916409d518f46e243fe677be61b60602c985f1ec43cdbdc57aae24e3"

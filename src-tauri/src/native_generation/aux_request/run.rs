@@ -24,22 +24,20 @@ pub(in crate::native_generation) async fn run_preparation(plan: &mut AuxPlan, re
 }
 
 #[derive(Default)]
-pub(super) struct ReplyFlags {
+pub(super) struct FailureFlags {
     pub(super) json_result: bool,
     pub(super) server_error: Option<bool>,
     pub(super) no_retry: bool,
-    /// Why each result of a buffered reply ended, as the provider names it.
-    pub(super) finish: Arc<[Option<String>]>,
 }
 
 pub(super) struct Answer {
     pub(super) reply: HostReply,
     pub(super) model: Option<String>,
-    pub(super) flags: ReplyFlags,
+    pub(super) flags: FailureFlags,
 }
 
 impl Answer {
-    fn terminal(reply: HostReply) -> Self { Self { reply, model: None, flags: ReplyFlags::default() } }
+    fn terminal(reply: HostReply) -> Self { Self { reply, model: None, flags: FailureFlags::default() } }
 }
 
 pub(in crate::native_generation) fn plugin_error(detail: Option<&str>, message: Option<Vec<u16>>, budget: &Budget) -> Result<HostReply, StageError> {
@@ -161,7 +159,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str(message, budget)? }));
                 }
             }
-            let mut flags = ReplyFlags::default();
+            let mut flags = FailureFlags::default();
             check_attempt(plan.guard.as_ref(), cancel).await?;
             let mut reply = match &mut target.attempt {
                 Attempt::Ollama(target) => {
@@ -276,7 +274,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                 if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session.offered); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
-                    return Ok(Answer { reply: aborted(budget)?, model: None, flags: ReplyFlags::default() });
+                    return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });
                 }
                 break;
             }
@@ -371,7 +369,7 @@ fn unread_stream(budget: &Budget) -> Result<HostReply, StageError> {
 }
 
 async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, session: &mut ToolSession, context: &AuxContext<'_>, http_error_prefix: &str,
-    transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut ReplyFlags, direct: bool,
+    transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool,
     collect_plugin_stream: bool, progress: Option<&Progress>, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
     let budget = context.budget;
     let cancel = &transport.cancel;
@@ -449,16 +447,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
     }
     let gemini = matches!(provider, CompatibleProvider::Gemini(_));
     let reply = match outcome.settlement {
-        Settlement::Normal => {
-            if let Some(reply) = &outcome.last_accepted {
-                flags.finish = match &reply.value {
-                    // Each choice keeps its place, also when none names a reason. The speakers of NovelList have no reasons.
-                    Ir::Array(choices) if reply.finish.is_empty() && speakers.is_none() => vec![None; choices.as_slice().len()].into(),
-                    _ => reply.finish.clone(),
-                };
-            }
-            completed(outcome.last_accepted, speakers, budget, cancel)
-        }
+        Settlement::Normal => completed(outcome.last_accepted, speakers, budget, cancel),
         // requestGoogle calls fetchNative, which rejects when the signal aborts the request.
         Settlement::Cancelled(_) if gemini => Ok(HostReply::Failed { message: Text::from_str(THROWN_ABORT, budget)? }),
         Settlement::Cancelled(_) => aborted(budget),

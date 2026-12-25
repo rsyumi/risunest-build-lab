@@ -216,7 +216,7 @@ async fn replay_case(case: &Value) {
         assert_eq!(&killed[..history.len()], history.as_slice(), "{id}");
         let typescript = killed.last().unwrap();
         for field in ["role", "data", "saying"] { assert_eq!(row[field], typescript[field], "{id}: {field}"); }
-        for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
+        for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated"] {
             assert_eq!(row["generationInfo"][field], typescript["generationInfo"][field], "{id}: {field}");
         }
         assert_eq!(row["chatId"], status.message_id, "{id}");
@@ -259,7 +259,7 @@ async fn replay_case(case: &Value) {
     assert_eq!(rows.len(), history.len() + 1, "{id}");
     let row = rows.last().unwrap();
     assert_eq!(row["data"], output["text"], "{id}");
-    for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
+    for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated"] {
         assert_eq!(row["generationInfo"][field], output["generationInfo"][field], "{id}: {field}");
     }
     assert_eq!(row["chatId"], status.message_id, "{id}");

@@ -5,8 +5,8 @@
   "tsSourceSha256": {
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4",
-    "src/ts/model/types.ts": "07b89dabeefaa051a7b90b43bbd69c597867d82610867b106f88c251b6a0cfbe",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7"
+    "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

@@ -3,21 +3,21 @@
   "generator": "benchmarks/generation-send/reroll-record.oracle.test.ts",
   "fixtureSha256": "0dc59b9936eb12c73a091cfb610c6fb6b11e585524ee13268c34a61e2d18eb06",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
+    "src/ts/process/index.svelte.ts": "7043699e565a87b33359e8080e8e805113ea82216031967fd0d6b76f7a679dac",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
+    "src/ts/globalApi.svelte.ts": "d8151e71dd42e638903704d455a5ad19de94853c82db11f624b8f09793d53e04",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
-    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
+    "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
     "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
-    "src/ts/storage/effectiveIdentityState.ts": "0200ba56b1771e75c5e3b7ba3d0973d593a34fb7d413809343abbce1caff6006",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
+    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
     "src/ts/responseVariants.ts": "e5c90e55884c60101859774cbf2c3375b41c6e22e81af1aec2fe4e0d70c3779a",
-    "src/ts/durableReroll.ts": "a6e63518d7e11445fdb2425899a623eaf9b020aebd6b9414795e60632608b901",
-    "src/ts/process/interruptedReroll.ts": "afe48d136fec498746fde2fc499b663805ade8e16e9e1fc17c80189950fa11ad",
+    "src/ts/durableReroll.ts": "7be5a13ede8d90d79e0e88ec25f58e3d117fe4f9e302ead61a3bfac96428a3a7",
+    "src/ts/process/interruptedReroll.ts": "03ba3452504b25f0161297bd1216668c43f86bf15789bb7835b11460f83eee91",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a"
   },
   "node": "v24.12.0",
@@ -200,10 +200,9 @@
             ],
             "globalscript": [],
             "sendWithEnter": true,
-            "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+            "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
             "autoSuggestPrefix": "",
             "OAIPrediction": "",
-            "requestLocation": "",
             "autoSuggestClean": true,
             "imageCompression": true,
             "enableBlockPartialEdit": false,
@@ -256,12 +255,9 @@
             },
             "openrouterKey": "",
             "openrouterRequestModel": "openai/gpt-3.5-turbo",
-            "openrouterRequestModelName": "",
-            "openrouterInputMode": "list",
             "nanogptKey": "",
             "nanogptRequestModel": "",
             "nanogptRequestModelName": "",
-            "nanogptInputMode": "list",
             "nanogptProvider": "",
             "nanogptSubscriptionState": "",
             "nanogptUseSubscriptionEndpoint": false,
@@ -285,7 +281,6 @@
             },
             "assetWidth": -1,
             "animationSpeed": 0.4,
-            "radiusScale": 1,
             "colorScheme": {
               "bgcolor": "#282a36",
               "darkbg": "#21222c",
@@ -432,25 +427,12 @@
             "vertexPrivateKey": "",
             "vertexRegion": "global",
             "seperateParametersEnabled": false,
-            "seperateModels": {
-              "memory": "",
-              "emotion": "",
-              "translate": "",
-              "otherAx": ""
-            },
             "seperateParameters": {
               "memory": {},
               "emotion": {},
               "translate": {},
               "otherAx": {},
               "overrides": {}
-            },
-            "fallbackModels": {
-              "memory": [],
-              "emotion": [],
-              "translate": [],
-              "otherAx": [],
-              "model": []
             },
             "customFlags": [],
             "enableCustomFlags": false,
@@ -650,6 +632,13 @@
                 "action": "loadout"
               }
             ],
+            "fallbackModels": {
+              "memory": [],
+              "emotion": [],
+              "translate": [],
+              "otherAx": [],
+              "model": []
+            },
             "customModels": [],
             "authRefreshes": [],
             "openAIFlexProcessing": false,
@@ -723,6 +712,12 @@
             "thinkingTokens": null,
             "outputImageModal": false,
             "seperateModelsForAxModels": false,
+            "seperateModels": {
+              "memory": "",
+              "emotion": "",
+              "translate": "",
+              "otherAx": ""
+            },
             "fallbackWhenBlankResponse": false
           },
           "preset": {

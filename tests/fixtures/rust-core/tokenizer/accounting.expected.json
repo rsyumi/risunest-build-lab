@@ -4,9 +4,9 @@
   "fixtureSha256": "4f2c71e04963c2a2fe9f205efdebcc7ebcb48119207b1a08e6c59c1aba4a02a7",
   "tsSourceSha256": {
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
-    "src/ts/process/files/inlays.ts": "616e5773c2d200c29736fcc641e6d95272c76a54c5a7a2fb04f603e196e957c4",
-    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
-    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/process/files/inlays.ts": "c441110a7ef639d9db569256e1937bd0b02ddcbc203239907ffc8d3071939aca",
+    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
+    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4"
   },
   "node": "v24.12.0",
