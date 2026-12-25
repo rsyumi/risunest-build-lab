@@ -15669,8 +15669,8 @@
     {
       "path": "src-tauri/src/native_script/lua_edit.rs",
       "mode": "100644",
-      "bytes": 140363,
-      "sha256": "4317faa521cf253e77e55e4525e59b993888b50e2686dd304974fd9fe9e5b75f"
+      "bytes": 140590,
+      "sha256": "af175d5646f90032205ce03aab41de227f1654f5c3971eb460d598fb1ee855dc"
     },
     {
       "path": "src-tauri/src/native_script/lua_edit_tests.rs",

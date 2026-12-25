@@ -1610,6 +1610,8 @@ impl Engine {
             }).map_err(failure)?;
         }
         runtime.register_gated("logMain", false, log_gate).map_err(failure)?;
+        // `listenEdit` tells the page which edits a script listens to, so the page can skip a call. Every batch runs here.
+        runtime.register_gated("__registerEditListener", false, |_| Gated::Refused).map_err(failure)?;
         let (stop_binding, stopped) = (binding.clone(), stop.clone());
         runtime.register_gated("stopChat", false, move |arguments| {
             if holds_key(&stop_binding, arguments, false) { stopped.set(true); }
