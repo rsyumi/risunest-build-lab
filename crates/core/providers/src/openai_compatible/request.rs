@@ -5,6 +5,7 @@
 use super::js::{self, J};
 pub use crate::common::built::BuiltRequest;
 use crate::common::built::{finish, url_text};
+use crate::common::prompt_cache;
 use crate::common::tools::arguments_text;
 use super::params;
 use super::schema::simplify_schema;
@@ -38,6 +39,8 @@ pub struct RequestInputs<'a> {
     pub main_model_has_image_input: bool,
     /// OpenRouter's prompt, rendered by the owner after reformatting and preparing the template messages.
     pub instruct_prompt: Option<Text>,
+    /// `arg.chatSessionId`: the id of the chat the request belongs to.
+    pub chat_session_id: Option<&'a Text>,
     pub settings: &'a Settings,
 }
 
@@ -126,6 +129,9 @@ fn process_tool_calls(
     let all = js::units(content);
     let open = js::utf16("<tool_call>");
     let close = js::utf16("</tool_call>");
+    let mut base = js::clone_j(original, budget)?;
+    let cache_point = js::get(original, "cachePoint").is_some_and(js::truthy);
+    js::delete(&mut base, "cachePoint");
     let mut processed = Vec::new();
     let mut current: Vec<u16> = Vec::new();
     let mut at = 0;
@@ -135,13 +141,12 @@ fn process_tool_calls(
         current.extend_from_slice(&all[at..start]);
         let inner = js::from_units(&all[start + open.len()..end], budget)?;
         if let Some(call) = decode(&inner)? {
-            processed.push(tool_call_message(original, &call, js::from_units(&current, budget)?, budget)?);
+            processed.push(tool_call_message(&base, &call, js::from_units(&current, budget)?, budget)?);
             let mut reply = js::new_object();
             js::set_str(&mut reply, "role", js::str_value("tool", budget)?, budget)?;
             let texts: Vec<&Text> = call.response_texts.iter().collect();
             js::set_str(&mut reply, "content", J::Str(js::join(&texts, "\n", budget)?), budget)?;
             js::set_str(&mut reply, "tool_call_id", J::Str(call.id.copy(budget)?), budget)?;
-            js::set_str(&mut reply, "cachePoint", J::Bool(true), budget)?;
             processed.push(reply);
             current.clear();
         }
@@ -149,11 +154,12 @@ fn process_tool_calls(
     }
     let rest = js::from_units(&current, budget)?;
     if rest.trim(budget)?.len_units() != 0 {
-        let mut message = js::clone_j(original, budget)?;
+        let mut message = base;
         js::set_str(&mut message, "role", js::str_value("assistant", budget)?, budget)?;
         js::set_str(&mut message, "content", J::Str(rest), budget)?;
         processed.push(message);
     }
+    if let Some(last) = processed.last_mut().filter(|_| cache_point) { js::set_str(last, "cachePoint", J::Bool(true), budget)?; }
     Ok(processed)
 }
 
@@ -278,7 +284,8 @@ fn chat_messages(
             if flagged(LlmFlag::DeepSeekPrefix) && index == count - 1 && is_assistant {
                 js::set_str(message, "prefix", J::Bool(true), budget)?;
             }
-            if flagged(LlmFlag::DeepSeekThinkingInput) && index == count - 1 && is_assistant {
+            let keep_reasoning = flagged(LlmFlag::KimiK3PreservedThinking) || (flagged(LlmFlag::DeepSeekThinkingInput) && index == count - 1);
+            if keep_reasoning && is_assistant {
                 if let Some(J::Arr(thoughts)) = js::get(message, "thoughts") {
                     if !thoughts.is_empty() {
                         let texts = thoughts.iter().map(|item| match item { J::Str(text) => Ok(text), _ => Err(BuildError::Unsupported("thought-not-text")) }).collect::<Result<Vec<_>, _>>()?;
@@ -287,7 +294,7 @@ fn chat_messages(
                     }
                 }
             }
-            for key in ["memo", "removable", "attr", "multimodals", "thoughts", "cachePoint"] { js::delete(message, key); }
+            for key in ["memo", "removable", "attr", "multimodals", "thoughts"] { js::delete(message, key); }
         }
         if reverse_proxy && settings.reverse_proxy_ooba_mode && role.as_ref().is_some_and(|role| role.equals_ascii(b"system")) {
             if let Some(content) = string_of(js::get(message, "content")) {
@@ -411,14 +418,23 @@ pub fn build_request(
             js::set_str(&mut body, "prompt", J::Str(prompt), budget)?;
         }
     }
+    if let Some(J::Str(model)) = js::get(&body, "model") {
+        let model = model.copy(budget)?;
+        if let Some(J::Arr(messages)) = js::get_mut(&mut body, "messages") {
+            prompt_cache::apply_chat_cache_points(messages, &model, budget)?;
+            if let Some(key) = prompt_cache::cache_key(&model, messages, inputs.chat_session_id, budget)? {
+                js::set_str(&mut body, "prompt_cache_key", J::Str(key), budget)?;
+            }
+        }
+    }
     for (name, value) in &call.sampling { params::set_object_value(&mut body, name, js::from_value(value, budget)?, budget)?; }
     if flagged(LlmFlag::DeepSeekThinkingToggle) {
         if settings.deepseek_thinking_enabled {
             let mut thinking = js::new_object();
             js::set_str(&mut thinking, "type", js::str_value("enabled", budget)?, budget)?;
-            let effort = match &settings.deepseek_reasoning_effort { Some(effort) => J::Str(effort.copy(budget)?), None => js::str_value("high", budget)? };
-            js::set_str(&mut thinking, "reasoning_effort", effort, budget)?;
             js::set_str(&mut body, "thinking", thinking, budget)?;
+            let effort = match &settings.deepseek_reasoning_effort { Some(effort) => J::Str(effort.copy(budget)?), None => js::str_value("high", budget)? };
+            js::set_str(&mut body, "reasoning_effort", effort, budget)?;
             for key in ["temperature", "top_p", "frequency_penalty", "presence_penalty"] { js::delete(&mut body, key); }
         } else {
             let mut thinking = js::new_object();

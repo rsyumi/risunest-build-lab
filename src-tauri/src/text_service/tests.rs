@@ -563,8 +563,5 @@ fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
             Err(TextFailure { code: "failed", name: Some("markdown-highlights".into()) }));
         let notes = render_markdown(json!([{"text": "# \"$$x$$\"\n\n<b>1</b>"}]), "releaseNotes").unwrap();
         assert_eq!(notes, [json!({"kind": "html", "html": "<h1>&quot;$$x$$&quot;</h1>\n<p>&lt;b&gt;1&lt;/b&gt;</p>\n"})]);
-        let inline = render_markdown(json!([{"text": "one *two*"}, {"text": "- $$x$$"}, {"text": "- $$x$$", "math": ["<math>x</math>"]}]), "inline").unwrap();
-        assert_eq!(inline, [json!({"kind": "html", "html": "one <em>two</em>"}), json!({"kind": "math", "tex": ["x"]}),
-            json!({"kind": "html", "html": "- <math>x</math>"})]);
     });
 }

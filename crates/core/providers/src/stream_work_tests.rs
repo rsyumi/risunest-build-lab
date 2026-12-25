@@ -26,7 +26,7 @@ impl Reader {
             Self::Chat(reader) => { reader.push(part, budget).unwrap(); }
             Self::Responses(reader) => { reader.push(part, budget).unwrap(); }
             Self::Claude(reader) => reader.push(part, 1 << 22, 1 << 22, budget).unwrap(),
-            Self::Gemini(reader) => { reader.push(part, 1 << 22, 1 << 22, budget).unwrap(); }
+            Self::Gemini(reader) => { reader.push(part, 1 << 22, budget).unwrap(); }
         }
     }
 
@@ -83,8 +83,9 @@ fn an_unfinished_line_is_not_read_again_for_every_part() {
             format!(r#"data: {{"candidates":[{{"content":{{"parts":[{{"text":"abcd"}},{{"inlineData":{{"data":"{image}"}}}}]}}}}]}}"#)),
     ];
     for (name, mut reader, line) in cases {
-        let budget = budget(line.len() * WORK_PER_BYTE);
-        for part in line.as_bytes().chunks(READ) { reader.push(part, &budget); }
+        let body = format!("{line}\n\n");
+        let budget = budget(body.len() * WORK_PER_BYTE);
+        for part in body.as_bytes().chunks(READ) { reader.push(part, &budget); }
         assert_eq!(reader.text(&budget).as_unicode(), Some("abcd"), "{name}");
     }
 }

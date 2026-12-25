@@ -52,8 +52,8 @@ export function activateLore(): Promise<LoreActivation> {
     return loadLoreBookV3PromptFromCompatibilitySnapshot()
 }
 
-export function renderMarkdownTexts(texts: string[], options: { inline?: boolean } = {}): string[] {
-    return texts.map((text) => renderMarkdownText(text, options.inline))
+export function renderMarkdownTexts(texts: string[]): string[] {
+    return texts.map(renderMarkdownText)
 }
 
 export function renderPostTranslation(text: string, settings?: MarkdownRenderSettings): Promise<string> {

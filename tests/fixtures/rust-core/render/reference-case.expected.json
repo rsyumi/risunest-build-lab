@@ -4,7 +4,6 @@
   "fixtureSha256": "136f0ddc216b94bd6e3a1e7624d24dcf68993865ea4488ac6e9fd4d7d8e0900a",
   "tsSourceSha256": {},
   "node": "v24.12.0",
-  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {

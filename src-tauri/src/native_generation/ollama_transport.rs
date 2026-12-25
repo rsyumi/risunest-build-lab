@@ -300,14 +300,44 @@ pub(super) struct Delivery<'a> {
     sink: &'a mut dyn OutputSink, cancel: &'a Cancellation, budget: &'a Budget,
     cloud: bool, output_secrets: Option<DiagnosticSecrets>, progress: StreamProgress,
     last: Option<Arc<Snapshot>>, in_flight: Option<Arc<Snapshot>>, next: u64,
+    /// What the terminal snapshot says about how each result ended.
+    finish: Arc<[Option<String>]>,
 }
+
+/// Why the model ended each result, in the order of the results and without credentials. It is empty when no reason is
+/// known.
+pub(super) fn finish_reasons<'t>(reasons: impl IntoIterator<Item = Option<&'t Text>>, secrets: &DiagnosticSecrets, budget: &Budget)
+    -> Result<Vec<Option<String>>, Failure> {
+    let reasons = reasons.into_iter().map(|reason| {
+        let Some(reason) = reason.filter(|reason| reason.len_units() != 0) else { return Ok(None) };
+        let reason = reason.copy(budget).map_err(|error| at(Stage::Transform, error))?;
+        let reason = secrets.output(reason, budget)?;
+        Ok(Some(reason.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&reason.units().collect::<Vec<_>>()))))
+    }).collect::<Result<Vec<_>, Failure>>()?;
+    Ok(if reasons.iter().any(Option::is_some) { reasons } else { Vec::new() })
+}
+
+/// Publishes a buffered text reply together with the reasons the model gave for ending it.
+pub(super) async fn deliver_finished(result: Result<(Text, Vec<Option<String>>), Failure>, limits: TransportLimits, context: &TransportContext,
+    sink: &mut dyn OutputSink) -> Outcome {
+    let mut delivery = Delivery::new(context, sink);
+    let result = match result {
+        Ok((text, finish)) => {
+            delivery.finished(finish);
+            delivery.publish_buffered(Value::Text(text), limits).await
+        }
+        Err(failure) => Err(failure),
+    };
+    delivery.settle(result)
+}
+
 impl<'a> Delivery<'a> {
     pub(super) fn new(context: &'a TransportContext, sink: &'a mut dyn OutputSink) -> Self {
         Self::with_budget(&context.cancel, &context.budget, sink)
     }
 
     fn with_budget(cancel: &'a Cancellation, budget: &'a Budget, sink: &'a mut dyn OutputSink) -> Self {
-        Self { sink, cancel, budget, cloud: false, output_secrets: None, progress: StreamProgress::Silent, last: None, in_flight: None, next: 1 }
+        Self { sink, cancel, budget, cloud: false, output_secrets: None, progress: StreamProgress::Silent, last: None, in_flight: None, next: 1, finish: Arc::default() }
     }
 
     fn configure_response(&mut self, cloud: Option<&CloudRequest>, secrets: Option<RequestSecrets>) -> Option<DiagnosticSecrets> {
@@ -336,6 +366,9 @@ impl<'a> Delivery<'a> {
     pub(super) async fn publish_buffered(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
         self.publish_snapshot(value, limits, true, true).await
     }
+
+    /// Gives the terminal snapshot its [`finish_reasons`].
+    pub(super) fn finished(&mut self, reasons: Vec<Option<String>>) { self.finish = reasons.into(); }
 
     pub(super) fn stream_opened(&mut self) { self.sink.stream_opened(); }
 
@@ -392,9 +425,11 @@ impl<'a> Delivery<'a> {
                 return Err(Failure::Limit("formatted-output-bytes"));
             }
         }
-        let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
+        let finish = if terminal { self.finish.clone() } else { Arc::default() };
+        let reasons = finish.iter().map(|reason| size_of::<Option<String>>() + reason.as_ref().map_or(0, String::len)).sum::<usize>();
+        let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>() + reasons).map_err(|error| at(Stage::Credit, error))?;
         let terminal_repeat = terminal && !buffered && matches!(self.progress, StreamProgress::Previewed);
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role, finish: Arc::default() });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role, finish });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {

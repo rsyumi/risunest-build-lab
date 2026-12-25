@@ -22,10 +22,9 @@ const TAGS: [(&str, AssetTag); 12] = [
 ];
 
 impl AssetTag {
-    /// `imageCBS`, the tags `hideAllImages` swaps for the placeholder image.
+    /// `imageCBS`, the tags `hideAllImages` empties.
     fn hidden_with_images(self) -> bool {
-        matches!(self, AssetTag::Img | AssetTag::Image | AssetTag::Emotion | AssetTag::Asset | AssetTag::Bg | AssetTag::Raw | AssetTag::Path
-            | AssetTag::Source)
+        matches!(self, AssetTag::Img | AssetTag::Image | AssetTag::Emotion | AssetTag::Asset | AssetTag::Bg | AssetTag::Raw | AssetTag::Path)
     }
     /// The tags whose path goes through `resolveImage` before `getFileSrc`.
     fn image_source(self) -> bool { matches!(self, AssetTag::Img | AssetTag::Image | AssetTag::Raw | AssetTag::Path | AssetTag::Asset) }
@@ -194,16 +193,6 @@ fn replace_all(text: &[u16], needle: &[u16], replacement: &[u16], meter: &Meter)
 
 enum Plan { Hidden, Placeholder(&'static str), Lookup(usize) }
 
-/// `hiddenImageSrc` (`src/ts/parser/hideImages.ts`).
-pub(crate) const HIDDEN_IMAGE_SRC: &str = "/hidden-image.svg";
-
-/// The placeholder `<img>` of a tag `hideAllImages` hides, `width` being the style of `assetWidth`.
-fn hidden_image(out: &mut Units, before: &str, width: &[u16], tail: &str) {
-    out.extend(s(&format!("{before}<img src=\"{HIDDEN_IMAGE_SRC}\" alt=\"\" style=\"")));
-    out.extend_from_slice(width);
-    out.extend(s(tail));
-}
-
 const CHAR_PLACEHOLDER: &str = "\u{e9b4}CHAR\u{e9b4}";
 const USER_PLACEHOLDER: &str = "\u{e9b4}USER\u{e9b4}";
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "webm", "avi", "m4p", "m4v"];
@@ -320,17 +309,7 @@ pub fn parse_additional_assets(data: &Text, inputs: &AssetInputs, answers: &Asse
         pos = tag.end;
         let before = out.len();
         let lookup = match plan {
-            Plan::Hidden => {
-                match tag.tag {
-                    AssetTag::Raw | AssetTag::Path | AssetTag::Source => out.extend(s(HIDDEN_IMAGE_SRC)),
-                    AssetTag::Bg => {}
-                    AssetTag::Image => hidden_image(&mut out, "<div class=\"risu-inlay-image\">", &width, "\"/></div>\n"),
-                    _ => hidden_image(&mut out, "", &width, " \"/>"),
-                }
-                meter.alloc(2 * (out.len() - before))?;
-                meter.text(out.len())?;
-                continue;
-            }
+            Plan::Hidden => continue,
             Plan::Placeholder(placeholder) => {
                 out.extend(s(placeholder));
                 continue;
@@ -386,22 +365,6 @@ mod tests {
         let limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 22, max_depth: 128,
             max_work };
         Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
-    }
-
-    /// The placeholder stands for a hidden `source` tag, so it needs no selected character.
-    #[test]
-    fn a_hidden_source_tag_renders_without_a_selected_character() {
-        let budget = budget(1 << 20);
-        let text = |value: &str| Text::from_str(value, &budget).expect("text");
-        let id = text("c");
-        let character = AssetCharacter { asset_width: None, chat_id: 0.0, cha_id: &id, character_image: None, user_image: None, sources_throw: true };
-        let render = |hide_all_images| {
-            let inputs = AssetInputs { character: &character, hide_all_images, mode: AssetMode::Normal };
-            parse_additional_assets(&text("a {{source::char}} b"), &inputs, &AssetAnswers::default(), &budget)
-        };
-        assert!(matches!(render(false), Err(RenderError::Unsupported("asset-source"))));
-        let Ok(AssetStep::Done(shown)) = render(true) else { panic!("a hidden tag asks for nothing") };
-        assert!(shown.units().eq("a /hidden-image.svg b".encode_utf16()));
     }
 
     /// A line of 10 000 openers without `}}` costs work linear in its length, and so does one closed tag after

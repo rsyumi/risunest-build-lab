@@ -254,9 +254,9 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     }
                     blank
                 }
-                // A noRetry result ends the entire fallback list and names an explicitly selected model.
+                // A noRetry result ends the entire fallback list and names an explicitly selected model before its own.
                 HostReply::Llm(Err(_)) if flags.no_retry => {
-                    model = target.explicit.clone();
+                    model = target.explicit.clone().or(model);
                     false
                 }
                 // The hooks and the rules on a reply apply only to one buffered text.
@@ -404,6 +404,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
             result => {
                 let result = result.map(|reply| match reply { Reply::Buffered(text) => text, _ => unreachable!() });
                 let retry = result.as_ref().is_err_and(plugin_transport::retryable);
+                flags.no_retry = result.as_ref().is_err_and(plugin_transport::refuses_retry);
                 (super::provider_http::deliver(result, context.limits, transport, &mut sink).await, false, retry)
             }
         }

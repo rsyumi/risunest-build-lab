@@ -1,6 +1,6 @@
 //! A streamed reply is stored whole, however many reads it takes, and its scripts can read a long chat.
-use super::{output_harness, phase, Phase};
-use crate::native_generation::{ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::{OwnerExecution, OwnerLimits}};
+use super::{output_harness, output_host, phase, Phase};
+use crate::native_generation::{cbs::PluginCapture, ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::{OwnerExecution, OwnerLimits}};
 use serde_json::{json, Value};
 
 /// A provider family: its preset, and one event with a text or with a thought.
@@ -35,10 +35,15 @@ async fn send(route: &Route, piece: &'static str, thoughts: usize, texts: usize,
     };
     let mut parts = vec![event(true); thoughts];
     parts.extend(vec![event(false); texts]);
-    let kind = if route.format.is_none() {
+    if route.format.is_none() {
         parts.push(b"{\"model\":\"synthetic-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_vec());
-        "application/x-ndjson"
-    } else { "text/event-stream" };
+    }
+    send_parts(route, parts, limits).await
+}
+
+/// Sends once and answers with `parts`. Returns the execution and the stored reply.
+async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, limits: OwnerLimits) -> (OwnerExecution, String) {
+    let kind = if route.format.is_none() { "application/x-ndjson" } else { "text/event-stream" };
     let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], parts, End::Finish)]).await;
     let preset = match route.format {
         Some(format) => json!({"aiModel":"reverse_proxy","customAPIFormat":format,"customProxyRequestModel":"synthetic-model",
@@ -85,6 +90,48 @@ async fn a_limit_reached_by_a_reply_keeps_what_came_and_names_the_reply() {
         assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("limit", Some("body")), "{}: {failure:?}", route.name);
         let kept = pieces(&stored, "abcd");
         assert!(kept > 100 && kept < 4_000 && stored.len() == kept * 4, "{}: {kept} of 4000", route.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gemini_reply_passes_over_a_broken_event_and_keeps_an_unfinished_last_one() {
+    let route = ROUTES.iter().find(|route| route.name == "gemini").unwrap();
+    let event = |text| format!("data: {}", (route.event)(text, false));
+    for (last, expected) in [(event(" last"), "first second last"), ("data: [DONE]".to_owned(), "first second")] {
+        let parts = [event("first") + "\n\n", "data: {\"candidates\":[{\n\n".to_owned(), event(" second") + "\n\n", last];
+        let (execution, stored) = send_parts(route, parts.map(String::into_bytes).to_vec(), OwnerLimits::production()).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+        assert_eq!(stored, expected);
+    }
+}
+
+// A reply whose handlers lost their page is stored as it came. Only a stream then leaves out why it ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_off_reply_says_so_unless_its_stream_is_stored_without_its_scripts() {
+    for (streaming, lost) in [(false, false), (false, true), (true, false), (true, true)] {
+        let field = if streaming { "delta" } else { "message" };
+        let reply = json!({"choices":[{"index":0,field:{"role":"assistant","content":"Cut off."},"finish_reason":"length"}]});
+        let (kind, body) = if streaming { ("text/event-stream", format!("data: {reply}\n\ndata: [DONE]\n\n")) }
+            else { ("application/json", reply.to_string()) };
+        let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], vec![body.into_bytes()], End::Finish)]).await;
+        let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":streaming},"preset":{"aiModel":"reverse_proxy",
+            "customAPIFormat":0,"customProxyRequestModel":"synthetic-model","proxyKey":"synthetic-key",
+            "forceReplaceUrl":format!("{}/v1/chat/completions", server.origin)}}));
+        if lost {
+            let mut host = output_host(false);
+            host.plugins = Some(PluginCapture { settled: true, edit_output: 1, ..Default::default() });
+            harness.intent.host = Some(host);
+        }
+        let ready = harness.ready().await;
+        let execution = tokio::time::timeout(std::time::Duration::from_secs(60), harness.execute(ready)).await.expect("the send did not end").unwrap();
+        assert_eq!(phase(&execution), if lost { Phase::Failed } else { Phase::Completed }, "{:?}", execution.diagnostic);
+        let rows = harness.messages();
+        let row = rows.last().unwrap();
+        assert_eq!(row["data"], "Cut off.");
+        assert!(row["generationInfo"]["generationId"].is_string());
+        let ended = ["stopReason", "truncated"].map(|field| row["generationInfo"].get(field).cloned());
+        let expected = if streaming && lost { [None, None] } else { [Some(json!("length")), Some(json!(true))] };
+        assert_eq!(ended, expected, "streaming={streaming} lost={lost}");
     }
 }
 

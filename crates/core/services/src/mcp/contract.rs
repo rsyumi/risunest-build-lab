@@ -14,6 +14,7 @@ const AUTHORIZE: &str = "https://auth.synthetic.test/authorize";
 const TOKEN: &str = "https://auth.synthetic.test/token";
 const REGISTER: &str = "https://auth.synthetic.test/register";
 const REGISTERED: &str = r#"{"client_id":"client-1","client_secret":"secret-1"}"#;
+const HELPER: &str = r#"{"success":true,"payload":{"code":"auth-code-1"}}"#;
 
 fn id(n: u64) -> String { format!("{n:08}-0000-4000-8000-{n:012}") }
 fn result(n: u64, value: &str) -> String { format!(r#"{{"jsonrpc":"2.0","id":"{}","result":{value}}}"#, id(n)) }
@@ -125,13 +126,12 @@ fn a_failing_step_keeps_its_earlier_actions() {
 #[test]
 fn a_failing_step_keeps_its_refresh_record() {
     let b = budget();
-    // Ids 3 to 5 are the verifier and the state the login page returns; the sixth, for the `initialize` after it, fails.
+    // Ids 3 to 5 are the verifier and the state; the sixth, for the `initialize` after the login, fails.
     let mut client = unauthorized(fail_from(6), &b);
     discovered(&mut client, &discovery(AUTHORIZE, TOKEN, REGISTER), &b);
     assert!(opens_or_asks(&registered(&mut client, &b)));
     run(&mut client, vec![Event::Answer { prompt: 1, text: text("synthetic-code", &b) }], &b);
-    let helper = format!(r#"{{"success":true,"payload":{{"code":"auth-code-1","state":"{}"}}}}"#, id(5));
-    run(&mut client, json_answer(4, &helper), &b);
+    run(&mut client, json_answer(4, HELPER), &b);
     let token = r#"{"access_token":"token-1","refresh_token":"refresh-1","token_type":"Bearer"}"#;
     run(&mut client, vec![head(5, 200, Some("application/json")), Event::Chunk { request: 5, bytes: token.as_bytes().to_vec() }], &b);
     let Err(Stopped { error, actions }) = client.handle(Event::End { request: 5 }, &b) else { panic!("the step went on") };

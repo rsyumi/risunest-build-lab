@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "e7a22eb6d6eee4d070432824689ff6a479b9427266f5d30357d5f6aea2b109ce",
+  "fixtureSha256": "d6c4aa69a6693eb841b0e7d8fcf561bdb4d77f87f3dda8c3d58c5d578691f708",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
-    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
   "node": "v24.12.0",
@@ -714,6 +714,56 @@
         "outcome": {
           "type": "success",
           "result": "\n\nSynthetic final."
+        }
+      }
+    },
+    {
+      "id": "finish-reason",
+      "result": {
+        "httpError": "Error: error in request:",
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":false,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "success",
+          "result": "Cut off",
+          "finishReason": "length"
         }
       }
     }

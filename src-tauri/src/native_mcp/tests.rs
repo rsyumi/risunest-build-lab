@@ -233,21 +233,6 @@ struct TestPage {
     stored: Mutex<Vec<(String, Json)>>,
 }
 
-/// The text a user enters after the login of the last opened address: the code and that login's `state`. A `code` with
-/// a state is entered as it is.
-fn entered(code: &str, opened: Option<&String>) -> String {
-    if code.contains('.') { return code.to_owned(); }
-    let state = opened.and_then(|url| url.split('&').find_map(|pair| pair.strip_prefix("state="))).unwrap_or_default();
-    format!("{code}.{state}")
-}
-
-/// The code helper's answer: the code to exchange and the state of the login that gave the entered text.
-fn helper_answer(seen: &Seen) -> Answer {
-    let text = seen.rpc()["code"].as_str().unwrap_or_default().to_owned();
-    let (code, state) = text.split_once('.').unwrap_or((&text, ""));
-    json_answer(200, json!({"success": true, "payload": {"code": format!("exchanged-{code}"), "state": state}}), &[])
-}
-
 /// Serves the page's requests as the page does, answering every prompt with `code`.
 fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -267,11 +252,9 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                     #[cfg(desktop)]
                     WireRequest::ApproveStdio { .. } => panic!("unexpected local approval"),
                     WireRequest::OpenUrl { url, .. } => page.opened.lock().unwrap().push(url),
-                    WireRequest::Prompt { id, message, default } => {
-                        assert_eq!(default, None);
+                    WireRequest::Prompt { id, message } => {
                         page.prompts.lock().unwrap().push(message.to_owned());
-                        let text = entered(code, page.opened.lock().unwrap().last());
-                        owner.page.answer(consumer, id, Some(json!(text).to_string()));
+                        owner.page.answer(consumer, id, Some(json!(code).to_string()));
                     }
                     WireRequest::LoadRefresh { id, entry } => {
                         let record = page.records.lock().unwrap().get(&entry).cloned();
@@ -289,22 +272,12 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
     })
 }
 
-/// [`google_settings_page`] for a page whose search address nobody changed.
 pub(crate) async fn google_page(owner: &McpOwner, settings: &Json, answers: &[&str], mut store: impl FnMut(Json, Json) -> bool) {
-    google_settings_page(owner, &json!([settings[0], settings[1], null]), answers, |[key, engine, _]| store(key, engine)).await;
-}
-
-/// Serves the search settings and prompts. A prompt filled with a text keeps it where `answers` has none for it.
-pub(crate) async fn google_settings_page(owner: &McpOwner, settings: &Json, answers: &[&str], mut store: impl FnMut([Json; 3]) -> bool) {
     let consumer = Uuid::new_v4();
     let mut after = 0;
     let mut loaded = None;
-    let mut answers = answers.iter();
-    let mut prompts = [
-        ("Please enter your Google Custom Search API Key:", None),
-        ("Please enter your Google Custom Search Engine ID:", None),
-        ("Custom Search API address (keep the default to use Google):", Some("https://customsearch.googleapis.com/customsearch/v1")),
-    ].into_iter();
+    let mut prompts = ["Please enter your Google Custom Search API Key:", "Please enter your Google Custom Search Engine ID:"]
+        .into_iter().zip(answers);
     loop {
         let requests = match owner.page.next(consumer, after, MAX_PAGE_WAIT).await {
             PageBatch::Requests { requests, through } => { after = through; requests }
@@ -317,14 +290,14 @@ pub(crate) async fn google_settings_page(owner: &McpOwner, settings: &Json, answ
                     loaded = Some(id);
                     (id, settings.to_string())
                 }
-                WireRequest::Prompt { id, message, default } => {
-                    assert_eq!(Some((message, default)), prompts.next());
-                    let answer = answers.next().copied().or(default).expect("unexpected Google Search prompt");
+                WireRequest::Prompt { id, message } => {
+                    let (expected, answer) = prompts.next().expect("unexpected Google Search prompt");
+                    assert_eq!(message, expected);
                     (id, json!(answer).to_string())
                 }
-                WireRequest::StoreGoogleSearch { id, load_id, key, engine, base } => {
+                WireRequest::StoreGoogleSearch { id, load_id, key, engine } => {
                     assert_eq!(loaded.take(), Some(load_id));
-                    if !store([key, engine, base].map(|value| serde_json::from_str(value.get()).unwrap())) {
+                    if !store(serde_json::from_str(key.get()).unwrap(), serde_json::from_str(engine.get()).unwrap()) {
                         owner.page.answer(consumer, id, None);
                         continue;
                     }
@@ -335,17 +308,6 @@ pub(crate) async fn google_settings_page(owner: &McpOwner, settings: &Json, answ
             owner.page.answer(consumer, id, Some(answer));
         }
     }
-}
-
-/// A search server that answers every request with `status` and `body`.
-pub(crate) struct SearchServer { peer: Peer }
-
-impl SearchServer {
-    pub(crate) async fn start(status: u16, body: &'static str) -> Self {
-        Self { peer: peer(move |_: &Seen| Answer::Whole(status, Vec::new(), body.as_bytes().to_vec())).await }
-    }
-    pub(crate) fn origin(&self) -> &str { &self.peer.origin }
-    pub(crate) fn paths(&self) -> Vec<String> { self.peer.log.seen().into_iter().map(|seen| seen.path).collect() }
 }
 
 fn parse(json: Option<String>) -> Json { json.map_or(Json::Null, |json| serde_json::from_str(&json).unwrap()) }
@@ -483,7 +445,10 @@ fn login_required(seen: &Seen) -> Answer {
         ("POST", "/mcp" | "/other") => streamable(seen),
         ("GET", "/.well-known/oauth-authorization-server") => empty(404),
         ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
-        ("POST", "/oauthhelper/api") => helper_answer(seen),
+        ("POST", "/oauthhelper/api") => {
+            let code = seen.rpc()["code"].as_str().unwrap_or_default().to_owned();
+            json_answer(200, json!({"success": true, "payload": {"code": format!("exchanged-{code}")}}), &[])
+        }
         ("POST", "/token") => json_answer(200, json!({"access_token": "token-1", "refresh_token": "refresh-1"}), &[]),
         _ => empty(500),
     }
@@ -508,32 +473,13 @@ fn native_mcp_oauth_after_401_with_the_page_prompt() {
         let authorize = format!("{}/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=", server.origin);
         assert!(opened.len() == 1 && opened[0].starts_with(&authorize) && opened[0].ends_with("&code_challenge_method=S256"), "{opened:?}");
         assert_eq!(*page.prompts.lock().unwrap(), ["Input Authorization Code"]);
-        assert_eq!(seen[3].body, json!({"code": entered("code-1", opened.last())}).to_string());
+        assert_eq!(seen[3].body, r#"{"code":"code-1"}"#);
         assert!(seen[4].body.starts_with("grant_type=authorization_code&code=exchanged-code-1&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-1&client_secret=secret-1&code_verifier="), "{}", seen[4].body);
         assert_eq!(seen[5].header("authorization"), Some("Bearer token-1"));
         let stored = page.stored.lock().unwrap().clone();
         assert_eq!(stored, [("entry-oauth".to_owned(), json!({
             "clientId": "client-1", "clientSecret": "secret-1", "refreshToken": "refresh-1", "tokenUrl": format!("{}/token", server.origin)
         }))]);
-        owner.reset();
-        serving.await.unwrap();
-    });
-}
-
-// The code of a login the client did not start is not exchanged, whatever server the browser came back from.
-#[test]
-fn native_mcp_refuses_the_code_of_another_login() {
-    run(async {
-        let server = peer(login_required).await;
-        let (owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
-        let page = Arc::new(TestPage::default());
-        let serving = serve_page(owner.clone(), page.clone(), "code-1.state-of-another-login");
-        let instance = owner.open("entry-oauth", &format!("{}/mcp", server.origin)).await.unwrap();
-        let reply = owner.connect(instance, true).await;
-        assert!(matches!(&reply, Some(Reply::Threw { error, .. }) if error == r#""Error: OAuth state mismatch""#), "{reply:?}");
-        let paths: Vec<String> = server.log.seen().into_iter().map(|request| request.path).collect();
-        assert_eq!(paths, ["/mcp", "/.well-known/oauth-authorization-server", "/register", "/oauthhelper/api"]);
-        assert!(page.stored.lock().unwrap().is_empty());
         owner.reset();
         serving.await.unwrap();
     });
@@ -552,7 +498,7 @@ fn native_mcp_a_call_without_login_never_reaches_the_page() {
                 ("POST", "/mcp") => streamable(seen),
                 ("GET", "/.well-known/oauth-authorization-server") => empty(404),
                 ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
-                ("POST", "/oauthhelper/api") => helper_answer(seen),
+                ("POST", "/oauthhelper/api") => json_answer(200, json!({"success": true, "payload": {"code": "exchanged"}}), &[]),
                 ("POST", "/token") => json_answer(200, json!({"access_token": format!("token-{}", token.load(Ordering::SeqCst)), "refresh_token": "refresh"}), &[]),
                 _ => empty(500),
             }
@@ -597,7 +543,7 @@ fn native_mcp_logins_follow_one_another() {
         let entries = ["/mcp", "/other"].map(|path| format!("{}{path}", server.origin));
         let consumer = Uuid::new_v4();
         let (mut after, mut asked) = (0, Vec::new());
-        // Serves the page until a prompt, and gives its id with the logins opened so far.
+        // Serves the page until a prompt, and gives its id with the number of logins opened so far.
         let mut until_prompt = async |wait: Duration| loop {
             let PageBatch::Requests { requests, through } = owner.page.next(consumer, after, wait).await else { return None };
             after = through;
@@ -611,7 +557,7 @@ fn native_mcp_logins_follow_one_another() {
                     _ => panic!("unexpected page request"),
                 }
             }
-            if let Some(id) = prompt { return Some((id, asked.clone())); }
+            if let Some(id) = prompt { return Some((id, asked.len())); }
         };
         let login = |entry: String| {
             let owner = owner.clone();
@@ -633,18 +579,18 @@ fn native_mcp_logins_follow_one_another() {
         server.log.until(registered(2)).await;
         owner.select(&[]);
         let messages = tokio::join!(message(&owner, &entries[0]), message(&owner, &entries[1]));
-        assert_eq!((opened.len(), messages), (1, (None, None)));
+        assert_eq!((opened, messages), (1, (None, None)));
         // A login whose client closes before its turn opens no page.
         owner.close(waiting);
-        owner.page.answer(consumer, code, Some(json!(entered("code-1", opened.last())).to_string()));
+        owner.page.answer(consumer, code, Some(json!("code-1").to_string()));
         assert_eq!(until_prompt(Duration::from_millis(500)).await, None);
         assert_eq!(returned(first.await.unwrap()), init_result());
         assert!(!matches!(second.await.unwrap(), Some(Reply::Returned { .. })));
 
         let (_, second) = login(entries[1].clone()).await;
         let (code, opened) = until_prompt(MAX_PAGE_WAIT).await.expect("the next login asks for its code");
-        assert_eq!(opened.len(), 2);
-        owner.page.answer(consumer, code, Some(json!(entered("code-2", opened.last())).to_string()));
+        assert_eq!(opened, 2);
+        owner.page.answer(consumer, code, Some(json!("code-2").to_string()));
         assert_eq!(returned(second.await.unwrap()), init_result());
         owner.reset();
     });

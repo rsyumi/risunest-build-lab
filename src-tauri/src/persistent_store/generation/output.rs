@@ -415,14 +415,7 @@ impl PersistentStore {
                 let Value::Object(fields) = json!({ "role": role, "data": text, "chatId": previous.message_id,
                     "saying": previous.target.character_id, "time": previous.message_time }) else { unreachable!() };
                 message.as_object_mut().expect("output row is an object").extend(fields);
-                if let Some(info) = info {
-                    let stage1 = previous.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
-                    message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
-                        "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
-                        "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
-                    if let Some(tokens) = &info.token_breakdown { message["generationInfo"]["tokenBreakdown"] = tokens.clone(); }
-                    message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
-                }
+                if let Some(info) = info { write_output_info(&mut message, &previous, info); }
                 if !variants.is_empty() {
                     // Each candidate copies the row as the send appended it, before its stage timings were recorded.
                     let mut snapshot = message.clone();
@@ -432,16 +425,22 @@ impl PersistentStore {
                     let candidates: Vec<Value> = variants.iter().enumerate().map(|(index, text)| {
                         let mut row = snapshot.clone();
                         row["data"] = Value::String(text.clone());
+                        if let Some(info) = info { write_finish_reason(&mut row, info, index); }
                         json!({ "id": format!("{group}:{index}"), "messages": [row] })
                     }).collect();
                     message["responseVariants"] = json!({ "groupId": group, "selectedId": format!("{group}:0"), "candidates": candidates });
                 }
+                if let Some(info) = info { write_finish_reason(&mut message, info, 0); }
             } else if !empty_choices {
                 message["data"] = Value::String(text.into_owned());
-                // A partial or provisional choice keeps the original timing until the completed reply.
-                if let Some(info) = info.filter(|info| streamed_tail(&previous).is_some() && info.stage4_started.is_some()
-                    && matches!(output, CheckpointRows::Reply { .. } | CheckpointRows::FinalChoices { .. })) {
-                    update_output_timings(&mut message, info);
+                if let Some(info) = info.filter(|_| streamed_tail(&previous).is_some()) {
+                    if previous.checkpoint == 0 && !info.empty {
+                        // A continued message takes over the information of the reply that extends it.
+                        write_output_info(&mut message, &previous, info);
+                        write_finish_reason(&mut message, info, 0);
+                    } else if info.stage4_started.is_some() && matches!(output, CheckpointRows::Reply { .. } | CheckpointRows::FinalChoices { .. }) {
+                        update_output_timings(&mut message, info);
+                    }
                 }
             }
             let edits = match effects.and_then(|plan| plan.reply_edits.as_ref()) {

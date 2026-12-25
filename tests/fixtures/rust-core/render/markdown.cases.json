@@ -12,7 +12,6 @@
 {"id":"block-leading-spaces","source":"   indented three"},
 {"id":"block-four-space-indent","source":"    not code here"},
 {"id":"block-tab-indent","source":"\tstill a paragraph"},
-{"id":"block-text-of-an-indented-element","source":"\n    \"one\" *two*\n    - three  \n"},
 {"id":"block-crlf","source":"a\r\nb\r\n\r\nc"},
 {"id":"block-cr-only","source":"a\rb\r\rc"},
 {"id":"block-nul","source":"a\u0000b"},
