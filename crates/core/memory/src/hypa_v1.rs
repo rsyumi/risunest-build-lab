@@ -27,7 +27,6 @@ pub struct EmbeddingTarget {
     custom_model: Text,
     identity_model: Text,
     identity_endpoint: Text,
-    local: bool,
     summary_chunks: bool,
     /// The texts `HypaProcessorV2` puts into one request.
     experimental: Option<usize>,
@@ -44,20 +43,18 @@ impl EmbeddingTarget {
             if custom_model.len_units() > 0 { name.append(&Text::from_str(":", budget)?)?; name.append(&custom_model)?; }
             (name, custom_endpoint.copy(budget)?)
         } else { (model.copy(budget)?, Text::from_str("", budget)?) };
-        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint, local: false, summary_chunks: false, experimental: None })
+        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint, summary_chunks: false, experimental: None })
     }
     fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { model: self.model.copy(budget)?, custom_endpoint: self.custom_endpoint.copy(budget)?,
             custom_model: self.custom_model.copy(budget)?, identity_model: self.identity_model.copy(budget)?,
-            identity_endpoint: self.identity_endpoint.copy(budget)?, local: self.local, summary_chunks: self.summary_chunks, experimental: self.experimental })
+            identity_endpoint: self.identity_endpoint.copy(budget)?, summary_chunks: self.summary_chunks, experimental: self.experimental })
     }
     fn voyage_limit(&self) -> Option<usize> {
         if self.model.equals_ascii(b"voyageContext3") { Some(120_000) }
         else if self.model.equals_ascii(b"voyageContext4") { Some(32_000) }
         else { None }
     }
-    /// The page runs the model, so no server limits the size of a request.
-    pub fn for_local_model(mut self) -> Self { self.local = true; self }
     pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
     pub fn for_experimental_summary(mut self, batch: usize) -> Self { self.experimental = Some(batch.max(1)); self.for_summary_chunks() }
     fn text_producer(&self) -> &'static str { if self.experimental.is_some() { "hypa-v2" } else { "hypa-v1-text" } }
@@ -66,23 +63,6 @@ impl EmbeddingTarget {
     }
     pub fn is_contextual_summary(&self) -> bool { self.summary_chunks && self.voyage_limit().is_some() }
     pub fn cache_key(&self, document: &Text, budget: &Budget) -> Result<CacheKey, StageError> { Ok(key::key(document, self, budget)?.0) }
-    /// The end of each request that `embedDocuments` or `getEmbeds` makes for `texts`.
-    pub fn request_ends(&self, texts: &[Text], purpose: EmbeddingPurpose, budget: &Budget) -> Result<OwnedVec<usize>, StageError> {
-        let mut requests = Requests::new(self, REQUEST_ROWS, purpose == EmbeddingPurpose::Document && self.voyage_limit().is_none(), budget)?;
-        let mut all = OwnedVec::new(budget)?;
-        for (index, text) in texts.iter().enumerate() {
-            let nfc_bytes = if requests.voyage.is_some() { key::key(text, self, budget)?.1 } else { 0 };
-            requests.push(text, nfc_bytes, budget)?;
-            all.push(index)?;
-        }
-        let mut ends = OwnedVec::new(budget)?;
-        let (mut end, mut window) = (0, 0);
-        while end < texts.len() {
-            end = requests.end(all.as_slice(), end, &mut window, budget)?;
-            ends.push(end)?;
-        }
-        Ok(ends)
-    }
     pub fn model(&self) -> &Text { &self.model }
     pub fn custom_endpoint(&self) -> &Text { &self.custom_endpoint }
     pub fn custom_model(&self) -> &Text { &self.custom_model }
@@ -168,61 +148,30 @@ struct Preparation {
     documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, hits: CacheHits,
     pending: OwnedVec<usize>, vectors: OwnedVec<ProducedVector>, next: usize, stale_checked: bool,
     fresh_width: usize, requested: usize, short_reply: bool,
-    window_end: usize, requests: Requests,
+    window_end: usize, voyage: Option<(usize, OwnedVec<usize>)>,
 }
-/// `embedDocuments` sends at most this many texts in one request.
-const REQUEST_ROWS: usize = 50;
-/// The tokens that one request may hold, bounded by the UTF-8 bytes of its texts.
-const REQUEST_BYTES: usize = 110_000;
-/// How the pending texts become windows of at most `rows` texts, and how a contextual provider splits a window.
-struct Requests {
-    rows: usize,
-    /// The UTF-8 size of each text, for a service that limits the tokens of a request.
-    bytes: Option<OwnedVec<usize>>,
-    /// What a contextual provider admits per request and the size it counts for each text.
-    voyage: Option<(usize, OwnedVec<usize>)>,
+impl Preparation {
+    fn batch_end(&mut self, budget: &Budget) -> Result<usize, StageError> {
+        // embedDocuments starts a fresh set of singleton groups every 50 pending texts.
+        batch_end(self.pending.as_slice(), self.next, &mut self.window_end, 50, self.voyage.as_ref(), budget)
+    }
 }
-impl Requests {
-    fn new(target: &EmbeddingTarget, rows: usize, limited: bool, budget: &Budget) -> Result<Self, StageError> {
-        Ok(Self {
-            rows,
-            bytes: (limited && !target.local).then(|| OwnedVec::new(budget)).transpose()?,
-            voyage: target.voyage_limit().map(|limit| Ok::<_, StageError>((limit, OwnedVec::new(budget)?))).transpose()?,
-        })
+/// The end of the request that starts at `next`, inside a window of `size` texts. `bounds` holds what the provider
+/// admits per request and the size of each text.
+fn batch_end(pending: &[usize], next: usize, window: &mut usize, size: usize, bounds: Option<&(usize, OwnedVec<usize>)>, budget: &Budget)
+    -> Result<usize, StageError> {
+    if next == *window { *window = next.saturating_add(size).min(pending.len()); }
+    let Some((limit, sizes)) = bounds else { return Ok(*window); };
+    let mut end = next;
+    let mut bound = 0usize;
+    for &index in &pending[next..*window] {
+        budget.work(1)?;
+        bound = bound.saturating_add(sizes.as_slice()[index]).saturating_add(64);
+        // Keep a single oversized text intact for the provider's own tokenizer.
+        if end > next && bound > *limit { break; }
+        end += 1;
     }
-    fn push(&mut self, text: &Text, nfc_bytes: usize, budget: &Budget) -> Result<(), StageError> {
-        if let Some(bytes) = &mut self.bytes { bytes.push(text.utf8_accounting_len(budget)?)?; }
-        if let Some((_, sizes)) = &mut self.voyage { sizes.push(nfc_bytes)?; }
-        Ok(())
-    }
-    fn window_end(&self, pending: &[usize], start: usize) -> usize {
-        let full = start.saturating_add(self.rows).min(pending.len());
-        let Some(bytes) = &self.bytes else { return full; };
-        let mut size = 0usize;
-        // A text over the limit travels alone.
-        pending[start..full].iter().enumerate().find_map(|(offset, &index)| {
-            size = size.saturating_add(bytes.as_slice()[index]);
-            (offset > 0 && size > REQUEST_BYTES).then_some(start + offset)
-        }).unwrap_or(full)
-    }
-    /// The end of the request that starts at `next`, inside a window that ends at `window`.
-    fn end(&self, pending: &[usize], next: usize, window: &mut usize, budget: &Budget) -> Result<usize, StageError> {
-        if next == *window {
-            *window = self.window_end(pending, next);
-            budget.work(*window - next)?;
-        }
-        let Some((limit, sizes)) = &self.voyage else { return Ok(*window); };
-        let mut end = next;
-        let mut bound = 0usize;
-        for &index in &pending[next..*window] {
-            budget.work(1)?;
-            bound = bound.saturating_add(sizes.as_slice()[index]).saturating_add(64);
-            // Keep a single oversized text intact for the provider's own tokenizer.
-            if end > next && bound > *limit { break; }
-            end += 1;
-        }
-        Ok(end)
-    }
+    Ok(end)
 }
 enum State {
     New, Preparing(Preparation), Grouping(grouped::Grouping), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>),
@@ -279,20 +228,21 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     }
     fn initial(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Preparation, StageError> {
         let _input = budget.reserve_owned(documents.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
-        // A contextual provider limits its requests itself.
-        let mut requests = Requests::new(&self.target, REQUEST_ROWS, self.target.voyage_limit().is_none(), budget)?;
+        let mut voyage = match self.target.voyage_limit() {
+            Some(limit) => Some((limit, OwnedVec::new(budget)?)), None => None,
+        };
         let mut keys = OwnedVec::new(budget)?;
         let mut texts = OwnedVec::new(budget)?;
         for document in documents {
             let (key, nfc_bytes) = key::key(&document, &self.target, budget)?;
             keys.push(key)?;
-            requests.push(&document, nfc_bytes, budget)?;
+            if let Some((_, sizes)) = &mut voyage { sizes.push(nfc_bytes)?; }
             texts.push(document)?;
         }
         let hits = self.read_cache(keys.as_slice(), budget)?;
         let mut state = Preparation { documents: texts, keys, hits, pending: OwnedVec::new(budget)?,
             vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false,
-            window_end: 0, requests };
+            window_end: 0, voyage };
         for (index, key) in state.keys.as_slice().iter().enumerate() {
             if state.hits.get(key, budget)?.is_none() { state.pending.push(index)?; }
         }
@@ -329,7 +279,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         loop {
             budget.check()?;
             if state.next < state.pending.as_slice().len() && !state.short_reply {
-                let end = state.requests.end(state.pending.as_slice(), state.next, &mut state.window_end, budget)?;
+                let end = state.batch_end(budget)?;
                 let mut texts = OwnedVec::new(budget)?;
                 for &index in &state.pending.as_slice()[state.next..end] { texts.push(state.documents.as_slice()[index].copy(budget)?)?; }
                 state.requested = end - state.next;
@@ -572,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn document_batches_respect_what_each_model_admits() {
+    fn voyage_batches_respect_nfc_and_document_windows() {
         struct Documents<'a> { remaining: &'a [&'a str], batches: Vec<usize> }
         impl EmbeddingService for Documents<'_> {
             fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
@@ -604,13 +554,11 @@ mod tests {
         for (model, expected) in [
             ("voyageContext3", &[30, 20, 3][..]),
             ("voyageContext4", &[8, 8, 8, 8, 8, 8, 2, 1, 1, 1][..]),
-            ("ada", &[19, 18, 14, 2][..]),
-            ("MiniLM", &[50, 3][..]),
+            ("ada", &[50, 3][..]),
         ] {
             let b = budget(10_000_000, Arc::new(AtomicBool::new(false)));
             let text = |value: &str| Text::from_str(value, &b).unwrap();
             let target = EmbeddingTarget::capture(&text("auto"), Some(&text(model)), &text(""), &text(""), &b).unwrap();
-            let target = if model == "MiniLM" { target.for_local_model() } else { target };
             let service = Documents { remaining: &input, batches: Vec::new() };
             let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), service, 64).unwrap();
             let documents = input.iter().copied().map(text).collect();

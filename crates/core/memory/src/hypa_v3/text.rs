@@ -3,7 +3,6 @@
 use crate::hypa_v2::SummaryOutput;
 use risunest_ir::stage::StageError;
 use risunest_ir::text::is_whitespace;
-use risunest_ir::thoughts::replace_thought_blocks;
 use risunest_ir::{Budget, Charge, OwnedVec, Text, TextBuilder};
 use risunest_regex::engine::{CompileError, CompiledPattern, DEFAULT_COMPILE_LIMITS, DEFAULT_MATCH_LIMITS};
 
@@ -175,8 +174,7 @@ fn failed(message: &str, budget: &Budget) -> Result<SummaryOutput, StageError> {
 /// `String(error)` text of the error it throws. A `fail` reply is `Failed("Error: " + result)`.
 pub fn sub_model_summary(result: &Text, budget: &Budget) -> Result<SummaryOutput, StageError> {
     if whitespace_only(result, budget)? { return failed("Error: Empty summary returned", budget); }
-    let summary = replace_thought_blocks(units(result, budget)?.as_slice(), false, |_, _| Ok::<_, StageError>(()), budget)?;
-    let summary = Text::from_units(&summary, budget)?.trim(budget)?;
+    let summary = strip_between(result, b"<Thoughts>", b"</Thoughts>", budget)?.trim(budget)?;
     if summary.len_units() == 0 { return failed("Error: Empty summary after removing thoughts content", budget); }
     Ok(SummaryOutput::Success(summary))
 }

@@ -348,7 +348,7 @@
       }
     },
     {
-      "id": "custom-constructed-url-model-and-key",
+      "id": "custom-fresh-capture-versus-old-cache-identity",
       "input": {
         "transport": "native",
         "construct": {
@@ -466,6 +466,37 @@
                   101,
                   119
                 ]
+              },
+              "customModel": {
+                "u": [
+                  32,
+                  102,
+                  105,
+                  114,
+                  115,
+                  116,
+                  45,
+                  99,
+                  97,
+                  108,
+                  108,
+                  32
+                ]
+              },
+              "customKey": {
+                "u": [
+                  32,
+                  102,
+                  105,
+                  114,
+                  115,
+                  116,
+                  45,
+                  107,
+                  101,
+                  121,
+                  32
+                ]
               }
             },
             "purpose": "document",
@@ -480,7 +511,24 @@
               ]
             },
             "duringReply": {
-              "supaKey": {
+              "customModel": {
+                "u": [
+                  32,
+                  115,
+                  101,
+                  99,
+                  111,
+                  110,
+                  100,
+                  45,
+                  99,
+                  97,
+                  108,
+                  108,
+                  32
+                ]
+              },
+              "customKey": {
                 "u": [
                   32,
                   115,

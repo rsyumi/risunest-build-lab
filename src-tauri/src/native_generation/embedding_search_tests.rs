@@ -69,20 +69,9 @@ async fn the_page_embeds_for_its_own_search_and_the_cache_keeps_the_documents() 
     assert_eq!(given, [json!(["near", "far", "between"]), json!(["q"])]);
     assert_eq!(reply, json!({ "scored": [["near", 1], ["between", 0.625], ["far", 0.25]] }));
 
-    let (reply, given) = with_page(request(settings.clone(), r#"{"documents":["far","near"],"query":"other"}"#), &cache, &[&[&[0.0, 1.0]]]).await;
+    let (reply, given) = with_page(request(settings, r#"{"documents":["far","near"],"query":"other"}"#), &cache, &[&[&[0.0, 1.0]]]).await;
     assert_eq!(given, [json!(["other"])], "cached documents are not embedded again");
     assert_eq!(reply, json!({ "scored": [["far", 1], ["near", 0]] }));
-
-    // An index takes its texts before anything searches it.
-    let (reply, given) = with_page(request(settings.clone(), r#"{"documents":["near","added"]}"#), &cache, &[&[&[0.5, 0.0]]]).await;
-    assert_eq!((reply, given), (json!("prepared"), vec![json!(["added"])]));
-    let (reply, given) = with_page(request(settings.clone(), r#"{"documents":["near","added"],"query":"q"}"#), &cache, &[&[&[1.0, 0.0]]]).await;
-    assert_eq!((reply, given), (json!({ "scored": [["near", 1], ["added", 0.5]] }), vec![json!(["q"])]));
-
-    // Only a server limits the text of one request.
-    let long = ["a".repeat(60_000), "b".repeat(60_000)];
-    let (reply, given) = with_page(request(settings, &json!({ "documents": long }).to_string()), &cache, &[&[&[1.0, 0.0], &[0.0, 1.0]]]).await;
-    assert_eq!((reply, given), (json!("prepared"), vec![json!(long)]));
 }
 
 #[tokio::test]
@@ -121,8 +110,8 @@ async fn a_failure_names_its_cause_without_the_key() {
     let (_directory, cache) = cache();
     let refusal = || respond("401 Unauthorized", &[("content-type", "application/json")],
         vec![json!({ "error": format!("{KEY} is refused") }).to_string().into_bytes()], End::Finish);
-    let server = serve(|_, _| vec![refusal(), refusal(), refusal()]).await;
-    for input in [r#"{"documents":["a"],"query":"q"}"#, r#"{"documents":["a"]}"#, r#"{"texts":["a"],"purpose":"document"}"#] {
+    let server = serve(|_, _| vec![refusal(), refusal()]).await;
+    for input in [r#"{"documents":["a"],"query":"q"}"#, r#"{"texts":["a"],"purpose":"document"}"#] {
         let reply = run(request(custom(&server), input), cache.clone()).await.unwrap();
         let Reply::Failed { message, thrown_text: true } = reply else { panic!("{input}: {reply:?}") };
         assert_eq!(message, r#"{"error":"[redacted] is refused"}"#);
@@ -135,27 +124,23 @@ async fn a_failure_names_its_cause_without_the_key() {
         let reply = run(request(settings, r#"{"documents":[],"query":"q"}"#), cache.clone()).await.unwrap();
         assert_eq!(serde_json::to_value(reply).unwrap(), json!({ "failed": { "message": expected, "thrownText": false } }));
     }
-    assert_eq!(server.requests().len(), 3);
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[tokio::test]
 async fn vectors_alone_are_requested_in_batches_and_leave_the_cache_empty() {
     let (_directory, cache) = cache();
     let rows = |from: usize, to: usize| Value::Array((from..to).map(|row| json!([row, 0.1])).collect());
-    let server = serve(|_, _| vec![embeddings(&rows(0, 50)), embeddings(&rows(50, 60)), embeddings(&json!([[7]])), embeddings(&rows(0, 1)), embeddings(&rows(0, 1)),
-        embeddings(&rows(0, 1)), embeddings(&rows(1, 2))]).await;
+    let server = serve(|_, _| vec![embeddings(&rows(0, 50)), embeddings(&rows(50, 60)), embeddings(&json!([[7]])), embeddings(&rows(0, 1)), embeddings(&rows(0, 1))]).await;
     let texts: Vec<_> = (0..60).map(|row| format!("text {row}")).collect();
     let input = json!({ "texts": texts, "purpose": "document" }).to_string();
     let reply = run(request(custom(&server), &input), cache.clone()).await.unwrap();
     assert_eq!(serde_json::to_value(reply).unwrap()["vectors"], serde_json::to_value((0..60).map(|row| [f64::from(row), 0.1]).collect::<Vec<_>>()).unwrap());
     let reply = run(request(custom(&server), r#"{"texts":"one","purpose":"query"}"#), cache.clone()).await.unwrap();
     assert_eq!(serde_json::to_value(reply).unwrap(), json!({ "vectors": [[7.0]] }));
-    run(request(custom(&server), r#"{"documents":["text 0"],"query":"q"}"#), cache.clone()).await.unwrap();
-    // Together they pass what one request may hold.
-    let long = ["a".repeat(60_000), "b".repeat(60_000)];
-    run(request(custom(&server), &json!({ "texts": long, "purpose": "document" }).to_string()), cache).await.unwrap();
+    run(request(custom(&server), r#"{"documents":["text 0"],"query":"q"}"#), cache).await.unwrap();
     let inputs: Vec<_> = bodies(&server).into_iter().map(|body| body["input"].clone()).collect();
-    assert_eq!(inputs, [json!(texts[..50]), json!(texts[50..]), json!("one"), json!(["text 0"]), json!("q"), json!(long[..1]), json!(long[1..])]);
+    assert_eq!(inputs, [json!(texts[..50]), json!(texts[50..]), json!("one"), json!(["text 0"]), json!("q")]);
 }
 
 #[tokio::test]

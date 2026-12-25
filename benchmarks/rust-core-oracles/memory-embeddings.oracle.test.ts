@@ -29,10 +29,6 @@ vi.mock('@tauri-apps/plugin-http', async (original) => ({
 import * as globalApi from '../../src/ts/globalApi.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database } from '../../src/ts/storage/database.svelte'
 import { HypaProcesser, type HypaModel } from '../../src/ts/process/memory/hypamemory'
-import { HypaProcessorV2 } from '../../src/ts/process/memory/hypamemoryv2'
-import { TaskRateLimiter } from '../../src/ts/process/memory/taskRateLimiter'
-import * as embeddingCache from '../../src/ts/storage/hypaEmbeddingCache'
-import * as transformers from '../../src/ts/process/transformers'
 import { hypaEmbeddingIdentity } from '../../src/ts/process/memory/hypaCacheKey'
 import { isTauri } from '../../src/ts/platform'
 
@@ -201,44 +197,3 @@ it('observes raw Hypa embedding calls and genuine native/plain fetch inputs', as
         writeFileSync(join(dirname(set.expectedPath), 'engine.json'), `${JSON.stringify({ node: process.version, v8: process.versions.v8, unicode: process.versions.unicode, tsSourceSha256: expected.tsSourceSha256 }, null, 2)}\n`)
     }
 }, 60000)
-
-// `texts` holds the repeated text or code unit, its repetitions and the number of texts. Each text starts with its index.
-type Batches = { id: string; model: HypaModel; route: 'documents' | 'chunks' | 'queries'; texts: [string | number, number, number][] }
-
-it('records how many texts each embedding request holds', async () => {
-    vi.spyOn(console, 'debug').mockImplementation(() => {})
-    vi.spyOn(navigator, 'hardwareConcurrency', 'get').mockReturnValue(10)
-    vi.spyOn(embeddingCache, 'getHypaEmbeddingCache').mockReturnValue({ read: async () => new Map(), write: async () => {} } satisfies embeddingCache.HypaEmbeddingCache)
-    let sent: number[] = []
-    vi.spyOn(transformers, 'runEmbedding').mockImplementation(async (texts) => {
-        sent.push(texts.length)
-        return texts.map(() => Float32Array.of(1))
-    })
-    vi.spyOn(globalApi, 'globalFetch').mockImplementation(async (_, args = {}) => {
-        const body = args.body as { input?: string[]; inputs?: string[][] }
-        sent.push((body.input ?? body.inputs)!.length)
-        const data = body.input?.map(() => ({ embedding: [1] })) ?? body.inputs!.map(group => ({ data: group.map(() => ({ embedding: [1] })) }))
-        return { ok: true, status: 200, headers: {}, data: { data } }
-    })
-    const set = readOracleCases<Batches>('memory', 'embedding-requests')
-    const results: unknown[] = []
-    for (const entry of set.cases) {
-        setDatabase(normalizeDatabaseDefaults({ hypaModel: entry.model, voyageApiKey: 'synthetic-key', supaMemoryKey: 'synthetic-key' } as unknown as Database))
-        const texts = entry.texts.flatMap(([unit, repeat, count]) => Array<string>(count).fill((typeof unit === 'number' ? String.fromCharCode(unit) : unit).repeat(repeat)))
-            .map((text, index) => String(index).padStart(3, '0') + text)
-        sent = []
-        if (entry.route === 'documents') {
-            expect(await new HypaProcesser().embedDocuments(texts)).toHaveLength(texts.length)
-        } else {
-            const processor = new HypaProcessorV2({ rateLimiter: new TaskRateLimiter({ tasksPerMinute: 1000, maxConcurrentTasks: 1 }) })
-            if (entry.route === 'chunks') await processor.addTexts(texts.map((content, index) => ({ id: String(index), content })))
-            else expect(await processor.similaritySearchScoredBatch(texts)).toHaveLength(texts.length)
-        }
-        expect(sent.reduce((total, count) => total + count, 0), entry.id).toBe(texts.length)
-        results.push(sent)
-    }
-    expect(settleOracle(set, results, { generator: import.meta.url, tsSources: [
-        'src/ts/process/memory/embeddingBatch.ts', 'src/ts/process/memory/hypamemory.ts', 'src/ts/process/memory/hypamemoryv2.ts',
-        'src/ts/process/memory/contextualEmbedding.ts',
-    ] })).toMatch(/written|matched/)
-})

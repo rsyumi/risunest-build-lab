@@ -33,6 +33,8 @@ pub(super) trait Scope {
     // `Number(value)` of the value `get` reads, which only a function that adds to it converts; `None` when the
     // conversion throws.
     fn number(&mut self, key: Option<&[u16]>) -> Result<Option<f64>, String>;
+    /// `String(value)` of the value `get` reads; `None` when the conversion throws.
+    fn text(&mut self, key: Option<&[u16]>) -> Result<Option<Units>, String>;
     fn set(&mut self, key: Option<&[u16]>, value: Option<&[u16]>) -> Result<(), String>;
     fn trigger_id(&self) -> Option<Units>;
 }

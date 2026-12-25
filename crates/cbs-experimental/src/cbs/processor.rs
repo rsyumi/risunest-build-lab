@@ -1,14 +1,13 @@
-// A synchronous ir::stage::TextProcessor over the stream parser. The caller captures the reads
+// A synchronous ir::stage::TextProcessor over the template engine. The caller captures the reads
 // risuChatParser makes outside its input in a Snapshot: either the variable reads alone, or the database
 // the host registrations read. Registrations the snapshot cannot serve are declined.
 //
-// Each process() is one risuChatParser(text, arg) call on an arg object the Snapshot describes. It carries
-// the arg fields the admitted registrations and the parser read: consistantChar, tokenizeAccurate,
-// callStack and functions, with chatID, role, runVar, rmVar, visualize and cbsConditions from the TextContext,
-// and projectedChatID, historyOffset, historyAccess, currentTime and triggerId from the CallArgs.
+// Each process() is one risuChatParser(text, arg) call on a fresh arg object. The Snapshot gives its consistantChar and
+// tokenizeAccurate, the TextContext its chatID, role, runVar, rmVar, visualize and cbsConditions, and the CallArgs its
+// projectedChatID, historyOffset, historyAccess, currentTime and triggerId.
 // `Date.now()` reads the processor's clock.
-use super::parser::{self, ArgState, Options};
-use super::{families, host, units, Budget, Context, Units};
+use super::{families, host, units, Context, Units};
+use rcbs::{JsStr, JsString};
 use risunest_ir::clock::{Clock, LocalDate, System};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
@@ -28,10 +27,6 @@ pub struct Snapshot {
     /// `arg.tokenizeAccurate`: `{{random}}` with choices takes the first one, still drawing `Math.random`, and
     /// `{{char}}` reads `bot` when no character is selected.
     pub tokenize_accurate: bool,
-    /// `arg.callStack` and `arg.functions` (name to #func body) before each call. risuChatParser counts
-    /// every call on one arg object and returns `ERROR: Call stack limit reached` past 20, and once a
-    /// `call::` runs it leaves its function map, with the #func definitions made so far, in `arg.functions`.
-    pub arg: ArgState,
     /// Registry ids of the registrations whose host state the caller does not capture: a call to one declines as
     /// `declined:<id>` before its callback runs.
     pub declined: Vec<&'static str>,
@@ -314,9 +309,7 @@ pub fn units_text(units: &[u16], budget: &StageBudget) -> Result<Text, risunest_
 #[derive(Clone)]
 pub struct Processor<R> {
     context: Context,
-    options: Options,
-    next_arg: ArgState,
-    last_arg: ArgState,
+    tokenize_accurate: bool,
     rng: R,
 }
 
@@ -326,7 +319,7 @@ impl<R: Rng + Send> Processor<R> {
     }
     /// [`Processor::new`] with `Date.now()` read from `clock`.
     pub fn with_clock(snapshot: Snapshot, rng: R, clock: Arc<dyn Clock + Send + Sync>) -> Self {
-        let Snapshot { user, source, consistant_char, tokenize_accurate, arg, declined } = snapshot;
+        let Snapshot { user, source, consistant_char, tokenize_accurate, declined } = snapshot;
         let user = if consistant_char { super::units("username") } else { user };
         let mut context = match source {
             Source::Reads(Reads { chat_variables, default_variables, global_variables }) => Context {
@@ -339,8 +332,7 @@ impl<R: Rng + Send> Processor<R> {
             Source::Database(database) => host::context(*database, user, consistant_char, clock),
         };
         context.declined = declined;
-        let options = Options { tokenize_accurate, ..Options::default() };
-        Self { context, options, last_arg: arg.clone(), next_arg: arg, rng }
+        Self { context, tokenize_accurate, rng }
     }
     /// The page can supply the current row's exact localized strings, including dates outside the zone capture.
     pub fn set_message_locale(&mut self, timestamp: f64, date: Units, time: Units) {
@@ -367,15 +359,6 @@ impl<R: Rng + Send> Processor<R> {
     /// `Math.random` calls the processor has made.
     pub fn draws(&self) -> usize {
         self.context.draws
-    }
-    /// The arg state after the last successful call. A caller that reuses one arg object across calls passes
-    /// it to [`Processor::set_arg`] before the next one.
-    pub fn arg(&self) -> &ArgState {
-        &self.last_arg
-    }
-    /// The arg state before every following call.
-    pub fn set_arg(&mut self, arg: ArgState) {
-        self.next_arg = arg;
     }
     /// The [`CallArgs`] of every following call. Only the registrations that read the database read them.
     pub fn set_call(&mut self, call: CallArgs) {
@@ -448,6 +431,17 @@ impl families::Scope for ScopeBridge<'_, '_> {
         })();
         self.result(result)
     }
+    fn text(&mut self, key: Option<&[u16]>) -> Result<Option<Units>, String> {
+        let result = (|| {
+            let key = key.map(|key| units_text(key, self.budget)).transpose()?;
+            match self.scope.variables.get_value(key.as_ref(), self.budget)?.to_text(self.budget) {
+                Ok(text) => Ok(Some(text_units(&text))),
+                Err(risunest_ir::Error::Type { .. }) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        })();
+        self.result(result)
+    }
     fn set(&mut self, key: Option<&[u16]>, value: Option<&[u16]>) -> Result<(), String> {
         let result = (|| {
             let key = key.map(|key| units_text(key, self.budget)).transpose()?;
@@ -460,13 +454,10 @@ impl families::Scope for ScopeBridge<'_, '_> {
 }
 
 impl<R: Rng + Send> Processor<R> {
-    fn process_bound(&mut self, input: &Text, context: &TextContext, budget: &StageBudget,
-        mut scope: Option<&mut dyn families::Scope>) -> Result<TextOutput, StageError> {
+    fn process_bound(&mut self, input: &Text, context: &TextContext, budget: &StageBudget, scope: Option<&mut dyn families::Scope>)
+        -> Result<TextOutput, StageError> {
         budget.check()?;
-        let source = text_units(input);
-        let options = Options { displaying: context.visualize, ..self.options };
         self.context.index = context.chat_index;
-        self.context.temp.clear();
         if let Some(host) = self.context.host.as_deref_mut() {
             host.flags = host::Flags {
                 run_var: context.run_var,
@@ -481,53 +472,54 @@ impl<R: Rng + Send> Processor<R> {
                 ..std::mem::take(&mut host.flags)
             };
         }
-        let mut local = Budget::shared(budget);
-        let prepared = parser::prepare(&source, false, options);
-        let mut arg = self.next_arg.clone();
-        let scope: Option<&mut dyn families::Scope> = match &mut scope {
-            Some(scope) => Some(&mut **scope),
-            None => None,
+        let converted;
+        let source = match input.as_unicode() {
+            Some(text) => JsStr::from_str(text),
+            None => {
+                converted = JsString::from_utf16(&text_units(input));
+                &converted
+            }
         };
-        let evaluated = parser::run_main(&prepared, &mut self.context, &mut local, Some(&mut self.rng), &mut arg, scope)
-            .map_err(stage_error);
-        let settled = local.settle().map_err(stage_error);
-        // Keep terminal evaluation errors. A recovery from a row-local error must still account for its work.
-        let evaluated = match (&evaluated, settled) {
-            (_, Ok(())) => evaluated,
-            (Err(StageError::Unsupported(_)) | Ok(_), Err(error)) => Err(error),
-            (Err(StageError::Limit(reason)), Err(error)) if matches!(reason.as_ref(), "text-units" | "owned-bytes" | "work") => Err(error),
-            _ => evaluated,
-        }.and_then(|output| {
-                let text = units_text(&output, budget)?;
-                let mut effects = Vec::new();
-                for write in host::writes(&self.context) {
-                    let value = match &write.value {
-                        Some(value) => Value::Text(units_text(value, budget)?),
-                        None => Value::Undefined,
-                    };
-                    effects.push(Effect::ChatVariable { name: units_text(&write.key, budget)?, value });
-                }
-                Ok(TextOutput { text, effects })
+        let mode = host::Mode { visualize: context.visualize, tokenize_accurate: self.tokenize_accurate };
+        let output = host::render(&mut self.context, source, mode, &mut self.rng, scope, budget).map_err(stage_error).and_then(|output| {
+            let text = rendered_text(&output, budget)?;
+            let mut effects = Vec::new();
+            for write in host::writes(&self.context) {
+                let value = match &write.value {
+                    Some(value) => Value::Text(units_text(value, budget)?),
+                    None => Value::Undefined,
+                };
+                effects.push(Effect::ChatVariable { name: units_text(&write.key, budget)?, value });
+            }
+            Ok(TextOutput { text, effects })
         });
-        host::finish(&mut self.context, evaluated.is_ok());
-        let output = evaluated?;
-        self.last_arg = arg;
-        Ok(output)
+        host::finish(&mut self.context, output.is_ok());
+        output
+    }
+}
+
+fn rendered_text(output: &JsStr, budget: &StageBudget) -> Result<Text, risunest_ir::Error> {
+    match output.as_str() {
+        Some(text) => Text::from_str(text, budget),
+        None => Text::from_units(&output.to_utf16(), budget),
     }
 }
 
 /// Direct arithmetic over the processor's snapshot, without parsing the expression as CBS again.
 pub trait Calculator {
     /// `None` is the undefined result whose `toString()` throws.
-    fn calc_string(&self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError>;
+    fn calc_string(&mut self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError>;
 }
 
 impl<R: Rng + Send> Calculator for Processor<R> {
-    fn calc_string(&self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError> {
-        let mut local = Budget::shared(budget);
-        let result = super::calc::calc_string_with_variables(expression, Some(&self.context), &mut local);
-        local.settle().map_err(stage_error)?;
-        Ok(result.map_err(stage_error)?.map(|number| units_text(&super::js_string(number), budget)).transpose()?)
+    fn calc_string(&mut self, expression: &[u16], budget: &StageBudget) -> Result<Option<Text>, StageError> {
+        // The expression as a text the engine inserts and does not parse. A result without `toString()` keeps the tag.
+        let user = std::mem::replace(&mut self.context.user, expression.to_vec());
+        let mode = host::Mode { visualize: false, tokenize_accurate: false };
+        let output = host::render(&mut self.context, JsStr::from_str("{{? {{user}}}}"), mode, &mut self.rng, None, budget);
+        self.context.user = user;
+        let output = output.map_err(stage_error)?;
+        Ok(if output.as_bytes().starts_with(b"{{? ") { None } else { Some(rendered_text(&output, budget)?) })
     }
 }
 
@@ -647,12 +639,10 @@ mod tests {
         pairs.iter().map(|(k, v)| (units(k), units(v))).collect()
     }
     fn snapshot() -> Snapshot {
-        let reads = Reads {
-            chat_variables: pairs(&[("score", "7"), ("name", "equal")]),
-            default_variables: pairs(&[("score", "1")]),
-            global_variables: pairs(&[("toggle_demo", "1")]),
-        };
-        Snapshot { user: units("Synthetic"), source: Source::Reads(reads), ..Snapshot::default() }
+        let chat = Chat { variables: pairs(&[("score", "7"), ("name", "equal")]), ..Chat::default() };
+        let character = Character { default_variables: units("score=1"), chat, ..Character::default() };
+        let database = Database { character: Some(character), global_variables: pairs(&[("toggle_demo", "1")]), ..Database::default() };
+        Snapshot { user: units("Synthetic"), source: Source::Database(Box::new(database)), ..Snapshot::default() }
     }
     // The input comes from its own budget so that `budget` bounds only the evaluation and its output.
     fn process(p: &mut Processor<Tape>, text: &str, context: &TextContext, budget: &StageBudget) -> Result<String, StageError> {
@@ -674,22 +664,6 @@ mod tests {
     }
 
     #[test]
-    fn calculator_bounds_expanded_variable_text() {
-        let reads = Reads {
-            chat_variables: pairs(&[("number", "123456789012345.67")]),
-            ..Reads::default()
-        };
-        let snapshot = Snapshot { source: Source::Reads(reads), ..Snapshot::default() };
-        let mut p = Processor::new(snapshot, Tape::new(Vec::new()));
-        let (b, _) = budget(Limits { max_text_units: 32, ..limits() });
-        let context = TextContext::default();
-        for source in ["{{? $number+$number}}", "{{? ($number)+($number)}}"] {
-            assert_eq!(process(&mut p, source, &context, &b), Err(StageError::Limit("text-units".into())), "{source}");
-        }
-        assert_eq!(process(&mut p, "{{? $number}}", &context, &b).unwrap(), "123456789012345.67");
-    }
-
-    #[test]
     fn applied_writes_feed_later_reads() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(snapshot(), Tape::new(Vec::new()));
@@ -704,16 +678,10 @@ mod tests {
     }
 
     #[test]
-    fn host_only_registrations_decline_without_database() {
+    fn case_mapping_follows_the_root_locale() {
         let (b, _) = budget(limits());
         let mut p = Processor::new(snapshot(), Tape::new(Vec::new()));
-        let context = TextContext { run_var: true, ..TextContext::default() };
-        for (text, reason) in [
-            ("{{char}}", "unsupported-operator"),
-            ("{{setvar::x::1}}", "unsupported-operator"),
-        ] {
-            assert_eq!(process(&mut p, text, &context, &b), Err(StageError::Unsupported(reason.into())), "{text}");
-        }
+        let context = TextContext::default();
         // Root mapping handles I, Unicode 17 capitalization, and final sigma context.
         for (text, expected) in [("{{lower::I}}", "i"), ("{{LOWER::I}}", "i"), ("{{upper::abc}}", "ABC"), ("{{capitalize::hello}}", "Hello"),
             ("{{upper::\u{10d0}}}", "\u{1c90}"), ("{{lower::\u{c9}\u{3a3}}}", "\u{e9}\u{3c2}"), ("{{capitalize::\u{10d0}a}}", "\u{1c90}a"),
@@ -811,9 +779,8 @@ mod tests {
         let mut source = database();
         let Source::Database(db) = &mut source.source else { unreachable!() };
         db.character.as_mut().unwrap().description = Some(units("{{screenwidth}}"));
-        let mut p = Processor::new(Snapshot { declined: vec!["screenwidth", "previoususerchat"], ..source }, Tape::new(Vec::new()));
-        for (text, id) in [("{{setvar::mood::lost}}{{screenwidth}}", "screenwidth"), ("{{lastusermessage}}", "previoususerchat"),
-            ("{{description}}", "screenwidth")] {
+        let mut p = Processor::new(Snapshot { declined: vec!["screenwidth"], ..source }, Tape::new(Vec::new()));
+        for (text, id) in [("{{setvar::mood::lost}}{{screenwidth}}", "screenwidth"), ("{{description}}", "screenwidth")] {
             assert_eq!(p.process(&input(text), &run, &b).unwrap_err(), StageError::Unsupported(format!("declined:{id}").into()), "{text}");
         }
         let output = p.process(&input("{{getvar::mood}}/{{screenheight}}"), &TextContext::default(), &b).unwrap();
@@ -878,7 +845,7 @@ mod tests {
         let run = TextContext { run_var: true, ..TextContext::default() };
         let output = (&mut p as &mut dyn ScopedTextProcessor).process_scoped(&input, &run,
             TextScope { variables: &mut vars, trigger_id: Some(&id) }, &b).unwrap();
-        assert_eq!(output.as_unicode(), Some("Y|42|1|Dlocal/inner|x/inner"));
+        assert_eq!(output.as_unicode(), Some("Y|42|42|Dlocal/inner|x/inner"));
         assert_eq!(vars.writes.as_slice().len(), 4);
         assert_eq!(base.get(&units("mood")), Some(&units("bound")));
         assert_eq!(process(&mut p, "{{getvar::mood}}|{{getvar::inside}}|{{triggerid}}", &TextContext::default(), &b).unwrap(), "calm|null|outer");
@@ -917,6 +884,8 @@ mod tests {
         // Only `addvar` converts with `Number(value)`, which throws for an own `toString` inside the matcher's `try`.
         let (output, writes) = eval("{{addvar::odd::1}}{{setdefaultvar::odd::d}}{{setvar::after::1}}");
         assert_eq!((output.unwrap().as_str(), writes.as_str()), ("{{addvar::odd::1}}", "after=1"));
+        // A calculation converts with `parseFloat(value)`, whether or not its expression needs the operators spelled out first.
+        assert_eq!(eval("{{calc::$one}}|{{calc::$yes}}|{{calc::$pair}}|{{calc::$single}}|{{calc::$obj}}|{{? $pair+null}}").0.unwrap(), "1|0|3|5|0|3");
         // `!currentValue`.
         let (output, writes) = eval("{{setdefaultvar::zero::d}}{{setdefaultvar::no::d}}{{setdefaultvar::one::d}}{{setdefaultvar::pair::d}}");
         assert_eq!((output.unwrap().as_str(), writes.as_str()), ("", "zero=d no=d"));
@@ -942,7 +911,7 @@ mod tests {
         let run = TextContext { run_var: true, ..TextContext::default() };
         let output = p.process_scoped(&input, &run, TextScope { variables: &mut vars, trigger_id: None }, &b).unwrap();
         assert_eq!(text_units(&output), [0xd800]);
-        assert!(vars.writes.as_slice()[0].0.is_none());
+        assert_eq!(vars.writes.as_slice()[0].0.as_ref().unwrap().as_unicode(), Some("undefined"));
         assert_eq!(vars.writes.as_slice()[1].0.as_ref().unwrap().as_unicode(), Some(""));
         assert!(vars.writes.as_slice().iter().all(|(_, value)| value.is_none()));
         for (run_var, rm_var, expected) in [(false, false, "{{setvar::x::value}}"), (true, true, "")] {
@@ -1074,9 +1043,6 @@ mod tests {
             p.apply(&Effect::ChatField { field: t("note"), value: risunest_ir::parse_json(note, &b).unwrap() }, &b).unwrap();
             assert_eq!(process(&mut p, "{{authornote}}|{{getvar::mood}}", &TextContext::default(), &b).unwrap(), format!("{shown}|calm"), "{note}");
         }
-        p.set_call(CallArgs { projected_chat_id: Some(1), history_offset: Some(4), ..CallArgs::default() });
-        assert_eq!(process(&mut p, "{{previouschatlog::4}}|{{role}}", &TextContext { chat_index: 0, ..TextContext::default() }, &b).unwrap(),
-            "second|{{role}}");
 
         let messages = risunest_ir::parse_json(r#"[{"chatId":""}]"#, &b).unwrap();
         p.apply(&Effect::Message(MessageEdit::Replace { messages }), &b).unwrap();
@@ -1128,7 +1094,7 @@ mod tests {
     }
 
     // Message data need not be a string: each reader that reads it as text gives a number or boolean in its string form,
-    // an array or object as empty text, and a nullish value as the reader's default.
+    // an array or object as empty text, and a nullish value as the reader's default or the text `undefined`.
     #[test]
     fn message_data_other_than_a_string_reads_as_text() {
         let (b, _) = budget(limits());
@@ -1159,7 +1125,7 @@ mod tests {
         // The callbacks that return `data` keep the tag for null, except that `?? 'Out of range'` reads it.
         set(&mut p, "null");
         assert_eq!(eval(&mut p, &readers).unwrap(), "{{lastmessage}}|Out of range|{{previouscharchat}}");
-        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(r#""char: ""#));
+        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), roles(r#""char: undefined""#));
         let t = |s| Text::from_str(s, &b).unwrap();
         let append = |data| Effect::Message(MessageEdit::Append { role: MessageRole::User, data, chat_id: t("new") });
         p.apply(&append(Value::Number(0.0)), &b).unwrap();
@@ -1174,7 +1140,7 @@ mod tests {
         p.apply(&append(Value::Undefined), &b).unwrap();
         p.apply(&Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Undefined }), &b).unwrap();
         assert_eq!(eval(&mut p, "{{lastmessageid}}|{{previouschatlog::0}}|{{lastmessage}}").unwrap(), "4|Out of range|{{lastmessage}}");
-        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), r#"["user: ","char: second","char: 5","user: true","user: "]"#);
+        assert_eq!(eval(&mut p, "{{history::role}}").unwrap(), r#"["user: undefined","char: second","char: 5","user: true","user: undefined"]"#);
     }
 
     #[test]
@@ -1303,12 +1269,95 @@ mod tests {
         p.apply(&replaced(r#"[{"role":5,"data":"x"},"loose",{"role":"user","data":"y"}]"#), &b).unwrap();
         assert_eq!(process(&mut p, "{{lastmessageid}}|{{previouschatlog::2}}|{{previouschatlog::1}}", &TextContext::default(), &b).unwrap(),
             "2|y|Out of range");
-        assert_eq!(process(&mut p, "{{history::role}}", &TextContext::default(), &b).unwrap(), r#"["5: x",": ","user: y"]"#);
+        assert_eq!(process(&mut p, "{{history::role}}", &TextContext::default(), &b).unwrap(), r#"["5: x","undefined: undefined","user: y"]"#);
         for (index, role) in [(0, "5"), (1, "{{role}}"), (2, "user")] {
             assert_eq!(process(&mut p, "{{role}}", &TextContext { chat_index: index, ..TextContext::default() }, &b).unwrap(), role);
         }
         p.apply(&cut, &b).unwrap();
         assert_eq!(process(&mut p, "{{lastmessageid}}", &TextContext::default(), &b).unwrap(), "-1");
+    }
+
+    #[derive(Debug, Default)]
+    struct CountedAssets(std::sync::atomic::AtomicUsize);
+    impl AssetReader for CountedAssets {
+        fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let (b, _) = budget(limits());
+            for i in 0..32 {
+                if !visit(&risunest_ir::parse_json(&format!(r#"["asset{i}","path"]"#), &b)?) { break; }
+            }
+            Ok(())
+        }
+    }
+
+    // A list function asks for the names one at a time, and a stored list must not be read once for each of them.
+    #[test]
+    fn an_asset_list_reads_the_stored_assets_once() {
+        let (b, _) = budget(limits());
+        for text in ["{{moduleassetlist::ns}}", "{{assetlist}}", "{{emotionlist}}"] {
+            let assets = Arc::new(CountedAssets::default());
+            let stored = || Some(AssetEntries::Stored(assets.clone()));
+            let mut source = database();
+            let Source::Database(db) = &mut source.source else { unreachable!() };
+            db.modules = vec![Module { namespace: Value::Text(Text::from_str("ns", &b).unwrap()), assets: stored() }];
+            let character = db.character.as_mut().unwrap();
+            (character.additional_assets, character.emotion_images) = (stored(), stored());
+            let mut p = Processor::new(source, Tape::new(Vec::new()));
+            let names = (0..32).map(|i| format!(r#""asset{i}""#)).collect::<Vec<_>>().join(",");
+            assert_eq!(process(&mut p, text, &TextContext::default(), &b).unwrap(), format!("[{names}]"), "{text}");
+            assert_eq!(assets.0.load(Ordering::Relaxed), 1, "{text}");
+        }
+    }
+
+    // Raises the cancellation while a template draws.
+    struct Cancels(Arc<AtomicBool>);
+    impl Rng for Cancels {
+        fn random(&mut self) -> Result<f64, risunest_ir::Error> {
+            self.0.store(true, Ordering::Relaxed);
+            Ok(0.0)
+        }
+    }
+
+    #[test]
+    fn a_cancellation_stops_a_running_template() {
+        let (b, cancel) = budget(limits());
+        let input = Text::from_str(&format!("{{{{random}}}}{}", "{{setvar::after::1}}".repeat(4096)), &b).unwrap();
+        let mut p = Processor::new(database(), Cancels(cancel.clone()));
+        let run = TextContext { run_var: true, ..TextContext::default() };
+        assert_eq!(p.process(&input, &run, &b).unwrap_err(), StageError::Cancelled);
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(p.process(&Text::from_str("{{getvar::after}}", &b).unwrap(), &run, &b).unwrap().text.as_unicode(), Some("null"));
+        // Loops that would run for minutes.
+        let list = format!("[{}]", vec!["1"; 100].join(","));
+        let (open, close) = (format!("{{{{#each {list} as x}}}}").repeat(5), "{{/each}}".repeat(5));
+        let input = Text::from_str(&format!("{{{{random}}}}{open}{{{{length::}}}}{close}"), &b).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(p.process(&input, &run, &b).unwrap_err(), StageError::Cancelled);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_text_stops_growing_at_the_limit() {
+        // Each would be a text of 15 GB or more.
+        let (slots, long) = (100_000, "b".repeat(300_000));
+        let (b, _) = budget(limits());
+        let mut p = Processor::new(database(), Tape::new(Vec::new()));
+        for source in [
+            format!("{{{{replace::{}::a::{long}}}}}", "a".repeat(slots)),
+            format!("{{{{#each [\"{long}\"] as x}}}}{}{{{{/each}}}}", "{{slot::x}}".repeat(slots / 2)),
+            format!("{{{{#func f}}}}{}{{{{/func}}}}{{{{call::f::{long}}}}}", "{{arg::1}}".repeat(slots / 2)),
+        ] {
+            assert_eq!(process(&mut p, &source, &TextContext::default(), &b), Err(StageError::Limit("text-units".into())), "{}", &source[..12]);
+        }
+        // Texts inserted one after another stop before the last one is read.
+        let mut p = Processor::new(database(), Tape::new(Vec::new()));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        p.observe_variables(move |_| { counted.fetch_add(1, Ordering::Relaxed); });
+        p.apply(&Effect::ChatVariable { name: Text::from_str("long", &b).unwrap(), value: Value::Text(Text::from_str(&"b".repeat(1000), &b).unwrap()) }, &b).unwrap();
+        let (narrow, _) = budget(Limits { max_text_units: 10_000, ..limits() });
+        assert_eq!(process(&mut p, &"{{getvar::long}}".repeat(500), &TextContext::default(), &narrow), Err(StageError::Limit("text-units".into())));
+        assert!(reads.load(Ordering::Relaxed) < 100, "{}", reads.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -1319,11 +1368,6 @@ mod tests {
         assert_eq!(process(&mut p, &text, &TextContext::default(), &b).unwrap(), "3".repeat(400));
         let (small, _) = budget(Limits { max_work: 600, ..limits() });
         assert_eq!(process(&mut p, &text, &TextContext::default(), &small), Err(StageError::Limit("work".into())));
-        // A skipped body has no output to convert, so only the evaluation charges the budget.
-        let skipped = format!("{{{{#if 0}}}}{text}{{{{/if}}}}");
-        assert_eq!(process(&mut p, &skipped, &TextContext::default(), &b).unwrap(), "");
-        let (small, _) = budget(Limits { max_work: 600, ..limits() });
-        assert_eq!(process(&mut p, &skipped, &TextContext::default(), &small), Err(StageError::Limit("work".into())));
         let (narrow, _) = budget(Limits { max_text_units: 35, ..limits() });
         assert_eq!(process(&mut p, "{{replace::aaaa::a::aaaaaaaa}}", &TextContext::default(), &narrow).unwrap(), "a".repeat(32));
         assert_eq!(process(&mut p, "{{replace::aaaa::a::aaaaaaaaa}}", &TextContext::default(), &narrow), Err(StageError::Limit("text-units".into())));
@@ -1340,33 +1384,19 @@ mod tests {
         assert_eq!(process(&mut p, "{{user}}/{{random::a::b}}/{{random::x,y}}/{{random::[1,2]}}", &context, &b).unwrap(), "username/a/x/1");
         assert_eq!(p.rng().consumed(), 3);
 
-        let arg = |call_stack| ArgState { call_stack, functions: None };
-        let mut p = Processor::new(Snapshot { arg: arg(19), ..snapshot() }, Tape::new(Vec::new()));
-        assert_eq!(process(&mut p, "{{user}}", &context, &b).unwrap(), "Synthetic");
-        assert_eq!(p.arg(), &arg(20));
-        assert_eq!(process(&mut p, "plain", &context, &b).unwrap(), "plain");
-        p.set_arg(p.arg().clone());
-        assert_eq!(process(&mut p, "{{user}}", &context, &b).unwrap(), "ERROR: Call stack limit reached");
-        assert_eq!(p.arg(), &arg(21));
-
-        // A fresh arg keeps #func definitions only once a call:: has run.
+        // Each call has its own arg object, which keeps no #func definition for the next one.
         let mut p = Processor::new(snapshot(), Tape::new(Vec::new()));
-        assert_eq!(process(&mut p, "{{#func g}}G{{/func}}", &context, &b).unwrap(), "");
-        assert_eq!(p.arg(), &arg(1));
         assert_eq!(process(&mut p, "{{#func f}}[{{arg::1}}]{{/func}}{{call::f::x}}", &context, &b).unwrap(), "[x]");
-        let reused = p.arg().clone();
-        assert_eq!(reused, ArgState { call_stack: 2, functions: Some([(units("f"), units("[{{arg::1}}]"))].into_iter().collect()) });
         assert_eq!(process(&mut p, "{{call::f::y}}", &context, &b).unwrap(), "{{call::f::y}}");
-        p.set_arg(reused);
-        assert_eq!(process(&mut p, "{{call::f::y}}", &context, &b).unwrap(), "[y]");
-        assert_eq!(p.arg().call_stack, 4);
     }
 
     #[test]
     fn isolated_surrogates_round_trip_through_text() {
         let (b, _) = budget(limits());
-        let reads = Reads { chat_variables: [(units("s"), vec![0xd800])].into_iter().collect(), ..Reads::default() };
-        let mut p = Processor::new(Snapshot { source: Source::Reads(reads), ..snapshot() }, Tape::new(Vec::new()));
+        let mut source = snapshot();
+        let Source::Database(db) = &mut source.source else { unreachable!() };
+        db.character.as_mut().unwrap().chat.variables.insert(units("s"), vec![0xd800]);
+        let mut p = Processor::new(source, Tape::new(Vec::new()));
         let output = p.process(&Text::from_str("{{getvar::s}}x", &b).unwrap(), &TextContext::default(), &b).unwrap();
         assert!(output.text.as_unicode().is_none());
         assert_eq!(text_units(&output.text), vec![0xd800, 120]);
