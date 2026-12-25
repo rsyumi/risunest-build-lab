@@ -135,7 +135,6 @@ export function createMutationGatedPersistentDataStore(
         materializeDatabase: (revision?: DataRevision) => store.materializeDatabase(revision),
         acquireRevision: (revision: DataRevision): Promise<PersistentRevisionLease> =>
             store.acquireRevision(revision),
-        acquireCurrentRevision: (): Promise<PersistentRevisionLease> => store.acquireCurrentRevision(),
     } satisfies { [K in keyof PersistentDataStore]-?: PersistentDataStore[K] | undefined }
     return gated
 }

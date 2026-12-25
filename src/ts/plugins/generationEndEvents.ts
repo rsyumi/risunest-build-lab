@@ -1,7 +1,8 @@
 import type { GenerationEndRecord, GenerationEndStatus } from '../process/generationEnd'
 import { responseRange } from '../responseVariants'
 import type { Message } from '../storage/database.svelte'
-import { withPersistentRevisionLease } from '../storage/persistentRecordIterator'
+import { readCurrentRevision } from '../storage/persistentDataStore'
+import { acquireCurrentRevisionWithRetry, withPersistentRevisionLease } from '../storage/persistentRecordIterator'
 import { findCharacterIndex, findChatIndex } from './conversationContext'
 import type { PinnedConversationPositionSource } from './pinnedConversationPosition'
 
@@ -65,7 +66,10 @@ export function createGenerationEndLocator(source: () => PinnedConversationPosit
         await (opening ??= store.open().finally(() => {
             opening = undefined
         }))
-        const lease = await store.acquireCurrentRevision()
+        const lease = await acquireCurrentRevisionWithRetry(
+            (revision) => store.acquireRevision(revision),
+            () => readCurrentRevision(store),
+        )
         return withPersistentRevisionLease(lease, async (reader) => {
             const characterIndex = await findCharacterIndex(reader, record.characterId)
             if (characterIndex === null) return unknownLocation

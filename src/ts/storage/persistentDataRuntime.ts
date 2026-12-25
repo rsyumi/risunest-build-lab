@@ -1124,10 +1124,15 @@ export function createPersistentDataRuntime(
         }
     }
     const acquireNativeAdoptionLease = async (minimum: DataRevision): Promise<PersistentRevisionLease> => {
-        const lease = await dependencies.store.acquireCurrentRevision()
-        if (lease.revision >= minimum) return lease
-        releaseLease(lease)
-        throw new RevisionConflictError(minimum, lease.revision)
+        let revision = Math.max(minimum, await readCurrentRevision(dependencies.store))
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await dependencies.store.acquireRevision(revision)
+            } catch (error) {
+                if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision || attempt >= 7) throw error
+                revision = error.actualRevision
+            }
+        }
     }
     /** Puts the target's unsaved message edits onto the committed history in the projection's own turn. */
     const planTargetMessages = async (

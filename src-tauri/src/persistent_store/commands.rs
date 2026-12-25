@@ -2695,17 +2695,16 @@ pub(crate) fn pds_materialize(
     logged("pds_materialize", with_store(state, |store| store.materialize(revision)))
 }
 
-/// Pins `revision`, or without one the revision that is current now, which the answer names.
 #[tauri::command(async)]
 pub(crate) fn pds_acquire_revision(
     state: State<'_, PersistentStoreState>,
-    revision: Option<i64>,
+    revision: i64,
     document: Option<String>,
 ) -> Result<LeaseResult, StoreError> {
     logged("pds_acquire_revision", with_store_for_read(&state, |store| {
         // Under the store lock, which the release of a replaced page's leases also takes.
         state.refuse_replaced_document(document.as_deref())?;
-        let acquired = store.pin_revision(revision)?;
+        let acquired = store.acquire_revision(revision)?;
         store.set_revision_owner(&acquired.lease, document);
         Ok(acquired)
     }))
@@ -3988,7 +3987,7 @@ mod tests {
         });
         let holder = PersistentStore::open(directory.path()).unwrap();
 
-        let (leased, waited) = while_held(&holder, app.handle(), || {}, |app| pds_acquire_revision(app.state(), Some(0), None));
+        let (leased, waited) = while_held(&holder, app.handle(), || {}, |app| pds_acquire_revision(app.state(), 0, None));
         assert!(waited >= Duration::from_millis(50));
         pds_release_revision(app.state(), leased.unwrap().lease).unwrap();
         let (committed, waited) = while_held(&holder, app.handle(), || {
@@ -4018,33 +4017,10 @@ mod tests {
         let state = app.state::<PersistentStoreState>();
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("BEGIN").unwrap();
         let started = Instant::now();
-        assert!(matches!(pds_acquire_revision(app.state(), Some(1), None), Err(StoreError::CommitBusy)));
+        assert!(matches!(pds_acquire_revision(app.state(), 1, None), Err(StoreError::CommitBusy)));
         assert!(started.elapsed() < Duration::from_secs(1), "an open transaction on this connection is not waited for");
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("ROLLBACK").unwrap();
-        pds_acquire_revision(app.state(), Some(1), None).unwrap();
-    }
-
-    #[test]
-    fn a_pin_that_expects_no_revision_takes_and_names_what_another_connection_stored() {
-        let directory = tempdir().unwrap();
-        let app = crate::test_app::mock_app();
-        app.manage(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
-        let mut sender = PersistentStore::open(directory.path()).unwrap();
-        for revision in 0..3 {
-            let username = json!(format!("synthetic {revision}"));
-            sender.commit(&WorkingSetCommit {
-                expected_revision: revision, root: Some(json!({"username": username.clone()})), ..Default::default()
-            }).unwrap();
-
-            let pinned = pds_acquire_revision(app.state(), None, None).unwrap();
-            assert_eq!(pinned.revision, revision + 1);
-            let root = with_store_mutex(&app.state(), |store| store.read_root(Some(&pinned.lease))).unwrap();
-            assert_eq!((root.revision, &root.value["username"]), (revision + 1, &username));
-
-            assert!(matches!(pds_acquire_revision(app.state(), Some(revision), None),
-                Err(StoreError::RevisionConflict { expected, actual }) if expected == revision && actual == revision + 1));
-            assert_eq!(pds_acquire_revision(app.state(), Some(revision + 1), None).unwrap().revision, revision + 1);
-        }
+        pds_acquire_revision(app.state(), 1, None).unwrap();
     }
 
     #[test]
@@ -5105,8 +5081,7 @@ mod tests {
         read(&unnamed).expect("a lease no page named waits for the page reset");
         assert!(acquire(Some("first")).unwrap_err().to_string().contains("replaced"));
         assert!(open("first").unwrap_err().to_string().contains("replaced"));
-        let current: LeaseResult = invoke("pds_acquire_revision", serde_json::json!({}), Some("second"))
-            .expect("a page can leave the revision out").deserialize().unwrap();
+        let current = acquire(Some("second")).unwrap();
         open("second").unwrap();
         read(&current).unwrap();
         // A cleanup that runs after the current page acquired a lease leaves it.
@@ -5472,7 +5447,7 @@ mod tests {
         app.manage(PersistentStoreState::with_test_store(store));
         // The root comes in pages under a lease, as a length-prefixed header and the value bytes.
         let read_page = |revision| {
-            let lease = pds_acquire_revision(app.state(), Some(revision), None).unwrap().lease;
+            let lease = pds_acquire_revision(app.state(), revision, None).unwrap().lease;
             let page = pds_read_root_page(app.state(), lease.clone(), None).unwrap();
             let tauri::ipc::InvokeResponseBody::Raw(frame) = tauri::ipc::IpcResponse::body(page).unwrap() else {
                 panic!("a root page is binary");

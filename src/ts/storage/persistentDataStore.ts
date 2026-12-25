@@ -997,8 +997,6 @@ export interface PersistentDataStore {
     ): Promise<{ revision: DataRevision }>
     materializeDatabase(revision?: DataRevision): Promise<Database>
     acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease>
-    /** Pins the revision that is current now, which the lease names. */
-    acquireCurrentRevision(): Promise<PersistentRevisionLease>
 }
 
 /** The store's current revision. */
