@@ -181,7 +181,7 @@ impl TextProcessor for ScopedText {
 }
 
 impl Calculator for ScopedText {
-    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.text.calc_string(expression, budget).map_err(refusal)
     }
 }

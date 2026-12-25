@@ -326,6 +326,65 @@ it('records the model requests of the scripts of a send and what they make of th
     expect(settleOracle(set, results, { ...settle, tsSources: [...settle.tsSources, 'src/ts/process/outputScriptConversation.ts'] })).toMatch(/written|matched/)
 })
 
+type HostOptionCase = OracleCase & { code: string; lowLevelAccess: boolean; answers: (string | false | { throw: string })[] }
+
+it('records the default of a dialog and the options of an image that an output handler gives', async () => {
+    const set = readOracleCases<HostOptionCase>('lua', 'host-options')
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const results: unknown[] = []
+    try {
+        for (const entry of set.cases) {
+            const { char, chat } = startConversation({ id: entry.id, lowLevelAccess: entry.lowLevelAccess, modules: [], scriptstate: {}, note: '',
+                rows: [{ role: 'user', data: 'Question.', chatId: 'message-a' }, { role: 'char', data: 'Reply.', chatId: 'message-b' }],
+                triggers: [{ type: 'output', comment: '', conditions: [], effect: [{ type: 'triggerlua', code: entry.code }] }] })
+            const answers = [...entry.answers]
+            const calls: unknown[] = []
+            // What a provider and the inlay store read of the options.
+            vi.mocked(generateAIImage).mockImplementation(async (prompt, _owner, negative, mode, options) => {
+                expect(mode).toBe('inlay')
+                const characters = Array.isArray(options?.characters) && options.characters.length > 0
+                    ? options.characters.map(character => Object.fromEntries((['prompt', 'negative', 'x', 'y'] as const)
+                        .filter(key => character[key] !== undefined).map(key => [key, character[key]]))) : null
+                calls.push({ kind: 'image', prompt, negative, orientation: options?.orientation ?? null, characters,
+                    use_coords: typeof options?.use_coords === 'boolean' ? options.use_coords : null, name: null })
+                const answer = answers.shift()
+                if (answer === undefined) throw new Error('unexpected image request')
+                if (typeof answer === 'object') throw new Error(answer.throw)
+                return answer && 'data:image/png;base64,' + answer
+            })
+            vi.mocked(writeInlayImage).mockImplementation(async (image, options) => {
+                Object.assign(calls.at(-1)!, { name: options?.name ?? null })
+                return image.src.split(',')[1]
+            })
+            const unsubscribe = alertStore.subscribe(({ type, msg, defaultValue }) => {
+                if (type === 'none') return
+                calls.push({ kind: type, msg, default: String(defaultValue) })
+                const answer = answers.shift()
+                alertStore.set({ type: 'none', msg: typeof answer === 'string' ? answer : '' })
+                if (type !== 'input' || typeof answer !== 'string') throw new Error('Unexpected dialog')
+            })
+            try {
+                await triggers.runTrigger(char as never, 'output', { chat: chat as never })
+                await alertStore.idle()
+                expect(answers, entry.id).toEqual([])
+                expect(chat.scriptstate.$result, entry.id).toBeTypeOf('string')
+                results.push({ calls, result: chat.scriptstate.$result })
+            } finally {
+                unsubscribe()
+                runtime.session = null
+                runtime.chat = null
+            }
+        }
+    } finally {
+        errors.mockRestore()
+        logs.mockRestore()
+        vi.mocked(generateAIImage).mockReset()
+        vi.mocked(writeInlayImage).mockReset()
+    }
+    expect(settleOracle(set, results, { ...settle, tsSources: [...settle.tsSources, 'src/ts/process/naiCharacterPrompts.ts', 'src/ts/alert.ts'] })).toMatch(/written|matched/)
+})
+
 type LibraryCase = OracleCase & { timeZone: string; now: number; code: string }
 
 it('records what the standard library gives to scripts in each time zone', async () => {

@@ -86,23 +86,33 @@ impl StoredFields {
     }
 
     /// Leaves out what no display reads and each row would parse: the modules the conversation does not select, the other
-    /// fields of a module, the prompt cards that hold no author's note, and the greetings the conversation does not show.
+    /// fields of a module, the prompt cards that hold no author's note, and the greetings the conversation does not show
+    /// unless a script names the function that reads them.
     pub(super) fn keep_display_fields(&mut self) -> Result<(), DisplayReadError> {
         for settings in [Some(&mut self.root), self.preset.as_mut()].into_iter().flatten() {
             if let Some(cards) = settings.get_mut("promptTemplate").and_then(Value::as_array_mut) { cards.retain(|card| card["type"] == "authornote"); }
         }
+        self.keep_selected_modules()?;
         let selected = [&self.conversation["fmIndex"], &self.character["firstMsgIndex"]].into_iter().find(|index| !index.is_null());
         // An index that is no number stays with its readers.
-        if let Some(selected) = selected.map_or(Some(-1.0), Value::as_f64) {
+        if let Some(selected) = selected.map_or(Some(-1.0), Value::as_f64).filter(|_| !self.reads_greetings()) {
             for (index, greeting) in self.character.get_mut("alternateGreetings").and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
                 if index as f64 != selected { *greeting = "".into(); }
             }
         }
-        self.keep_selected_modules()?;
         for module in self.root["modules"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
             module.retain(|name, _| MODULE_FIELDS.contains(&name.as_str()));
         }
         Ok(())
+    }
+
+    /// Whether a script of the character or of a module kept here can read a greeting the conversation does not show.
+    fn reads_greetings(&self) -> bool {
+        let modules = self.root["modules"].as_array().into_iter().flatten().map(|module| &module["trigger"]);
+        std::iter::once(&self.character["triggerscript"]).chain(modules)
+            .flat_map(|triggers| triggers.as_array().into_iter().flatten())
+            .flat_map(|trigger| trigger["effect"].as_array().into_iter().flatten())
+            .any(|effect| effect["code"].as_str().is_some_and(|code| code.contains("getCharacterFirstMessage")))
     }
 
     fn keep_selected_modules(&mut self) -> Result<(), DisplayReadError> {

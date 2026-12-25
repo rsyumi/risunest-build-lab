@@ -444,6 +444,38 @@ function writeNovelai() {
         ['novelai-prompt-weighting', inlay('a (castle), \\(literal\\), ((strong)) ♧ ♤ \\\\(x', 'neg (kept)'), [image]],
         ['novelai-prompt-json-looking', inlay(jsonLooking, jsonLooking), [image]],
         ['novelai-prompt-lone-surrogate', inlay(loneSurrogate, '\udc00'), [image]],
+        ['novelai-characters', inlay('two (friends)', 'fog'), [image], {
+            options: { characters: [{ prompt: '1girl, (red hair), \\(cosplay\\)', negative: 'hat, (cap)', x: 0.25, y: 0.5 }, { prompt: '1boy' }] },
+        }],
+        ['novelai-characters-placed-automatically', inlay(), [image], { options: { characters: [{ prompt: 'a', x: 0, y: 0 }, { prompt: 'b' }] } }],
+        ['novelai-characters-one-placed-by-y', emotion(), [image], { options: { characters: [{ prompt: 'a' }, { prompt: 'b', y: 0.1 }] } }],
+        ['novelai-characters-position-bounds', inlay(), [image], {
+            options: { characters: [{ prompt: 'a', x: -1, y: 1.5 }, { prompt: 'b', x: '0.5', y: null }, { prompt: 'c', x: 0.9, y: 1e-9 }] },
+        }],
+        ['novelai-characters-coords-forced-on', inlay(), [image], { options: { characters: [{ prompt: 'a' }], use_coords: true } }],
+        ['novelai-characters-coords-forced-off', inlay(), [image], { options: { characters: [{ prompt: 'a', x: 0.3 }], use_coords: false } }],
+        ['novelai-characters-coords-not-a-boolean', inlay(), [image], { options: { characters: [{ prompt: 'a', x: 0.3 }], use_coords: 'false' } }],
+        ['novelai-coords-without-characters', inlay(), [image], { options: { use_coords: true } }],
+        ['novelai-characters-empty', inlay(), [image], { options: { characters: [], use_coords: null } }],
+        ['novelai-characters-not-a-list', inlay(), [image], { options: { characters: { prompt: 'a', x: 0.3 } } }],
+        ['novelai-characters-odd-entries', inlay(), [image], { options: { characters: [null, {}, 'text', 5, ['x'], { prompt: null, negative: null }] } }],
+        ['novelai-characters-prompt-not-text', inlay(), [], { options: { characters: [{ prompt: 5 }] }, engine: '' }],
+        ['novelai-characters-prompt-before-the-model', inlay(), [], { db: model(3), options: { characters: [{ prompt: { a: 1 } }] }, engine: '' }],
+        ['novelai-characters-negative-as-stored', inlay(), [image], { options: { characters: [{ prompt: '', negative: 5 }, { prompt: 'b', negative: { a: [1] } }] } }],
+        ['novelai-characters-lone-surrogate', inlay(), [image], { options: { characters: [{ prompt: loneSurrogate, negative: '\udc00' }] } }],
+        ['novelai-characters-with-orientation', inlay(), [image], {
+            db: nai({ width: 640, height: 1024 }), options: { orientation: 'landscape', characters: [{ prompt: 'a', x: 0.4, y: 0.6 }] },
+        }],
+        ['novelai-characters-v3', inlay(), [image], { db: model('nai-diffusion-3'), options: { characters: [{ prompt: 'a', x: 0.4 }] } }],
+        ['novelai-characters-v4-with-variety-plus', inlay(), [image], {
+            db: { ...model('nai-diffusion-4-full'), ...nai({ variety_plus: true }) }, options: { characters: [{ prompt: 'a', x: 0.4 }] },
+        }],
+        ['novelai-characters-with-a-character-reference', inlay(), [image], {
+            db: stored({ character_base64image: reference }), canvas, options: { characters: [{ prompt: 'a', x: 0.4 }] },
+        }],
+        ['novelai-characters-with-i2i', inlay(), [image], {
+            db: { NAII2I: true, ...nai({ image: 'source.png', base64image: 'QUJD' }) }, options: { characters: [{ prompt: 'a', x: 0.4 }] },
+        }],
         ['novelai-vibe-first-encoding', inlay(), [image], {
             db: vibe({ 'v4-5full': { first: encoding('ENC-FIRST'), second: encoding('ENC-SECOND') } }, { reference_strength_multiple: [0.7, 0.2] }),
         }],
@@ -741,6 +773,9 @@ function writeKei() {
         ['kei-account-null', inlay(), [image], { db: { account: null }, fallbackToken: fallback }],
         ['kei-fallback-without-token', inlay(), [image], { unset: ['account'], fallbackToken: '{"id":"y"}' }],
         ['kei-fallback-null', inlay(), [image], { unset: ['account'], fallbackToken: 'null' }],
+        ['kei-fallback-null-over-account', inlay(), [image], { db: { account: { id: 'x' } }, fallbackToken: 'null' }],
+        ['kei-fallback-zero', inlay(), [image], { unset: ['account'], fallbackToken: '0' }],
+        ['kei-fallback-over-an-empty-account', inlay(), [image], { db: { account: '' }, fallbackToken: fallback }],
         ['kei-stored-token-kept', inlay(), [image], { fallbackToken: fallback }],
         ['kei-token-number', inlay(), [image], { db: { account: { token: 42 } } }],
         ['kei-token-above-latin1', inlay(), [], { db: { account: { token: '키' } }, engine: '' }],
