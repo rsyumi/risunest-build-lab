@@ -13,6 +13,8 @@ export const protocolManifests = [
   'crates/small-object-store/Cargo.toml',
   'crates/core/Cargo.toml',
   'crates/data-location/Cargo.toml',
+  'crates/cbs-experimental/Cargo.toml',
+  'crates/pka-rapidcbs/Cargo.toml',
 ]
 export const hostManifests = [
   'src-tauri/Cargo.toml',
@@ -22,13 +24,11 @@ export const hostManifests = [
 ]
 
 export const harnessManifests = [
-  'crates/cbs-experimental/Cargo.toml',
   'benchmarks/rust-cbs/native/Cargo.toml',
   'crates/regex-compat-experimental/Cargo.toml',
   'benchmarks/rust-regex-compat/native/Cargo.toml',
   'crates/native-lua-experimental/Cargo.toml',
   'crates/regress/Cargo.toml',
-  'crates/pka-rapidcbs/Cargo.toml',
 ]
 
 export const mluaHarnessTests = {
@@ -131,7 +131,7 @@ export function nativeCommands(group, platform = process.platform) {
     return [...harnessManifests.map(manifest => [
       'cargo', 'test', '--manifest-path', manifest,
       ...(manifest === 'crates/native-lua-experimental/Cargo.toml' ? ['--locked', '--lib']
-        : ['crates/regress/Cargo.toml', 'crates/pka-rapidcbs/Cargo.toml'].includes(manifest) ? ['--locked'] : ['--release', '--locked']),
+        : manifest === 'crates/regress/Cargo.toml' ? ['--locked'] : ['--release', '--locked']),
     ]), [
       'cargo', 'test', '--manifest-path', 'crates/regress/Cargo.toml', '--locked', '--features', 'utf16',
     ], [
@@ -148,6 +148,9 @@ export function nativeCommands(group, platform = process.platform) {
       commands.push(['dbus-run-session', '--', 'bash', 'scripts/linux-native-tests.sh', '--release', ...appTestPackages, ...appTestProfile])
     } else if (manifest === 'crates/network-log/Cargo.toml') {
       commands.push(['cargo', 'test', '--manifest-path', manifest, '--features', 'reqwest', '--release', '--locked'])
+    } else if (manifest === 'crates/pka-rapidcbs/Cargo.toml') {
+      // The debug profile keeps the overflow checks and assertions of the vendored engine.
+      commands.push(['cargo', 'test', '--manifest-path', manifest, '--locked'])
     } else {
       commands.push(['cargo', 'test', '--manifest-path', manifest, '--release', '--locked', ...(manifest === 'src-tauri/Cargo.toml' ? [...appTestPackages, ...appTestProfile] : [])])
     }
