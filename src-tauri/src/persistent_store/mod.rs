@@ -1205,6 +1205,7 @@ pub(crate) enum RootMutation {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LeaseResult {
     pub(crate) lease: String,
+    pub(crate) revision: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2955,13 +2956,18 @@ impl PersistentStore {
     }
 
     pub(crate) fn acquire_revision(&mut self, revision: i64) -> StoreResult<LeaseResult> {
+        self.pin_revision(Some(revision))
+    }
+
+    pub(crate) fn pin_revision(&mut self, expected: Option<i64>) -> StoreResult<LeaseResult> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            expected,
             Arc::clone(&self.active_readers),
         )?;
+        let revision = reader.target.revision;
         self.revision_leases.insert(lease.clone(), reader);
-        Ok(LeaseResult { lease })
+        Ok(LeaseResult { lease, revision })
     }
 
     pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> {
@@ -3048,7 +3054,7 @@ impl PersistentStore {
     ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_asset_roots()?;
@@ -3064,7 +3070,7 @@ impl PersistentStore {
     pub(crate) fn prepare_all_chats_export(&mut self, revision: i64) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         Ok(PreparedRisuSaveExport {
@@ -3084,7 +3090,7 @@ impl PersistentStore {
     ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_gallery_file_root(kind, key)?;

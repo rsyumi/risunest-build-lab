@@ -131,7 +131,6 @@ import { allowSionywRelogin, requestSionywRelogin, SionywLoginRequiredError } fr
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
-import { trackCharacterRemoval } from './characterRemovals.svelte'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
@@ -367,23 +366,6 @@ describe('exit sync target', () => {
         expect(drain?.id).toBe('external:connection-1:2')
         expect(startup.external).not.toHaveBeenCalled()
         expect(startup.transports).toHaveBeenCalled()
-    })
-
-    it('waits for a confirmed character removal before the last save', async () => {
-        await loadData()
-        const dependencies = vi.mocked(createSyncExitCoordinator).mock.calls.at(-1)![0] as ExitDependencies
-        const order: string[] = []
-        vi.mocked(getPersistentDataRuntime().flushPendingDataLocally).mockImplementationOnce(async () => { order.push('saved') })
-        let commit!: () => void
-        const removal = trackCharacterRemoval(['synthetic'], () => new Promise<void>((resolve) => { commit = resolve }))
-            .then(() => { order.push('removed') })
-
-        const flushed = dependencies.flushLocal()
-        await new Promise((resolve) => setTimeout(resolve))
-        expect(order).toEqual([])
-        commit()
-        await Promise.all([removal, flushed])
-        expect(order).toEqual(['removed', 'saved'])
     })
 
     it('leaves an external target alone when it was never started', async () => {

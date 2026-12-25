@@ -660,10 +660,6 @@ export const activateConversation = (id: string, options?: NavigationOptions): P
     getPersistentDataRuntime().activateConversation(id, options)
 export const getActiveConversationSession = (): ActiveConversationSession | null =>
     getPersistentDataRuntime().getActiveConversationSession()
-/** Whether a reply is generated in the character. A native send goes on in a character that is not open. */
-export const isCharacterGenerating = (characterId: string): boolean =>
-    [...generatingConversations.snapshot(), ...getPersistentDataRuntime().getNativeGenerationGuards()]
-        .some((target) => target.characterId === characterId)
 export const getSelectedConversationMode = (): 'complete' | 'windowed' | null =>
     getPersistentDataRuntime().getSelectedConversationMode()
 export const getActiveConversationViewportSource = (): ConversationViewportSource | null =>
@@ -790,11 +786,11 @@ export const mutateCharacterDetailFields = (
         return current && !isArchivedCharacter(current) ? current : undefined
     },
 )
-export const deletePersistentCharacters = (
-    characterIds: readonly string[],
+export const deletePersistentCharacter = (
+    characterId: string,
     reason: string,
-): Promise<number> => getPersistentDataRuntime().deletePersistentCharacters(
-    characterIds,
+): Promise<boolean> => getPersistentDataRuntime().deletePersistentCharacter(
+    characterId,
     reason,
 )
 export const replacePersistentCompleteCharacter = (

@@ -530,33 +530,17 @@ describe('plugin storage V3 residency', () => {
         expect(snapshot.alpha).toBe('')
     })
 
-    it('retries a pinned compatibility snapshot when the selected revision races a commit', async () => {
+    it('takes a pinned compatibility snapshot beside a send that stores between any two calls', async () => {
         const { storage, store } = harness({
             zero: { byteSize: 1, value: 0 },
         }, 1)
-        vi.mocked(store.readRevision)
-            .mockResolvedValueOnce(4)
-            .mockResolvedValueOnce(5)
-        vi.mocked(store.acquireRevision)
-            .mockRejectedValueOnce(new RevisionConflictError(4, 5))
+        const pinned = vi.mocked(store.acquireRevision).getMockImplementation()!
+        let head = 4
+        vi.mocked(store.readRevision).mockImplementation(async () => head++)
+        vi.mocked(store.acquireRevision).mockImplementation(async (revision) => { throw new RevisionConflictError(revision, head) })
+        store.acquireCurrentRevision = () => pinned(head++)
 
         await expect(storage.forOwner(OWNER).snapshot()).resolves.toEqual({ zero: 0 })
-        expect(vi.mocked(store.acquireRevision).mock.calls.map(([revision]) => revision)).toEqual([
-            4,
-            5,
-        ])
-    })
-
-    it('bounds pinned compatibility snapshot revision retries', async () => {
-        const { storage, store } = harness({
-            zero: { byteSize: 1, value: 0 },
-        }, 1)
-        vi.mocked(store.acquireRevision).mockRejectedValue(
-            new RevisionConflictError(4, 5),
-        )
-
-        await expect(storage.forOwner(OWNER).snapshot()).rejects.toBeInstanceOf(RevisionConflictError)
-        expect(store.acquireRevision).toHaveBeenCalledTimes(3)
     })
 })
 

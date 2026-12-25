@@ -1229,7 +1229,7 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     let mut state = slot.state.clone();
     let binding = crate::persistent_store::sync_selection::pds_lww_binding_state(app.state()).unwrap();
     assert_eq!(binding.target_authority, header.binding_authority);
-    let lease = pds_acquire_revision(app.state(), state.revision, None).expect("lease during receive recovery");
+    let lease = pds_acquire_revision(app.state(), Some(state.revision), None).expect("lease during receive recovery");
     pds_release_revision(app.state(), lease.lease).unwrap();
     // A commit that outlasts the wait refuses the step and leaves it to be asked for again.
     let mut impatient = PersistentStore::open(store.repository_root()).unwrap();
@@ -1266,7 +1266,7 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
         assert_eq!(page.effects.len(), 1);
         assert_eq!(page.effects[0].key, r#"["root","language"]"#);
     }
-    let lease = pds_acquire_revision(app.state(), state.revision, None).unwrap();
+    let lease = pds_acquire_revision(app.state(), Some(state.revision), None).unwrap();
     let projection = pds_read_native_receive_evidence(app.state(), lease.lease.clone()).unwrap();
     pds_release_revision(app.state(), lease.lease).unwrap();
     let delivery = DeliveryRequest { capability: candidate.clone(), roots: roots.clone(), projection };
@@ -1884,7 +1884,7 @@ fn a_library_with_a_damaged_closed_receive_opens_and_saves_once_it_is_given_up()
         open_renderer_persistent_store(&app.state::<PersistentStoreState>(), _rb.path()).unwrap();
         let language = || {
             let revision = pds_read_revision(app.state()).unwrap();
-            let lease = pds_acquire_revision(app.state(), revision, None).unwrap_or_else(|error| panic!("{closed:?}: {error:?}")).lease;
+            let lease = pds_acquire_revision(app.state(), Some(revision), None).unwrap_or_else(|error| panic!("{closed:?}: {error:?}")).lease;
             let root = with_store(app.state(), |store| store.read_root(Some(&lease))).unwrap().value;
             pds_release_revision(app.state(), lease).unwrap();
             root["language"].clone()

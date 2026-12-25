@@ -927,8 +927,7 @@ describe('SqlitePersistentDataStore', () => {
             ]),
         }
         mocks.invoke.mockImplementation(async (command: string, args: { cursor?: string }) => {
-            if (command === 'pds_read_revision') return 7
-            if (command === 'pds_acquire_revision') return { lease: 'lease-7' }
+            if (command === 'pds_acquire_revision') return { lease: 'lease-7', revision: 7 }
             if (command === 'pds_read_root_page') return pages[args.cursor ?? 'first']
             if (command === 'pds_release_revision') return undefined
             throw new Error(`Unexpected command ${command}`)
@@ -942,8 +941,7 @@ describe('SqlitePersistentDataStore', () => {
         expect(JSON.stringify(read.value)).toBe(JSON.stringify(JSON.parse(text)))
         expect(Object.getPrototypeOf(read.value)).toBe(Object.prototype)
         expect(mocks.invoke.mock.calls).toEqual([
-            ['pds_read_revision', {}],
-            ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
+            ['pds_acquire_revision', { document: rendererDocument() }],
             ['pds_read_root_page', { lease: 'lease-7' }],
             ['pds_read_root_page', { lease: 'lease-7', cursor: 'c1' }],
             ['pds_read_root_page', { lease: 'lease-7', cursor: 'c2' }],
@@ -955,15 +953,38 @@ describe('SqlitePersistentDataStore', () => {
         await expect(new SqlitePersistentDataStore().readRoot()).resolves.toEqual({ revision: 7, value: [1, '한😀'] })
     })
 
-    it('drops a root read when its revision moves or its lease is released', async () => {
-        let revision = 7
-        let releaseDuringPage: (() => void) | undefined
-        mocks.invoke.mockImplementation(async (command: string, args: { revision?: number, lease?: string }) => {
+    it('pins what is current in one step while a send stores between any two calls', async () => {
+        let head = 7
+        mocks.invoke.mockImplementation(async (command: string, args: { revision?: number, lease: string }) => {
+            const revision = head++
             if (command === 'pds_read_revision') return revision
             if (command === 'pds_acquire_revision') {
-                if (args.revision !== revision) throw { code: 'revision-conflict', expected: args.revision, actual: revision }
-                return { lease: `lease-${revision}` }
+                if (args.revision !== undefined && args.revision !== revision) throw { code: 'revision-conflict', expected: args.revision, actual: revision }
+                return { lease: `lease-${revision}`, revision }
             }
+            if (command === 'pds_read_root_page') {
+                return nativeRootPageFrame(Number(args.lease.slice('lease-'.length)), null, [[0, 'username', `"Stored at ${args.lease}"`, true]])
+            }
+            if (command === 'pds_release_revision') return undefined
+            throw new Error(`Unexpected command ${command}`)
+        })
+        const store = new SqlitePersistentDataStore()
+
+        const lease = await store.acquireCurrentRevision()
+        expect(lease.revision).toBe(7)
+        await expect(lease.readRoot()).resolves.toEqual({ revision: 7, value: { username: 'Stored at lease-7' } })
+        await expect(store.readRoot()).resolves.toEqual({ revision: 9, value: { username: 'Stored at lease-9' } })
+
+        // A caller that needs one revision still hears that it is gone.
+        const revision = await store.readRevision()
+        await expect(store.acquireRevision(revision)).rejects.toMatchObject({ name: 'RevisionConflictError', expectedRevision: revision, actualRevision: revision + 1 })
+    })
+
+    it('drops a root read when its page is of another revision or its lease is released', async () => {
+        let revision = 8
+        let releaseDuringPage: (() => void) | undefined
+        mocks.invoke.mockImplementation(async (command: string, args: { lease?: string }) => {
+            if (command === 'pds_acquire_revision') return { lease: `lease-${revision}`, revision }
             if (command === 'pds_read_root_page') {
                 releaseDuringPage?.()
                 return nativeRootPageFrame(args.lease === 'lease-8' ? 9 : 7, null, [[0, 'username', '"synthetic"', true]])
@@ -973,15 +994,9 @@ describe('SqlitePersistentDataStore', () => {
         })
         const store = new SqlitePersistentDataStore()
 
-        // A commit lands between the revision read and the lease, then the pinned page disagrees.
-        mocks.invoke.mockImplementationOnce(async () => {
-            revision = 8
-            return 7
-        })
         await expect(store.readRoot()).rejects.toMatchObject({ expectedRevision: 8, actualRevision: 9 })
         expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
-            'pds_read_revision', 'pds_acquire_revision', 'pds_read_revision', 'pds_acquire_revision',
-            'pds_read_root_page', 'pds_release_revision',
+            'pds_acquire_revision', 'pds_read_root_page', 'pds_release_revision',
         ])
 
         // A release while the last page is in flight drops the root it completes.

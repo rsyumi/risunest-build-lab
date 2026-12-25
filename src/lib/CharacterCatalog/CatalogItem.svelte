@@ -41,8 +41,6 @@
         selecting: boolean
         selected: boolean
         marked?: boolean
-        /** Its confirmed removal is not saved yet, so it takes no input. */
-        removing?: boolean
         imagePriority?: RepresentativeImageList
         press(event: PointerEvent, element: HTMLElement): void
         activate(event: MouseEvent): void
@@ -52,8 +50,8 @@
 
     let {
         kind, id, parent, layout, name, meta, wrapMeta = false, image = '', archived = false, tag = null, folder, preview = [],
-        total = 0, open = false, faceSize, selectable, selecting, selected, marked = false, removing = false, imagePriority,
-        press, activate, toggle, menu,
+        total = 0, open = false, faceSize, selectable, selecting, selected, marked = false, imagePriority, press, activate,
+        toggle, menu,
     }: Props = $props()
 
     const strings = $derived(language.risuNest.catalog)
@@ -66,7 +64,6 @@
     }
     function contextmenu(event: MouseEvent & { currentTarget: HTMLElement }) {
         event.preventDefault()
-        if (removing) return
         menu({ x: event.clientX, y: event.clientY }, event.currentTarget)
     }
     function more(event: MouseEvent & { currentTarget: HTMLElement }) {
@@ -78,7 +75,7 @@
 </script>
 
 {#snippet check()}
-    {#if selectable && !removing}
+    {#if selectable}
         <button
             type="button"
             class="catalog-check"
@@ -112,7 +109,6 @@
     class:catalog-selecting={selecting}
     class:catalog-archived={archived}
     class:catalog-marked={marked}
-    class:catalog-removing={removing}
     data-catalog-item
     data-catalog-kind={kind}
     data-catalog-id={id}
@@ -121,9 +117,8 @@
     tabindex="0"
     aria-label={name}
     aria-expanded={kind === 'folder' ? open : undefined}
-    aria-disabled={removing || undefined}
-    onpointerdown={(event) => { if (!removing) press(event, event.currentTarget) }}
-    onclick={(event) => { if (!removing) activate(event) }}
+    onpointerdown={(event) => press(event, event.currentTarget)}
+    onclick={activate}
     onkeydown={keydown}
     oncontextmenu={contextmenu}
 >
@@ -147,13 +142,13 @@
             {@render check()}
         </div>
         <div class="catalog-nm">{name}</div>
-        <div class="catalog-mt" class:wrap={wrapMeta}>{#if removing}{strings.removing}{:else}{@render meta()}{/if}</div>
+        <div class="catalog-mt" class:wrap={wrapMeta}>{@render meta()}</div>
     {:else}
         {#if selecting}{@render check()}{/if}
         <span class="catalog-lface">{@render face(42)}</span>
         <span class="catalog-ltx">
             <span class="catalog-nm">{name}</span>
-            <span class="catalog-mt" class:wrap={wrapMeta}>{#if removing}{strings.removing}{:else}{@render meta()}{/if}</span>
+            <span class="catalog-mt" class:wrap={wrapMeta}>{@render meta()}</span>
         </span>
         {#if tag}
             <span class="catalog-ltag"><CatalogFolderFace appearance={tag.appearance} size={10} plain class="catalog-tag-face" /><span>{tag.name}</span></span>
@@ -161,7 +156,7 @@
         {#if kind === 'folder'}
             <span class="catalog-chev"><ChevronRightIcon size={18} /></span>
         {/if}
-        <button type="button" class="catalog-more" aria-label={strings.more} disabled={removing} onpointerdown={stop} onclick={more}>
+        <button type="button" class="catalog-more" aria-label={strings.more} onpointerdown={stop} onclick={more}>
             <EllipsisIcon size={18} />
         </button>
     {/if}
@@ -260,10 +255,6 @@
     }
     .catalog-archived {
         opacity: 0.72;
-    }
-    .catalog-removing {
-        opacity: 0.45;
-        cursor: progress;
     }
     .catalog-minis {
         position: absolute;

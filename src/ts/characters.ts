@@ -29,14 +29,13 @@ import {
     captureSelectedConversationTarget,
     commitCharacterAddition,
     deactivateActiveWorkingSet,
-    deletePersistentCharacters,
+    deletePersistentCharacter,
     editWindowedChatList,
     fencePersistentNavigation,
     flushPendingData,
     getPersistentNavigationGeneration,
     getPersistentStorageAuthorityEpoch,
     getSelectedConversationMode,
-    isCharacterGenerating,
     mutateCharacterDetailFields,
     mutatePersistentCharacterDetail,
     readPersistentCompleteCharacter,
@@ -63,12 +62,11 @@ import { selectStoredAssets } from './storage/nativeAssetSelection'
 import { captureStorageAuthority } from './storage/storageAuthorityCheck'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
-import { beginNavigationActivity, navigationSettled, takeBackNavigation, trackClosing } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation, trackClosing } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
 import { duplicateNativeChat } from './storage/nativeChatDuplicate'
-import { isCharacterBeingRemoved, trackCharacterRemoval } from './characterRemovals.svelte'
 
 export async function commitDetachedCharacter(
     character: character,
@@ -1061,87 +1059,36 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
         })).confirmed) return
     }
     const outcome = await removeConfirmedCharacter(targetId, type)
-    if (outcome === 'blocked' && !blockedByGeneration()) alertToast(language.risuNest.catalog.removalBlocked)
+    if (outcome === 'blocked') blockedByGeneration()
 }
 
 /**
- * Removes a character without asking, closing it first when it is open. Opening or removing another
- * character meanwhile does not take the removal back. Resolves 'blocked' when the character is open
- * and cannot be closed or a reply is generated in it, and 'missing' when no such character is stored;
- * nothing is removed in either case.
+ * Removes a character without asking, closing the open character first. Resolves
+ * 'blocked' when the open character cannot be closed and 'missing' when no such
+ * character is stored; nothing is removed in either case.
  */
-export function removeConfirmedCharacter(
+export async function removeConfirmedCharacter(
     targetId: string,
     type: 'normal'|'permanent'|'permanentForce',
     onTrash?: (from: OrderSlot) => void,
 ): Promise<'removed' | 'missing' | 'blocked'> {
-    return trackCharacterRemoval([targetId], async () => {
-        const removed = await removeStoredCharacters([targetId], type, onTrash)
-        return removed === 'blocked' ? removed : removed ? 'removed' : 'missing'
-    })
-}
-
-/**
- * Permanently deletes at most 128 characters in one commit, as `removeConfirmedCharacter` does one.
- * Resolves how many of them were stored.
- */
-export function deleteConfirmedCharacters(targetIds: readonly string[]): Promise<number | 'blocked'> {
-    return trackCharacterRemoval(targetIds, () => removeStoredCharacters(targetIds, 'permanent'))
-}
-
-/** The character a removal closed, the mobile panel it had open and the navigation closing it began. */
-interface ClosedForRemoval {
-    characterId: string
-    panel: number
-    generation: number
-}
-
-let removalClosing: Promise<unknown> = Promise.resolve()
-
-/**
- * Closes the open character when a removal of `targetIds` covers it, and leaves any other one open,
- * which resolves null. A navigation started while it closes takes the closing back, so what is open
- * is looked at again once that navigation has settled. One removal closes at a time, or two of the
- * same character would keep taking each other's closing back.
- */
-function closeForRemoval(targetIds: readonly string[]): Promise<ClosedForRemoval | null | 'blocked'> {
-    const closing = removalClosing.then(async () => {
-        while (true) {
-            await navigationSettled()
-            if (targetIds.some(isCharacterGenerating)) return 'blocked'
-            const characterId = getDatabase().characters[get(selectedCharID)]?.chaId
-            if (characterId === undefined || !targetIds.includes(characterId)) return null
-            const panel = get(MobileSideBar)
-            const deactivated = deactivateActiveWorkingSet()
-            const generation = getPersistentNavigationGeneration()
-            if (await deactivated) return { characterId, panel, generation }
-            if (getPersistentNavigationGeneration() === generation) return 'blocked'
-        }
-    })
-    removalClosing = closing.catch(() => {})
-    return closing
-}
-
-async function removeStoredCharacters(
-    targetIds: readonly string[],
-    type: 'normal'|'permanent'|'permanentForce',
-    onTrash?: (from: OrderSlot) => void,
-): Promise<number | 'blocked'> {
-    const [targetId] = targetIds
-    const targetTrashTime = getDatabase().characters.find(
+    const liveDatabase = getDatabase()
+    const selected = liveDatabase.characters[get(selectedCharID)]
+    const targetTrashTime = liveDatabase.characters.find(
         (character) => character.chaId === targetId,
     )?.trashTime
-    const closed = await closeForRemoval(targetIds)
-    if (closed === 'blocked') return closed
+    const selectedCharacterId = selected?.chaId ?? null
+    const previousPanel = get(MobileSideBar)
+    if (!await deactivateActiveWorkingSet()) return 'blocked'
+    const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
     // selection still belongs to this removal unless navigation moved on.
     const restoreSelectionAfterFailedMutation = async () => {
-        if (!closed) return
-        const { characterId: selectedCharacterId, panel: previousPanel } = closed
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
+            !selectedCharacterId ||
             (currentSelectedId !== selectedCharacterId && currentSelectedId !== null) ||
-            getPersistentNavigationGeneration() !== closed.generation
+            getPersistentNavigationGeneration() !== deactivatedGeneration
         ) return
         const beforeActivationGeneration = getPersistentNavigationGeneration()
         let restored = false
@@ -1170,31 +1117,29 @@ async function removeStoredCharacters(
         }
     }
     const clearSelectionAfterCommittedReplacement = async () => {
-        if (!closed) return
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
-            getPersistentNavigationGeneration() !== closed.generation ||
-            (currentSelectedId !== closed.characterId && currentSelectedId !== null)
+            getPersistentNavigationGeneration() !== deactivatedGeneration ||
+            (currentSelectedId !== selectedCharacterId && currentSelectedId !== null)
         ) return
         if (!await deactivateActiveWorkingSet()) return
         selectedCharID.set(-1)
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
     const clearSelectionAfterCommittedDetail = () => {
-        if (!closed) return
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
-            getPersistentNavigationGeneration() !== closed.generation ||
-            (currentSelectedId !== closed.characterId && currentSelectedId !== null)
+            getPersistentNavigationGeneration() !== deactivatedGeneration ||
+            (currentSelectedId !== selectedCharacterId && currentSelectedId !== null)
         ) return
         selectedCharID.set(-1)
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
-    let removed = 0
+    let changed = false
     let from: OrderSlot | undefined
     try {
         if (type === 'normal') {
-            removed = Number(await mutatePersistentCharacterDetail(
+            changed = await mutatePersistentCharacterDetail(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
@@ -1208,16 +1153,16 @@ async function removeStoredCharacters(
                     character.trashTime = Date.now()
                 },
                 { characterOrder: true },
-            ))
+            )
         } else {
-            removed = await deletePersistentCharacters(
-                targetIds,
+            changed = await deletePersistentCharacter(
+                targetId,
                 'character-removal',
             )
         }
     } catch (error) {
         const locallyCommitted = type !== 'normal' && !DBState.db.characters.some(
-            (character) => targetIds.includes(character.chaId),
+            (character) => character.chaId === targetId,
         )
         const locallyTrashed = type === 'normal' && DBState.db.characters.some(
             (character) => (
@@ -1235,18 +1180,18 @@ async function removeStoredCharacters(
         }
         throw error
     }
-    if (!removed || (onTrash && !from)) {
+    if (!changed || (onTrash && !from)) {
         await restoreSelectionAfterFailedMutation()
-        return 0
+        return 'missing'
     }
     if (type !== 'normal') {
-        void forgetDisplayRecovery((target) => targetIds.includes(target.characterId))
+        void forgetDisplayRecovery((target) => target.characterId === targetId)
         await clearSelectionAfterCommittedReplacement()
     } else {
         clearSelectionAfterCommittedDetail()
     }
     if (from) onTrash?.(from)
-    return removed
+    return 'removed'
 }
 
 export async function addCharacter(arg:{
@@ -1332,10 +1277,6 @@ export async function changeChar(index: number, arg:{
         return false
     }
     if(!chaId) return false
-    if (isCharacterBeingRemoved(chaId)) {
-        alertToast(language.risuNest.catalog.removing)
-        return false
-    }
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
         return false

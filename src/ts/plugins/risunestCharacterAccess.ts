@@ -116,7 +116,7 @@ const productionCharacterStore: RisunestCharacterStore = {
         if (current && catalog.isArchivedCharacter(current)) return { status: 'rejected', reason: 'archived' }
         if (id === '§playground' || current?.trashTime !== undefined) return { status: 'not-found' }
         let from: OrderSlot | undefined
-        if (isOpen(id) || runtime.isCharacterGenerating(id)) {
+        if (isOpen(id)) {
             const outcome = await characters.removeConfirmedCharacter(id, 'normal', slot => { from = slot })
             if (outcome === 'blocked') return { status: 'rejected', reason: 'busy' }
         } else {
