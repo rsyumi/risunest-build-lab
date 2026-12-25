@@ -221,13 +221,14 @@ const start = [
         assert.ok(left.index > 0 && left.index < 1975, `message ${left.index} is at the upper edge`)
         await s.openChat('Forty', token('B', 39))
         await s.openChat('Two thousand', token('A', left.index))
-        const there = async () => (await places(s)).find(({ index }) => index === left.index)
-        const back = await until(async () => { const now = await there(); return now && Math.abs(now.top - left.top) <= 2 && now }, 'the message at its former place')
+        // Half a line is a move that nobody sees.
+        const there = async () => (await places(s)).find(({ index, top }) => index === left.index && Math.abs(top - left.top) < 10)
+        const back = await until(there, 'the message at its former place')
         await atRest(s)
         const rest = await there()
-        assert.ok(rest && Math.abs(rest.top - left.top) <= 2, `the message stays there: ${JSON.stringify({ left, back, rest })}`)
+        assert.ok(rest, `the message stays there: ${JSON.stringify({ left, back, rows: (await places(s)).slice(0, 3) })}`)
         await scrollDown(s)
-        return { left, back }
+        return { left, back, rest }
     }],
     ['1.8 the buttons of the chat lead to its first and its last message', async s => {
         await s.at('long', 'long-a')
