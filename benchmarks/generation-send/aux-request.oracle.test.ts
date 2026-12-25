@@ -84,7 +84,9 @@ const defaults = {
     seperateModels: { memory: 'gpt4om', emotion: 'gpt41-nano', translate: 'gpt4om', otherAx: 'gpt41-nano' },
 } satisfies Partial<Database>
 
-const answer = (content: string): Reply => ({ status: 200, body: { choices: [{ message: { role: 'assistant', content } }] } })
+const answer = (content: string, reason?: string): Reply => ({ status: 200, body: { choices: [
+    { message: { role: 'assistant', content }, ...(reason && { finish_reason: reason }) },
+] } })
 const stream = (...frames: unknown[]): Reply => ({ status: 200, frames })
 const openaiFrame = (content: string) => ({ choices: [{ index: 0, delta: { content } }] })
 const geminiFrame = (text: string) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] } }] })
@@ -246,7 +248,7 @@ const cases: Case[] = [
             ? row('translate-separate', mode, { ...separate, genTime: 2 }, { useStreaming: false, noMultiGen: true, maxTokens: 512 })
             : row(mode + '-separate', mode, separate),
     ]),
-    { ...row('suggestion', 'submodel', {}), messages: [
+    { ...row('suggestion', 'submodel', {}, {}, [answer('Accepted', 'stop')]), messages: [
         { role: 'system', content: 'Suggest a reply.' },
         { role: 'user', content: 'Synthetic User:Hello,Synthetic Character:\uE9B8hello\uE9B9.' },
     ] },
@@ -281,7 +283,7 @@ const cases: Case[] = [
     { ...row('direct-separate', 'memory', { ...separate, fallbackModels: fallback('gpt4o') },
         { blockPlugins: false, staticModel: '', expectedModel: defaults.seperateModels.memory }), direct: true },
     { ...row('direct-finish-reason', 'model', {}, { blockPlugins: true, expectedModel: defaults.aiModel },
-        [{ status: 200, body: { choices: [{ message: { role: 'assistant', content: 'Accep' }, finish_reason: 'length' }] } }]), direct: true },
+        [answer('Accep', 'length')]), direct: true },
     { ...row('direct-failure', 'model', { requestRetrys: 2 }, { blockPlugins: true, expectedModel: defaults.aiModel }, [failure]), direct: true },
     { ...row('direct-multigen-chat', 'model', { ...structured, genTime: 2 }, { blockPlugins: true, expectedModel: defaults.aiModel },
         [{ status: 200, body: { choices: [
@@ -696,6 +698,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             })
             expect(outcome).toEqual({ result: { type: 'multiline', result: [['char', ''], ['char', 'Second choice']], finishReasons: [undefined, undefined] } })
         }
+        if (entry.id === 'suggestion') expect(outcome).toMatchObject({ result: { type: 'success', finishReason: 'stop' } })
         if (entry.id === 'direct-finish-reason') expect(outcome).toMatchObject({ result: { type: 'success', finishReason: 'length' } })
         if (entry.id === 'direct-multigen-reasons') expect(outcome).toMatchObject({ result: { finishReasons: [undefined, 'stop'] } })
         if (entry.id === 'direct-novellist') {

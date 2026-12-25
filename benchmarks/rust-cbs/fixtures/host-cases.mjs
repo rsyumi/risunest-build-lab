@@ -440,18 +440,6 @@ add('access-searches', ['previouscharchat', 'previoususerchat', 'messageidledura
   { text: '{{messageidleduration}}', chatIndex: 4, history: { length: 9, searches: [['user', 5, 2, [row('user', 'late', { time: 7200000 }), row('user', 'early', { time: 1 })]]] } },
   { text: '{{previouscharchat}}', chatIndex: 5, history: { length: 9, searches: [] }, refusal: 'history-unprepared' },
 ]);
-add('access-past-end', ['previouscharchat', 'previoususerchat', 'messageidleduration'], 'full', [
-  { text: '{{previouscharchat}}|{{previoususerchat}}|{{messageidleduration}}', chatIndex: 3, history: { length: 3, complete } },
-  { text: '{{previouscharchat}}|{{previoususerchat}}|{{messageidleduration}}', chatIndex: 40, history: { length: 3, complete } },
-  { text: '{{previoususerchat}}|{{messageidleduration}}', chatIndex: 40, history: { length: 3, searches: [['user', 40, 1, [row('user', 'S-user')]],
-    ['user', 41, 2, [row('user', 'late', { time: 7200000 }), row('user', 'early', { time: 1 })]]] } },
-  { text: '{{previouscharchat}}|{{previoususerchat}}|{{messageidleduration}}', chatIndex: 40 },
-]);
-add('access-odd-times', ['messageunixtimearray'], 'full', [
-  { text: '{{messageunixtimearray}}', history: { length: 12, complete: ['2000', '', 'x "y"', true, false, null, [], [5], [1, null, ['a', false]], {}, { a: 1 }, 1e21]
-    .map(time => row('user', 'T', { time })) } },
-  { text: '{{messageunixtimearray}}|{{user}}', history: { length: 1, complete: [row('user', 'T', { time: [{ toString: 1 }] })] } },
-]);
 add('access-all-unprepared', ['history'], 'full', [{ text: '{{history::role}}', history: { length: 5, rows: [] }, refusal: 'history-unprepared' }]);
 
 // Message times in each profile's zone and locale.

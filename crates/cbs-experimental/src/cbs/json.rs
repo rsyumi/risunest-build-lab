@@ -24,29 +24,6 @@ pub(super) fn json_object(fields: &[(Units, Json)]) -> Units {
     out
 }
 
-/// `String(value)`; None is the TypeError of an object with a `toString` of its own.
-pub(super) fn js_string(value: &Json) -> Option<Units> {
-    Some(match value {
-        Json::Null => units("null"),
-        Json::Bool(value) => units(if *value { "true" } else { "false" }),
-        Json::Num(value) => number_string(*value),
-        Json::Str(value) => value.clone(),
-        Json::Arr(values) => {
-            let mut out = Vec::new();
-            for (i, value) in values.iter().enumerate() {
-                if i > 0 { out.push(44); }
-                if !matches!(value, Json::Null) { out.extend(js_string(value)?); }
-            }
-            out
-        }
-        Json::Obj(fields) => {
-            let own = units("toString");
-            if fields.iter().any(|(name, _)| *name == own) { return None; }
-            units("[object Object]")
-        }
-    })
-}
-
 fn write(out: &mut Units, value: &Json) {
     match value {
         Json::Null => out.extend(units("null")),
