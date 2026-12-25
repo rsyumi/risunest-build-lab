@@ -1497,7 +1497,7 @@ fn isolated_units_created_during_preparation_are_replaced_in_the_wire_body() {
     let budget = effect_budget();
     let message = PromptMessage::new(Role::User, Text::from_units(&[0xD800, 0xE9B8, b'x' as u16, 0xE9B9, 0xDC00], &budget).unwrap());
     let outcome = PromptOutcome::Ready(PromptOutput { prompt_text: None, messages: vec![message], input_tokens: 8.0, output_tokens: 64.0, max_tokens: 64.0,
-        max_context: 4096.0, biases: Vec::new(), effects: Vec::new() });
+        max_context: 4096.0, token_breakdown: Vec::new(), biases: Vec::new(), effects: Vec::new() });
     let prepared = preparation_from_outcome(&snapshot, Ok(outcome), Vec::new()).result.unwrap().turn();
     let body: Value = serde_json::from_slice(&service::wire_body(&snapshot, &prepared)).unwrap();
     assert_eq!(body["messages"], json!([{"role":"user","content":"\u{fffd}{x}\u{fffd}"}]));
@@ -2779,7 +2779,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let budget = effect_budget();
     let ready = |tokens, effects| PromptOutcome::Ready(PromptOutput { prompt_text: None, messages: Vec::new(), input_tokens: tokens,
-        output_tokens: 1.0, max_tokens: 1.0, max_context: 4096.0, biases: Vec::new(), effects });
+        output_tokens: 1.0, max_tokens: 1.0, max_context: 4096.0, token_breakdown: Vec::new(), biases: Vec::new(), effects });
     let effects = || vec![lore_variable("__internal_ka_written", &budget),
         Effect::ChatField { field: Text::from_str("lastMemory", &budget).unwrap(), value: Ir::Text(Text::from_str("memory", &budget).unwrap()) }];
     // The author note is text only.

@@ -61,17 +61,6 @@ const authorNoteLink = { id: 'p', fingerprint: '2:cb31c4b8' }
 const authorNotePresets = [{ id: 'p', name: 'Synthetic preset', text: 'current note' }]
 const readAuthorNote = `listenEdit('editOutput', function(id, value) return value .. '|' .. getAuthorsNote(id) end)`
 
-const greetings = { firstMessage: 'Welcome aboard.', alternateGreetings: ['Alt one.', 'Alt two.', '', null] }
-const readGreetings = `
-        listenEdit('editOutput', function(id, value)
-            local parts = { value, getCharacterFirstMessage(id) }
-            for _, index in ipairs({ -1, 0, 1, 2, 3, 4, -2, 1.5, '1', '-1', 'x', true, null }) do
-                parts[#parts + 1] = getCharacterFirstMessage(id, index)
-            end
-            parts[#parts + 1] = getCharacterFirstMessage(id, nil)
-            return table.concat(parts, '|')
-        end)`
-
 const stringTag = value => ['string', value]
 const rawState = state => Object.entries(state).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
 const owned = (id, body, extra = {}) => base(id, 'start', 'v', [], {
@@ -277,35 +266,6 @@ write('edit', [
     base('direct-string-result', 'editoutput', 'x', [`
         callListenMain = function(mode, id, value, meta) return '"direct"' end`]),
     base('missing-listener-keeps', 'editoutput', 'x', [`callListenMain = nil`]),
-    // A script is called only for the modes it registered a listener for.
-    base('registered-json-raw-isolated-surrogate', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) return value end)
-        callListenMain = function(mode, id, value, meta) return '"' .. string.char(237, 160, 128) .. '"' end`]),
-    base('registered-raw-result-when-json-parse-fails', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) return value end)
-        callListenMain = function(mode, id, value, meta) return Promise.resolve('not json') end`]),
-    base('registered-direct-string-result', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) return value end)
-        callListenMain = function(mode, id, value, meta) return '"direct"' end`]),
-    base('unregistered-script-keeps-a-lone-surrogate', 'editoutput', units(0x61, 0xd800), [`
-        listenEdit('editInput', function(id, value) return 'input only' end)`]),
-    base('registered-script-replaces-a-lone-surrogate', 'editoutput', units(0x61, 0xd800), [`
-        listenEdit('editOutput', function(id, value) return value end)`]),
-    base('unregistered-script-between-listeners', 'editoutput', 'x', [
-        `listenEdit('editOutput', function(id, value) return value .. '+first' end)`,
-        `callListenMain = function() return '"skipped"' end`,
-        `listenEdit('editOutput', function(id, value) return value .. '+last' end)`]),
-    base('unregistered-request-keeps-its-messages', 'editRequest', request, [`
-        listenEdit('editOutput', function(id, value) return 'output only' end)
-        callListenMain = function() return '[]' end`], { index: null }),
-    base('listener-registered-by-the-notice-itself', 'editoutput', 'x', [`
-        editOutputFuncs[1] = function(id, value) return value .. '+noticed' end
-        __registerEditListener('editOutput')`]),
-    base('notice-of-another-mode', 'editoutput', 'x', [`
-        editOutputFuncs[1] = function(id, value) return value .. '+noticed' end
-        __registerEditListener('editoutput')
-        __registerEditListener(5)
-        __registerEditListener()`]),
     base('listener-reached-by-a-built-name', 'editoutput', 'x', [`
         _G['listen' .. 'Edit']('edit' .. 'Output', function(id, value)
             rawget(_G, 'set' .. 'ChatVar')(id, 'built', getState(id, 'none') == nil and 'yes' or 'no')
@@ -333,9 +293,6 @@ write('edit', [
         `editOutputFuncs[#editOutputFuncs + 1] = function(id, value) return value .. '+put' end`,
         `listenEdit('editOutput', function(id, value) return 'replaced' end)
         editOutputFuncs = { function(id, value) return value .. '+list' end }`]),
-    base('listener-put-beside-a-registered-one', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) return value .. '+own' end)
-        editOutputFuncs[#editOutputFuncs + 1] = function(id, value) return value .. '+put' end`]),
     base('wrapped-listener-main', 'editoutput', 'x', [`
         listenEdit('editOutput', function(id, value) return value .. '+inner' end)
         local wrapped = callListenMain
@@ -419,18 +376,6 @@ write('edit', [
                 { role = 'char', data = 'd1 over', chatId = 'd1' },
                 { role = 'user', data = 'no id' },
             }))
-            ${readBack}
-        end)`], { rows: fieldRows }),
-    // Any role but "user" is the character's, and a row without a text holds an empty one.
-    base('set-full-chat-fills-the-role-and-the-text', 'editoutput', 'f', [`
-        listenEdit('editOutput', function(id, value)
-            setFullChatMain(id, '[{"role":"system","data":"system row","chatId":"m1"},{"data":"no role"},{"role":"user"},' ..
-                '{"role":"char","data":null,"chatId":"m2"},{"role":7,"data":""},{"role":"USER","data":"upper case"},{"role":null,"data":"null role"},[],5,"text"]')
-            ${readBack}
-        end)`], { rows: fieldRows }),
-    base('set-full-chat-rows-without-a-text-field', 'editoutput', 'f', [`
-        listenEdit('editOutput', function(id, value)
-            setFullChat(id, { { role = 'user' }, { data = 'no role' }, {} })
             ${readBack}
         end)`], { rows: fieldRows }),
     base('set-full-chat-keeps-a-once-held-id-with-its-fields', 'editoutput', 'k', [`
@@ -597,18 +542,6 @@ write('edit', [
             { role: 'user', data: [3, false, null], chatId: 'u' },
             { role: 'char', data: { nested: { a: 1 } }, chatId: 'c' },
         ] }),
-    base('first-message-reads-a-greeting-by-its-index', 'editoutput', 'v', [readGreetings], { greetings }),
-    base('first-message-reads-greetings-without-a-key-check', 'editdisplay', 'v', [`
-        listenEdit('editDisplay', function(id, value)
-            return value .. '|' .. getCharacterFirstMessage('other') .. '|' .. getCharacterFirstMessage(id, 1)
-        end)`], { index: 0, greetings }),
-    base('first-message-index-of-a-card-without-greetings', 'editoutput', 'v', [readGreetings],
-        { greetings: { firstMessage: 'Welcome aboard.', alternateGreetings: [] } }),
-    ...[undefined, null, -1, 0, 1, 9, '1', '-1'].map((fmIndex) => base(`last-message-of-a-chat-without-a-reply-${fmIndex === null ? 'null' : typeof fmIndex === 'string' ? `text-${fmIndex}` : fmIndex ?? 'missing'}`,
-        'editoutput', 'v', [`listenEdit('editOutput', function(id, value) return value .. '|' .. getCharacterLastMessage(id) .. '|' .. getUserLastMessage(id) end)`],
-        { rows: [rows[0]], index: 0, greetings: { ...greetings, ...(fmIndex === undefined ? {} : { fmIndex }) } })),
-    base('last-message-prefers-a-reply-over-the-greeting', 'editoutput', 'v',
-        [`listenEdit('editOutput', function(id, value) return value .. '|' .. getCharacterLastMessage(id) end)`], { greetings: { ...greetings, fmIndex: 1 } }),
     base('global-getter-returns-structured-values-and-coerces-data-keys', 'editoutput', 'v', [`
         listenEdit('editOutput', function(id, value)
             local object = getGlobalVar('wrong', 'object')

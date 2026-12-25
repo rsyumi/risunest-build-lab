@@ -9,6 +9,7 @@
 //! The conversation holds either the complete history or a suffix window. Inputs this stage does not prepare
 //! natively yet are refused as `StageError::Unsupported(name)`, including group chats.
 
+use crate::breakdown::{self, Parts, PromptSource};
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::stage::{
@@ -25,7 +26,7 @@ use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, Fields, Root};
 use risunest_records::settings::Settings;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -81,6 +82,8 @@ pub struct PromptOutput {
     /// `maxTokens` of the request: `maxResponse` as set.
     pub max_tokens: f64,
     pub max_context: f64,
+    /// `generationInfo.tokenBreakdown`: the input tokens of each part of the prompt, in the order TS adds them.
+    pub token_breakdown: Vec<(PromptSource, f64)>,
     /// `biases`: the stored and character biases with their CBS evaluated.
     pub biases: Vec<(Text, f64)>,
     /// Conversation and variable changes in the order TS makes them, `lastMemory` among them.
@@ -388,6 +391,13 @@ impl Ctx {
         Ok(f64::from(drive!(self, tokens, first)))
     }
 
+    /// `tokenize(text)`.
+    pub(crate) async fn count_text(&mut self, text: &Text) -> Result<f64, StageError> {
+        let budget = self.budget();
+        let first = self.stages.tokens.count(TokenInput::Text(text), &budget)?;
+        Ok(f64::from(drive!(self, tokens, first)))
+    }
+
     /// `processScriptFull(...).data`.
     pub(crate) async fn script(&mut self, request: ScriptRequest, history: Option<history::ScriptHistory<'_>>) -> Result<js::S, StageError> {
         let budget = self.budget();
@@ -549,10 +559,19 @@ impl Ctx {
 pub(crate) struct Prompt {
     pub(crate) arena: Vec<PromptMessage>,
     pub(crate) groups: Groups,
+    /// The entries lorebook activations made, wherever they were placed.
+    pub(crate) lore: HashSet<usize>,
+    /// What each entry of the final array was built from.
+    pub(crate) parts: Parts,
 }
 
 impl Prompt {
     pub(crate) fn add(&mut self, message: PromptMessage) -> usize { self.arena.push(message); self.arena.len() - 1 }
+    pub(crate) fn add_lore(&mut self, message: PromptMessage) -> usize {
+        let index = self.add(message);
+        self.lore.insert(index);
+        index
+    }
 }
 
 /// `unformated`, in its key order.
@@ -575,12 +594,14 @@ impl Groups {
         [&self.main, &self.jailbreak, &self.chats, &self.lorebook, &self.global_note, &self.author_note, &self.last_chat,
             &self.description, &self.post_everything, &self.persona_prompt]
     }
-    /// `unformated[key]`; `None` for a key `unformated` lacks.
-    pub(crate) fn by_key(&self, key: &[u16]) -> Option<&Vec<usize>> {
-        const KEYS: [&str; 10] = ["main", "jailbreak", "chats", "lorebook", "globalNote", "authorNote", "lastChat", "description",
-            "postEverything", "personaPrompt"];
-        let index = KEYS.iter().position(|name| js::equals(key, name))?;
-        Some(self.in_order()[index])
+    /// `unformated[key]` and `formatOrderTokenSources[key]`; `None` for a key `unformated` lacks.
+    pub(crate) fn by_key(&self, key: &[u16]) -> Option<(&Vec<usize>, PromptSource)> {
+        const KEYS: [(&str, PromptSource); 10] = [("main", PromptSource::Prompt), ("jailbreak", PromptSource::Prompt),
+            ("chats", PromptSource::Chat), ("lorebook", PromptSource::Lorebook), ("globalNote", PromptSource::Prompt),
+            ("authorNote", PromptSource::AuthorNote), ("lastChat", PromptSource::Chat), ("description", PromptSource::Description),
+            ("postEverything", PromptSource::PostEverything), ("personaPrompt", PromptSource::Persona)];
+        let index = KEYS.iter().position(|(name, _)| js::equals(key, name))?;
+        Some((self.in_order()[index], KEYS[index].1))
     }
 }
 
@@ -937,8 +958,12 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let budget = ctx.budget();
     for &index in &formated { prompt.arena[index].content = prompt.arena[index].content.trim(&budget)?; }
     notes::depth_prompt(ctx, &mut prompt, &mut formated, character)?;
+    let mut sources: Vec<Option<usize>> = formated.iter().copied().map(Some).collect();
     if edits_request {
-        formated = edit_request(ctx, &mut prompt, formated, raw_memos.as_slice(), model.merges_system).await?;
+        if let Some(edited) = edit_request(ctx, &mut prompt, &formated, raw_memos.as_slice(), model.merges_system).await? {
+            sources = breakdown::match_after_edit(&prompt, &formated, &edited, &ctx.budget())?;
+            formated = edited;
+        }
         if let Some(original) = &prompt_text {
             // The metadata pass sees the wire listener's writes, even when there are no template rows.
             let payload = copy(original, &ctx.budget())?;
@@ -946,15 +971,16 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
             if !matches!(edited, Value::Undefined | Value::Null) { prompt_text = Some(edited); }
         }
     }
-    let input_tokens = match accounting::recheck(ctx, &mut prompt, &mut formated, max_context).await? {
-        Ok(tokens) => tokens,
+    let (input_tokens, counts) = match accounting::recheck(ctx, &mut prompt, &mut formated, max_context).await? {
+        Ok(counted) => counted,
         Err(required_tokens) => return Ok(failed(ctx, PromptFailure::ContextLimit { required_tokens, recheck: true })),
     };
     let output_tokens = if input_tokens + max_response > max_context { max_context - input_tokens } else { max_response };
+    let token_breakdown = breakdown::breakdown(ctx, &prompt, &sources, &counts).await?;
     let budget = ctx.budget();
     let messages = formated.iter().map(|index| clone_message(&prompt.arena[*index], &budget)).collect::<Result<_, _>>()?;
-    Ok(PromptOutcome::Ready(PromptOutput { messages, prompt_text, input_tokens, output_tokens, max_tokens: max_response, max_context, biases,
-        effects: std::mem::take(&mut ctx.effects) }))
+    Ok(PromptOutcome::Ready(PromptOutput { messages, prompt_text, input_tokens, output_tokens, max_tokens: max_response, max_context, token_breakdown,
+        biases, effects: std::mem::take(&mut ctx.effects) }))
 }
 
 fn memo_origin_key(message: &PromptMessage) -> Option<(&str, Role, &str)> {
@@ -996,11 +1022,11 @@ fn keep_memory_memos<'a>(prompt: &Prompt, before: &[usize], after: &[PromptMessa
 
 // `runLuaEditTrigger(currentChar, 'editRequest', formated)`: the host runs every Lua listener in order and answers with
 // the final array. TS keeps the array it passed when a listener throws or nothing is returned.
-async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, raw_memos: &[(usize, &Value)],
-    merges_system: bool) -> Result<Vec<usize>, StageError> {
+async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: &[usize], raw_memos: &[(usize, &Value)],
+    merges_system: bool) -> Result<Option<Vec<usize>>, StageError> {
     let budget = ctx.budget();
     let mut payload = OwnedVec::new(&budget)?;
-    for index in &formated {
+    for index in formated {
         let entry = &prompt.arena[*index];
         let mut message = entry.to_value(&budget)?;
         // A systemized row removed its memo. Models with system merging can also combine another row's content.
@@ -1015,7 +1041,7 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
         payload.push(message)?;
     }
     match run_edit_request(ctx, Value::Array(payload)).await? {
-        Value::Undefined | Value::Null => Ok(formated),
+        Value::Undefined | Value::Null => Ok(None),
         Value::Array(values) => {
             let budget = ctx.budget();
             let mut output = Vec::with_capacity(values.as_slice().len());
@@ -1030,7 +1056,7 @@ async fn edit_request(ctx: &mut Ctx, prompt: &mut Prompt, formated: Vec<usize>, 
                 if message.own_content().is_some() { return Err(risunest_ir::Error::Type { operation: "prompt-message-content" }.into()); }
                 output.push(prompt.add(message));
             }
-            Ok(output)
+            Ok(Some(output))
         }
         _ => Err(invalid("editRequest")),
     }
