@@ -20,7 +20,7 @@ use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_lorebook::entry::LoreEntry;
 use risunest_lorebook::selector::{LoreFailureSite, LoreInput, LorePhase, LorePolicy, LoreSelection};
-use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+use risunest_cbs_experimental::cbs::processor::{Character, Database, Processor, Snapshot, Source};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
 use risunest_tokenizer::id::TokenizerId;
@@ -731,7 +731,8 @@ fn a_throw_follows_the_counts_before_it_and_a_decline_after_a_committing_request
 type OwnedSelection = LoreSelection<Processor<Tape>, Counter, JsPatternEngine, Tape>;
 
 fn processor(draws: &[f64]) -> Processor<Tape> {
-    Processor::new(Snapshot::default(), Tape::new(draws.to_vec()))
+    let database = Database { character: Some(Character::default()), ..Database::default() };
+    Processor::new(Snapshot { source: Source::Database(Box::new(database)), ..Snapshot::default() }, Tape::new(draws.to_vec()))
 }
 
 fn owned_case(case: &str, processor: Processor<Tape>, budget: &Budget) -> OwnedSelection {

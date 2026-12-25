@@ -2,7 +2,7 @@
 
 use super::js::{self, J};
 use super::BuildError;
-use risunest_ir::{json, thoughts::replace_thought_blocks, Budget, Error, Text, Value};
+use risunest_ir::{json, Budget, Error, Text, Value};
 
 fn lower_ascii_or_unicode(value: &Text, budget: &Budget) -> Result<Text, BuildError> {
     // `toLowerCase` on a type name: ASCII names are the supported case; other text declines.
@@ -95,7 +95,21 @@ pub(crate) fn simplify_schema(schema: &J, budget: &Budget) -> Result<J, BuildErr
 
 /// `jsonOutputTrimmer(data)`.
 pub(crate) fn json_output_trimmer(data: &Text, budget: &Budget) -> Result<Text, Error> {
-    let kept = replace_thought_blocks(&js::units(data), false, |_, _| Ok::<_, Error>(()), budget)?;
+    let all = js::units(data);
+    let open = js::utf16("<Thoughts>");
+    let close = js::utf16("</Thoughts>");
+    let mut kept: Vec<u16> = Vec::with_capacity(all.len());
+    let mut at = 0;
+    while at < all.len() {
+        if all[at..].starts_with(&open) {
+            if let Some(end) = js::find_units(&all, &close, at + open.len() + 1) {
+                at = end + close.len();
+                continue;
+            }
+        }
+        kept.push(all[at]);
+        at += 1;
+    }
     let mut value = js::from_units(&kept, budget)?.trim(budget)?;
     if js::starts_with(&value, "```json") && js::ends_with(&value, "```") {
         let length = value.len_units();

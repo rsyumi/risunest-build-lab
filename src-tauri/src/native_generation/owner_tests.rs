@@ -5466,9 +5466,9 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    let reason = "limit:work";
-    // An array this deep is past what CBS reads.
-    let failing = format!("{{{{sum::{}{}}}}}", "[".repeat(65), "]".repeat(65));
+    let reason = "limit:text-units";
+    // A text of 256 MB is past what a parse may build.
+    let failing = format!("{{{{replace::{0}::a::{0}}}}}", "a".repeat(16_000));
     let server = serve(Vec::new()).await;
     let text = "a".repeat(40);
     let mut harness = output_harness(&server.origin, &json!({

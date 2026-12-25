@@ -135,10 +135,10 @@ afterEach(() => {
 })
 
 function settled(response: requestDataResponse) {
-    const { noRetry, finishReason } = response as { noRetry?: boolean; finishReason?: unknown }
+    const noRetry = (response as { noRetry?: boolean }).noRetry
     // `undefined` does not survive JSON, so an undefined result is recorded as a flag.
     const base = response.result === undefined ? { type: response.type, resultUndefined: true } : { type: response.type, result: response.result as unknown }
-    return { ...base, ...(noRetry !== undefined && { noRetry }), ...(finishReason !== undefined && { finishReason }) }
+    return noRetry === undefined ? base : { ...base, noRetry }
 }
 
 async function observe(fixture: Fixture, entry: Case, wire: boolean) {

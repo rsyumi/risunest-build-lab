@@ -83,7 +83,7 @@ fn oracle(which: &str, id: &str) -> Json {
 }
 
 #[derive(Default)]
-pub(in crate::native_generation) struct Sink(Vec<Arc<Snapshot>>, Option<usize>);
+struct Sink(Vec<Arc<Snapshot>>, Option<usize>);
 
 #[async_trait]
 impl OutputSink for Sink {
@@ -308,50 +308,6 @@ async fn responses_extracts_the_selected_field_before_and_after_a_tool_round() {
     }
 }
 
-// The reason that counts is that of the answer after the tools, not the `tool_calls` that asked for them.
-#[tokio::test]
-async fn a_reply_after_a_tool_round_keeps_the_reason_of_its_last_answer() {
-    use crate::native_generation::tools::Tools;
-
-    struct Claim;
-    impl tool_driver::FollowUps for Claim {
-        fn claim(&mut self) -> Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
-    }
-
-    let call = json!([{"index":0,"id":"call_1","type":"function","function":{"name":"unknown","arguments":"{}"}}]);
-    let response = |kind: &str, data: Json| response_frame(json!({"type":kind,"response":data}));
-    let chat = |field: &str, message: Json, reason: &str| response_frame(json!({"choices":[{"index":0,field:message,"finish_reason":reason}]}));
-    let body = |field: &str, message: Json, reason: &str| json!({"choices":[{field:message,"finish_reason":reason}]}).to_string().into_bytes();
-    let cases = [
-        ("gpt41-mini", PATH, false, reply("200 OK", body("message", json!({"role":"assistant","content":"","tool_calls":call}), "tool_calls")),
-            reply("200 OK", body("message", json!({"role":"assistant","content":"Second"}), "length")), "length"),
-        ("gpt41-mini", PATH, true, stream_reply(vec![chat("delta", json!({"tool_calls":call}), "tool_calls")], End::Finish),
-            stream_reply(vec![chat("delta", json!({"content":"Second"}), "length")], End::Finish), "length"),
-        ("gpt-5-mini-response-api", RESPONSES_PATH, true, stream_reply(vec![response("response.completed", json!({"status":"completed","output":[
-                {"type":"function_call","name":"unknown","call_id":"call_1","arguments":"{}"}]}))], End::Finish),
-            stream_reply(vec![response_frame(json!({"type":"response.output_text.delta","delta":"Second"})),
-                response("response.incomplete", json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}))], End::Finish), "max_output_tokens"),
-    ];
-    for (model, path, streaming, first, second, reason) in cases {
-        let server = serve(move |_, _| vec![first, second]).await;
-        let limits = OwnerLimits::production();
-        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-        let budget = &context.budget;
-        let mut cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,"openAIKey":DIRECT_KEY}), budget).with_streaming(streaming, None);
-        cfg.set_direct_test_url(format!("{}{path}", server.origin));
-        let mut session = ToolSession::new(Tools::empty_for_tests(), Box::new(Claim), Arc::default());
-        let mut sink = Sink::default();
-        let outcome = if streaming {
-            generate_streamed_with_tools(messages(budget), &cfg, Some(&mut session), limits.transport, &context, &mut sink).await.0
-        } else { generate_with_tools(messages(budget), &cfg, Some(&mut session), limits.transport, &context, &mut sink).await };
-        assert!(matches!(outcome.settlement, Settlement::Normal), "{model} {streaming}: {outcome:?}");
-        assert_eq!(server.requests().len(), 2, "{model} {streaming}");
-        let terminal = sink.0.last().unwrap();
-        assert!(text_value(&terminal.value).unwrap().ends_with("Second"), "{model} {streaming}");
-        assert_eq!(*terminal.finish, [Some(reason.to_owned())], "{model} {streaming}");
-    }
-}
-
 #[tokio::test]
 async fn responses_silent_stream_publishes_an_empty_reply() {
     let server = serve(|_, _| vec![stream_reply(Vec::new(), End::Finish)]).await;
@@ -365,29 +321,6 @@ async fn responses_silent_stream_publishes_an_empty_reply() {
     let [terminal] = sink.0.as_slice() else { panic!("expected one terminal reply") };
     assert!(terminal.terminal && !terminal.terminal_repeat);
     assert_eq!(text_value(&terminal.value), Some(""));
-}
-
-#[tokio::test]
-async fn a_stream_shows_the_event_that_its_body_ends_in() {
-    for responses in [false, true] {
-        let delta = |text: &str| response_frame(if responses { json!({"type":"response.output_text.delta","delta":text}) }
-            else { json!({"choices":[{"index":0,"delta":{"content":text}}]}) });
-        // The body ends right after the data of its last event, without a line end or a blank line.
-        let server = serve(|_, _| vec![stream_reply(vec![delta("First."), delta(" Last.").trim_ascii_end().to_vec()], End::Finish)]).await;
-        let limits = OwnerLimits::production();
-        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-        let cfg = if responses {
-            let mut cfg = responses_config("gpt-5-mini-response-api", true, &context.budget);
-            cfg.set_direct_test_url(format!("{}{RESPONSES_PATH}", server.origin));
-            cfg
-        } else { config(&format!("{}{PATH}", server.origin), json!({}), &context.budget).with_streaming(true, None) };
-        let mut sink = Sink::default();
-        let (outcome, _) = generate_streamed(messages(&context.budget), &cfg, limits.transport, &context, &mut sink).await;
-        assert!(matches!(outcome.settlement, Settlement::Normal), "responses {responses}: {outcome:?}");
-        let terminal = sink.0.last().unwrap();
-        assert!(terminal.terminal, "responses {responses}");
-        assert_eq!(text_value(&terminal.value), Some("First. Last."), "responses {responses}");
-    }
 }
 
 #[tokio::test]
@@ -640,15 +573,15 @@ async fn direct_chat_multiple_choices_send_n_and_keep_every_buffered_choice() {
             let frames = [
                 json!({"choices":[{"index":1,"delta":{"content":"Second "}}]}),
                 json!({"choices":[{"index":0,"delta":{"content":format!("First {DIRECT_KEY}")}}]}),
-                json!({"choices":[{"index":0,"delta":{"content":" choice."},"finish_reason":format!("stop {DIRECT_KEY}")}]}),
-                json!({"choices":[{"index":1,"delta":{"content":"choice."},"finish_reason":"length"}]}),
+                json!({"choices":[{"index":1,"delta":{"content":"choice."}}]}),
+                json!({"choices":[{"index":0,"delta":{"content":" choice."}}]}),
             ];
             let body = frames.iter().map(|frame| format!("data: {frame}\n\n")).collect::<String>() + "data: [DONE]\n\n";
             vec![stream_reply(vec![body.into_bytes()], End::Finish)]
         } else {
             vec![reply("200 OK", json!({"choices":[
-                {"index":0,"message":{"role":"assistant","content":format!("First {DIRECT_KEY} choice.")},"finish_reason":format!("stop {DIRECT_KEY}")},
-                {"index":1,"message":{"role":"assistant","content":"Second choice."},"finish_reason":"length"}]}).to_string().into_bytes())]
+                {"index":0,"message":{"role":"assistant","content":format!("First {DIRECT_KEY} choice.")}},
+                {"index":1,"message":{"role":"assistant","content":"Second choice."}}]}).to_string().into_bytes())]
         }).await;
         let limits = OwnerLimits::production();
         let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
@@ -666,9 +599,6 @@ async fn direct_chat_multiple_choices_send_n_and_keep_every_buffered_choice() {
         assert_eq!(body.get("n").cloned(), (!continuing).then(|| json!(2)), "{streaming} {continuing}");
         let terminal = sink.0.last().unwrap();
         assert_eq!(terminal.multiline_role, (!streaming && !continuing).then_some(MessageRole::Char));
-        let reasons: &[&str] = if streaming || continuing { &["stop [redacted]"] } else { &["stop [redacted]", "length"] };
-        assert_eq!(terminal.finish.iter().map(Option::as_deref).collect::<Vec<_>>(), reasons.iter().map(|reason| Some(*reason)).collect::<Vec<_>>());
-        assert!(sink.0.iter().all(|snapshot| snapshot.terminal || snapshot.finish.is_empty()), "{streaming} {continuing}");
         if terminal.multiline_role.is_some() {
             let lines: Vec<_> = terminal.value.array().unwrap().iter().map(text_value).collect();
             assert_eq!(lines, [Some("First [redacted] choice."), Some("Second choice.")]);

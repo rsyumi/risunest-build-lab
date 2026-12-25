@@ -1,4 +1,4 @@
-//! The tool loop of `requestHTTPOpenAI` and `wrapToolStream` (`openAI/requests.ts`) as a
+//! The tool loop of `requestHTTPOpenAI` (`requests.ts:725-843`) and `wrapToolStream` (`requests.ts:1132-1313`) as a
 //! [`crate::common::tool_loop`] machine. Every round runs the model's calls in order, appends the assistant message
 //! and one `tool` message per answered call to the same body, and sends it again. A failed follow-up is sent again
 //! while `attempt <= db.requestRetrys`, counted per round; nothing else bounds the number of rounds.
@@ -118,8 +118,6 @@ enum State {
     Body { status: u16 },
     Reading,
     Showing,
-    /// The text that the end of the body completed is shown.
-    Ending,
     Closing,
     Done,
 }
@@ -129,8 +127,6 @@ pub struct ChatToolLoop {
     request: BuiltRequest,
     options: ChatLoopOptions,
     session: Option<StreamSession>,
-    /// The finish reasons of the last buffered reply. A failed one has none, and the round it ends keeps it that way.
-    finish: Vec<Option<Text>>,
     reply_filter: ReplyFilter,
     /// Rounds whose follow-up is in flight, innermost last. A stream has at most one.
     waiting: Vec<Waiting>,
@@ -141,14 +137,14 @@ pub struct ChatToolLoop {
 impl ChatToolLoop {
     /// A buffered request: each [`Step::Send`] is answered with [`Reply::Response`].
     pub fn buffered(request: BuiltRequest, options: ChatLoopOptions) -> Self {
-        Self { request, options, reply_filter: ReplyFilter::default(), session: None, finish: Vec::new(), waiting: Vec::new(), aborted: false, state: State::Idle }
+        Self { request, options, reply_filter: ReplyFilter::default(), session: None, waiting: Vec::new(), aborted: false, state: State::Idle }
     }
 
     /// A streamed request: each [`Step::Send`] is answered with [`Reply::Opened`].
     pub fn streaming(request: BuiltRequest, options: ChatLoopOptions, budget: &Budget) -> Result<Self, Error> {
         let context = StreamContext { flags: options.flags.clone(), multi_gen: options.multi_gen, extract_json: options.extract_json.as_ref().map(|text| text.copy(budget)).transpose()? };
         let session = StreamSession::new(context, SessionOptions { simplified_tool_use: options.simplified_tool_use, deepseek_thinking_enabled: options.deepseek_thinking_enabled }, budget)?;
-        Ok(Self { request, options, reply_filter: ReplyFilter::default(), session: Some(session), finish: Vec::new(), waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, reply_filter: ReplyFilter::default(), session: Some(session), waiting: Vec::new(), aborted: false, state: State::Idle })
     }
 
     pub fn set_reply_filter(&mut self, filter: ReplyFilter) { self.reply_filter = filter; }
@@ -175,7 +171,6 @@ impl ChatToolLoop {
             flags: &self.options.flags, multi_gen: self.options.multi_gen, extract_json: self.options.extract_json.as_ref(), http_error_prefix: &self.options.http_error_prefix,
         };
         let outcome = read_buffered(&fetched.reply(), &context, budget)?;
-        self.finish = outcome.finish;
         match outcome.result {
             Buffered::ToolCalls(round) => self.begin(Round::Buffered(round), budget),
             result => self.settle(result, outcome.failure, budget),
@@ -257,14 +252,6 @@ impl ChatToolLoop {
         self.state = State::Showing;
         Ok(Step::Show(shown))
     }
-
-    /// The body is over and its last text is shown: the stream closes or its tools run.
-    fn ended(&mut self, budget: &Budget) -> Result<Step, BuildError> {
-        match self.session.as_mut().ok_or_else(out_of_order)?.finish(budget)? {
-            StreamEnd::Complete => Ok(Step::Done(Outcome::Closed)),
-            StreamEnd::ToolRound(round) => self.begin(Round::Stream(round), budget),
-        }
-    }
 }
 
 impl ToolLoop for ChatToolLoop {
@@ -319,11 +306,13 @@ impl ToolLoop for ChatToolLoop {
                 Ok(Step::Show(self.stream_text(budget)?))
             }
             (State::Reading, Reply::Ended) => {
-                if !self.session.as_mut().ok_or_else(out_of_order)?.end(budget)? { return self.ended(budget); }
-                self.state = State::Ending;
-                Ok(Step::Show(self.stream_text(budget)?))
+                let session = self.session.as_mut().ok_or_else(out_of_order)?;
+                match session.finish(budget)? {
+                    StreamEnd::Complete => Ok(Step::Done(Outcome::Closed)),
+                    StreamEnd::Errored(error) => Ok(Step::Done(Outcome::Errored(error))),
+                    StreamEnd::ToolRound(round) => self.begin(Round::Stream(round), budget),
+                }
             }
-            (State::Ending, Reply::Ack) => self.ended(budget),
             (State::Reading, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Errored(error.copy(budget)?))),
             (State::Showing, Reply::Ack) => { self.state = State::Reading; Ok(Step::Read) }
             (State::Closing, Reply::Ack) => Ok(Step::Done(Outcome::Closed)),
@@ -337,13 +326,6 @@ impl ToolLoop for ChatToolLoop {
     }
 
     fn stream_text(&self, budget: &Budget) -> Result<Text, BuildError> { self.session.as_ref().ok_or_else(out_of_order)?.snapshot(budget) }
-
-    fn finish_reasons(&self) -> Vec<Option<&Text>> {
-        match &self.session {
-            Some(session) => vec![session.finish_reason()],
-            None => self.finish.iter().map(Option::as_ref).collect(),
-        }
-    }
 
     fn spec(&self) -> &HttpRequestSpec { &self.request.spec }
 

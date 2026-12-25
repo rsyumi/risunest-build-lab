@@ -114,7 +114,7 @@ async fn a_send_reaches_the_provider_of_a_model_only_the_page_can_place() {
     for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
         let id = case["id"].as_str().unwrap();
         // The custom model has its own cases, and the core replay covers the stream flag.
-        if id.starts_with("stored-custom") || case["stream"] == true { continue; }
+        if id == "stored-custom" || case["stream"] == true { continue; }
         let result = &row["result"];
         let recorded = Recorded::of(result).unwrap();
         let server = serve(vec![Reply::Route(Arc::new(|request: &loopback::Request| Some(buffered_reply(&request.path))))]).await;
@@ -147,7 +147,7 @@ async fn a_send_reaches_the_provider_of_a_model_only_the_page_can_place() {
         if case["mainModel"] == Value::Null { assert_eq!(reply["generationInfo"]["model"], result["label"], "{id}"); }
         sent += 1;
     }
-    assert_eq!(sent, 28);
+    assert_eq!(sent, 19);
 }
 
 /// The text of [`custom_reply`]. NovelList quotes the speech of each speaker.
@@ -262,7 +262,7 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
             sent += 1;
         }
     }
-    assert_eq!(sent, 66);
+    assert_eq!(sent, 56);
 }
 
 #[tokio::test]
