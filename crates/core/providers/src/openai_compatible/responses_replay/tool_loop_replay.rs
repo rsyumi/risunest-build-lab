@@ -46,7 +46,7 @@ fn tool_loops_match_the_typescript_loops() {
     let cases = fixture.need("cases").list();
     let records = recorded.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    assert_eq!(cases.len(), 57);
+    assert_eq!(cases.len(), 59);
     let mut failures = Vec::new();
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();

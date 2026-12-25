@@ -112,6 +112,14 @@ request('stored-custom', 'xcustom:::one', { db: { customModels: [customModel()] 
 request('unlisted-main-model', 'gpt4o', { mainModel: 'old-model' })
 request('live-main-model', 'gpt4o', { mainModel: gpt })
 
+// The variants of GPT-5.6 in both formats, and the flag of a custom Kimi K3 model.
+for (const id of ['gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
+    request(`listed-${id}`, id, { db: { reasoningEffort: 4 } })
+    request(`listed-${id}-responses`, `${id}-response-api`, { db: { reasoningEffort: 4 } })
+}
+request('stored-custom-kimi-k3', 'xcustom:::one', { db: { customModels: [customModel({ flags: [8, 28] })] } })
+request('listed-custom-flag-kimi-k3', 'gpt-5.6', { db: { enableCustomFlags: true, customFlags: [8, 28] } })
+
 // A custom model in every format its editor offers besides the OpenAI-compatible ones. `sends` also records the request
 // itself, which the preview of some formats does not show.
 const customs = []

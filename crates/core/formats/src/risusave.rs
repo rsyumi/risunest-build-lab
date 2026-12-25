@@ -1,6 +1,6 @@
 //! The steps a RisuSave import runs between the decoded database and the persistent store. The web `.risudat` import
 //! (`src/ts/storage/risuSaveFileRoute.ts:382-414`) and the account backup restore (`src/ts/drive/accounter.ts:161`) run
-//! `prepareExternalDatabaseImport` (`src/ts/storage/upstreamImport.ts:27-57`, [`prepare_external_import`]), then
+//! `prepareExternalDatabaseImport` (`src/ts/storage/upstreamImport.ts:26-52`, [`prepare_external_import`]), then
 //! `prepareUpstreamImport` (`src/ts/storage/importedIdentity.ts:6-20` with `prepareImportedIdentityState`,
 //! `src/ts/storage/effectiveIdentityState.ts:211-229`, [`prepare_upstream_import`]). `prepareDatabaseForPersistence`
 //! ([`crate::persistence`]) then runs `normalizeDatabaseDefaults`, `checkNewFormat`, and `assignIds` and
@@ -15,8 +15,8 @@
 //!
 //! Declines, where TS throws a `TypeError` or writes a property JSON cannot show: `database` (not an object),
 //! `protoKey` (an own `__proto__` key anywhere), `characters` (not an array of objects; `prepareExternalDatabaseImport`
-//! only refuses `null` entries), `characterOrder` (in `checkCharOrder`, an entry that is neither a string nor an
-//! object with an array `data`, or a value it cannot push to), `loadouts`, `characterIds`, `botPresets`, `personas`,
+//! only refuses `null` entries), `characterOrder` (an entry that is neither a string nor an object with an array
+//! `data`, or a value `checkCharOrder` cannot push to), `loadouts`, `characterIds`, `botPresets`, `personas`,
 //! `modules` and `customModels` (a list that is not an array, or whose entries are not objects), `botPresetsId` and
 //! `selectedPersona` (a selection that is not a number, `null`, a boolean or a canonical index string),
 //! `globalChatVariables` (a string or an array, which the spread copies by index), `protectedPresetValues` (not an
@@ -108,8 +108,8 @@ pub fn prepare_external_import(database: &Value, budget: &Budget) -> Result<Valu
     if let Some(Value::Array(order)) = field_mut(&mut database, "characterOrder", budget)? {
         retain(order, budget, |entry| {
             if matches!(entry, Value::Text(_)) { return Ok(!excluded_id(&*entry)); }
-            // An entry that is no folder stays.
-            let Some(Value::Array(ids)) = field_mut(entry, "data", budget)? else { return Ok(true) };
+            // Only an object can hold the array `data`; `null`, numbers and arrays throw in TS.
+            let Some(Value::Array(ids)) = field_mut(entry, "data", budget)? else { return Err(unsupported("characterOrder")) };
             retain(ids, budget, |id| Ok(!excluded_id(&*id)))?;
             Ok(!ids.as_slice().is_empty())
         })?;

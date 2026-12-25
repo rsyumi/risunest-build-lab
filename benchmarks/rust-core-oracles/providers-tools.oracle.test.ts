@@ -171,10 +171,16 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+// Why the provider ended the answer, when the reply says so.
+function reasons(response: requestDataResponse) {
+    const { finishReason, finishReasons } = response as { finishReason?: unknown; finishReasons?: unknown[] }
+    return { ...(finishReason !== undefined && { finishReason }), ...(finishReasons !== undefined && { finishReasons }) }
+}
+
 async function drain(response: requestDataResponse) {
     if (response.type !== 'streaming') {
         const failByServerError = (response as { failByServerError?: boolean }).failByServerError
-        return { outcome: failByServerError === undefined ? { type: response.type, result: response.result as unknown } : { type: response.type, result: response.result as unknown, failByServerError }, snapshots: [] }
+        return { outcome: { type: response.type, result: response.result as unknown, ...(failByServerError !== undefined && { failByServerError }), ...reasons(response) }, snapshots: [] }
     }
     const reader = response.result.getReader()
     const snapshots: Record<string, string>[] = []
@@ -187,7 +193,9 @@ async function drain(response: requestDataResponse) {
     } catch (error) {
         return { outcome: { type: 'streaming', error: String(error) }, snapshots }
     }
-    return { outcome: { type: 'streaming' }, snapshots }
+    // A reader of the stream keeps the last reason it was given.
+    const finishReason = snapshots.findLast(snapshot => snapshot['__finish_reason'])?.['__finish_reason']
+    return { outcome: { type: 'streaming', ...(finishReason !== undefined && { finishReason }) }, snapshots }
 }
 
 async function observe(fixture: Fixture, entry: Case) {
@@ -230,7 +238,7 @@ async function observe(fixture: Fixture, entry: Case) {
         const response = aborter ? await requestChatDataMain(argument as never, 'model', aborter.signal) : await requestChatDataMain(argument as never, 'model')
         const drained = await drain(response)
         const shows = events.flatMap(event => ('show' in event ? [event.show] : []))
-        if (drained.snapshots.some(snapshot => Object.keys(snapshot).join() !== '0') || !isDeepStrictEqual(shows, drained.snapshots.map(snapshot => snapshot['0']))) {
+        if (drained.snapshots.some(snapshot => Object.keys(snapshot).filter(key => key !== '__finish_reason').join() !== '0') || !isDeepStrictEqual(shows, drained.snapshots.map(snapshot => snapshot['0']))) {
             throw new Error(`${entry.id}: the recorded snapshots differ from the drained ones`)
         }
         outcome = drained.outcome

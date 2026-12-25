@@ -14,11 +14,11 @@ const RECORDS: [&str; 5] = ["characters", "botPresets", "personas", "plugins", "
 
 /// The stored settings a load still changes, with the settings those rules read. The mirrors of a preset that need this
 /// are resolved with the preset.
-const REBUILT: [&str; 24] = [
+const REBUILT: [&str; 21] = [
     "aiModel", "subModel", "ollamaModel", "ollamaModelName", "ollamaModelSource", "ollamaCloudModel", "ollamaCloudModelName",
     "antiClaudeOverload", "antiServerOverloads", "supaMemoryPrompt", "hypaV3Settings", "hypaV3Presets", "hypaCustomSettings",
     "fallbackModels", "google", "NAIImgConfig", "risunestInlayFormat", "risunestInlayWebpQuality", "risunestInlayMaxDimension",
-    "risunestInlaySkipReencode", "risunestInlayAnimationMaxFps", "nanogptRequestModel", "nanogptRequestModelName", "nanogptInputMode",
+    "risunestInlaySkipReencode", "risunestInlayAnimationMaxFps",
 ];
 
 fn budget() -> Result<Budget, StageError> { Ok(Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))?) }
@@ -229,7 +229,7 @@ mod tests {
         let (mirrors, screens): (Vec<_>, Vec<_>) = elsewhere.iter().map(String::as_str)
             .partition(|key| risunest_records::preset::MIRRORS.iter().any(|(name, _)| name == key));
         assert_eq!(mirrors, ["NAIsettings", "formatingOrder", "localNetworkMode", "localNetworkTimeoutSec", "openrouterProvider",
-            "promptSettings", "promptTemplate", "seperateModels", "seperateParameters", "top_p"]);
+            "promptSettings", "promptTemplate", "seperateParameters", "top_p"]);
         assert_eq!(screens, ["chatLoadAdditionalPages", "chatLoadInitialPages", "customTextTheme", "hotkeys", "loreBookPage",
             "translatorMaxResponse", "translatorPresetId", "translatorPresets", "translatorPrompt"]);
     }
