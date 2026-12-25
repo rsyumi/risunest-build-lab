@@ -560,8 +560,7 @@
         "characterOrder": [
           null
         ]
-      },
-      "decline": "characterOrder"
+      }
     },
     {
       "id": "external-order-number-entry",
@@ -571,8 +570,7 @@
         "characterOrder": [
           3
         ]
-      },
-      "decline": "characterOrder"
+      }
     },
     {
       "id": "external-order-array-entry",
@@ -584,8 +582,7 @@
             "a"
           ]
         ]
-      },
-      "decline": "characterOrder"
+      }
     },
     {
       "id": "external-order-folder-no-data",
@@ -597,8 +594,7 @@
             "id": "f"
           }
         ]
-      },
-      "decline": "characterOrder"
+      }
     },
     {
       "id": "external-order-folder-string-data",
@@ -610,8 +606,7 @@
             "data": "abc"
           }
         ]
-      },
-      "decline": "characterOrder"
+      }
     },
     {
       "id": "external-loadouts-object",

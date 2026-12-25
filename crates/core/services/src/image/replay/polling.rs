@@ -157,7 +157,7 @@ fn oracle_kei() { replay(KEI); }
 /// `generateAIImage('a', character, '', 'inlay')` on a character whose stored image is empty.
 fn inlay_call(b: &Budget) -> Call {
     let text = |value: &str| Text::from_str(value, b).unwrap();
-    Call { prompt: text("a"), negative: text(""), return_sd_data: text("inlay"), orientation: None, characters: Value::Undefined, use_coords: None, character_image: Some(text("")) }
+    Call { prompt: text("a"), negative: text(""), return_sd_data: text("inlay"), orientation: None, character_image: Some(text("")) }
 }
 
 fn start(changes: &[(&str, &str)], device: Option<Device>, b: &Budget) -> (Generation, Session, Result<Step<Generated>, ServiceError>) {

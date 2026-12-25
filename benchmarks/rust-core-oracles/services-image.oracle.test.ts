@@ -5,7 +5,6 @@ import { Worker } from 'node:worker_threads'
 import { Buffer as AppBuffer } from 'buffer'
 import { get } from 'svelte/store'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
-import type { ImageGenerationOptions } from '../../src/ts/process/stableDiff'
 import type { Database, character } from '../../src/ts/storage/database.svelte'
 
 // No UI is mounted, so application startup effects stay suspended.
@@ -58,7 +57,7 @@ type Case = OracleCase & { db: Record<string, Json>; unset?: string[]; call: Cal
 // the key is absent), the bytes `readImage` returns for a path (base64; a path not listed throws), and the PNG the
 // canvas encodes (base64; null for no blob).
 type NovelaiCase = {
-    random?: number[]; options?: { orientation?: 'landscape' | 'portrait'; characters?: Json; use_coords?: Json }; character?: { image?: string }
+    random?: number[]; options?: { orientation?: 'landscape' | 'portrait' }; character?: { image?: string }
     assets?: Record<string, string>; canvas?: string | null
 }
 // The polling sets' inputs beyond `random` and `character`: what the file plugin's `readFile` gives `readImage`
@@ -110,7 +109,7 @@ const databaseKeys = [
     'ImagenAspectRatio', 'ImagenPersonGeneration', 'google', 'openaiCompatImage',
 ]
 const novelaiKeys = ['NAIImgUrl', 'NAIApiKey', 'NAIImgModel', 'NAII2I', 'NAIImgConfig']
-const novelaiSources = ['src/ts/process/processzip.ts', 'src/ts/process/naiCharacterPrompts.ts']
+const novelaiSources = ['src/ts/process/processzip.ts']
 // The further stored fields the polling sets read, and the TS they run beside `sources`.
 const pollingKeys: Record<string, string[]> = {
     comfy: ['comfyUiUrl', 'comfyConfig'], comfyui: ['comfyUiUrl', 'comfyConfig'], wavespeed: ['wavespeedImage'], kei: ['keiServerURL', 'account'],
@@ -502,7 +501,7 @@ describe('generateAIImage requests and responses', () => {
                 let outcome: Result['outcome']
                 try {
                     const character = { chaId, ...(entry.character ?? { image: '' }), newGenData: { prompt: '', negative: '', instructions: '', emotionInstructions: '' } }
-                    const generated = stableDiff.generateAIImage(entry.call.prompt, character as unknown as character, entry.call.neg, entry.call.returnSdData, entry.options as ImageGenerationOptions)
+                    const generated = stableDiff.generateAIImage(entry.call.prompt, character as unknown as character, entry.call.neg, entry.call.returnSdData, entry.options)
                     const value = await Promise.race([polling ? drive(generated) : generated, hung])
                     if (value === pending) {
                         outcome = { pending: true }

@@ -1,15 +1,15 @@
-//! `normalizeDatabaseDefaults` (`src/ts/storage/database.svelte.ts:41-755`), the first step of
+//! `normalizeDatabaseDefaults` (`src/ts/storage/database.svelte.ts:51-760`), the first step of
 //! `prepareDatabaseForPersistence`: every missing setting gets its default, a few older shapes are migrated, and each
 //! chat's streaming state is cleared. A setting TS fills with `??=` or `checkNullish` takes the value an empty
 //! database normalizes to, read from `defaults_constants.json`; the steps that read other settings, merge lists or
 //! rebuild a value are written out here in TS order, so new keys land where TS appends them.
 //!
 //! Declines, where TS throws a `TypeError` or changes a value JSON cannot show: `database` (not an object),
-//! `protoKey` (an own `__proto__` key anywhere), `NAIImgConfig`, `NAIsettings`, `google`, `promptSettings`,
-//! `customTextTheme` and `seperateParameters` (not a plain object where TS fills a nested default), `loreBook` (not an
-//! array where TS compares its length with `loreBookPage`), `loreBookPage` (not a number there), `formatingOrder` (not
-//! an array), `botPresets` (truthy and not an array of objects), `hypaV3Presets` (not an array, or a `null` entry),
-//! `hotkeys` (truthy and not an array, or a `null` entry), `fallbackModels` (not an object holding the five lists),
+//! `protoKey` (an own `__proto__` key anywhere), `NAIImgConfig`, `NAIsettings`, `google`, `promptSettings` and
+//! `customTextTheme` (not a plain object where TS fills a nested default), `loreBook` (not an array where TS compares
+//! its length with `loreBookPage`), `loreBookPage` (not a number there), `formatingOrder` (not an array), `botPresets`
+//! (truthy and not an array of objects), `hypaV3Presets` (not an array, or a `null` entry), `hotkeys` (truthy and not
+//! an array, or a `null` entry), `fallbackModels` (neither an object nor an array, or an entry that is not a list),
 //! `plugins` (not an array where TS reads its length), `characters` (not an array, or a `null` entry), `chats` (a list
 //! that is neither an array nor an empty string, or an entry that is not an object) and `toPrimitive` (a chat page
 //! count that is an object with an own `toString`).
@@ -113,6 +113,31 @@ fn normalize_template(record: &mut Value, budget: &Budget) -> Result<(), StageEr
     if let Some(template @ Value::Array(_)) = field(record, "promptTemplate", budget)? {
         let normalized = normalize_prompt_template(Some(template), budget)?;
         set(record, "promptTemplate", normalized, budget)?;
+    }
+    Ok(())
+}
+
+/// `if (record.autoSuggestPrompt === legacyAutoSuggestPrompt)`: the older default prompt becomes the current one.
+fn migrate_suggestion_prompt(record: &mut Value, constants: &Value, budget: &Budget) -> Result<(), StageError> {
+    let Value::Text(legacy) = constant(constants, &["prompts", "legacyAutoSuggestPrompt"], budget)? else { unreachable!("the prompts are texts") };
+    if matches!(field(record, "autoSuggestPrompt", budget)?, Some(Value::Text(prompt)) if prompt.equals(legacy)) {
+        set(record, "autoSuggestPrompt", copy(constant(constants, &["database", "autoSuggestPrompt"], budget)?, budget)?, budget)?;
+    }
+    Ok(())
+}
+
+/// `fillPresetMaps(data)` (`src/ts/storage/effectiveIdentityState.ts:52-66`): the maps that settings screens and
+/// requests read without a check. JSON drops the members TS puts on an array, and any other value stays as it is.
+fn fill_preset_maps(data: &mut Value, budget: &Budget) -> Result<(), StageError> {
+    let maps: [(&str, &[&str], fn(&Budget) -> Result<Value, Error>); 3] = [
+        ("seperateModels", &["memory", "emotion", "translate", "otherAx"], |budget| text("", budget)),
+        ("seperateParameters", &["memory", "emotion", "translate", "otherAx", "overrides"], empty_object),
+        ("fallbackModels", &["memory", "emotion", "translate", "otherAx", "model"], empty_array),
+    ];
+    for (key, members, empty) in maps {
+        fill_with(data, key, || Ok(empty_object(budget)?), budget)?;
+        let Some(map @ Value::Object(_)) = field_mut(data, key, budget)? else { continue };
+        for member in members { fill_with(map, member, || Ok(empty(budget)?), budget)?; }
     }
     Ok(())
 }
@@ -285,15 +310,15 @@ fn hotkeys(data: &mut Value, defaults: &Value, budget: &Budget) -> Result<(), St
     Ok(())
 }
 
-/// `data.fallbackModels` rebuilt as `{model, memory, emotion, translate, otherAx}` without empty strings; a missing
-/// value starts as five empty lists.
+/// `data.fallbackModels` rebuilt as `{model, memory, emotion, translate, otherAx}` without empty strings.
+/// `fill_preset_maps` gave a map its missing lists; an array got them as members, so its entries are not read.
 fn fallback_models(data: &mut Value, budget: &Budget) -> Result<(), StageError> {
     let mut rebuilt = empty_object(budget)?;
     let current = field(data, "fallbackModels", budget)?;
     for key in ["model", "memory", "emotion", "translate", "otherAx"] {
         let mut kept = OwnedVec::new(budget)?;
         match current {
-            None | Some(Value::Null | Value::Undefined) => {}
+            Some(Value::Array(_)) => {}
             Some(models @ Value::Object(_)) => {
                 let Some(Value::Array(models)) = field(models, key, budget)? else { return Err(unsupported("fallbackModels")) };
                 for model in models.as_slice() {
@@ -301,7 +326,7 @@ fn fallback_models(data: &mut Value, budget: &Budget) -> Result<(), StageError> 
                     if !matches!(model, Value::Text(name) if name.len_units() == 0) { kept.push(copy(model, budget)?)?; }
                 }
             }
-            Some(_) => return Err(unsupported("fallbackModels")),
+            _ => return Err(unsupported("fallbackModels")),
         }
         set(&mut rebuilt, key, Value::Array(kept), budget)?;
     }
@@ -324,7 +349,7 @@ fn chat_load_pages(value: Option<&Value>, fallback: f64, budget: &Budget) -> Res
     Ok(if !number.is_finite() || number < 1.0 { fallback } else { number.floor() })
 }
 
-/// The inlay settings (`database.svelte.ts:700-714`) through `normalizeInlayEncodeOptions`
+/// The inlay settings (`database.svelte.ts:709-720`) through `normalizeInlayEncodeOptions`
 /// (`src/ts/storage/blobStore.ts:24-44`), which only accepts finite numbers and booleans as they are.
 fn inlay_options(data: &mut Value, inlay: &Value, budget: &Budget) -> Result<(), StageError> {
     let format = match field(data, "risunestInlayFormat", budget)? {
@@ -429,9 +454,11 @@ pub(crate) fn normalize(data: &mut Value, platform: Platform, ids: &mut dyn Ids,
         (book.as_slice().len() as f64) < *page
     };
     if reset { set(data, "loreBookPage", Value::Number(0.0), budget)?; }
+    fill(data, d, &["globalscript", "sendWithEnter", "autoSuggestPrompt"], budget)?;
+    migrate_suggestion_prompt(data, constants, budget)?;
     fill(data, d, &[
-        "globalscript", "sendWithEnter", "autoSuggestPrompt", "autoSuggestPrefix", "OAIPrediction", "autoSuggestClean",
-        "imageCompression", "enableBlockPartialEdit", "enableDragPartialEdit",
+        "autoSuggestPrefix", "OAIPrediction", "requestLocation", "autoSuggestClean", "imageCompression", "enableBlockPartialEdit",
+        "enableDragPartialEdit",
     ], budget)?;
     {
         let Some(Value::Array(order)) = field_mut(data, "formatingOrder", budget)? else { return Err(unsupported("formatingOrder")) };
@@ -454,11 +481,14 @@ pub(crate) fn normalize(data: &mut Value, platform: Platform, ids: &mut dyn Ids,
         set(data, "personas", array(vec![persona], budget)?, budget)?;
     }
     fill(data, d, &[
-        "classicMaxWidth", "ooba", "ainconfig", "openrouterKey", "openrouterRequestModel", "nanogptKey", "nanogptRequestModel",
-        "nanogptRequestModelName", "nanogptProvider", "nanogptSubscriptionState", "nanogptUseSubscriptionEndpoint",
+        "classicMaxWidth", "ooba", "ainconfig", "openrouterKey", "openrouterRequestModel", "openrouterRequestModelName",
+        "openrouterInputMode", "nanogptKey", "nanogptRequestModel", "nanogptRequestModelName",
     ], budget)?;
+    let typed = truthy(field(data, "nanogptRequestModel", budget)?) && !truthy(field(data, "nanogptRequestModelName", budget)?);
+    fill_with(data, "nanogptInputMode", || Ok(text(if typed { "manual" } else { "list" }, budget)?), budget)?;
+    fill(data, d, &["nanogptProvider", "nanogptSubscriptionState", "nanogptUseSubscriptionEndpoint"], budget)?;
     fill_with(data, "NAIsettings", || Ok(copy(constant(constants, &["naiSettings"], budget)?, budget)?), budget)?;
-    fill(data, d, &["assetWidth", "animationSpeed", "colorScheme", "colorSchemeName"], budget)?;
+    fill(data, d, &["assetWidth", "animationSpeed", "radiusScale", "colorScheme", "colorSchemeName"], budget)?;
     if nullish(field(data, "customColorScheme", budget)?) {
         let scheme = if is_text(field(data, "colorSchemeName", budget)?, "custom") {
             copy_or_undefined(field(data, "colorScheme", budget)?, budget)?
@@ -516,6 +546,7 @@ pub(crate) fn normalize(data: &mut Value, platform: Platform, ids: &mut dyn Ids,
             for preset in presets.as_mut_slice() {
                 budget.work(1)?;
                 if !matches!(preset, Value::Object(_)) { return Err(unsupported("botPresets")); }
+                migrate_suggestion_prompt(preset, constants, budget)?;
                 normalize_template(preset, budget)?;
                 fill_with(preset, "localNetworkMode", || Ok(Value::Bool(false)), budget)?;
                 fill_with(preset, "localNetworkTimeoutSec", || Ok(Value::Number(600.0)), budget)?;
@@ -540,9 +571,9 @@ pub(crate) fn normalize(data: &mut Value, platform: Platform, ids: &mut dyn Ids,
         "hideApiKey", "unformatQuotes", "ttsAutoSpeech", "translatorInputLanguage", "falModel", "falLoraScale", "customCSS",
         "strictJsonSchema", "statics", "customQuotes", "customQuotesData", "namedMessageRole", "customGUI", "customAPIFormat",
         "systemContentReplacement", "systemRoleReplacement", "vertexAccessToken", "vertexAccessTokenExpires", "vertexClientEmail",
-        "vertexPrivateKey", "vertexRegion", "seperateParametersEnabled", "seperateParameters",
+        "vertexPrivateKey", "vertexRegion", "seperateParametersEnabled",
     ], budget)?;
-    fill_with(object_mut(data, "seperateParameters", "seperateParameters", budget)?, "overrides", || Ok(empty_object(budget)?), budget)?;
+    fill_preset_maps(data, budget)?;
     fill(data, d, &[
         "customFlags", "enableCustomFlags", "assetMaxDifference", "showSavingIcon", "banCharacterset", "showPromptComparison",
         "OaiCompAPIKeys", "reasoningEffort", "verbosity",

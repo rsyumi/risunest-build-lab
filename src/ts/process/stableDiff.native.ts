@@ -16,7 +16,7 @@ export const generateAIImage: typeof Page.generateAIImage = async (genPrompt, cu
             view?.onAccountRestored()
         }
     }
-    const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options, fallbackToken, signal, view?.ownsReply)
+    const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal, view?.ownsReply)
     signal?.throwIfAborted()
     return result
 }
