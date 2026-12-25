@@ -12,25 +12,15 @@ import { get } from 'svelte/store'
 import { exportNativeCharacterCharxFromPicker } from './nativeCharacterCharxExportRoute'
 import { registerLibraryFileOperationGate } from './libraryFileOperation'
 import { nativeFileOperation } from './nativeFileJobManager'
+import { nativeRevisionPin } from '../../../tests/support/nativeRevisionPin'
 import { NativeFileJobError, runNativeCharacterCharxExport, type NativeCharacterCharxExportInput, type NativeFileJobOptions } from './nativeFileJobs'
 
 describe('native character CharX export route', () => {
-    it.each([false, true])('reuses the pinned CharX source and destination when projection is declined: %s', async useFallback => {
-        const beforePicker = { name: 'Before picker' }
-        const leasedCharacter = { name: 'After picker' }
-        let persistentCharacter = beforePicker
-        let revision = 8
-        const chooseDestination = vi.fn(async () => {
-            persistentCharacter = leasedCharacter
-            revision = 9
-            return 'C:\\chosen\\Current.charx'
-        })
-        const readCharacter = vi.fn(async () => persistentCharacter as never)
-        const projection = {
-            card: { spec: 'chara_card_v3', data: leasedCharacter },
-            module: { name: 'After picker Module', id: 'module-id' },
-        }
-        const projectCharacter = vi.fn(() => projection)
+    it.each([
+        ['native', undefined], ['declined', undefined], ['gone', undefined], ['native', 'appended-charx-jpeg'],
+    ] as const)('exports the selected character as it is stored when CharX projection is %s (%s)', async (outcome, container) => {
+        const chooseDestination = vi.fn(async () => 'C:\\chosen\\Current.charx')
+        const projectCharacter = (character: unknown) => ({ card: { data: character }, module: { name: 'Module' } })
         const result = {
             revision: 9,
             sourceBytes: 1024,
@@ -39,30 +29,51 @@ describe('native character CharX export route', () => {
             presetCount: 0,
             warningCodes: [],
         }
-        const runExport = vi.fn()
-        if (useFallback) runExport.mockRejectedValueOnce(new NativeFileJobError('native-character-export-declined', 'declined'))
-        runExport.mockResolvedValueOnce(result)
+        const descriptor = { sourceHash: 'b'.repeat(64), path: '/owned/rendition' }
+        const releaseRendition = vi.fn(async () => {})
+        const stored = { name: 'Moved on' }
+        const pins: ReturnType<typeof nativeRevisionPin>[] = []
+        const runExport = vi.fn(async (input: NativeCharacterCharxExportInput) => {
+            if (outcome === 'native' || input.card) return result
+            throw new NativeFileJobError('native-character-export-declined', 'declined')
+        })
 
-        await expect(exportNativeCharacterCharxFromPicker({
-            characterId: 'current-character', suggestedName: 'Current.charx', projectCharacter,
+        const action = exportNativeCharacterCharxFromPicker({
+            characterId: 'current-character', suggestedName: 'Current.charx', container, projectCharacter,
         }, {}, {
             isDesktop: () => true,
             isAndroid: () => false,
             chooseDestination,
-            runtime: () => ({ get revision() { return revision }, flushPendingData: async () => {} }),
-            readCharacter,
+            runtime: () => ({ revision: 8, flushPendingData: async () => {} }),
+            // A running reply committed after the export was chosen.
+            acquireCurrentRevision: async () => {
+                const pin = nativeRevisionPin(9, {
+                    readCharacter: async () => outcome === 'gone' ? null : { revision: 9, value: stored as never },
+                })
+                pins.push(pin)
+                return pin
+            },
+            preparePortrait: async (character, reader, format) => {
+                expect([character, reader, format]).toEqual([stored, pins[0], 'appended-charx-jpeg'])
+                return { descriptor, release: releaseRendition }
+            },
             runExport,
-        })).resolves.toBe(result)
+        })
+        if (outcome === 'gone') await expect(action).rejects.toThrow('current-character is missing')
+        else await expect(action).resolves.toBe(result)
 
         const source = {
             characterId: 'current-character',
             destination: { type: 'desktopPath', path: 'C:\\chosen\\Current.charx' },
-            expectedRevision: 9,
         }
-        expect(chooseDestination.mock.calls).toEqual([['Current.charx', undefined]])
-        expect(runExport.mock.calls.map(([input]) => input)).toEqual(useFallback ? [source, { ...source, ...projection }] : [source])
-        expect(readCharacter.mock.calls).toEqual(useFallback ? [['current-character', 9]] : [])
-        expect(projectCharacter.mock.calls).toEqual(useFallback ? [[leasedCharacter]] : [])
+        expect(chooseDestination.mock.calls).toEqual([['Current.charx', container]])
+        expect(runExport.mock.calls.map(([input]) => input)).toEqual(
+            container ? [{ ...source, container, lease: 'snapshot-9', portraitRendition: descriptor }]
+                : outcome === 'declined' ? [source, { ...source, lease: 'snapshot-9', ...projectCharacter(stored) }]
+                    : [source],
+        )
+        expect(pins.map(pin => pin.release.mock.calls.length)).toEqual(outcome === 'native' && !container ? [] : [1])
+        expect(releaseRendition).toHaveBeenCalledTimes(container ? 1 : 0)
     })
 
     it('leaves Web and a cancelled picker on the compatibility path', async () => {
@@ -83,7 +94,7 @@ describe('native character CharX export route', () => {
             isAndroid: () => false,
             chooseDestination: async () => 'unused',
             runtime: () => ({ revision: 1, flushPendingData: async () => undefined }),
-            readCharacter: async () => { throw new Error('must not read') },
+            acquireCurrentRevision: async () => { throw new Error('must not pin') },
             runExport,
         })).resolves.toBeUndefined()
 
@@ -92,7 +103,7 @@ describe('native character CharX export route', () => {
             isAndroid: () => false,
             chooseDestination: async () => null,
             runtime: () => ({ revision: 1, flushPendingData: async () => undefined }),
-            readCharacter: async () => { throw new Error('must not read') },
+            acquireCurrentRevision: async () => { throw new Error('must not pin') },
             runExport,
         })).resolves.toBeNull()
     })
@@ -111,7 +122,7 @@ describe('native character CharX export route', () => {
                 isAndroid: () => false,
                 chooseDestination: async () => { calls.push('pick'); return 'C:\\chosen\\Current.charx' },
                 runtime: () => ({ revision: 1, flushPendingData: async () => undefined }),
-                readCharacter: async () => ({}) as never,
+                acquireCurrentRevision: async () => { throw new Error('must not pin') },
                 runExport: async () => { calls.push('export'); return null as never },
             })
             await vi.waitFor(() => expect(get(nativeFileOperation)?.waitingForSync).toBe(true))
@@ -122,10 +133,9 @@ describe('native character CharX export route', () => {
         expect(calls).toEqual(['pick', 'export'])
     })
 
-    it('pins the Android export and fallback to the revision after the save picker returns', async () => {
+    it('starts the Android export and its fallback after the save picker returns, each on what is current then', async () => {
         const calls: unknown[] = []
         const leasedCharacter = { name: 'Android character', desc: 'leased' }
-        let revision = 12
         const handoffPath = '/owned/leased.charx'
         const reservation = {
             requestId: 'synthetic-request',
@@ -140,17 +150,13 @@ describe('native character CharX export route', () => {
             },
             reserveAndroidDestination: async (name: string, kind: string) => {
                 calls.push(['pick', name, kind])
-                // A streaming response commits while the save picker is open.
-                revision = 13
                 return reservation
             },
-            runtime: () => ({
-                get revision() { return revision },
-                flushPendingData: async (reason: string) => { calls.push(['flush', reason]) },
-            }),
-            readCharacter: async (_characterId: string, pinned: number) => {
-                calls.push(['read', pinned])
-                return leasedCharacter as never
+            runtime: () => ({ revision: 12, flushPendingData: async (reason: string) => { calls.push(['flush', reason]) } }),
+            // A streaming response committed while the first job ran.
+            acquireCurrentRevision: async () => {
+                calls.push(['pin'])
+                return nativeRevisionPin(13, { readCharacter: async () => ({ revision: 13, value: leasedCharacter as never }) })
             },
             runExport: (input: NativeCharacterCharxExportInput, options?: NativeFileJobOptions) =>
                 runNativeCharacterCharxExport(input, options, {
@@ -201,16 +207,16 @@ describe('native character CharX export route', () => {
         const result = await exportNativeCharacterCharxFromPicker({ ...input, suggestedName: 'Android/character.charx' }, {}, dependencies)
         expect(result?.revision).toBe(13)
         expect(result).not.toHaveProperty('handoffPath')
-        const source = { kind: 'export-character-charx', characterId: 'android-character', expectedRevision: 13 }
+        const source = { kind: 'export-character-charx', characterId: 'android-character' }
         expect(calls).toEqual([
             ['pick', 'Android_character.charx', 'risuSave'],
             ['flush', 'native-character-charx-export'],
             ['native_file_job_start', { request: source }],
             ['native_file_job_status', { jobId: 'native-projection-job' }],
             ['native_file_job_forget', { jobId: 'native-projection-job' }],
-            ['read', 13],
+            ['pin'],
             ['native_file_job_start', { request: {
-                ...source, card: { spec: 'chara_card_v3', data: leasedCharacter }, module: {},
+                ...source, lease: 'snapshot-13', card: { spec: 'chara_card_v3', data: leasedCharacter }, module: {},
             } }],
             ['bind', 'compatibility-job'],
             ['native_file_job_status', { jobId: 'compatibility-job' }],
@@ -224,7 +230,7 @@ describe('native character CharX export route', () => {
         calls.length = 0
         await expect(exportNativeCharacterCharxFromPicker(input, {}, {
             ...dependencies,
-            runtime: () => ({ revision, flushPendingData: async () => { throw new Error('flush failed') } }),
+            runtime: () => ({ revision: 12, flushPendingData: async () => { throw new Error('flush failed') } }),
         })).rejects.toThrow('flush failed')
         expect(calls).toEqual([['pick', 'Android character.charx', 'risuSave'], ['release']])
 
@@ -286,7 +292,6 @@ describe('native character CharX export route', () => {
             reserveAndroidDestination: async () => ({ requestId: 'synthetic-request', bind: async () => undefined, release: async () => undefined }),
             chooseDestination: async () => null,
             runtime: () => ({ revision: 7, flushPendingData: async () => undefined }),
-            readCharacter: async () => ({ name: 'Current' }) as never,
             runExport: async (input: unknown) => {
                 inputs.push(input)
                 return {

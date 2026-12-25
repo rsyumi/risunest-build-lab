@@ -13,8 +13,10 @@ import {
     type NativeModuleCharxExportInput,
 } from './nativeFileJobs'
 import { getPersistentDataRuntime, getPersistentStorageAuthorityEpoch } from './persistentDataRuntime.svelte'
+import type { PersistentRevisionLease } from './persistentDataStore'
 import {
     runNativeContentExport,
+    withNativeContentExportPin,
     type NativeContentExportPickerDependencies,
     type NativeContentExportRuntime,
 } from './nativeContentExportPicker'
@@ -28,6 +30,7 @@ interface NativeModuleExportRouteDependencies {
     runtime(): NativeContentExportRuntime
     authorityEpoch?(): number
     modules(): RisuModule[]
+    acquireCurrentRevision(): Promise<PersistentRevisionLease>
     runExport(
         input: NativeModuleCharxExportInput,
         options?: NativeFileJobOptions,
@@ -45,6 +48,7 @@ const productionDependencies: NativeModuleExportRouteDependencies = {
         }),
     runtime: getPersistentDataRuntime,
     modules: () => getDatabase().modules,
+    acquireCurrentRevision: () => getPersistentDataRuntime().store.acquireCurrentRevision(),
     runExport: runNativeRisuModuleExport,
 }
 
@@ -78,11 +82,14 @@ export function exportNativeModuleCharxFromPicker(
 }
 
 async function loadModuleCharxProjector() {
-    const [{ convertModuleToCharacter }, { createBaseV3 }] = await Promise.all([
+    const [{ convertModuleToCharacter }, { createBaseV3 }, { updateLorebooks }] = await Promise.all([
         import('../interchangeability'),
         import('../characterCards'),
+        import('../characters'),
     ])
     return (module: RisuModule) => {
+        // Loading gives a stored lorebook the current form.
+        if (Array.isArray(module.lorebook)) module.lorebook = updateLorebooks(module.lorebook)
         const character = convertModuleToCharacter(module)
         if (!character.image) {
             character.extentions ??= {}
@@ -132,29 +139,22 @@ function exportNativeRootModule(
         if (dependencies.modules()[moduleIndex] !== module) {
             throw new Error('Native module export identity changed while pinning its revision')
         }
-        const request = {
-            moduleIndex,
-            expectedRevision: runtime.revision,
-            destination: flow.destination,
-        }
+        const request = { moduleIndex, moduleId: module.id, destination: flow.destination }
         try {
             return await dependencies.runExport(request, options)
         } catch (error) {
             if (!loadProjector || !(error instanceof NativeFileJobError) || error.code !== 'native-module-export-declined') throw error
         }
-        const assertPinnedModule = () => {
+        assertAuthority()
+        const project = await loadProjector()
+        return withNativeContentExportPin(dependencies.acquireCurrentRevision, async (reader, lease) => {
+            const { fields } = await reader.readRootSelection({ fields: ['modules'] })
             assertAuthority()
-            if (dependencies.runtime().revision !== request.expectedRevision || dependencies.modules()[moduleIndex] !== module) {
+            const pinned = fields.modules?.[moduleIndex]
+            if (dependencies.modules()[moduleIndex] !== module || pinned?.id !== module.id) {
                 throw new Error('Module changed before compatibility export')
             }
-        }
-        assertPinnedModule()
-        const project = await loadProjector()
-        // Flush changes made while the first job ran, while retaining its original revision.
-        assertPinnedModule()
-        await runtime.flushPendingData(flushReason)
-        assertPinnedModule()
-        const metadata = project(module)
-        return dependencies.runExport({ ...request, ...metadata }, options)
+            return dependencies.runExport({ ...request, lease, ...project(pinned) }, options)
+        })
     })
 }
