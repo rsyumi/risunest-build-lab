@@ -242,7 +242,7 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
     let (owner, lifecycle) = issued(&mut store, &intents[0]);
     let mut info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(),
         stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})),
-        tool_calls: if kind == "choices" { tool_output_info().tool_calls } else { Vec::new() }, finish: vec![Some("stop".into()), Some("length".into())], token_breakdown: None };
+        tool_calls: if kind == "choices" { tool_output_info().tool_calls } else { Vec::new() }, finish: Vec::new(), token_breakdown: None };
     let first = (kind == "later-choices").then(|| commit_first_choice(&mut store, &owner, &info));
     // More than the saved reply can hold.
     if kind == "oversized" { info.prompt_info = Some(json!({"promptText":"x".repeat(MAX_PROMPT_INFO_BYTES)})); }
@@ -324,7 +324,6 @@ fn a_given_up_reply_that_is_too_large_to_save_whole_keeps_its_text() {
     let (rows, reply) = (stored_rows(&store), whole.last().unwrap());
     assert_eq!(rows.len(), whole.len());
     for field in ["data", "chatId", "role", "time"] { assert_eq!(rows.last().unwrap()[field], reply[field], "{field}"); }
-    assert_eq!(rows.last().unwrap()["generationInfo"]["stopReason"], "stop");
 }
 
 // Rows of a commit without its receipt show that the library has it. Nothing is written again, and both conversations go on.
@@ -3949,18 +3948,15 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
 // row in the next process, without the images deleted meanwhile.
 #[test]
 fn output_commit_stores_response_variants_that_survive_a_reopen() {
-    for saved in [false, true] {
-        for finish in [[Some("MAX_TOKENS"), None], [None, Some("stop")]] { assert_response_variants(saved, finish); }
-    }
+    for saved in [false, true] { assert_response_variants(saved); }
 }
 
-fn assert_response_variants(saved: bool, finish: [Option<&str>; 2]) {
+fn assert_response_variants(saved: bool) {
     let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, lifecycle) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new(),
-        finish: finish.map(|reason| reason.map(str::to_owned)).to_vec(), token_breakdown: None };
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None };
     let output = checkpoint(1, "First choice.");
     let plan = PreparedVariablePlan::default();
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
@@ -3996,19 +3992,9 @@ fn assert_response_variants(saved: bool, finish: [Option<&str>; 2]) {
     snapshot.as_object_mut().unwrap().remove("responseVariants");
     snapshot["generationInfo"]["stageTiming"]["stage3"] = json!(0);
     snapshot["generationInfo"]["stageTiming"]["stage4"] = json!(0);
-    let informed = |info: &Value, reason: Option<&str>| assert_eq!((info.get("stopReason"), info.get("truncated")),
-        (reason.map(|reason| json!(reason)).as_ref(), reason.map(|reason| json!(reason == "MAX_TOKENS")).as_ref()));
-    informed(&row["generationInfo"], finish[0]);
     let candidate = |index: usize, data: &str| {
         let mut message = snapshot.clone();
         message["data"] = json!(data);
-        // Each result has its own reason, not that of the row.
-        let info = message["generationInfo"].as_object_mut().unwrap();
-        for field in ["stopReason", "truncated"] { info.shift_remove(field); }
-        if let Some(reason) = finish[index] {
-            info.insert("stopReason".into(), json!(reason));
-            info.insert("truncated".into(), json!(reason == "MAX_TOKENS"));
-        }
         json!({"id":format!("{id}:{index}"),"messages":[message]})
     };
     assert_eq!(row["responseVariants"], json!({"groupId":id,"selectedId":format!("{id}:0"),
@@ -4019,7 +4005,6 @@ fn assert_response_variants(saved: bool, finish: [Option<&str>; 2]) {
 fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits() {
     use crate::native_generation::preparation_effects::PreparedMessages;
     let (directory, mut store, owner, mut info) = multigen_checkpoint_fixture();
-    info.finish = vec![Some("max_tokens".into()), Some("stop".into())];
     let mut rows = stored_rows(&store);
     let history = rows.clone();
     let before = receipt_count(&store);
@@ -4029,7 +4014,6 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     let partial = effects_conversation(&store);
     let selected = &partial["message"][1];
     assert_eq!(selected["data"], "A!");
-    assert_eq!((&selected["generationInfo"]["stopReason"], &selected["generationInfo"]["truncated"]), (&json!("max_tokens"), &json!(true)));
     assert!(selected.get("responseVariants").is_none());
     assert_eq!(&partial["rerollRecovery"]["outputs"][&id], selected);
 
@@ -4068,8 +4052,6 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     assert_eq!(output["generationInfo"]["stageTiming"]["stage3"], 17);
     let mut alternative = selected.clone();
     alternative["data"] = json!("BA!");
-    alternative["generationInfo"]["stopReason"] = json!("stop");
-    alternative["generationInfo"]["truncated"] = json!(false);
     assert_eq!(output["responseVariants"], json!({"groupId":id, "selectedId":format!("{id}:0"),
         "candidates":[{"id":format!("{id}:0"),"messages":[selected]}, {"id":format!("{id}:1"),"messages":[alternative]}]}));
     assert_eq!(saved["rerollRecovery"]["firstOutput"], partial["rerollRecovery"]["firstOutput"]);
@@ -5713,7 +5695,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
                     None
                 } else {
                     let checkpoint = checkpoint(1, same_text);
-                    let terminal = OutputInfo { stage3: 7, finish: vec![Some("length".into())], ..info.clone() };
+                    let terminal = OutputInfo { stage3: 7, ..info.clone() };
                     store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text), &plan, &terminal,
                         CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[]).unwrap()
                 }
@@ -5754,11 +5736,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         assert_eq!(rows.len(), earlier.len() + 1);
         assert_eq!(&rows[..earlier.len()], earlier);
         assert_eq!(rows.last().unwrap()["data"], same_text);
-        let info = &rows.last().unwrap()["generationInfo"];
-        assert_eq!(info["stageTiming"]["stage3"], if cancel_first { 0 } else { 7 });
-        // A partial reply does not say why it ended.
-        assert_eq!([&info["stopReason"], &info["truncated"]].map(Value::clone),
-            if cancel_first { [Value::Null, Value::Null] } else { [json!("length"), json!(true)] });
+        assert_eq!(rows.last().unwrap()["generationInfo"]["stageTiming"]["stage3"], if cancel_first { 0 } else { 7 });
         assert_eq!(conversation["scriptstate"]["$streamCompleted"].as_str(), (!cancel_first).then_some("yes"));
         assert_eq!(reopened.revision().unwrap(), revision + 1);
     }
@@ -6028,9 +6006,10 @@ fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request()
     intent.mode = SendMode::Continue { used_continue_tokens: 0 };
     let (mut owner, _) = issued(&mut store, &intent);
     let mut requests = std::collections::HashSet::new();
-    for (text, carry, reason) in [("First one", Some(2), Some("length")), ("First one two", Some(4), None), ("First one two three.", None, Some("stop"))] {
-        let start = std::time::Instant::now() - std::time::Duration::from_millis(100);
-        let info = OutputInfo { stage4_started: Some(start), finish: vec![reason.map(str::to_owned)], ..partial_output(text).info };
+    for (text, carry) in [("First one", Some(2)), ("First one two", Some(4)), ("First one two three.", None)] {
+        let previous = rows[1]["generationInfo"]["stageTiming"]["stage4"].as_u64().unwrap();
+        let start = std::time::Instant::now() - std::time::Duration::from_millis(previous + 100);
+        let info = OutputInfo { stage4_started: Some(start), ..partial_output(text).info };
         let hash = text_hash(text);
         assert!(matches!(store.generation_offer_stream_output(&owner, &checkpoint(1, text), &hash,
             &PreparedVariablePlan::default(), &info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[]).unwrap(),
@@ -6045,18 +6024,12 @@ fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request()
         drop(store);
         store = PersistentStore::open(directory.path()).unwrap();
         assert_eq!(store.generation_status(&owner.ticket).unwrap(), settled);
-        // The message takes over the information of the reply that extends it, and keeps the rest.
-        let saved = effects_conversation(&store);
-        let timing = &saved["message"][1]["generationInfo"]["stageTiming"];
-        assert!((100..=u64::try_from(start.elapsed().as_millis()).unwrap()).contains(&timing["stage4"].as_u64().unwrap()));
         rows[1]["data"] = json!(text);
-        rows[1]["promptInfo"] = partial_prompt_info();
-        rows[1]["generationInfo"] = json!({"model":"Synthetic stream model","generationId":settled.message_id,"inputTokens":3,"outputTokens":2,
-            "maxContext":200,"stageTiming":{"stage1":timing["stage1"],"stage2":0,"stage3":13,"stage4":timing["stage4"]}});
-        if let Some(reason) = reason {
-            rows[1]["generationInfo"]["stopReason"] = json!(reason);
-            rows[1]["generationInfo"]["truncated"] = json!(reason == "length");
-        }
+        rows[1]["generationInfo"]["stageTiming"]["stage3"] = json!(13);
+        let saved = effects_conversation(&store);
+        let elapsed = saved["message"][1]["generationInfo"]["stageTiming"]["stage4"].as_u64().unwrap();
+        assert!((previous + 100..=u64::try_from(start.elapsed().as_millis()).unwrap()).contains(&elapsed));
+        rows[1]["generationInfo"]["stageTiming"]["stage4"] = json!(elapsed);
         assert_eq!(saved["message"], rows);
 
         let Some(used_continue_tokens) = carry else { break };
@@ -6074,8 +6047,8 @@ fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request()
 #[test]
 fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_before_data() {
     const TEST: &str = "streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_before_data";
-    let rows = json!([{"role":"user","data":"Start","chatId":"prior","time":321,"future":{"keep":true},
-        "generationInfo":{"generationId":"earlier","stopReason":"length","truncated":true,"stageTiming":{"stage1":1,"stage2":2,"stage3":3,"stage4":4}}}]);
+    let mut rows = json!([{"role":"user","data":"Start","chatId":"prior","time":321,"future":{"keep":true},
+        "generationInfo":{"generationId":"earlier","stageTiming":{"stage1":1,"stage2":2,"stage3":3,"stage4":4}}}]);
     if let Some(root) = restart_root(TEST) {
         let mut store = PersistentStore::open(&root).unwrap();
         let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
@@ -6095,16 +6068,8 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
             assert_eq!((recovered.phase, recovered.checkpoint.0), (phase, checkpoint));
             assert_eq!(recovered.continued_message_id.as_deref(), Some("prior"));
             assert!(store.generation_stream_partial(&ticket).unwrap().is_none());
-            let stored = store.read_conversation("character", conversation, None).unwrap().unwrap().value["message"].clone();
-            let mut expected = rows.clone();
-            expected[0]["data"] = json!(text);
-            // A saved part of the reply comes with the information of its generation.
-            if checkpoint == 1 {
-                expected[0]["promptInfo"] = partial_prompt_info();
-                expected[0]["generationInfo"] = json!({"model":"Synthetic stream model","generationId":record.message_id,"inputTokens":3,"outputTokens":2,
-                    "maxContext":200,"stageTiming":{"stage1":stored[0]["generationInfo"]["stageTiming"]["stage1"],"stage2":0,"stage3":13,"stage4":0}});
-            }
-            assert_eq!(stored, expected);
+            rows[0]["data"] = json!(text);
+            assert_eq!(store.read_conversation("character", conversation, None).unwrap().unwrap().value["message"], rows);
         }
         return;
     }
