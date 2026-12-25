@@ -3,6 +3,7 @@ import type { Chat, Database, Message } from '../storage/database.svelte'
 import type { ConversationMutation } from '../storage/persistentDataStore'
 import type { CharacterOrder } from '../storage/characterOrderMutation'
 import { assertPinnedRevision, iterateUnarchivedPinnedCharacterSummaries } from '../storage/persistentRecordIterator'
+import { selectRemainingPersona } from '../storage/personaRemoval'
 import { canonicalClone } from '../storage/saveCoordinatorHelpers'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { applyDatabasePatch, type DatabasePatchOptions, type DbPath } from './apiV3/databaseFieldAccess'
@@ -367,7 +368,7 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
         return messages.length === (messageCounts.get(key) ?? 0) ? changedRows.get(key) : undefined
     }
     return {
-        units,
+        units: await selectRemainingPersona(source.reader, units),
         wholeMessages,
         writesRows: (intent) => writtenRows(intent) !== undefined,
         positionOf(characterId, conversationId) {

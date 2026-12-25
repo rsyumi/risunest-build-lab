@@ -625,10 +625,10 @@ export interface PersistentDataRuntime {
         mutate: PersistentCharacterDetailMutation<Order>,
         options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
-    deletePersistentCharacter(
-        characterId: string,
+    deletePersistentCharacters(
+        characterIds: readonly string[],
         reason: string,
-    ): Promise<boolean>
+    ): Promise<number>
     replacePersistentCompleteCharacter(
         characterId: string,
         reason: string,
@@ -3937,11 +3937,13 @@ export function createPersistentDataRuntime(
             // The coordinator writes a windowed selection by unit where it can project the committed units.
             return dependencies.state.captureWorkingSetDatabase ? commit() : withCompleteCharacter(characterId, commit)
         },
-        deletePersistentCharacter: (characterId, reason) =>
-            withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
-                characterId,
-                reason,
-            )),
+        deletePersistentCharacters: (characterIds, reason) => {
+            const selectedId = workingSet.captureSelectedConversationTarget()?.characterId
+            const remove = () => coordinator.deletePersistentCharacters(characterIds, reason)
+            return selectedId !== undefined && characterIds.includes(selectedId)
+                ? withCompleteCharacter(selectedId, remove)
+                : remove()
+        },
         replacePersistentCompleteCharacter: (
             characterId,
             reason,
