@@ -79,7 +79,7 @@ fn build_failure(error: BuildError) -> Failure {
 }
 
 async fn execute(messages: Vec<PromptMessage>, config: &LegacyInstructConfig, limits: TransportLimits, context: &TransportContext)
-    -> Result<Text, Failure> {
+    -> Result<(Text, Vec<Option<String>>), Failure> {
     let budget = &context.budget;
     let spec = config.build(messages, budget).map_err(build_failure)?;
     let credential = config.projected.credential().and_then(Text::as_unicode);
@@ -96,7 +96,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &LegacyInstructConfig, li
     drop(data);
     match outcome {
         Ok(outcome) => match outcome.result {
-            LegacyInstructOutcome::Success(text) => DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?.output(text, budget),
+            LegacyInstructOutcome::Success(text) => {
+                let secrets = DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?;
+                Ok((secrets.output(text, budget)?, transport::finish_reasons([outcome.finish.as_ref()], &secrets, budget)?))
+            }
             LegacyInstructOutcome::Fail(text) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
@@ -115,5 +118,5 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &LegacyInstru
     if let Err(Failure::Provider { message: Some(_), prefix, .. }) = &mut result {
         *prefix = Some(http::HTTP_ERROR_PREFIX);
     }
-    http::deliver(result, limits, context, sink).await
+    transport::deliver_finished(result, limits, context, sink).await
 }

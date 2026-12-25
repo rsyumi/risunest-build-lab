@@ -8,6 +8,7 @@ import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
 import type { NAICharacterPrompt } from '../process/naiCharacterPrompts'
 import type { LLMModel } from '../model/types'
+import type { PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
@@ -253,6 +254,7 @@ export interface NativeGenerationStatus {
         inputTokens: number
         outputTokens: number
         maxContext: number
+        tokenBreakdown?: PromptTokenBreakdown
         stage1: number
         returnedFailure: boolean
     }

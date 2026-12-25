@@ -11,7 +11,7 @@ use crate::common::built::BuiltRequest;
 use crate::common::js::tests::budget;
 use crate::common::owner::{self, resolve_target, settle, BufferedReply, CustomModelRef, Progress, Settled, TargetSource};
 use crate::common::reformat::{reformat, SystemReplacement};
-use crate::common::replay_kit::{lossy, message, model_descriptor, parse, same_hash, sampling_settings, t, to_value, Db, Jv};
+use crate::common::replay_kit::{finish_reasons, lossy, message, model_descriptor, parse, same_hash, sampling_settings, t, to_value, Db, Jv};
 use crate::common::settings::SamplingSettings;
 use crate::openai_compatible::request::DecodedToolCall;
 use risunest_ir::chat::Role;
@@ -174,7 +174,7 @@ fn json_text(value: &Jv) -> String {
     }
 }
 
-const RESPONSE_CASES: usize = 45;
+const RESPONSE_CASES: usize = 50;
 const RESPONSE_DECLINED: [&str; 5] = ["content-number-declines", "content-array-declines", "content-object-declines", "content-false-declines", "error-message-with-to-string-declines"];
 
 #[test]
@@ -236,6 +236,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
         match (&ended.result, outcome.need("type").string().as_str()) {
             (MistralOutcome::Success(text), "success") => {
                 assert_eq!(s(text), outcome.need("result").string(), "{id}: result");
+                assert_eq!([ended.finish.as_ref().map(s)], *finish_reasons(outcome), "{id}: finish reason");
                 assert!(ended.failure.is_none(), "{id}");
             }
             (MistralOutcome::Fail(text), "fail") => {

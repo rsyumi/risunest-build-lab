@@ -101,8 +101,11 @@ pub struct ResponseInput {
     pub generation_id: Text,
     /// `sayingCharacterId`.
     pub saying: Text,
+    /// `generationInfo` and `promptInfo`, undefined for an owner that stores them itself.
     pub generation_info: Value,
     pub prompt_info: Value,
+    /// Why each output ended, in their order. A stream has one.
+    pub finish_reasons: Vec<Option<Text>>,
     pub settings: ResponseSettings,
 }
 
@@ -370,6 +373,7 @@ pub struct ResponseStage {
     saying: Text,
     generation_info: Value,
     prompt_info: Value,
+    finish_reasons: Vec<Option<Text>>,
     settings: ResponseSettings,
     stages: ResponseStages,
     trigger: Option<Box<dyn TriggerRunner + Send>>,
@@ -412,7 +416,7 @@ fn concat(left: &Text, right: &Text, budget: &Budget) -> Result<Text, StageError
 impl ResponseStage {
     pub fn new(input: ResponseInput, stages: ResponseStages) -> Self {
         let ResponseInput { character, module_triggers, conversation, history_start, reply, continue_generation, generation_id, saying,
-            generation_info, prompt_info, settings } = input;
+            generation_info, prompt_info, finish_reasons, settings } = input;
         let streamed = matches!(reply, Reply::Streamed { .. } | Reply::EmptyStream);
         let (outputs, multiline, stream_previous) = match reply {
             Reply::EmptyStream => (Vec::new(), false, None),
@@ -421,7 +425,7 @@ impl ResponseStage {
             Reply::Streamed { cumulative, previous } => (vec![(MessageRole::Char, cumulative)], false, Some(previous)),
         };
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
-            streamed, stream_previous, stream_shown: None, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
+            streamed, stream_previous, stream_shown: None, generation_info, prompt_info, finish_reasons, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, image_started: false, next: 0, target: None, edited_target: false, fallback: None, base: None, variants: Vec::new(),
             image_utterances: Vec::new(), result: None,
             emotion_changed: false, resend_chat: false, deferred: None, before_trigger: None }
@@ -879,7 +883,7 @@ impl ResponseStage {
         if index == 0 && (self.continue_generation || self.target.is_some()) {
             if !self.owned(budget)? { return Ok(Event::Stale); }
             let current = self.target_message(budget)?;
-            let message = if self.streamed { conversation::with_data(current, &data, budget)? }
+            let message = if self.streamed { self.commit_fields().extended(current, &data, budget)? }
                 else { self.commit_fields().continued(current, &data, budget)? };
             self.commit_target(message, budget)?;
         } else if index == 0 {
@@ -944,7 +948,10 @@ impl ResponseStage {
 
     fn commit_variants(&mut self, budget: &Budget) -> Result<(), StageError> {
         if self.variants.len() > 1 && self.owned(budget)? {
-            let message = conversation::with_variants(self.target_message(budget)?, &self.variants, budget)?;
+            let mut message = conversation::with_variants(self.target_message(budget)?, &self.variants, budget)?;
+            if !matches!(self.generation_info, Value::Undefined) {
+                conversation::inform_variants(&mut message, &self.generation_info, &self.finish_reasons, budget)?;
+            }
             self.commit_target(message, budget)?;
         }
         Ok(())
@@ -1092,7 +1099,7 @@ impl ResponseStage {
 
     fn commit_fields(&self) -> Commit<'_> {
         Commit { saying: &self.saying, time: self.stages.clock.now_ms(), generation_info: &self.generation_info,
-            prompt_info: &self.prompt_info, chat_id: &self.generation_id }
+            finish_reason: self.finish_reasons.first().and_then(Option::as_ref), prompt_info: &self.prompt_info, chat_id: &self.generation_id }
     }
 
     fn target_message(&self, budget: &Budget) -> Result<&Value, StageError> {

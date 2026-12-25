@@ -84,6 +84,16 @@ async fn custom_api_mistral_retries_a_failed_reply_and_records_the_custom_label(
 }
 
 #[tokio::test]
+async fn a_mistral_reply_reports_why_it_ended() {
+    let mut harness = mistral_harness(json!({"aiModel":"mistral-large-latest"}), json!({"mistralKey":KEY}));
+    let choice = json!({"index":0,"message":{"role":"assistant","content":"Cut."},"finish_reason":"length"});
+    let server = loopback::serve(vec![reply(200, &json!({"choices":[choice]}).to_string())]).await;
+    let mut ready = harness.ready().await;
+    ready.set_mistral_test_origin(&server.origin);
+    assert_eq!(ready.first_finish_reasons().await, [Some("length".to_owned())]);
+}
+
+#[tokio::test]
 async fn a_failed_mistral_reply_carries_the_http_error_prefix() {
     let mut harness = mistral_harness(json!({"aiModel":"open-mistral-nemo"}), json!({"mistralKey":KEY}));
     let before = harness.messages();

@@ -596,10 +596,10 @@ mod tests {
     fn custom_flags_keep_only_flag_numbers() {
         let b = budget();
         let mut list = risunest_ir::OwnedVec::new(&b).unwrap();
-        for item in [Value::Number(7.0), Value::Number(0.5), Value::Number(28.0), Value::Text(Text::from_str("8", &b).unwrap()), Value::Number(0.0)] { list.push(item).unwrap(); }
+        for item in [Value::Number(7.0), Value::Number(0.5), Value::Number(29.0), Value::Text(Text::from_str("8", &b).unwrap()), Value::Number(28.0), Value::Number(0.0)] { list.push(item).unwrap(); }
         let source = Fields(vec![("enableCustomFlags", Value::Number(1.0)), ("customFlags", Value::Array(list))]);
         let model = describe(&Text::from_str("reverse_proxy", &b).unwrap(), &source, &b).unwrap();
-        assert_eq!(model.flags, [LlmFlag::HasFirstSystemPrompt, LlmFlag::HasImageInput]);
+        assert_eq!(model.flags, [LlmFlag::HasFirstSystemPrompt, LlmFlag::KimiK3PreservedThinking, LlmFlag::HasImageInput]);
         assert_eq!(format_of(20.0), Some(LlmFormat::NanoGPT));
         assert_eq!(format_of(24.0), None);
         assert_eq!(format_of(-0.0), Some(LlmFormat::OpenAICompatible));

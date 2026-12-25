@@ -4,7 +4,7 @@
 use super::{http_failure, stop_list, OobaBuffered, OobaInputs, OobaOutcome};
 use crate::common::built::{finish, url_text, BuiltRequest};
 use crate::common::js::{self, J};
-use crate::common::jsprop::{read, Failed};
+use crate::common::jsprop::{finish_reason, read, Failed};
 use crate::common::owner::{classify, BufferedReply};
 use crate::common::params;
 use crate::common::BuildError;
@@ -74,7 +74,8 @@ pub fn read_buffered(reply: &BufferedReply<'_>, http_error: &Text, budget: &Budg
     let classified = classify(reply, budget)?;
     if !classified.ok { return http_failure(&classified, http_error, budget); }
     let data = js::from_value(classified.data(), budget)?;
-    let text = read(Some(&data), "choices").and_then(|choices| read(choices, "0")).and_then(|first| read(first, "text")).map_err(Failed::from)?;
+    let first = read(Some(&data), "choices").and_then(|choices| read(choices, "0")).map_err(Failed::from)?;
+    let text = read(first, "text").map_err(Failed::from)?;
     let text = match text {
         None | Some(J::Null) | Some(J::Undefined) => js::text("", budget)?,
         Some(J::Str(text)) => text.copy(budget)?,
@@ -89,5 +90,5 @@ pub fn read_buffered(reply: &BufferedReply<'_>, http_error: &Text, budget: &Budg
         kept.push(units[index]);
         index += 1;
     }
-    Ok(OobaBuffered { result: OobaOutcome::Success(js::from_units(&kept, budget)?), failure: None })
+    Ok(OobaBuffered { result: OobaOutcome::Success(js::from_units(&kept, budget)?), failure: None, finish: finish_reason(first, budget)? })
 }
