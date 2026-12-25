@@ -79,7 +79,7 @@ async function withHistoryLimit(s, run) {
     await setHistoryLimit(s, true)
     try { return await run() } finally { await setHistoryLimit(s, false) }
 }
-export async function openSettings(s, page = 'Chat Bot') {
+async function openSettings(s, page = 'Chat Bot') {
     await s.openSidebar()
     await s.app.evaluate(() => {
         if (!document.querySelector('.menu-popup')) __appRun.click('button.menu-toggle')
@@ -104,7 +104,7 @@ async function leaveSettings(s) {
     }
     await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 0), 'the closed settings')
 }
-export async function closeSettings(s) {
+async function closeSettings(s) {
     await leaveSettings(s)
     await until(() => s.app.evaluate(() => __appRun.all('textarea.text-input-area').length === 1), 'the chat behind the settings')
     await s.closeSidebar()
@@ -172,15 +172,15 @@ const scrollDown = s => until(async () => {
 }, 'the end of the chat', 120_000)
 
 /** The drawn messages with their distance from the upper edge of the chat, the nearest first. */
-export const places = s => s.app.evaluate(() => {
+const places = s => s.app.evaluate(() => {
     const { top: edge, bottom: end } = document.querySelector('.default-chat-screen').getBoundingClientRect()
     return __appRun.all('[data-chat-index]').filter(element => element.querySelector('.chattext') && !element.querySelector('[data-chat-index]'))
         .map(element => ({ index: Number(element.dataset.chatIndex), rect: element.getBoundingClientRect() }))
         .map(({ index, rect: { top, bottom } }) => ({ index, top: Math.round(top - edge), visible: bottom > edge && top < end }))
         .sort((a, b) => Math.abs(a.top) - Math.abs(b.top))
 })
-export const atEnd = s => s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -2)
-export const jump = (s, end) => s.app.evaluate(child => document.querySelector(`[data-chat-scroll-nav] button:${child}-child`).click(), end)
+const atEnd = s => s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -2)
+const jump = (s, end) => s.app.evaluate(child => document.querySelector(`[data-chat-scroll-nav] button:${child}-child`).click(), end)
 
 const start = [
     ['1.1 the app starts on the seeded library', async s => ({
@@ -300,7 +300,7 @@ async function loaded(s) {
 }
 
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
-export async function atRest(s) {
+async function atRest(s) {
     const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
     await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
 }
