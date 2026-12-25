@@ -754,7 +754,8 @@ export type NativeCharacterCharxExportInput = {
     portraitRendition?: PortraitRenditionDescriptor
     characterId: string
     destination: NativeCharacterCharxExportDestination
-    expectedRevision: number
+    /** The pin of what the page read for this export. The job takes it over, and pins the current revision without one. */
+    lease?: string
     container?: 'appended-charx-jpeg'
 } & (
     | { card?: never; module?: never }
@@ -765,20 +766,21 @@ export interface NativeCharacterCardExportInput {
     portraitRendition?: PortraitRenditionDescriptor
     characterId: string
     destination: NativeCharacterCharxExportDestination
-    expectedRevision: number
+    /** As for CharX. */
+    lease?: string
     format: 'json-card' | 'png-card' | 'png-card-v2'
     metadata?: Record<string, unknown>
 }
 
 export interface NativeRootModuleExportInput {
     moduleIndex: number
+    moduleId: string
     destination: NativeCharacterCharxExportDestination
-    expectedRevision: number
 }
 
 export type NativeModuleCharxExportInput = NativeRootModuleExportInput & (
-    | { card?: never; module?: never }
-    | { card: Record<string, unknown>; module: Record<string, unknown> }
+    | { lease?: never; card?: never; module?: never }
+    | { lease: string; card: Record<string, unknown>; module: Record<string, unknown> }
 )
 
 export interface NativePresetExportInput {
@@ -787,7 +789,6 @@ export interface NativePresetExportInput {
     presetId: string
     format: 'json' | 'risup'
     destination: NativeCharacterCharxExportDestination
-    expectedRevision: number
 }
 
 export interface NativeDatasetExportInput {
@@ -2990,28 +2991,22 @@ async function runNativeManagedExportToDestination(
     }
 }
 
-/** The native job declines an unsupported projection before publishing its destination. */
-export async function runNativeCharacterExportWithFallback<P>(
-    expectedRevision: number,
-    currentRevision: () => number,
+/**
+ * The native job declines an unsupported projection before publishing its destination. The second run projects the
+ * character in the page, from a revision of its own.
+ */
+export async function runNativeCharacterExportWithFallback(
     signal: AbortSignal | undefined,
-    run: (projection?: P) => Promise<NativeFileJobResult>,
-    project: () => Promise<P>,
+    run: (project: boolean) => Promise<NativeFileJobResult>,
 ): Promise<NativeFileJobResult> {
     signal?.throwIfAborted()
     try {
-        return await run()
+        return await run(false)
     } catch (error) {
         if (!(error instanceof NativeFileJobError) || error.code !== 'native-character-export-declined') throw error
     }
-    const assertCurrent = () => {
-        signal?.throwIfAborted()
-        if (currentRevision() !== expectedRevision) throw new Error('Character revision changed before compatibility export')
-    }
-    assertCurrent()
-    const projection = await project()
-    assertCurrent()
-    return run(projection)
+    signal?.throwIfAborted()
+    return run(true)
 }
 
 export function runNativeCharacterCharxExport(
@@ -3031,7 +3026,7 @@ export function runNativeCharacterCharxExport(
                 ...(input.destination.type === 'desktopPath'
                     ? { destination: input.destination.path }
                     : {}),
-                expectedRevision: input.expectedRevision,
+                ...(input.lease === undefined ? {} : { lease: input.lease }),
                 characterId: input.characterId,
                 ...(input.portraitRendition ? { portraitRendition: input.portraitRendition } : {}),
                 ...(input.container ? { container: input.container } : {}),
@@ -3061,7 +3056,7 @@ export function runNativeCharacterCardExport(
                 ...(input.destination.type === 'desktopPath'
                     ? { destination: input.destination.path }
                     : {}),
-                expectedRevision: input.expectedRevision,
+                ...(input.lease === undefined ? {} : { lease: input.lease }),
                 characterId: input.characterId,
                 ...(input.portraitRendition ? { portraitRendition: input.portraitRendition } : {}),
                 format: input.format,
@@ -3087,9 +3082,9 @@ export function runNativeModuleCharxExport(
         prepareRequest: () => ({
             kind: 'export-module-charx',
             ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
-            expectedRevision: input.expectedRevision,
             moduleIndex: input.moduleIndex,
-            ...(input.card === undefined ? {} : { card: input.card, module: input.module }),
+            moduleId: input.moduleId,
+            ...(input.card === undefined ? {} : { lease: input.lease, card: input.card, module: input.module }),
         }),
     }, options, dependencies)
 }
@@ -3110,8 +3105,8 @@ export function runNativeRisuModuleExport(
                 ...(input.destination.type === 'desktopPath'
                     ? { destination: input.destination.path }
                     : {}),
-                expectedRevision: input.expectedRevision,
                 moduleIndex: input.moduleIndex,
+                moduleId: input.moduleId,
             }),
         },
         options,
@@ -3189,7 +3184,6 @@ export function runNativePresetExport(
             kind: 'export-preset',
             ...(input.compatibilitySourcePath ? { compatibilitySourcePath: input.compatibilitySourcePath } : {}),
             ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
-            expectedRevision: input.expectedRevision,
             presetIndex: input.presetIndex,
             presetId: input.presetId,
             format: input.format,

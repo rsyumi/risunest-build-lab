@@ -1163,6 +1163,39 @@ fn attached_export_can_leave_the_store_lock_and_restore_the_same_lease() {
 }
 
 #[test]
+fn a_record_export_pins_the_moved_store_or_takes_over_the_page_lease() {
+    use crate::persistent_store::{query, PreparedRisuSaveExport, RootMutation};
+    let (_directory, mut store, _) = open_fixture();
+    let page = store.acquire_revision(1).expect("pin the page's reads");
+    store
+        .commit(&WorkingSetCommit {
+            expected_revision: 1,
+            root_mutations: Some(vec![RootMutation::Set { key: "username".into(), value: json!("Moved on") }]),
+            ..Default::default()
+        })
+        .expect("move the store on");
+    let username = |prepared: &PreparedRisuSaveExport| {
+        let reader = prepared.reader().unwrap();
+        query::read_root_fields(&reader.connection, &reader.target.generation, &["username"]).unwrap()["username"].clone()
+    };
+
+    // Other exports still name the revision they read.
+    assert!(matches!(
+        store.prepare_risu_save_export(1),
+        Err(StoreError::RevisionConflict { expected: 1, actual: 2 })
+    ));
+    let current = store.prepare_record_export(None).expect("pin the current revision");
+    assert_eq!((current.revision, username(&current)), (2, json!("Moved on")));
+
+    let handed_over = store.prepare_record_export(Some(&page.lease)).expect("take over the page's pin");
+    assert_eq!(handed_over.revision, 1);
+    // The page releases the pin when its export ends, which leaves the job its reader.
+    store.release_revision(&page.lease).unwrap();
+    assert_ne!(username(&handed_over), json!("Moved on"));
+    assert!(matches!(store.prepare_record_export(Some(&page.lease)), Err(StoreError::SnapshotReleased)));
+}
+
+#[test]
 fn detached_export_reader_keeps_truncate_passive_until_it_is_released() {
     let (directory, mut store, _) = open_fixture();
     store

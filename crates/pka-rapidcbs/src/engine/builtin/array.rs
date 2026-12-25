@@ -40,7 +40,6 @@ pub(super) fn arraylength(mut args: Args) -> Option<Eval<'static>> {
 }
 
 pub(super) fn arrayelement(
-	limit: usize,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
@@ -58,7 +57,8 @@ pub(super) fn arrayelement(
 			Eval::Scratch
 		}
 		Some(item @ (Item::Array(_) | Item::Object(_))) => {
-			fit(item.push_json(out, limit))
+			item.push_json(out);
+			Eval::Scratch
 		}
 	})
 }
@@ -150,7 +150,8 @@ pub(super) fn dictelement(
 ) -> Option<Eval<'static>> {
 	let dict = parse_dict(args.next_str());
 	// `null[key]` throws
-	Some(fit(dict.get(args.next_str())?.push_display(out, limit)))
+	dict.get(args.next_str())?.push_display(out);
+	Some(fit(limit, out))
 }
 
 pub(super) fn objectassert(
@@ -163,7 +164,8 @@ pub(super) fn objectassert(
 	let value = args.next();
 	// `null[key]` throws
 	if dict.get(key)?.is_truthy() {
-		return Some(fit(dict.push_json(out, limit)));
+		dict.push_json(out);
+		return Some(fit(limit, out));
 	}
 	match dict.push_set(out, key, value, limit)? {
 		true => Some(Eval::Scratch),
@@ -200,24 +202,26 @@ pub(super) fn element(
 				Prop::Value(array @ Item::Array(_)) if !last => {
 					let mut s = JsString::new();
 					// `String(array)` throws inside the original's try: `null`
-					match array.push_string(&mut s, limit) {
-						Some(true) => s,
-						Some(false) => return Some(Eval::Over),
-						None => return null,
+					if array.push_string(&mut s).is_none() {
+						return null;
 					}
+					s
 				}
 				// `String(value)` parses to no object
 				_ if !last => return null,
 				// non-string result: original render throws
 				// (gap: `{"text", "var"}` swaps tempvars there)
 				_ if opt.compat.element_throw => return Some(Eval::Throw),
-				prop => return Some(fit(prop.push_display(out, limit))),
+				prop => {
+					prop.push_display(out);
+					return Some(fit(limit, out));
+				}
 			}
 		};
 		text = Cow::Owned(next);
 	}
 	out.push_str(&text);
-	Some(fit((out.len() <= limit).then_some(())))
+	Some(fit(limit, out))
 }
 
 pub(super) fn split(
@@ -379,12 +383,11 @@ fn join_with(
 			out.push_str(sep);
 		}
 		// `join` prints `null` as `""`
-		let fits = match item {
-			Item::Null => true,
+		if !matches!(item, Item::Null) {
 			// `String(item)` throws: tag kept
-			item => item.push_string(out, limit.saturating_sub(out.len()))?,
-		};
-		if !fits || out.len() > limit {
+			item.push_string(out)?;
+		}
+		if out.len() > limit {
 			return Some(Eval::Over);
 		}
 	}
@@ -453,6 +456,6 @@ fn parse_dict(s: &JsStr) -> Item<'_> {
 	Item::parse(s).unwrap_or(Item::Object(JsStr::from_str("{}")))
 }
 
-fn fit(written: Option<()>) -> Eval<'static> {
-	if written.is_some() { Eval::Scratch } else { Eval::Over }
+fn fit(limit: usize, out: &JsString) -> Eval<'static> {
+	if out.len() > limit { Eval::Over } else { Eval::Scratch }
 }
