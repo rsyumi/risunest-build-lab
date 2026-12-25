@@ -2011,19 +2011,6 @@ export function createPluginDatabaseAccess(
                 const write = hold ?? phase.holdWrite()
                 try { return write.scriptWait } finally { if (write !== hold) write.release() }
             }
-            const calledAt = runtime.revision
-            /** As beside a response that the page writes, a list replaces the messages around the stored reply of a native send. */
-            const listBesideNativeReply = async (reader: ScopedRevisionReader, { characterId, conversationId, messages }: PluginWholeMessageIntent): Promise<ConversationMutation[] | null> => {
-                const reply = runtime.getNativeReplySince({ characterId, conversationId }, turn.nativeSends!)
-                if (!reply) return null
-                const stored = (await reader.readConversation(characterId, conversationId))?.value.message ?? []
-                const index = stored.findIndex(({ chatId }) => chatId === reply.messageId)
-                if (index < 0) return null
-                // What the send stored during the call is newer than the reply in the list.
-                const list = reply.revision > calledAt ? messages.map((message) => message.chatId === reply.messageId ? stored[index] : message) : messages
-                return planGenerationSetterRanges(undefined, list, stored, new Set([index])).ranges.map(({ start, before, messages }) => (
-                    { type: 'replace-range', characterId, conversationId, start, deleteCount: before.length, messages }))
-            }
             let committed = false
             try {
                 if (turn.ready) await turn.ready
@@ -2119,10 +2106,7 @@ export function createPluginDatabaseAccess(
                                     publicWrite?.prepare(selected!)
                                 }
                             }
-                            const conversations: ConversationMutation[] = []
-                            for (const intent of messages) conversations.push(...plan.writesRows(intent) ? plan.messageRanges(intent)
-                                : await listBesideNativeReply(reader, intent) ?? plan.messageRanges(intent))
-                            return { unitMutations: units, conversations }
+                            return { unitMutations: units, conversations: messages.flatMap((intent) => plan.messageRanges(intent)) }
                         }, undefined, undefined, {
                             projectionObserver: publicWrite ?? undefined,
                             check: {

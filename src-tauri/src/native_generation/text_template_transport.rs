@@ -37,7 +37,7 @@ pub(super) struct TextTemplateConfig {
 struct Built { request: BuiltRequest, formated: Vec<PromptMessage> }
 
 /// A reply the family reads as TS does.
-enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
+enum Read { Success(Text, Option<Text>), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
     pub(super) fn new(family: Family, template: ChatTemplate, options: TextOptions, retry_count: u32) -> Self {
@@ -170,7 +170,7 @@ impl TextTemplateConfig {
     fn read(&self, reply: &BufferedReply<'_>, formated: &[PromptMessage], budget: &Budget) -> Result<Read, BuildError> {
         let Family::Ooba(projected) = &self.family else {
             let read = kobold::read_buffered(reply, budget)?;
-            return Ok(match read.result { KoboldOutcome::Success(text) => Read::Success(text), KoboldOutcome::Fail(text) => Read::Fail(text, read.failure) });
+            return Ok(match read.result { KoboldOutcome::Success(text) => Read::Success(text, None), KoboldOutcome::Fail(text) => Read::Fail(text, read.failure) });
         };
         // `language.errors.httpError` is the prefix the failure carries.
         let http_error = Text::from_str("", budget)?;
@@ -182,7 +182,7 @@ impl TextTemplateConfig {
         } else {
             completions::read_buffered(reply, &http_error, budget)?
         };
-        Ok(match read.result { OobaOutcome::Success(text) => Read::Success(text), OobaOutcome::Fail(text) => Read::Fail(text, read.failure) })
+        Ok(match read.result { OobaOutcome::Success(text) => Read::Success(text, read.finish), OobaOutcome::Fail(text) => Read::Fail(text, read.failure) })
     }
 }
 
@@ -197,7 +197,7 @@ fn build_failure(error: BuildError) -> Failure {
 }
 
 async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limits: TransportLimits, context: &TransportContext)
-    -> Result<Text, Failure> {
+    -> Result<(Text, Vec<Option<String>>), Failure> {
     let budget = &context.budget;
     let Built { request, formated } = config.built(messages, budget)?;
     let credential = match &config.family {
@@ -215,7 +215,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
     let read = config.read(&BufferedReply::Json { status, data: &data }, &formated, budget);
     drop(data);
     match read {
-        Ok(Read::Success(text)) => DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?.output(text, budget),
+        Ok(Read::Success(text, finish)) => {
+            let secrets = DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?;
+            Ok((secrets.output(text, budget)?, transport::finish_reasons([finish.as_ref()], &secrets, budget)?))
+        }
         Ok(Read::Fail(text, failure)) => {
             let category = if failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
             Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
@@ -272,5 +275,5 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplate
             if *category != "type" { *prefix = Some(http::HTTP_ERROR_PREFIX); }
         }
     }
-    (http::deliver(result, limits, context, sink).await, false, config.retries())
+    (transport::deliver_finished(result, limits, context, sink).await, false, config.retries())
 }

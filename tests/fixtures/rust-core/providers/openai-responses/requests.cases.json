@@ -3668,6 +3668,446 @@
           "content": "Hi"
         }
       ]
+    },
+    {
+      "id": "gpt56-cache-point",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-stream",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "gpt56-cache-points-two",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "One",
+          "cachePoint": true
+        },
+        {
+          "role": "assistant",
+          "content": "Two"
+        },
+        {
+          "role": "system",
+          "content": "Late rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Three"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-on-assistant",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Rules."
+        },
+        {
+          "role": "user",
+          "content": "One"
+        },
+        {
+          "role": "assistant",
+          "content": "Two",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Three"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-image",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Look."
+        },
+        {
+          "role": "user",
+          "content": "See",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ],
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Go"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-image-without-text",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "user",
+          "content": "",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ],
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Go"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-file",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hear",
+          "multimodals": [
+            {
+              "type": "audio",
+              "base64": "data:audio/wav;base64,BBBB"
+            }
+          ],
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Go"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-without-cache-point",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-point-without-chat",
+      "model": "gpt-5.6-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-key-cut",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": " kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk😀rest",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "gpt56-cache-key-order",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "schema": "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"},\"score\":{\"type\":\"number\"}},\"required\":[\"answer\"]}",
+      "tools": [
+        {
+          "name": "lookup",
+          "description": "Looks a word up.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "The word."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      ],
+      "db": {
+        "modelTools": [
+          "search"
+        ]
+      }
+    },
+    {
+      "id": "gpt4o-cache-point-ignored",
+      "model": "gpt4o-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "reverse-proxy-gpt56-cache-point",
+      "model": "reverse_proxy",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/responses",
+        "customProxyRequestModel": "gpt-5.6-custom"
+      }
+    },
+    {
+      "id": "gpt56-cache-key-additional-parameter",
+      "model": "gpt-5.6-response-api",
+      "chatSessionId": "chat-synthetic-1",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Stable rules.",
+          "cachePoint": true
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "prompt_cache_key",
+            "custom-cache-key"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "effort-max-3",
+      "model": "gpt-5.6-response-api",
+      "db": {
+        "reasoningEffort": 3
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-max-4",
+      "model": "gpt-5.6-response-api",
+      "db": {
+        "reasoningEffort": 4
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-xhigh-3",
+      "model": "gpt-5.5-response-api",
+      "db": {
+        "reasoningEffort": 3
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-xhigh-4",
+      "model": "gpt-5.5-response-api",
+      "db": {
+        "reasoningEffort": 4
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-base-3",
+      "model": "gpt-5-response-api",
+      "db": {
+        "reasoningEffort": 3
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-base-4",
+      "model": "gpt-5-response-api",
+      "db": {
+        "reasoningEffort": 4
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-pro-3",
+      "model": "gpt-5.4-pro-response-api",
+      "db": {
+        "reasoningEffort": 3
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "effort-pro-4",
+      "model": "gpt-5.4-pro-response-api",
+      "db": {
+        "reasoningEffort": 4
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     }
   ]
 }

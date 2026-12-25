@@ -595,6 +595,7 @@ pub(crate) struct CbsHistory {
 impl CbsHistory {
     pub(crate) fn new(rows: History, row: Option<usize>) -> Self { Self { rows, row, level: 0, prepared: None, held: Arc::default() } }
 
+    pub(super) fn row(&self) -> Option<usize> { self.row }
 
     /// Goes on with a text of the message at `row`, which starts with the length alone unless every message is loaded.
     pub(crate) fn select(&mut self, row: Option<usize>) {

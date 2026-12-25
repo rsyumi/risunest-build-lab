@@ -1,11 +1,13 @@
-// Replays the fixtures that `benchmarks/rust-cbs/run.mjs generate` records from the product risuChatParser.
-use super::json::{json_parse, json_string, Json};
+// Replays the fixtures that `benchmarks/rust-cbs/run.mjs generate` records from the product
+// risuChatParser, and checks the registration table against the CBS ledger.
+use super::families::{self, Status, ARRAY_PROTO, BOOLEAN_PROTO, NUMBER_PROTO, OBJECT_PROTO, STRING_PROTO};
+use super::parser::{self, ArgState, Options};
 use super::local_time::local_to_utc;
 use super::processor::{
     text_units, AssetEntries, CallArgs, Character, Chat, Database, HistoryAccess, HistorySearch, LocalTime, LocalePart, LocalePattern, Module,
-    Platform, Processor, Snapshot, Source, TimeZone,
+    Platform, Processor, Reads, Snapshot, Source, TimeZone,
 };
-use super::{number_string, units, Units};
+use super::{json_parse, json_string, replace_literal, to_string, units, Budget, Context, Json, Units};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Tape;
@@ -19,6 +21,7 @@ use std::sync::Arc;
 const GRAMMAR: &[u8] = include_bytes!("../../../../benchmarks/rust-cbs/fixtures/grammar.json");
 const FAMILIES: &[u8] = include_bytes!("../../../../benchmarks/rust-cbs/fixtures/families.json");
 const HOST: &[u8] = include_bytes!("../../../../benchmarks/rust-cbs/fixtures/host.json");
+const LEDGER: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/cbs/ledger.json");
 
 fn document(bytes: &[u8]) -> Json {
     json_parse(&units(std::str::from_utf8(bytes).expect("UTF-8 fixture"))).expect("fixture JSON")
@@ -107,11 +110,6 @@ fn sha256(units: &[u16]) -> String {
 }
 
 struct Invocation {
-    // The page's default prompts, as their cases show them.
-    main_prompt: Option<Units>,
-    jailbreak: Option<Units>,
-    local_time: LocalTime,
-    clock: f64,
     variables: HashMap<Units, Units>,
     globals: HashMap<Units, Units>,
     user: Units,
@@ -125,21 +123,6 @@ enum Outcome {
     Hash { sha256: String, units: usize, draws: usize, state: u32 },
     Steps(Vec<Outcome>),
     Refused(String),
-}
-
-// `text.replaceAll(from, () => to)`.
-fn replace_all(text: &[u16], from: &[u16], to: &[u16]) -> Units {
-    let (mut out, mut at) = (Units::new(), 0);
-    while at < text.len() {
-        if text[at..].starts_with(from) {
-            out.extend_from_slice(to);
-            at += from.len();
-        } else {
-            out.push(text[at]);
-            at += 1;
-        }
-    }
-    out
 }
 
 fn case_text(case: &Json) -> Units {
@@ -157,6 +140,14 @@ fn case_text(case: &Json) -> Units {
     out
 }
 
+// The engine raw or folded, or the TextProcessor adapter with the same snapshot and Math.random sequence.
+#[derive(Clone, Copy, Debug)]
+enum Lane {
+    Raw,
+    Folded,
+    Processor,
+}
+
 // The verification LCG the oracle installs as Math.random, as an injected random source.
 struct Lcg(u32);
 impl risunest_ir::rng::Rng for Lcg {
@@ -170,64 +161,56 @@ fn stage_budget() -> risunest_ir::Budget {
     let limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 20, max_text_units: 4_194_304, max_values: 1 << 16, max_depth: 64, max_work: 1 << 32 };
     risunest_ir::Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap()
 }
+// The engine reason a stage error stands for, so adapter refusals compare with the recorded ones.
 fn reason(error: StageError) -> String {
     match error {
         StageError::Unsupported(reason) => reason.into_owned(),
+        StageError::Limit(name) if name == "work" => "budget".into(),
+        StageError::Limit(name) if name == "text-units" => "output-limit".into(),
+        StageError::Limit(name) | StageError::Invalid(name) => name.into_owned(),
+        StageError::Cancelled => "cancelled".into(),
         other => format!("{other:?}"),
     }
 }
 
-// The page the cases were recorded on: a selected character without messages, and the variables in its conversation.
-fn page(invocation: &Invocation, variables: HashMap<Units, Units>, budget: &risunest_ir::Budget) -> Snapshot {
-    let empty = || Some(Units::new());
-    let character = Character {
-        name: units("Synthetic"),
-        personality: empty(),
-        description: empty(),
-        scenario: empty(),
-        example_message: empty(),
-        emotion_images: Some(AssetEntries::default()),
-        additional_assets: Some(AssetEntries::default()),
-        chat: Chat { variables, ..Chat::default() },
-        ..Character::default()
-    };
-    let model = Some(units("gemini-3-flash-preview"));
-    let database = Database {
-        character: Some(character),
-        main_prompt: invocation.main_prompt.clone(),
-        jailbreak: invocation.jailbreak.clone(),
-        global_note: empty(),
-        global_variables: invocation.globals.clone(),
-        model_info: Some(risunest_ir::parse_json(r#"{"flags":[]}"#, budget).unwrap()),
-        sub_model: model.clone(),
-        model,
-        max_context: 4000.0,
-        viewport: (1280, 720),
-        local_time: Some(invocation.local_time.clone()),
-        ..Database::default()
-    };
-    Snapshot { user: invocation.user.clone(), source: Source::Database(Box::new(database)), ..Snapshot::default() }
-}
-
-fn run(invocation: &Invocation, case: &Json) -> Outcome {
+fn run(invocation: &Invocation, case: &Json, lane: Lane) -> Outcome {
     let mut variables = invocation.variables.clone();
     variables.extend(strings(field(case, "patch")));
     let seed = field(case, "seed").map_or(invocation.seed, |s| number(s) as u32);
-    let visualize = matches!(field(case, "visualize"), Some(Json::Bool(true)));
+    let options = Options { displaying: matches!(field(case, "visualize"), Some(Json::Bool(true))), ..Options::default() };
     let hashed = matches!(field(case, "hash"), Some(Json::Bool(true)));
     let once = |source: &[u16], state: u32| -> Result<(Units, usize, u32), String> {
-        let budget = stage_budget();
-        let mut processor = Processor::with_clock(page(invocation, variables.clone(), &budget), Lcg(state), Arc::new(Fixed(invocation.clock)));
-        let context = TextContext { chat_index: invocation.index, visualize, run_var: true, ..TextContext::default() };
-        // The recording passes the functions in `arg.functions`. A definition ahead of the text prints nothing.
-        let mut input = Units::new();
-        for (name, body) in invocation.functions.iter().filter(|(name, _)| source.windows(name.len()).any(|part| part == &name[..])) {
-            for part in [&units("{{#func "), name, &units("}}"), body, &units("{{/func}}")] { input.extend(part); }
+        if let Lane::Processor = lane {
+            let budget = stage_budget();
+            // This family recording runs arithmetic without a selected character or ambient globals.
+            let reads = if field(case, "hostlessRefusal").is_some() {
+                Reads::default()
+            } else {
+                Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() }
+            };
+            let snapshot = Snapshot {
+                user: invocation.user.clone(),
+                source: Source::Reads(reads),
+                arg: ArgState { call_stack: 0, functions: Some(invocation.functions.clone()) },
+                ..Snapshot::default()
+            };
+            let mut processor = Processor::new(snapshot, Lcg(state));
+            let context = TextContext { chat_index: invocation.index, visualize: options.displaying, ..TextContext::default() };
+            let input = Text::from_units(source, &budget).map_err(|e| format!("{e:?}"))?;
+            let output = processor.process(&input, &context, &budget).map_err(reason)?;
+            return Ok((text_units(&output.text), processor.draws(), processor.rng().0));
         }
-        input.extend(source);
-        let input = Text::from_units(&input, &budget).map_err(|e| format!("{e:?}"))?;
-        let output = processor.process(&input, &context, &budget).map_err(reason)?;
-        Ok((text_units(&output.text), processor.draws(), processor.rng().0))
+        let mut context = Context {
+            variables: variables.clone(),
+            globals: invocation.globals.clone(),
+            user: invocation.user.clone(),
+            index: invocation.index,
+            state,
+            ..Default::default()
+        };
+        let prepared = parser::prepare(source, matches!(lane, Lane::Folded), options);
+        let output = parser::run(&prepared, &mut context, &invocation.functions, &mut Budget::default())?;
+        Ok((output, context.draws, context.state))
     };
     let shape = |(output, draws, state): (Units, usize, u32)| {
         if hashed {
@@ -244,7 +227,7 @@ fn run(invocation: &Invocation, case: &Json) -> Outcome {
     let mut results = Vec::new();
     for step in list(steps) {
         let step = list(step);
-        source = replace_all(&source, text(&step[0]), text(&step[1]));
+        source = replace_literal(&source, text(&step[0]), text(&step[1]));
         match once(&source, state) {
             Ok(result) => {
                 source = result.0.clone();
@@ -281,6 +264,15 @@ fn expected(case: &Json) -> Option<Outcome> {
     })
 }
 
+#[derive(Debug, Default, PartialEq)]
+struct Counts {
+    equal: usize,
+    refused: usize,
+    native: usize,
+    case_table_differences: usize,
+    mismatch: usize,
+}
+
 fn adjacent_power(wanted: &Outcome, actual: &Outcome) -> bool {
     let (Outcome::Text { output, draws, state }, Outcome::Text { output: got, draws: got_draws, state: got_state }) =
         (wanted, actual) else { return false };
@@ -290,19 +282,10 @@ fn adjacent_power(wanted: &Outcome, actual: &Outcome) -> bool {
         && wanted.is_sign_negative() == actual.is_sign_negative() && wanted.to_bits().abs_diff(actual.to_bits()) == 1
 }
 
-// The cases equal to their recording, and those whose recording is the `native` text.
-fn replay(bytes: &[u8]) -> (usize, usize) {
+fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
     let file = document(bytes);
     let context = field(&file, "context").unwrap();
-    let host = document(HOST);
-    let environments = field(&host, "environments").unwrap();
-    let printed = |id: &str| list(field(&file, "cases").unwrap()).iter().find(|case| *text(field(case, "id").unwrap()) == units(id))
-        .map(|case| text(field(field(case, "expected").unwrap(), "output").unwrap()).clone());
     let invocation = Invocation {
-        main_prompt: printed("host-mainprompt"),
-        jailbreak: printed("host-jailbreak"),
-        local_time: local_time(field(field(environments, "utc").unwrap(), "localTime").unwrap()),
-        clock: number(field(context, "clock").unwrap()),
         variables: strings(field(context, "variables")),
         globals: strings(field(context, "globals")),
         user: text(field(context, "user").unwrap()).clone(),
@@ -310,47 +293,84 @@ fn replay(bytes: &[u8]) -> (usize, usize) {
         seed: number(field(context, "seed").unwrap()) as u32,
         functions: strings(field(context, "functions")),
     };
-    let (mut equal, mut native, mut failures) = (0, 0, Vec::new());
+    let mut counts = Counts::default();
+    let mut failures = Vec::new();
     for case in list(field(&file, "cases").unwrap()) {
         let id = String::from_utf16_lossy(text(field(case, "id").unwrap()));
-        // The page's chat has no `fmIndex`, which every captured conversation has. The host cases read the index.
-        if matches!(id.as_str(), "host-firstmsgindex" | "host-firstmessageindex") { continue; }
-        let accepted = field(case, "native").map(|output| Outcome::Text { output: text(output).clone(), draws: 0, state: invocation.seed });
-        native += usize::from(accepted.is_some());
-        let wanted = accepted.or_else(|| expected(case)).unwrap_or_else(|| panic!("{id}: the product threw on a case without `native`"));
-        let actual = run(&invocation, case);
-        // Exhaustive browser case-table hashes are observations. Ordinary cases still compare output exactly.
-        let observed = field(case, "expand").is_some() && matches!((&wanted, &actual),
-            (Outcome::Hash { draws, state, .. }, Outcome::Hash { draws: got_draws, state: got_state, .. }) if (draws, state) == (got_draws, got_state));
-        let rounded = matches!(field(case, "powerRounding"), Some(Json::Bool(true))) && adjacent_power(&wanted, &actual);
-        if wanted == actual || observed || rounded {
-            equal += 1;
-        } else {
-            let describe = |outcome: &Outcome| match outcome {
-                Outcome::Text { output, draws, state } => format!("{:?} draws {draws} state {state}", shown(output)),
-                other => format!("{other:?}"),
+        let refusal = field(case, "refusal").map(|r| String::from_utf16(text(r)).unwrap());
+        let hostless = field(case, "hostlessRefusal").map(|r| String::from_utf16(text(r)).unwrap());
+        let native = field(case, "native").map(|output| Outcome::Text { output: text(output).clone(), draws: 0, state: invocation.seed });
+        let accepted = native.is_some();
+        let wanted = native.or_else(|| expected(case));
+        let case_table = field(case, "expand").is_some();
+        for &lane in lanes {
+            let actual = run(&invocation, case, lane);
+            let refusal = refusal.as_ref().or_else(|| if let Lane::Processor = lane { None } else { hostless.as_ref() });
+            // Exhaustive browser case-table hashes are observations. Ordinary cases still compare output exactly.
+            if case_table && wanted.as_ref() != Some(&actual) && matches!((&wanted, &actual),
+                (Some(Outcome::Hash { draws, state, .. }), Outcome::Hash { draws: actual_draws, state: actual_state, .. })
+                    if (draws, state) == (actual_draws, actual_state))
+            {
+                counts.case_table_differences += 1;
+                continue;
+            }
+            let ok = match (refusal, &wanted, &actual) {
+                (Some(reason), _, Outcome::Refused(got)) => got == reason,
+                (Some(_), _, _) => false,
+                (None, Some(wanted), actual) => wanted == actual ||
+                    (matches!(field(case, "powerRounding"), Some(Json::Bool(true))) && adjacent_power(wanted, actual)),
+                (None, None, _) => false,
             };
-            failures.push(format!("{id}\n  expected {}\n  actual   {}", describe(&wanted), describe(&actual)));
+            match (ok, &refusal, &wanted) {
+                (false, _, _) => {
+                    counts.mismatch += 1;
+                    if failures.len() < 24 {
+                        let describe = |o: &Outcome| match o {
+                            Outcome::Text { output, draws, state } => format!("{:?} draws {draws} state {state}", shown(output)),
+                            other => format!("{other:?}"),
+                        };
+                        let wanted = refusal.map(|r| format!("refusal {r}")).or(wanted.as_ref().map(describe));
+                        failures.push(format!("{id} {lane:?}\n  expected {}\n  actual   {}", wanted.unwrap_or("exception".into()), describe(&actual)));
+                    }
+                }
+                (true, Some(_), _) => counts.refused += 1,
+                (true, None, _) if accepted => counts.native += 1,
+                (true, None, _) => counts.equal += 1,
+            }
         }
     }
-    assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures[..failures.len().min(24)].join("\n"));
-    (equal, native)
+    assert!(failures.is_empty(), "{} mismatches:\n{}", counts.mismatch, failures.join("\n"));
+    counts
 }
 
 #[test]
 fn oracle_grammar() {
-    let (equal, _) = replay(GRAMMAR);
-    assert!(equal > 1100, "{equal}");
+    let counts = replay(GRAMMAR, &[Lane::Raw, Lane::Folded]);
+    println!("grammar {counts:?}");
+    assert_eq!(counts.mismatch, 0);
+    assert!(counts.equal > 2000 && counts.refused > 0, "{counts:?}");
 }
 
 #[test]
 fn oracle_families() {
-    let (equal, native) = replay(FAMILIES);
-    assert!(equal > 4300 && native > 0, "{equal} {native}");
+    let counts = replay(FAMILIES, &[Lane::Raw, Lane::Folded]);
+    println!("families {counts:?}");
+    assert_eq!(counts.mismatch, 0);
+    assert!(counts.equal > 8000 && counts.refused > 100 && counts.native > 0, "{counts:?}");
 }
 
 #[test]
-fn oracle_calculator() {
+fn processor_replays_the_oracle_fixtures() {
+    let grammar = replay(GRAMMAR, &[Lane::Processor]);
+    let families = replay(FAMILIES, &[Lane::Processor]);
+    println!("processor grammar {grammar:?}\nprocessor families {families:?}");
+    assert_eq!((grammar.mismatch, families.mismatch), (0, 0));
+    assert!(grammar.equal > 1100 && grammar.refused > 0, "{grammar:?}");
+    assert!(families.equal > 4200 && families.refused > 50 && families.native > 0, "{families:?}");
+}
+
+#[test]
+fn calculator_matches_main_and_hostless_display_paths() {
     let cases = document(include_bytes!("../../../../tests/fixtures/rust-core/cbs/calculator.cases.json"));
     let expected = document(include_bytes!("../../../../tests/fixtures/rust-core/cbs/calculator.expected.json"));
     let entries = list(field(&cases, "cases").unwrap());
@@ -358,15 +378,47 @@ fn oracle_calculator() {
     assert_eq!(entries.len(), recordings.len());
     for (entry, recording) in entries.iter().zip(recordings) {
         assert_eq!(text(field(entry, "id").unwrap()), text(field(recording, "id").unwrap()));
-        let chat = Chat { variables: strings(field(entry, "chat")), local_variables: strings(field(entry, "localGlobals")), ..Chat::default() };
-        let character = Character { default_variables: text(field(entry, "defaults").unwrap()).clone(), chat, ..Character::default() };
-        let database = Database { character: Some(character), global_variables: strings(field(entry, "globals")), ..Database::default() };
+        let source = text(field(entry, "source").unwrap());
+        let result = field(recording, "result").unwrap();
+        let main = text(field(result, "main").unwrap());
+        let defaults = text(field(entry, "defaults").unwrap()).clone();
+        let chat = strings(field(entry, "chat"));
+        let globals = strings(field(entry, "globals"));
+        let local = strings(field(entry, "localGlobals"));
+        let database = Database {
+            character: Some(Character {
+                default_variables: defaults.clone(),
+                chat: Chat { variables: chat.clone(), local_variables: local.clone(), ..Chat::default() },
+                ..Character::default()
+            }),
+            global_variables: globals.clone(),
+            ..Database::default()
+        };
+        let mut merged_globals = globals;
+        merged_globals.extend(local);
+        let reads = Reads {
+            chat_variables: chat,
+            default_variables: super::host::parse_key_value(&defaults).into_iter().collect(),
+            global_variables: merged_globals,
+        };
         let budget = stage_budget();
-        let input = Text::from_units(text(field(entry, "source").unwrap()), &budget).unwrap();
-        let mut processor = Processor::new(Snapshot { source: Source::Database(Box::new(database)), ..Snapshot::default() }, Tape::new(Vec::new()));
-        let output = processor.process(&input, &TextContext::default(), &budget).unwrap();
-        let main = text(field(field(recording, "result").unwrap(), "main").unwrap());
-        assert_eq!(&text_units(&output.text), main, "{:?}", field(entry, "id"));
+        let input = Text::from_units(source, &budget).unwrap();
+        for source in [Source::Database(Box::new(database)), Source::Reads(reads)] {
+            let mut processor = Processor::new(Snapshot { source, ..Snapshot::default() }, Tape::new(Vec::new()));
+            let output = processor.process(&input, &TextContext::default(), &budget).unwrap();
+            assert_eq!(&text_units(&output.text), main, "{:?}", field(entry, "id"));
+        }
+
+        let display = field(result, "display").unwrap();
+        for fold in [false, true] {
+            let prepared = parser::prepare(source, fold, Options::default());
+            let output = parser::run(&prepared, &mut Context::default(), &HashMap::new(), &mut Budget::default());
+            if matches!(display, Json::Null) {
+                assert_eq!(output, Err("calc-variable".into()));
+            } else {
+                assert_eq!(&output.unwrap(), text(display));
+            }
+        }
     }
 }
 
@@ -379,17 +431,6 @@ fn optional_text(value: Option<&Json>) -> Option<Units> {
 // A host.json value as a stored value.
 fn value(json: &Json, budget: &risunest_ir::Budget) -> Value {
     risunest_ir::json::parse_json(&String::from_utf16(&json_string(json)).unwrap(), budget).unwrap()
-}
-// `String(value)`.
-fn js_text(value: &Json) -> Units {
-    match value {
-        Json::Str(text) => text.clone(),
-        Json::Num(number) => number_string(*number),
-        Json::Arr(values) => values.iter().map(|value| if matches!(value, Json::Null) { Units::new() } else { js_text(value) })
-            .collect::<Vec<_>>().join(&44),
-        Json::Obj(_) => units("[object Object]"),
-        other => json_string(other),
-    }
 }
 // A stored array; None for undefined or null.
 fn values(json: Option<&Json>, budget: &risunest_ir::Budget) -> Option<Vec<Value>> {
@@ -476,7 +517,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         if let Some(Json::Obj(state)) = field(chat, "scriptstate") {
             for (key, value) in state {
                 if key.first() == Some(&36) && !matches!(value, Json::Null) {
-                    variables.insert(key[1..].to_vec(), js_text(value));
+                    variables.insert(key[1..].to_vec(), to_string(value));
                 }
             }
         }
@@ -613,7 +654,10 @@ fn oracle_host() {
         let case_steps = list(field(case, "steps").unwrap());
         for (i, step) in case_steps.iter().enumerate() {
             assert!(field(step, "refusal").is_none() || i + 1 == case_steps.len(), "{id}: a refusal step is not the last");
+            let integer = |key: &str| field(step, key).filter(|v| !matches!(v, Json::Null)).map(|v| number(v) as i64);
             processor.set_call(CallArgs {
+                projected_chat_id: integer("projectedChatID"),
+                history_offset: integer("historyOffset"),
                 history_access: field(step, "history").map(|h| history_access(h, &budget)),
                 current_time: field(step, "currentTime").filter(|v| !matches!(v, Json::Null)).map(number),
                 trigger_id: optional_text(field(step, "triggerId")),
@@ -739,4 +783,152 @@ fn local_time_matches_the_captured_date_constructor() {
         }
     }
     assert!(probes > 100, "{probes} probes");
+}
+
+// The string keys ECMA-262 2025 (sections 20.1.3, 23.1.3, 22.1.3, 21.1.3, 20.3.3) and Annex B.2 define on
+// each prototype, `length` included for the Array and String exotic prototypes.
+const SPEC_PROTOTYPES: [(&str, &[&str]); 5] = [
+    ("object", &[
+        "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "toString", "valueOf",
+        "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__",
+    ]),
+    ("array", &[
+        "at", "concat", "constructor", "copyWithin", "entries", "every", "fill", "filter", "find", "findIndex", "findLast",
+        "findLastIndex", "flat", "flatMap", "forEach", "includes", "indexOf", "join", "keys", "lastIndexOf", "length", "map",
+        "pop", "push", "reduce", "reduceRight", "reverse", "shift", "slice", "some", "sort", "splice", "toLocaleString",
+        "toReversed", "toSorted", "toSpliced", "toString", "unshift", "values", "with",
+    ]),
+    ("string", &[
+        "at", "charAt", "charCodeAt", "codePointAt", "concat", "constructor", "endsWith", "includes", "indexOf",
+        "isWellFormed", "lastIndexOf", "length", "localeCompare", "match", "matchAll", "normalize", "padEnd", "padStart",
+        "repeat", "replace", "replaceAll", "search", "slice", "split", "startsWith", "substring", "toLocaleLowerCase",
+        "toLocaleUpperCase", "toLowerCase", "toString", "toUpperCase", "toWellFormed", "trim", "trimEnd", "trimStart",
+        "valueOf", "substr", "anchor", "big", "blink", "bold", "fixed", "fontcolor", "fontsize", "italics", "link", "small",
+        "strike", "sub", "sup", "trimLeft", "trimRight",
+    ]),
+    ("number", &["constructor", "toExponential", "toFixed", "toLocaleString", "toPrecision", "toString", "valueOf"]),
+    ("boolean", &["constructor", "toString", "valueOf"]),
+];
+
+#[test]
+fn prototype_refusal_lists_are_the_page_and_specification_union() {
+    let file = document(FAMILIES);
+    let prototypes = field(field(&file, "environment").unwrap(), "prototypes").unwrap();
+    let constants = [OBJECT_PROTO, ARRAY_PROTO, STRING_PROTO, NUMBER_PROTO, BOOLEAN_PROTO];
+    for ((name, spec), constant) in SPEC_PROTOTYPES.into_iter().zip(constants) {
+        let mut union: std::collections::BTreeSet<String> =
+            list(field(prototypes, name).unwrap()).iter().map(|v| String::from_utf16(text(v)).unwrap()).collect();
+        union.extend(spec.iter().map(|s| s.to_string()));
+        let constant: std::collections::BTreeSet<String> = constant.iter().map(|s| s.to_string()).collect();
+        assert_eq!(constant, union, "{name} prototype");
+    }
+}
+
+#[test]
+fn registry_matches_the_ledger() {
+    let ledger = document(LEDGER);
+    let mut registry: HashMap<&str, &families::Entry> = families::entries().iter().map(|e| (e.id, e)).collect();
+    assert_eq!(registry.len(), families::entries().len(), "duplicate registry ids");
+    let mut runtime = 0;
+    for registration in list(field(&ledger, "registrations").unwrap()) {
+        let id = String::from_utf16(text(field(registration, "id").unwrap())).unwrap();
+        let callback = String::from_utf16(text(field(registration, "callback").unwrap())).unwrap();
+        let status = String::from_utf16(text(field(registration, "status").unwrap())).unwrap();
+        let mut keys: Vec<String> =
+            list(field(registration, "reachableKeys").unwrap()).iter().map(|k| String::from_utf16(text(k)).unwrap()).collect();
+        if callback == "doc_only" {
+            assert!(!registry.contains_key(id.as_str()) && keys.is_empty(), "doc-only {id}");
+            continue;
+        }
+        runtime += 1;
+        let entry = registry.remove(id.as_str()).unwrap_or_else(|| panic!("ledger registration {id} is not in the registry"));
+        let mut registered: Vec<String> = entry.keys.iter().map(|k| k.to_string()).collect();
+        registered.sort();
+        keys.sort();
+        assert_eq!(registered, keys, "{id} keys");
+        for key in &keys {
+            assert_eq!(families::find_entry(&units(key)).map(|e| e.id), Some(entry.id), "{key} lookup");
+        }
+        // A host or display entry the adapter admits reads the captured database; a pending or declined one is refused.
+        let adapter = field(registration, "adapter").map(|a| String::from_utf16(text(a)).unwrap());
+        let admitted = match (status.as_str(), adapter.as_deref()) {
+            ("native", None) => entry.status == Status::Native,
+            ("host" | "display", Some("native")) => matches!(entry.status, Status::Snapshot | Status::Host),
+            ("host" | "display", Some("pending" | "decline")) => entry.status == Status::Refused,
+            ("unsupported", None) => entry.status == Status::Refused,
+            other => panic!("{id} has status {other:?}"),
+        };
+        assert!(admitted, "{id}: ledger {status} adapter {adapter:?}, registry {:?}", entry.status);
+    }
+    assert!(registry.is_empty(), "registry ids missing from the ledger: {:?}", registry.keys().collect::<Vec<_>>());
+    let counts = field(&ledger, "counts").unwrap();
+    assert_eq!(runtime as f64, number(field(counts, "runtimeRegistrations").unwrap()));
+}
+
+// The measure-mode texts of benchmarks/rust-cbs/run.mjs with its variables, evaluated in process: preparation,
+// evaluation and output decoding apart, and each macro of the two templates repeated alone.
+// `cargo test --release --lib measure_evaluation_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn measure_evaluation_cost() {
+    use std::time::Instant;
+    let pairs = [
+        ("enabled", "1"), ("score", "7"), ("next", "{{getvar::score}}"), ("name", "equal"), ("sep", "::"), ("a", "a::a"),
+        ("list", "[\"x\",1.0,null]"), ("off", "0"), ("expr", "#if 1"), ("close", "}}"), ("open", "{{"),
+        ("replacementNext", "{{user}}"), ("replacementName", "replace"), ("replacementTail", "::x::x::y"),
+        ("arrayName", "arraysplice"), ("arrayTail", "::[1,2]::1::1::x"), ("arrayInput", "[1,true,null,[2],{\"x\":3}]"),
+        ("arrayNext", "{{user}}"), ("hashName", "hash"), ("hashTail", "::Synthetic"), ("hashInput", "Synthetic"),
+        ("hashNext", "{{hash::Synthetic}}"), ("scalarNext", "{{fixnum::1.005::2}}"), ("aggregateNext", "{{sum::[true,2]}}"),
+    ];
+    let mut variables: HashMap<Units, Units> = pairs.iter().map(|(k, v)| (units(k), units(v))).collect();
+    variables.insert(units("surrogate"), vec![0xd800]);
+    let context = Context {
+        variables,
+        globals: [(units("toggle_demo"), units("1"))].into_iter().collect(),
+        index: 7,
+        user: units("Synthetic"),
+        state: 12345,
+        ..Context::default()
+    };
+    let functions: HashMap<Units, Units> = [(units("syntheticCall"), units("{{random::a::b}}"))].into_iter().collect();
+    let median = |reps: usize, f: &mut dyn FnMut()| -> f64 {
+        let mut samples: Vec<f64> = (0..reps)
+            .map(|_| {
+                let start = Instant::now();
+                f();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        samples.sort_by(f64::total_cmp);
+        samples[reps / 2]
+    };
+    let dynamic = "[panel]{{getvar::score}}:{{equal::{{getvar::score}}::7}}/{{arrayelement::{{split::a,b,c::,}}::1}}/{{#when::var::enabled}}{{random::a::b}}{{:else}}x{{/when}}[/panel]";
+    let utf16 = "한글😀 {{length::{{getvar::surrogate}}}} {{arrayelement::[1.0,1e-7]::1}} {{split::😀::}}";
+    let mut texts: Vec<(String, Units)> = Vec::new();
+    for count in [200usize, 1000] {
+        texts.push((format!("dynamic-{count}"), units(&vec![dynamic; count].concat())));
+        texts.push((format!("utf16-{count}"), units(&vec![utf16; count].join("\n"))));
+    }
+    for part in [
+        "[panel]", "{{getvar::score}}", "{{equal::7::7}}", "{{equal::{{getvar::score}}::7}}", "{{split::a,b,c::,}}",
+        "{{arrayelement::[\"a\",\"b\",\"c\"]::1}}", "{{arrayelement::{{split::a,b,c::,}}::1}}", "{{random::a::b}}",
+        "{{#when::var::enabled}}a{{:else}}x{{/when}}", "{{#when::var::enabled}}{{random::a::b}}{{:else}}x{{/when}}",
+        "한글😀 ", "{{length::{{getvar::surrogate}}}}", "{{length::x}}", "{{arrayelement::[1.0,1e-7]::1}}", "{{split::😀::}}",
+    ] {
+        texts.push((format!("x1000 {part}"), units(&vec![part; 1000].concat())));
+    }
+    println!("{:<72} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8}", "text", "units", "prep ms", "eval ms", "out ms", "ns/unit", "us/rep");
+    for (name, source) in &texts {
+        let prep = median(31, &mut || drop(parser::prepare(source, false, Options::default())));
+        let prepared = parser::prepare(source, false, Options::default());
+        let mut output = Vec::new();
+        let eval = median(31, &mut || {
+            let mut current = context.clone();
+            output = parser::run(&prepared, &mut current, &functions, &mut Budget::default()).unwrap();
+        });
+        let out = median(31, &mut || drop(String::from_utf16(&output)));
+        let per_unit = eval * 1e6 / source.len() as f64;
+        let per_rep = if name.starts_with("x1000") { eval } else { f64::NAN };
+        println!("{:<72} {:>7} {:>8.3} {:>8.3} {:>8.3} {:>8.1} {:>8.3}", shown(&units(name)), source.len(), prep, eval, out, per_unit, per_rep);
+    }
 }

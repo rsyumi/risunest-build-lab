@@ -7,7 +7,7 @@ mod response_support;
 use response_support::*;
 use risunest_ir::stage::{HostReply, HostRequest, StageError};
 use risunest_ir::{Budget, Text, Value};
-use risunest_prompt::response::{risu_escape, stream_snapshot, OutputTarget, PassPolicy, Reply, ResponseOutcome, ResponseStage};
+use risunest_prompt::response::{risu_escape, stream_snapshot_run, stream_snapshot_text, OutputTarget, PassPolicy, Reply, ResponseOutcome, ResponseStage};
 use sha2::{Digest, Sha256};
 
 const APPLICATION_CASES: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/response/application.cases.json");
@@ -65,7 +65,13 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, pass: Pas
         let published = values(field(stream, "published", &budget).unwrap());
         if raw.len() != published.len() { differ("published", format!("{} snapshots, {} published", raw.len(), published.len())); }
         let mut preview = stages(&mut response_support::inputs(entry, &budget), None, &budget).scripts;
-        let index = inputs.input.history_start + values(field(&inputs.input.conversation, "message", &budget).unwrap()).len();
+        // A Continue streams into the last message, after its text.
+        let rows = values(field(&inputs.input.conversation, "message", &budget).unwrap());
+        let base = rows.last().filter(|_| inputs.input.continue_generation).map(|tail| match field(tail, "data", &budget) {
+            Some(Value::Text(data)) => data.copy(&budget).unwrap(),
+            _ => panic!("{id}: continued text"),
+        });
+        let index = inputs.input.history_start + rows.len() - usize::from(base.is_some());
         let remove = inputs.input.settings.remove_incomplete_response;
         let mut shown = Vec::new();
         for (snapshot, recorded) in raw.iter().zip(published) {
@@ -73,14 +79,15 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, pass: Pas
             let Some(Value::Number(at)) = field(recorded, "index", &budget) else { panic!("{id}: published index") };
             if *at != index as f64 { differ("published index", format!("{index} != {at}")); }
             let Some(Value::Text(output)) = field(recorded, "output", &budget) else { panic!("{id}: published output") };
-            let text = stream_snapshot(preview.as_mut(), snapshot, index, remove, &budget).unwrap();
+            let text = stream_snapshot_text(stream_snapshot_run(preview.as_mut(), snapshot, index, remove, base.as_ref(), &budget).unwrap()).unwrap();
             if !text.equals(output) { differ("published", format!("{:?} != {:?}", string(&text), string(output))); }
             shown.push(text);
             tally.published += 1;
         }
         let Some(Value::Text(last)) = raw.last() else { panic!("{id}: no snapshot") };
-        let previous = if shown.len() >= 2 { shown.swap_remove(shown.len() - 2) } else { text("", &budget) };
+        let previous = if shown.len() >= 2 { shown.swap_remove(shown.len() - 2) } else { base.unwrap_or_else(|| text("", &budget)) };
         inputs.input.reply = Reply::Streamed { cumulative: last.copy(&budget).unwrap(), previous };
+        if let Some(Value::Text(reason)) = field(stream, "finishReason", &budget) { inputs.input.finish_reasons = vec![Some(reason.copy(&budget).unwrap())]; }
     }
     let conversation = copy(&inputs.input.conversation, &budget);
     let mut stages = stages(&mut inputs, Some(Box::new(CardTriggers::default())), &budget);
@@ -129,7 +136,10 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, pass: Pas
             let empty = field(entry, "response", &budget).and_then(|response| field(response, "result", &budget))
                 .is_some_and(|result| matches!(result, Value::Array(results) if results.as_slice().is_empty()));
             let tail = values(field(field(entry, "conversation", &budget).unwrap(), "message", &budget).unwrap()).last();
+            // A streamed Continue keeps the message's own ID.
+            let extended = field(recorded, "stream", &budget).is_some() && matches!(field(entry, "continue", &budget), Some(Value::Bool(true)));
             let owner_id = match (empty, tail) {
+                (false, Some(tail)) if extended => field(tail, "chatId", &budget),
                 (false, _) => field(entry, "generationId", &budget),
                 (true, Some(tail)) => field(tail, "chatId", &budget),
                 (true, None) => None,

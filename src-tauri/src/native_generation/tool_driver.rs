@@ -491,7 +491,7 @@ mod tests {
         let records = Arc::new(ToolCallRecords::default());
         let mut session = ToolSession::new(Tools::empty_for_tests(), Box::new(NoFollowUps), records.clone());
         let info = OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None };
+            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
         let output = LiveOutput::new(info.clone(), Some(records.clone()), None);
         let inlays: Arc<[String]> = vec!["face.png".into()].into();
         let stream = LiveOutput::new(info, Some(records.clone()), Some(inlays.clone()));

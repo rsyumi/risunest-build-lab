@@ -53,6 +53,7 @@ type Case = OracleCase & {
     messages: Json[]
     stream?: boolean
     maxTokens?: number
+    chatSessionId?: string
     mode?: 'model' | 'submodel' | 'memory' | 'emotion' | 'otherAx' | 'translate'
     tools?: Json[]
     schema?: string
@@ -138,6 +139,7 @@ function requestArgument(entry: Case, preview: boolean) {
         useStreaming: entry.stream ?? false,
         forceStreaming: entry.stream ?? false,
         maxTokens: entry.maxTokens,
+        chatSessionId: entry.chatSessionId,
         tools: structuredClone(entry.tools ?? []) as never,
         schema: entry.schema,
         extractJson: entry.extractJson,
@@ -175,10 +177,16 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+// Why the provider ended the answer, when the reply says so.
+function reasons(response: requestDataResponse) {
+    const { finishReason, finishReasons } = response as { finishReason?: unknown; finishReasons?: unknown[] }
+    return { ...(finishReason !== undefined && { finishReason }), ...(finishReasons !== undefined && { finishReasons }) }
+}
+
 async function drain(response: requestDataResponse) {
     if (response.type !== 'streaming') {
         const failByServerError = (response as { failByServerError?: boolean }).failByServerError
-        return failByServerError === undefined ? { type: response.type, result: response.result as unknown } : { type: response.type, result: response.result as unknown, failByServerError }
+        return { type: response.type, result: response.result as unknown, ...(failByServerError !== undefined && { failByServerError }), ...reasons(response) }
     }
     const reader = response.result.getReader()
     const snapshots: Record<string, string>[] = []
