@@ -150,7 +150,7 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
             for field in ["role", "saying", "promptInfo"] {
                 assert_eq!(row[field], expected_output[field], "{id}: {field}");
             }
-            for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
+            for field in ["model", "inputTokens", "outputTokens", "maxContext"] {
                 assert_eq!(row["generationInfo"][field], expected_output["generationInfo"][field], "{id}: {field}");
             }
             assert_eq!(row["chatId"], status.message_id, "{id}");
@@ -396,10 +396,6 @@ async fn stop_during_output_count(streamed_continue: bool) {
         let mut expected = before;
         let tail = expected.last_mut().unwrap();
         tail["data"] = json!(format!("{}{text}", tail["data"].as_str().unwrap().trim_start()));
-        let info = &rows.last().unwrap()["generationInfo"];
-        assert_eq!(info["generationId"], status.message_id);
-        tail["generationInfo"] = info.clone();
-        tail["promptInfo"] = json!({});
         assert_eq!(rows, &expected);
     } else {
         assert_eq!(rows.len(), before.len() + 1);

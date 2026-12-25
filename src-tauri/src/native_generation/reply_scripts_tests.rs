@@ -14,8 +14,8 @@ async fn a_rule_with_an_unevaluable_pattern_is_left_out_of_the_send() {
                 (stream_line(&json!({"message":{"content":"."},"done":true})), Some(terminal.clone())),
             ])
         } else { reply(r#""Seed.""#, None) }]).await;
-        // An array this deep is past what CBS reads, so nothing can give this pattern its value.
-        let pattern = format!("{{{{sum::{}{}}}}}", "[".repeat(65), "]".repeat(65));
+        // A text of 256 MB is past what a parse may build, so nothing can give this pattern its value.
+        let pattern = format!("{{{{replace::{0}::a::{0}}}}}", "a".repeat(16_000));
         let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":streaming},"character":{"customscript":[
             {"type":"editoutput","in":pattern,"out":"replaced","ableFlag":true,"flag":"g<cbs>"},
             output_rule("Seed", "Grown")

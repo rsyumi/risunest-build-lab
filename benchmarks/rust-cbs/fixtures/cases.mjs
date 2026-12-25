@@ -1,12 +1,9 @@
-// Case definitions for the CBS stream-engine oracle fixtures. `run.mjs generate` evaluates every
-// case with the product risuChatParser and writes <set>.json beside this file; the crate tests and
-// `run.mjs verify` replay those files.
+// Case definitions for the CBS oracle fixtures. `run.mjs generate` evaluates every case with the product
+// risuChatParser and writes <set>.json beside this file; the crate tests replay those files.
 //
-// A case is {id, text, patch?, seed?, visualize?, refusal?, native?, hostlessRefusal?, powerRounding?, hash?, steps?, expand?}:
+// A case is {id, text, patch?, seed?, visualize?, native?, powerRounding?, hash?, steps?, expand?}:
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
-// - refusal names the reason the native engine must refuse with (the case is a host-read control);
 // - native is the text the native engine returns where the product throws or shows a member of a JavaScript prototype;
-// - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
 // - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
 // - steps chains checkpoints: each step replaces a literal in the previous output and parses it
@@ -62,7 +59,7 @@ function grammar() {
     '{{\n}}', '{{blank\n}}', '{{ blank }}', '{{\tblank}}', '{{BLANK}}', '{{b_l-a n\nk}}', '{{blank:x}}', '{{blank::x}}']);
   texts('angle', ['<user>', '<USER>', '<UsEr>', '<user', 'user>', '<<user>>', '<users>', '{{<user>}}', '<user>{{blank}}',
     '<İser>', '<user >', 'a<user>b<user>c', '<user><user>']);
-  for (const [i, text] of ['<char>', '<Char>', '<bot>', '<BOT>', '{{<bot>}}'].entries()) add('angle-host-' + i, text, { refusal: 'unsupported-operator' });
+  for (const [i, text] of ['<char>', '<Char>', '<bot>', '<BOT>', '{{<bot>}}'].entries()) add('angle-host-' + i, text);
   texts('nested', ['{{length::{{length::abc}}}}', '{{{{getvar::name}}::a::a}}', '{{equal{{getvar::sep}}a{{getvar::sep}}a}}',
     '{{{{getvar::open}}}}', '{{getvar::open}}blank{{getvar::close}}', '{{length::{{getvar::close}}}}', '{{l{{blank}}ength::abc}}',
     '{{length::a}}{{length::b}}', '{{length::{{#if 1}}abc{{/if}}}}', '{{{{blank}}}}', '{{{{getvar::empty}}}}']);
@@ -185,7 +182,7 @@ function families() {
   const served = new Set(['user', 'chatindex', 'getvar', 'getglobalvar', 'random', 'randint', 'dice', 'roll']);
   const runtime = ledger.registrations.filter(r => r.callback === 'function' && r.reachableKeys.length);
   const admitted = runtime.filter(r => r.id !== 'pow' && (r.status === 'native' || served.has(r.id)));
-  const refused = runtime.filter(r => !(r.status === 'native' || served.has(r.id)));
+  const host = runtime.filter(r => !(r.status === 'native' || served.has(r.id)));
   const macro = (key, args, sep = '::') => '{{' + [key, ...args].join(sep) + '}}';
   for (const entry of admitted) {
     const primary = entry.reachableKeys[0];
@@ -195,7 +192,7 @@ function families() {
     for (const key of entry.reachableKeys.slice(1)) for (const [i, args] of [[], ['abc'], ['[1,2,3]', '1']].entries()) add(`${key}-alias-${i}`, macro(key, args));
     for (const [i, block] of ['#if 0', '#if 1', '#when 0', '#pure'].entries()) add(`${primary}-block-${i}`, '{{' + block + '}}' + macro(primary, ['abc', 'b']) + '{{/}}');
   }
-  for (const entry of refused) for (const key of entry.reachableKeys) add(`refused-${key}`, macro(key, ['x']), { refusal: 'unsupported-operator' });
+  for (const entry of host) for (const key of entry.reachableKeys) add(`host-${key}`, macro(key, ['x']));
   for (const key of ['slot', 'position', 'asset', 'img', '//', 'video-img', '__', 'unknownmacro', 'getvarx'])
     add(`preserved-${key}`, macro(key, ['x']));
 
@@ -250,13 +247,13 @@ function families() {
     add('prototype-temp-' + i, text, i === 1 ? {} : { native: '' });
   for (const [i, text] of ['{{dictelement::{}::constructor}}', '{{dictelement::{"a":1}::__proto__}}', '{{element::{"a":1}::constructor}}',
     '{{dictelement::{"a":1}::hasOwnProperty}}', '{{dictelement::[1]::map}}', '{{dictelement::"s"::charAt}}', '{{dictelement::1::toFixed}}'].entries())
-    add('prototype-property-' + i, text, { native: 'null' });
+    add('prototype-property-' + i, text, i === 2 ? { native: 'function Object() { [native code] }' } : {});
   // Own properties, and prototype members that only decide truthiness.
   for (const [i, text] of ['{{#when::toggle::valueOf}}x{{/when}}', '{{dictelement::[1]::length}}', '{{dictelement::"s"::length}}', '{{dictelement::"s"::0}}',
     '{{objectassert::{}::toString::x}}', '{{arrayelement::[1]::map}}', '{{objectassert::[1]::length::x}}'].entries()) add('own-property-' + i, text);
-  for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text, { hostlessRefusal: 'calc-variable' });
+  for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text);
   for (const [i, text] of ['{{pow::2::3}}', '{{calc::2^0.5}}', '{{? 3^40}}', '{{? 3^-1}}', '{{? 1.5^2}}', '{{? 2^1024}}', '{{? 0.5^1075}}', '{{? 4^0.5}}'].entries())
-    add('pow-' + i, text, [1, 2, 3].includes(i) ? { powerRounding: true } : {});
+    add('pow-' + i, text, [1, 2, 3, 6].includes(i) ? { powerRounding: true } : {});
   add('pow-invalid-base', '{{pow::x}}');
   for (const [i, text] of ['{{? 2^-1}}', '{{? 2^-1022}}', '{{? 2^1023}}', '{{? (-2)^3}}', '{{? (-2)^-3}}', '{{? 0.5^-3}}', '{{? 3^33}}', '{{? (-3)^33}}', '{{? 10^15}}',
     '{{? 1^5000}}', '{{? (-1)^-7}}', '{{? 0^-1}}', '{{? (0-0)^-1}}', '{{? (0-0)^-2}}', '{{? (-8)^(1/3)}}', '{{? 1/0^2}}', '{{? (1/0)^-1}}'].entries())

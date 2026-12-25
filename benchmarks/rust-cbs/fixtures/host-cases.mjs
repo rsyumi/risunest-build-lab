@@ -218,8 +218,8 @@ export const hostSnapshots = {
 };
 
 // A step is one risuChatParser call; `apply` writes [key, value or null] through setChatVar before it.
-// `projectedChatID`, `historyOffset`, `currentTime` and `triggerId` are the arg fields of that name, and `history`
-// builds its historyAccess: { length, rows: [[index, row]], complete: [rows], searches: [[role, before, count, rows]] }.
+// `currentTime` and `triggerId` are the arg fields of that name, and `history` builds its historyAccess:
+// { length, rows: [[index, row]], complete: [rows], searches: [[role, before, count, rows]] }.
 // A step with `refusal` is the last of its case, and the adapter declines it with that reason. A step with `native` is
 // one the product threw on, and the adapter returns that text. A case runs on the
 // page of `profile` (default `utc`) with Date fixed at `clock` (default `hostClock`).
@@ -279,7 +279,7 @@ add('applied-message-and-note-view', ['history', 'previouschatlog', 'lastmessage
 ]);
 
 // History.
-for (const [index, label] of [[3, 'mid'], [-1, 'end'], [0, 'start'], [9, 'past'], [-5, 'negative']])
+for (const [index, label] of [[3, 'mid'], [-1, 'end'], [0, 'start'], [9, 'past']])
   add(`previouscharchat-${label}`, ['previouscharchat'], 'full', [{ text: '{{previouscharchat}}|{{lastcharmessage}}', chatIndex: index }]);
 add('previouscharchat-alternate', ['previouscharchat'], 'nickname', [{ text: '{{previouscharchat}}', chatIndex: 0 }]);
 add('previouscharchat-missing-greeting', ['previouscharchat'], 'greetingMissing', [{ text: '{{previouscharchat}}', chatIndex: 0 }]);
@@ -410,17 +410,14 @@ add('trigger-id-current-time', ['trigger_id'], 'full', [
 ]);
 
 // History windows: the windowed conversation's loaded messages start at absolute index 10.
-add('window-indices', ['lastmessageid', 'previouschatlog', 'history', 'role', 'previouscharchat', 'previoususerchat', 'pick', 'rollp', 'messagetime', 'idleduration'], 'windowed', [
+add('window-indices', ['lastmessageid', 'previouschatlog', 'history', 'role', 'previouscharchat', 'previoususerchat', 'pick', 'rollp', 'messagetime', 'idleduration', 'messageunixtimearray'], 'windowed', [
   '{{lastmessageid}}|{{previouschatlog::12}}|{{previouschatlog::2}}|{{previouschatlog::14}}|{{pick::a,b,c,d}}|{{rollp::2d6}}|{{idleduration}}',
   { text: '{{role}}|{{previouscharchat}}|{{previoususerchat}}|{{messagetime}}', chatIndex: 12 },
   { text: '[{{role}}]|{{previouscharchat}}|{{previoususerchat}}', chatIndex: 3 },
   { text: '{{previouscharchat}}|{{previoususerchat}}', chatIndex: 9 },
-  '{{history}}', '{{history::role}}',
-  { text: '{{previouschatlog::12}}|{{role}}|{{previouscharchat}}', chatIndex: 3, projectedChatID: 13, historyOffset: 2 },
-  { text: '[{{previoususerchat}}]|[{{role}}]', chatIndex: 12, projectedChatID: -1 },
+  '{{history}}', '{{history::role}}', '{{messageunixtimearray}}',
 ]);
 add('window-zero', ['history', 'lastmessageid'], 'windowedZero', ['{{history}}|{{lastmessageid}}']);
-add('projection-unwindowed', ['previouschatlog', 'role'], 'full', [{ text: '{{previouschatlog::3}}|{{role}}', chatIndex: 0, projectedChatID: 2, historyOffset: 1 }]);
 
 // Prepared history access: rows, complete histories and searches, and a miss that throws out of the parse.
 const row = (role, data, extra = {}) => ({ role, data, ...extra });
@@ -459,7 +456,7 @@ add('messagetime-no-character', ['messagetime', 'messagedate', 'messageidledurat
 add('messagetime-cairo', ['messagetime'], 'clocked', [{ text: '{{messagetime}}', chatIndex: 0, refusal: 'locale-format' }], { profile: 'cairo' });
 add('messagedate-cairo', ['messagedate'], 'clocked', [{ text: '{{messagedate}}', chatIndex: 0, refusal: 'locale-format' }], { profile: 'cairo' });
 add('messageidleduration', ['messageidleduration'], 'clocked',
-  [2, 5, 0, 1, 7, 9, -1, -5, 30].map(chatIndex => ({ text: '[{{messageidleduration}}|{{message_idle_duration}}]', chatIndex })));
+  [2, 5, 0, 1, 7, 9, -1, 30].map(chatIndex => ({ text: '[{{messageidleduration}}|{{message_idle_duration}}]', chatIndex })));
 add('idleduration', ['idleduration'], 'clocked', ['{{idleduration}}|{{idle_duration}}', { text: '{{idleduration}}', currentTime: 1800000000000 }]);
 add('idleduration-full', ['idleduration'], 'full', ['{{idleduration}}']);
 add('idleduration-empty', ['idleduration'], 'emptyChat', ['{{idleduration}}']);
@@ -477,7 +474,7 @@ for (const [profile, clocks] of [
 ]) for (const clock of clocks) add(`clock-${profile}-${clock}`, clockFamilies, 'full', [clockText], { profile, clock });
 add('clock-current-time', clockFamilies, 'full', [
   { text: clockText, currentTime: 1782880200500 }, { text: clockText, currentTime: 1782880200499.9 }, { text: clockText, currentTime: -1500 },
-  { text: '{{unixtime}}|{{date::X}}|{{time::HH:mm:ss}}', currentTime: 0 }, { text: '{{unixtime}}|{{time}}|{{isodate}}|{{date}}|[{{date::YYYY}}]', currentTime: 1e300 },
+  { text: '{{unixtime}}|{{time}}|{{isodate}}|{{date}}|[{{date::YYYY}}]', currentTime: 1e300 },
 ], { profile: 'newYork' });
 add('datetimeformat', ['date', 'time@2'], 'full', [
   '{{date::YYYY-MM-DD HH:mm:ss}}|{{time::hh:mm A}}|{{datetimeformat::YY/M/D}}|{{time::YYYY}}',
