@@ -123,6 +123,18 @@ fn replace_quotes(src: &[u16], last: &[Units; 4], unescape: bool, meter: &Meter)
 /// whose span count differs from `math` declines as `markdown-katex`, since KaTeX runs outside this crate.
 pub fn render_display_markdown(source: &Text, engine: Engine, settings: &QuoteSettings, math: &[Option<Text>], js: &JsEngine,
     budget: &Budget) -> Result<Text> {
+    display_markdown(source, engine, false, settings, math, js, budget)
+}
+
+/// `renderMarkdown(md, source, settings, true)`: [`render_display_markdown`] over the text of one element, which gets no
+/// paragraphs, lists or other blocks.
+pub fn render_display_markdown_inline(source: &Text, engine: Engine, settings: &QuoteSettings, math: &[Option<Text>], js: &JsEngine,
+    budget: &Budget) -> Result<Text> {
+    display_markdown(source, engine, true, settings, math, js, budget)
+}
+
+fn display_markdown(source: &Text, engine: Engine, inline: bool, settings: &QuoteSettings, math: &[Option<Text>], js: &JsEngine,
+    budget: &Budget) -> Result<Text> {
     let meter = Meter::new(budget);
     let src: Units = units_of(&source);
     meter.alloc(4 * src.len())?;
@@ -155,7 +167,7 @@ pub fn render_display_markdown(source: &Text, engine: Engine, settings: &QuoteSe
     // The tokens' charges end with the Markdown render, as the tokens do; only the HTML stays charged.
     let rendered = {
         let markdown = Meter::new(budget);
-        let rendered = markdown_units(&data, engine, js, &markdown)?;
+        let rendered = markdown_units(&data, engine, inline, js, &markdown)?;
         markdown.finish()?;
         rendered
     };

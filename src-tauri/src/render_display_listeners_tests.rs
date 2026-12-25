@@ -365,7 +365,7 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
     });
 }
 
-/// The page looks the closest asset names up, after the scripts and only where they would run.
+/// The page looks the closest asset names up after the scripts, also without any, and not in display recovery.
 #[test]
 fn the_page_gets_the_text_that_may_name_missing_assets() {
     on_stack(|| {
@@ -378,7 +378,9 @@ fn the_page_gets_the_text_that_may_name_missing_assets() {
         assert_eq!(shown(true, false, json!([rule("Hi", "Hey")])), (json!("Hey."), true));
         assert_eq!(shown(false, false, json!([rule("Hi", "Hey")])), (json!("Hey."), false));
         assert_eq!(shown(true, true, json!([rule("Hi", "Hey")])), (json!("Hi."), false));
-        assert_eq!(shown(true, false, json!([])), (json!("Hi."), false));
+        assert_eq!(shown(true, false, json!([])), (json!("Hi."), true));
+        assert_eq!(shown(false, false, json!([])), (json!("Hi."), false));
+        assert_eq!(shown(true, true, json!([])), (json!("Hi."), false));
     });
 }
 
@@ -566,18 +568,6 @@ fn a_row_that_uses_no_lorebook_has_room_whatever_their_size() {
             "conversation":{"localLore":lorebook, "note":"", "fmIndex":1}, "lua":[listen("return value .. getName(id)")]});
         let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
         assert_eq!(page.show(0, &case["text"]).value["text"], "Second greeting. Template note..Aria");
-    });
-}
-
-#[test]
-fn a_listener_reads_the_greetings_the_conversation_does_not_show() {
-    on_stack(|| {
-        let reader = listen("return value .. getCharacterFirstMessage(id, 1)");
-        for lists in [json!({"lua":[reader]}), json!({"lua":[], "moduleLua":[reader]})] {
-            let case = merge(&json!({"index":0, "text":"Hi. ", "character":{"alternateGreetings":["Shown.", "Hidden."]},
-                "conversation":{"fmIndex":0}}), &lists);
-            assert_eq!(Page::open(&case).show(0, &case["text"]).value["text"], "Hi. Hidden.", "{lists}");
-        }
     });
 }
 

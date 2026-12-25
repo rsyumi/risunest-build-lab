@@ -66,6 +66,10 @@ display('assets-pick-global', '{{img::multi}}', { character: character({ chaId: 
 display('assets-hide-images', '{{img::Smile}} {{video::Clip}} {{emotion::happy}} {{bgm::music}} {{raw::wall}} {{asset::Clip}} {{image::wall}} {{source::char}} {{inlay::i1}}', {
     context: { assetWidth: 2, hideAllImages: true, ...sources }, inlays: [{ id: 'i1', type: 'image', mime: 'image/png', width: 640, height: 480 }],
 })
+display('assets-hide-images-every-tag', [
+    '{{path::wall}} {{raw::nothing}} {{img::nothing}} {{asset::wall}} {{emotion::none}} {{bg::wall}}|', '{{source::user}} {{source::nobody}} {{video-img::Clip}}',
+].join('\n\n'), { context: { assetWidth: -1, hideAllImages: true, ...sources } })
+display('assets-hide-images-back', 'x {{bg::wall}} y {{image::wall}} {{img::wall}}', { mode: 'back', context: { assetWidth: 2.5, hideAllImages: true } })
 display('assets-source', '{{source::char}} {{source::USER}} {{source::Char}} {{source::other}} {{source::smile}}', { context: { assetWidth: 2, ...sources } })
 display('assets-source-patterns', 'a {{source::char}} b {{source::user}} c', {
     context: { characterImageSource: 'assets/d$&.png', userImageSource: 'assets/u$`x$\'y$$.png' },
@@ -95,6 +99,9 @@ display('assets-tauri-images', [
     '{{img::Smile}} {{raw::wall}} {{video::Clip}} {{emotion::happy}} {{asset::wall}} {{image::music}} {{source::char}} {{source::user}}',
     '{{path::wall}} {{path::music}} {{audio::music}} {{bgm::music}} {{bg::wall}} {{video-img::Clip}}',
 ].join('\n'), { platform: 'tauri', images: tauriImages, context: { assetWidth: 2, ...sources } })
+display('assets-tauri-hide-images', '{{img::Smile}} {{raw::wall}} {{source::char}} {{video::Clip}} {{inlay::i1}} {{inlayed::i2}}', {
+    platform: 'tauri', images: tauriImages, inlays: [image('i1'), image('i2')], context: { assetWidth: 2, hideAllImages: true, ...sources },
+})
 display('assets-tauri-back', '{{bg::wall}} {{img::wall}}', { mode: 'back', platform: 'tauri', images: tauriImages })
 // A job's registry serves its earlier renders too (ChatBody's pretranslate parse before the shown one): the `asset:`
 // slots that render's `trimMarkdown` registered for the image sources it remembered come before this render's inlays.

@@ -3022,7 +3022,7 @@
       ]
     },
     {
-      "id": "event-data-without-space-ignored",
+      "id": "event-data-without-space",
       "client": {
         "url": "https://mcp.synthetic.test/mcp"
       },
@@ -3098,6 +3098,444 @@
           "chunk": {
             "request": 3,
             "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"with space\"}]}}\n\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-fields-without-space",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "a",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "event:message\ndata:{\"jsonrpc\":\"2.0\",\ndata:\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":\ndata:  {\"content\":[{\"type\":\"text\",\"text\":\"joined\"}]}}\n\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-stream-with-cr",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "a",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "event: message\rdata: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"cr\"}]}}\r\r"
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": ": keep-alive\r\r"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-stream-with-cr-at-the-end",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "a",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"cr\"}]}}\r\r"
+          }
+        },
+        {
+          "end": {
+            "request": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-stream-with-split-cr",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "a",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "event: message\r"
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"split cr\"}]}}\r"
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "\r"
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "data: next\r"
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-stream-with-mixed-line-ends",
+      "client": {
+        "url": "https://mcp.synthetic.test/mcp"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 1,
+            "text": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}"
+          }
+        },
+        {
+          "end": {
+            "request": 1
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "a",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "start": {
+            "op": "b",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"crlf then cr\"}]}}\r\n\rdata: 1"
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"lf then cr\"}]}}\n\rdata: 2"
           }
         }
       ]

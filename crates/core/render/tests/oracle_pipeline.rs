@@ -777,7 +777,7 @@ fn a_session_drops_what_its_stages_have_read() {
     let step = session.resume(DisplayReply::Scripts(plain(&changed, &budget)), &budget).unwrap();
     assert!(matches!(&step, DisplayStep::Inlays(ids) if ids.len() == 1), "{step:?}");
     drop(step);
-    // With `hideAllImages` the stored image removes its marker, so what the later stages read is small.
+    // With `hideAllImages` a short placeholder takes the marker's place, so what the later stages read is small.
     let entry = InlayEntry { id: plain(&id, &budget), source: InlaySource { kind: InlayKind::Image, mime: plain("image/png", &budget), width: None, height: None } };
     let step = session.resume(DisplayReply::Inlays(vec![entry]), &budget).unwrap();
     assert!(matches!(&step, DisplayStep::Math(tex) if tex.len() == 1), "{step:?}");

@@ -3,7 +3,7 @@
 
 use super::{assets::read_asset, http::NativeHttp, raw_frame, Caps, Driver, NeedServer, Policy, Pool, RawUnavailable,
     ServiceResponse, WireReply, WireText, UNSERVED};
-use risunest_ir::{budget::Charge, clock::System, json, rng::OsEntropy, Budget, Text, Value};
+use risunest_ir::{budget::Charge, clock::System, json, rng::OsEntropy, Budget, Text};
 use risunest_services::exchange::{Machine, Need, Reply, ServiceError, Step};
 use risunest_services::image::{Alert, Call, Device, Generated, Generation, ImageModel, ModelList,
     Orientation, Outcome, Returned, Session, Settings, WavespeedModels};
@@ -40,9 +40,6 @@ pub(crate) struct GenerationRequest {
     negative: WireText,
     return_sd_data: WireText,
     orientation: Option<String>,
-    /// The JSON of a list, which carries a lone surrogate as an escape.
-    characters: Option<String>,
-    use_coords: Option<bool>,
     character_image: Option<WireText>,
     hub_url: WireText,
     fallback_token: Option<WireText>,
@@ -63,11 +60,6 @@ impl GenerationRequest {
                 Some("portrait") => Some(Orientation::Portrait),
                 _ => None,
             },
-            characters: match self.characters {
-                Some(characters) => json::parse_json(&characters, budget)?,
-                None => Value::Undefined,
-            },
-            use_coords: self.use_coords,
             character_image: self.character_image.as_ref().map(|image| image.text(budget)).transpose()?,
         };
         Generation::new(settings, call, budget)

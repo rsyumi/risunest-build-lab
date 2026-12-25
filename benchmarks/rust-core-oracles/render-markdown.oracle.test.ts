@@ -10,8 +10,9 @@ import { renderTables, tablesPath } from './render-markdown.tables.mjs'
 // Strings that are not well-formed travel as their UTF-16 units, since serde_json rejects isolated surrogate escapes.
 type Text = string | { u: number[] }
 type MarkdownCase = OracleCase & { source: Text; decline?: string }
-// `md` is the plain instance, `highlight` the `mdHighlight` one and `notes` the one for release notes.
-type Result = { md: Text; highlight: Text; notes: Text }
+// `md` is the plain instance, `highlight` the `mdHighlight` one and `notes` the one for release notes; `inline` is the
+// plain one through `renderInline`.
+type Result = { md: Text; highlight: Text; notes: Text; inline: Text }
 
 // The cases come from render-markdown.cases.mjs and run only the markdown-it package the app imports, built from the
 // configuration text in the parser and web engine sources, so no product module is executed or hashed. The versions are pinned below.
@@ -160,7 +161,10 @@ it('renders the markdown cases', () => {
     const notes = releaseNotesInstance()
     const results = set.cases.map((entry): Result => {
         const source = decodeText(entry.source)
-        return { md: encodeText(md.render(source)), highlight: encodeText(mdHighlight.render(source)), notes: encodeText(notes.render(source)) }
+        return {
+            md: encodeText(md.render(source)), highlight: encodeText(mdHighlight.render(source)), notes: encodeText(notes.render(source)),
+            inline: encodeText(md.renderInline(source)),
+        }
     })
     expect(results.some(result => result.md !== result.highlight)).toBe(true)
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)

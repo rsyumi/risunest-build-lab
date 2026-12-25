@@ -102,10 +102,6 @@ pub struct Call {
     pub return_sd_data: Text,
     /// `options.orientation`.
     pub orientation: Option<Orientation>,
-    /// `options.characters` as given, which only NovelAI reads.
-    pub characters: Value,
-    /// `options.use_coords` where it is a boolean.
-    pub use_coords: Option<bool>,
     /// `currentChar.image`, `None` where it is `undefined`; NovelAI and the wavespeed character reference read it
     /// through `readImage`.
     pub character_image: Option<Text>,
@@ -158,8 +154,8 @@ pub struct Emotion {
     pub time: f64,
 }
 
-/// `db.account = JSON.parse(localStorage.getItem('fallbackRisuToken'))`, which kei runs when no account is stored and the
-/// item holds one: the host stores `0` as the database's `account` field.
+/// `db.account = JSON.parse(localStorage.getItem('fallbackRisuToken'))`, which kei runs when the stored account has no
+/// token: the host stores `0` as the database's `account` field. The parsed value may be `null`.
 pub struct AccountWrite(pub Value);
 
 impl std::fmt::Debug for AccountWrite {
@@ -243,8 +239,6 @@ pub struct Generation {
     return_sd_data: Units,
     inlay: bool,
     orientation: Option<Orientation>,
-    characters: Value,
-    use_coords: Option<bool>,
     character_image: Option<Units>,
     waiting: Waiting,
     /// The alerts raised before the one the call ends with, as `(error, text)`.
@@ -262,8 +256,6 @@ impl Generation {
             inlay: call.return_sd_data.equals_ascii(b"inlay"),
             return_sd_data: held.text(&call.return_sd_data, budget)?,
             orientation: call.orientation,
-            characters: call.characters,
-            use_coords: call.use_coords,
             character_image: call.character_image.as_ref().map(|image| held.text(image, budget)).transpose()?,
             settings,
             waiting: Waiting::Nothing,
