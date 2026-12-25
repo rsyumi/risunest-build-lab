@@ -86,17 +86,10 @@ impl Memory {
         Ok(())
     }
 
-    /// What `find` answers for the latest memo that it knows, from the last memo of the last summary back.
-    pub(crate) fn latest_memo<T>(&self, mut find: impl FnMut(&Value) -> Result<Option<T>, StageError>, budget: &Budget)
-        -> Result<Option<T>, StageError>
-    {
-        for summary in self.summaries.as_slice().iter().rev() {
-            for memo in memos(summary, budget)?.iter().rev() {
-                budget.work(1)?;
-                if let Some(found) = find(memo)? { return Ok(Some(found)); }
-            }
-        }
-        Ok(None)
+    /// The final summary's last memo, `None` without summaries; an empty memo set reads as `undefined`.
+    pub(crate) fn last_memo(&self, budget: &Budget) -> Result<Option<&Value>, StageError> {
+        let Some(summary) = self.summaries.as_slice().last() else { return Ok(None) };
+        Ok(Some(memos(summary, budget)?.last().unwrap_or(&Value::Undefined)))
     }
 
     pub(crate) fn text(&self, index: usize, budget: &Budget) -> Result<StoredText<'_>, StageError> {

@@ -227,28 +227,7 @@ const editCases = [
     ] },
 ]
 
-// --- summaries: planHistoryWindowHypaV3 and planSummaryAwarePromptMetadata ---
-// `messages` holds each row's id, or [id, disabled].
-const summaries = (id, messages, memos, preserve = true) => ({ id, messages, summaries: memos, preserve })
-const summariesCases = [
-    summaries('none', ['a', 'b'], []),
-    summaries('all-exist', ['a', 'b', 'c', 'd'], [['a'], ['b', 'c']], false),
-    summaries('last-memo-deleted', ['a', 'b', 'c', 'd'], [['a'], ['b', 'deleted']]),
-    summaries('last-memo-deleted-cleaned', ['a', 'b', 'c', 'd'], [['a'], ['b', 'deleted']], false),
-    summaries('later-summaries-deleted', ['a', 'b', 'c', 'd'], [['a'], ['b', 'deleted'], ['also deleted']]),
-    summaries('later-summary-empty', ['a', 'b', 'c'], [['a'], []], false),
-    summaries('every-summary-empty', ['a', 'b'], [[], []]),
-    summaries('every-memo-deleted', ['a', 'b'], [['x'], ['y', 'z']]),
-    summaries('every-memo-deleted-cleaned', ['a', 'b'], [['x'], ['y', 'z']], false),
-    summaries('memos-out-of-order', ['a', 'b', 'c', 'd'], [['c'], ['b', 'a', 'deleted']]),
-    summaries('disabled-row-does-not-count', ['a', ['b', true], 'c', 'd'], [['a', 'b']]),
-    summaries('marker', ['a', ['mark', 'allBefore'], 'b', 'c'], [['a'], ['b', 'deleted']]),
-    summaries('marker-with-older-memos', ['a', ['mark', 'allBefore'], 'b', 'c'], [['a']]),
-    summaries('marker-with-older-memos-cleaned', ['a', ['mark', 'allBefore'], 'b', 'c'], [['a']], false),
-]
-
 write('selection', selectionCases)
-write('summaries', summariesCases)
 write('mode', modeCases)
 write('index', indexCases)
 write('edits', editCases)

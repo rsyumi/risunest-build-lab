@@ -73,11 +73,6 @@ add('summary-thoughts-stripped-and-trimmed', {
     invocations: [{ currentTokens: 60, maxContextTokens: 50 }],
     summaries: [success('  <Thoughts>one</Thoughts>Kept\n<Thoughts>multi\nline</Thoughts> tail <Thoughts>open  ')],
 })
-add('summary-thoughts-nested', {
-    chats: conversation(6), settings: { ...noSimilar, maxChatsPerSummary: 3 },
-    invocations: [{ currentTokens: 60, maxContextTokens: 50 }],
-    summaries: [success('<Thoughts>outer <Thoughts>inner</Thoughts> rest</Thoughts>\n\nKept <Thoughts>names the <Thoughts> tag</Thoughts>tail')],
-})
 add('summary-failure-after-success-persists', {
     chats: conversation(12), settings: { ...noSimilar, maxChatsPerSummary: 3 },
     invocations: [{ currentTokens: 120, maxContextTokens: 60 }],
@@ -116,24 +111,6 @@ add('last-memo-not-found-starts-at-zero', {
     chats: conversation(6), settings: { ...noSimilar, preserveOrphanedMemory: true },
     room: { hypaV3Data: { summaries: [summary('Gone.', ['gone'])] } },
     invocations: [{ currentTokens: 30, maxContextTokens: 100 }],
-})
-// The user deleted the later summarized messages while the orphaned memory is kept.
-const deletedMemos = {
-    chats: conversation(6), settings: { ...noSimilar, preserveOrphanedMemory: true },
-    room: { hypaV3Data: { summaries: [summary('First.', ['c0']), summary('Second.', ['c2', 'c1', 'gone']), summary('Third.', ['gone too']), summary('Empty.', [])] } },
-    invocations: [{ currentTokens: 30, maxContextTokens: 100 }],
-}
-add('boundary-passes-over-deleted-memos', deletedMemos)
-add('experimental-boundary-passes-over-deleted-memos', { ...deletedMemos, settings: { ...deletedMemos.settings, useExperimentalImpl: true } })
-const preparedMemos = ['c0', 'c1', 'c2', 'c3', 'c4', 'c5']
-add('boundary-prepared-passes-over-deleted-memos', {
-    ...deletedMemos, chats: conversation(6).slice(2), prepared: { boundaryMemo: 'c1', effectiveMessageMemos: preparedMemos, historyStartIndex: 0 },
-})
-add('boundary-prepared-earlier-memo-is-stale', {
-    ...deletedMemos, prepared: { boundaryMemo: 'c2', effectiveMessageMemos: preparedMemos, historyStartIndex: 3 },
-})
-add('boundary-prepared-without-existing-memo-is-stale', {
-    ...deletedMemos, prepared: { boundaryMemo: 'gone', effectiveMessageMemos: ['c4', 'c5'], historyStartIndex: 0 },
 })
 add('empty-last-memo-set-matches-memo-less-chat', {
     chats: [...conversation(2), message('user', 'no memo'), ...conversation(2, 'r')], settings: noSimilar,

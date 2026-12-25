@@ -289,10 +289,45 @@ function streamable() {
             steps: [...connected(), call('a'), sseHead(3), chunk(3, `event: message\ndata: {"jsonrpc":"2.0",\ndata: "id":"${uuid(4)}",\ndata:  "result":{"content":[{"type":"text","text":"joined"}]}}\n\n`)],
         },
         {
-            id: 'event-data-without-space-ignored', client: { url: URL_ },
+            id: 'event-data-without-space', client: { url: URL_ },
             steps: [
                 ...connected(), call('a'), sseHead(3), chunk(3, `data:${JSON.stringify(result(4, content('no space')))}\n\n`),
                 chunk(3, `data: ${JSON.stringify(result(4, content('with space')))}\n\n`),
+            ],
+        },
+        {
+            // One space after the colon belongs to the field, a second one to the text.
+            id: 'event-fields-without-space', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), sseHead(3),
+                chunk(3, `event:message\ndata:{"jsonrpc":"2.0",\ndata:"id":"${uuid(4)}","result":\ndata:  {"content":[{"type":"text","text":"joined"}]}}\n\n`),
+            ],
+        },
+        {
+            // The last CR stays until the next chunk shows whether an LF follows it.
+            id: 'event-stream-with-cr', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), sseHead(3), chunk(3, `event: message\rdata: ${JSON.stringify(result(4, content('cr')))}\r\r`),
+                chunk(3, ': keep-alive\r\r'), end(3),
+            ],
+        },
+        {
+            id: 'event-stream-with-cr-at-the-end', client: { url: URL_ },
+            steps: [...connected(), call('a'), sseHead(3), chunk(3, `data: ${JSON.stringify(result(4, content('cr')))}\r\r`), end(3)],
+        },
+        {
+            id: 'event-stream-with-split-cr', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), sseHead(3), chunk(3, `event: message\r`), chunk(3, `data: ${JSON.stringify(result(4, content('split cr')))}\r`),
+                chunk(3, '\r'), chunk(3, 'data: next\r'),
+            ],
+        },
+        {
+            id: 'event-stream-with-mixed-line-ends', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), call('b'), sseHead(3), sseHead(4),
+                chunk(3, `event: message\r\ndata: ${JSON.stringify(result(4, content('crlf then cr')))}\r\n\rdata: 1`),
+                chunk(4, `data: ${JSON.stringify(result(5, content('lf then cr')))}\n\rdata: 2`),
             ],
         },
         {
@@ -476,6 +511,13 @@ function legacy() {
             ],
         },
         {
+            id: 'legacy-cr-events-without-space', client: { url: LEGACY },
+            steps: [
+                start('c', 'connect'), head(1, 404, 'Not Found'), sseHead(2), chunk(2, 'event:endpoint\rdata:/messages?session=cr\r\r'), chunk(2, ':\r'), accepted(3),
+                chunk(2, `\rdata:${JSON.stringify(result(3, serverInfo))}\r\r`), chunk(2, ':'), accepted(4),
+            ],
+        },
+        {
             id: 'legacy-origin-keeps-port', client: { url: 'http://127.0.0.1:9000/mcp/sse?key=1' },
             steps: [start('c', 'connect'), ...legacyOpen('/messages/?session_id=x%20y'), accepted(3), chunk(2, event(result(3, serverInfo))), accepted(4)],
         },
@@ -583,7 +625,9 @@ const unauthorized = request => head(request, 401, 'Unauthorized', [['Content-Ty
 const toPrompt = (found = discovery, client = registered) => [
     { refresh: { load: 1, record: null } }, ...answerJson(2, found), head(3, 201, 'Created', [['Content-Type', 'application/json']]), ...json(3, client),
 ]
-const helper = (request, payload = { code: 'auth-code-1' }) => answerJson(request, { success: true, payload })
+// The state the client sends is its fifth draw: the client, initialize, both halves of the verifier, then the state.
+const SENT_STATE = uuid(5)
+const helper = (request, payload = { code: 'auth-code-1', state: SENT_STATE }) => answerJson(request, { success: true, payload })
 const storedRecord = (changed = {}) => ({ url: URL_, clientId: 'client-1', clientSecret: 'secret-1', refreshToken: 'refresh-1', tokenUrl: 'https://auth.synthetic.test/token', ...changed })
 
 function oauth() {
@@ -629,11 +673,25 @@ function oauth() {
             id: 'oauth-helper-not-json', client: { url: URL_ }, engine: ['c'],
             steps: [start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: 'code' } }, ...answerJson(4, 'Bad gateway')],
         },
+        ...[
+            // The code of a login the client did not start is never exchanged.
+            ['oauth-state-of-another-login', { success: true, payload: { code: 'auth-code-1', state: uuid(9) } }],
+            ['oauth-state-with-trailing-space', { success: true, payload: { code: 'auth-code-1', state: `${SENT_STATE} ` } }],
+            ['oauth-state-missing', { success: true, payload: { code: 'auth-code-1' } }],
+            ['oauth-state-null', { success: true, payload: { code: 'auth-code-1', state: null } }],
+            ['oauth-state-in-a-list', { success: true, payload: { code: 'auth-code-1', state: [SENT_STATE] } }],
+            ['oauth-state-with-null-payload', { success: true, payload: null }],
+            ['oauth-state-without-payload', { success: true }],
+            ['oauth-state-with-text-payload', { success: true, payload: 'auth-code-1' }],
+        ].map(([id, answer]) => ({
+            id, client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: 'synthetic-code' } }, ...answerJson(4, answer)],
+        })),
         {
             id: 'oauth-token-refused', client: { url: URL_ },
             steps: [
                 start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: '코드 & =' } },
-                ...helper(4, {}), head(5, 400, 'Bad Request', [['Content-Type', 'application/json']]),
+                ...helper(4, { state: SENT_STATE }), head(5, 400, 'Bad Request', [['Content-Type', 'application/json']]),
             ],
         },
         {

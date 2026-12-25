@@ -3,7 +3,7 @@
 // `node benchmarks/rust-core-oracles/prompt.cases.mjs` and then the oracle with RUST_CORE_ORACLE_WRITE=1 to refresh the
 // expectations. A case's `decline` names the input the Rust machine declines before any host request, dropping the
 // changes collected by then; the oracle still records what TS does with it.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -432,7 +432,7 @@ const mirrorKeys = [
     'apiType', 'localNetworkMode', 'localNetworkTimeoutSec', 'mainPrompt', 'jailbreak', 'globalNote', 'temperature', 'maxContext',
     'maxResponse', 'frequencyPenalty', 'PresensePenalty', 'formatingOrder', 'aiModel', 'subModel', 'currentPluginProvider', 'textgenWebUIStreamURL',
     'textgenWebUIBlockingURL', 'forceReplaceUrl', 'promptPreprocess', 'bias', 'koboldURL', 'proxyKey', 'ooba', 'ainconfig',
-    'proxyRequestModel', 'openrouterRequestModel', 'openrouterRequestModelName', 'promptTemplate', 'NAIadventure', 'NAIappendName', 'localStopStrings', 'autoSuggestPrompt', 'autoSuggestPrefix',
+    'proxyRequestModel', 'openrouterRequestModel', 'promptTemplate', 'NAIadventure', 'NAIappendName', 'localStopStrings', 'autoSuggestPrompt', 'autoSuggestPrefix',
     'autoSuggestClean', 'customProxyRequestModel', 'reverseProxyOobaArgs', 'top_p', 'promptSettings', 'repetition_penalty', 'min_p', 'top_a',
     'openrouterProvider', 'useInstructPrompt', 'customPromptTemplateToggle', 'templateDefaultVariables', 'moduleIntergration', 'top_k', 'instructChatTemplate', 'JinjaTemplate',
     'jsonSchemaEnabled', 'jsonSchema', 'strictJsonSchema', 'extractJson', 'namedMessageRole', 'messageNameTemplate', 'seperateParametersEnabled', 'seperateParameters',
@@ -465,9 +465,6 @@ function writeSettings() {
             formatingOrder: ['main', 'description', 'personaPrompt', 'chats', 'lastChat', 'jailbreak', 'lorebook', 'globalNote', 'authorNote'],
         },
     }
-    // The default suggestion prompt of an older version, which a load replaces.
-    const prompts = readFileSync(new URL('../../src/ts/storage/defaultPrompts.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
-    const suggestions = /legacyAutoSuggestPrompt = `([^`]*)`/.exec(prompts)[1]
     const models = (memory) => ({ memory, emotion: '', translate: '', otherAx: '' })
     const parameters = (memory) => ({ memory, emotion: {}, translate: {}, otherAx: {}, overrides: {} })
     const cases = [
@@ -543,27 +540,6 @@ function writeSettings() {
             fallbackModels: { emotion: [''], memory: ['memory-model', ''], model: ['', 'fallback-model'], otherAx: [], translate: [] },
             NAIsettings: { topK: 1 }, promptSettings: { assistantPrefill: 'Synthetic prefill.' }, seperateParameters: { memory: {} },
             promptTemplate: [{ type: 'plain', type2: 'normal', role: 'assistant', text: 'Synthetic card.' }], formatingOrder: ['chats'] } } },
-        // The preset is saved with it after the load, which would replace it.
-        { id: 'preset-suggestion-prompt-old', edit: { set: { botPresets: [{ ...base.preset, autoSuggestPrompt: suggestions }] } } },
-        { id: 'preset-suggestion-prompt-own', preset: { autoSuggestPrompt: `${suggestions}\n` } },
-        { id: 'preset-negative-suggestion-prompt-old', edit: { set: { botPresetsId: -1, autoSuggestPrompt: suggestions } } },
-        { id: 'preset-openrouter-name', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
-            preset: { openrouterRequestModel: 'synthetic/model', openrouterRequestModelName: 'Synthetic name' } },
-        { id: 'preset-openrouter-without-name', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
-            preset: { openrouterRequestModel: 'synthetic/model' } },
-        { id: 'preset-openrouter-name-only', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
-            preset: { openrouterRequestModelName: 'Synthetic name' } },
-        { id: 'preset-negative-openrouter-name', edit: { set: { botPresetsId: -1, openrouterRequestModel: 'root/model',
-            openrouterRequestModelName: 'Root name' } } },
-        // A preset or a protected value that lacks members of a map gets them empty; another value stays.
-        { id: 'preset-maps-partial', preset: { seperateModels: { memory: 'preset-memory', emotion: null }, seperateParameters: { otherAx: { top_p: 0.5 } },
-            fallbackModels: { model: ['preset-fallback', ''], translate: null } } },
-        { id: 'preset-maps-odd', preset: { seperateModels: 'text', seperateParameters: 5, fallbackModels: [] } },
-        { id: 'protected-maps-partial', root: { doNotChangeSeperateModels: true, doNotChangeFallbackModels: true,
-            disableSeperateParameterChangeOnPresetChange: true, protectedPresetValues: { seperateModels: { translate: 'protected-translate' },
-                seperateParameters: { emotion: { top_k: 1 } }, fallbackModels: {} } } },
-        { id: 'preset-negative-maps-partial', edit: { set: { botPresetsId: -1, seperateModels: { otherAx: 'root-other' },
-            seperateParameters: { emotion: null }, fallbackModels: { model: ['', 'root-fallback'] } } } },
     ]
     write('settings', { schema: 1, base, cases })
     return cases.length
