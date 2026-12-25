@@ -241,7 +241,7 @@ impl<R: Rng + Send> ScopedTextProcessor for TriggerText<'_, R> {
 }
 
 impl<R: Rng + Send> Calculator for TriggerText<'_, R> {
-    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.0.processor.calc_string(expression, budget)
     }
 }

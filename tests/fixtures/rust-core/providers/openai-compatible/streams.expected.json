@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "01c4530bc242f285ef8ad1c9aac13cbfa7b150983680b4f97080e87e26615ba3",
+  "fixtureSha256": "bd60f2669b4e336a2ac390c458701d6f58e1bb15b903f85a6961875d3867cbee",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
-    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
   "node": "v24.12.0",
@@ -223,12 +223,6 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
-            },
-            {
-              "0": "Hi"
-            },
-            {
               "0": "Hi"
             },
             {
@@ -283,403 +277,7 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
               "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
-            },
-            {
-              "0": "Hi there!"
             },
             {
               "0": "Hi there!"
@@ -736,88 +334,7 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
               "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕"
-            },
-            {
-              "0": "안녕하세요 😀"
-            },
-            {
-              "0": "안녕하세요 😀"
-            },
-            {
-              "0": "안녕하세요 😀"
             },
             {
               "0": "안녕하세요 😀"
@@ -928,15 +445,6 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": "Hi"
-            },
-            {
               "0": "Hi"
             },
             {
@@ -994,9 +502,6 @@
               "0": "A"
             },
             {
-              "0": "A"
-            },
-            {
               "0": "AB"
             },
             {
@@ -1050,9 +555,6 @@
         "outcome": {
           "type": "streaming",
           "snapshots": [
-            {
-              "0": "A"
-            },
             {
               "0": "A"
             },
@@ -1285,13 +787,13 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
+              "0": "old "
             },
             {
-              "0": ""
+              "0": "old style"
             },
             {
-              "0": ""
+              "0": "old style"
             }
           ]
         }
@@ -1572,12 +1074,6 @@
         "outcome": {
           "type": "streaming",
           "snapshots": [
-            {
-              "0": "A"
-            },
-            {
-              "0": "A"
-            },
             {
               "0": "A"
             },
@@ -2345,7 +1841,11 @@
         "toolCalls": [],
         "outcome": {
           "type": "streaming",
-          "snapshots": []
+          "snapshots": [
+            {
+              "0": ""
+            }
+          ]
         }
       }
     },
@@ -2671,9 +2171,6 @@
         "outcome": {
           "type": "streaming",
           "snapshots": [
-            {
-              "0": ""
-            },
             {
               "0": ""
             },
@@ -4750,165 +4247,6 @@
               "0": ""
             },
             {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
-              "0": ""
-            },
-            {
               "0": "Ok."
             },
             {
@@ -6920,9 +6258,6 @@
               "0": "A"
             },
             {
-              "0": "A"
-            },
-            {
               "0": "AB"
             },
             {
@@ -7055,9 +6390,31 @@
               ]
             ],
             "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"yes\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Tool call failed with error: Error: No scripted tool reply\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
           }
         ],
-        "toolCalls": [],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
         "outcome": {
           "type": "streaming",
           "snapshots": [
@@ -7069,6 +6426,12 @@
             },
             {
               "0": "yes"
+            },
+            {
+              "0": "yes\n\n"
+            },
+            {
+              "0": "yes\n\n\n\n"
             }
           ]
         }
@@ -7112,9 +6475,31 @@
               ]
             ],
             "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"yes\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Tool call failed with error: Error: No scripted tool reply\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
           }
         ],
-        "toolCalls": [],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
         "outcome": {
           "type": "streaming",
           "snapshots": [
@@ -7126,9 +6511,14 @@
             },
             {
               "0": "yes"
+            },
+            {
+              "0": "yes\n\n"
+            },
+            {
+              "0": "yes\n\n\n\n"
             }
-          ],
-          "error": "SyntaxError: \"[object Object]\" is not valid JSON"
+          ]
         }
       }
     },
@@ -7170,9 +6560,31 @@
               ]
             ],
             "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Tool call failed with error: Error: No scripted tool reply\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
           }
         ],
-        "toolCalls": [],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
         "outcome": {
           "type": "streaming",
           "snapshots": [
@@ -7184,9 +6596,14 @@
             },
             {
               "0": ""
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": ""
             }
-          ],
-          "error": "SyntaxError: Unexpected token 'c', \"call_1\" is not valid JSON"
+          ]
         }
       }
     },
@@ -7405,9 +6822,6 @@
             },
             {
               "0": "A"
-            },
-            {
-              "0": "A"
             }
           ]
         }
@@ -7487,9 +6901,6 @@
             },
             {
               "0": ""
-            },
-            {
-              "0": "Again. "
             },
             {
               "0": "Again. "
@@ -7670,6 +7081,2403 @@
             },
             {
               "0": "<Thoughts>\nfirst\n</Thoughts>\nmid <Thoughts>\nsecond\n</Thoughts>\nend\n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-cr-line-endings",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Hi"
+            },
+            {
+              "0": "Hi!"
+            },
+            {
+              "0": "Hi!"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-crlf-split-between-chunks",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Hi"
+            },
+            {
+              "0": "Hi!"
+            },
+            {
+              "0": "Hi!"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-crlf-data-over-two-lines",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Hi"
+            },
+            {
+              "0": "Hi"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-one-newline-between-events",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Hello"
+            },
+            {
+              "0": "Hello"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-one-newline-in-every-chunk",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Hel"
+            },
+            {
+              "0": "Hello"
+            },
+            {
+              "0": "Hello"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-unfinished-at-the-end",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "AB"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-cut-off-at-the-end",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-character-cut-off-at-the-end",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-done-without-newline",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-done-with-spaces",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-after-done-in-one-chunk",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-data-without-space",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-throws-after-its-first-choice",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "ABC",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "ABC",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-throws-last",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-throws-before-done",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "AB",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-throws-with-tool-call-last",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-with-text",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "AB",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-null-keeps-the-earlier-one",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-last-one-wins",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-with-reasoning",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>\nThink\n</Thoughts>\n"
+            },
+            {
+              "0": "<Thoughts>\nThink\n</Thoughts>\nA"
+            },
+            {
+              "0": "<Thoughts>\nThink\n</Thoughts>\nA",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "<Thoughts>\nThink\n</Thoughts>\nA",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-extract-json",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "yes"
+            },
+            {
+              "0": "yes",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "yes",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-without-text",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-multigen-first-answer",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"n\":2}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            },
+            {
+              "0": "A",
+              "__finish_reason": "stop"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-multigen-second-answer",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"n\":2}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-tool-round",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "Cut"
+            },
+            {
+              "0": "Cut",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "Cut",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-tool-round-missing-in-the-last",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "Fine."
+            },
+            {
+              "0": "Fine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason-tool-round-fails",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": "",
+              "__finish_reason": "tool_calls"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-reasoning-kimi-k3",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Visible. \",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}],\"reasoning_content\":\"why\"},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\n"
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n"
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n\n\nFine."
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-reasoning-deepseek-toggle",
+      "result": {
+        "model": {
+          "id": "deepseek-v4-pro",
+          "internalID": "deepseek-v4-pro",
+          "format": 0,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput",
+            "hasPrefill",
+            "deepSeekPrefix",
+            "deepSeekThinkingInput",
+            "deepSeekThinkingOutput",
+            "deepSeekThinkingToggle",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "frequency_penalty",
+            "presence_penalty",
+            "temperature",
+            "top_p"
+          ],
+          "endpoint": "https://api.deepseek.com/beta/chat/completions",
+          "keyIdentifier": "deepseek",
+          "provider": 12,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.deepseek.com/beta/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-deepseek"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.deepseek.com/beta/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-deepseek"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Visible. \",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}],\"reasoning_content\":\"why\"},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\n"
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. "
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n"
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n\n\nFine."
+            },
+            {
+              "0": "<Thoughts>\nwhy\n</Thoughts>\nVisible. \n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-thoughts-nested-blocks",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Visible.\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}],\"reasoning_content\":\"a <Thoughts>b</Thoughts> c\"},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible."
+            },
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible."
+            },
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible."
+            },
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible.\n\n"
+            },
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible.\n\n\n\nFine."
+            },
+            {
+              "0": "<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible.\n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-thoughts-unbalanced-mention",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Visible.\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}],\"reasoning_content\":\"a <Thoughts> b\"},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible.\n\n"
+            },
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible.\n\n\n\nFine."
+            },
+            {
+              "0": "<Thoughts>a <Thoughts> b</Thoughts>\nVisible.\n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-thoughts-unclosed",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Lead mid <Thoughts>open\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}],\"reasoning_content\":\"a\"},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open"
+            },
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open"
+            },
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open"
+            },
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open\n\n"
+            },
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open\n\n\n\nFine."
+            },
+            {
+              "0": "Lead <Thoughts>a</Thoughts>mid <Thoughts>open\n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-thoughts-empty-blocks",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"Visible.\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible."
+            },
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible.\n\n"
+            },
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible.\n\n\n\nFine."
+            },
+            {
+              "0": "<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible.\n\n\n\nFine."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "extract-json-tool-round",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"look\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "look"
+            },
+            {
+              "0": "look"
+            },
+            {
+              "0": "look",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": "look",
+              "__finish_reason": "tool_calls"
+            },
+            {
+              "0": "look\n\n"
+            },
+            {
+              "0": "look\n\n\n\nfound"
+            },
+            {
+              "0": "look\n\n\n\nfound",
+              "__finish_reason": "stop"
+            },
+            {
+              "0": "look\n\n\n\nfound",
+              "__finish_reason": "stop"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "extract-json-tool-round-thoughts",
+      "result": {
+        "model": {
+          "id": "gpt4o",
+          "internalID": "gpt-4o",
+          "format": 0,
+          "flags": [
+            "hasFullSystemPrompt",
+            "kimiK3PreservedThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": false
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-openai"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"look\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":true,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "x"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            },
+            {
+              "0": "look"
+            },
+            {
+              "0": "look"
+            },
+            {
+              "0": "look"
+            },
+            {
+              "0": "look\n\n"
+            },
+            {
+              "0": "look\n\n\n\nfound"
+            },
+            {
+              "0": "look\n\n\n\nfound"
             }
           ]
         }

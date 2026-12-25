@@ -57,14 +57,6 @@ fn units(text: &Json) -> Vec<u16> {
 
 fn budget() -> Budget { Budget::new(ir_limits(), Arc::new(AtomicBool::new(false))).unwrap() }
 
-// CBS over a selected character that stores no variables.
-pub(super) fn persona_processor() -> Box<dyn risunest_ir::stage::ScopedTextProcessor + Send> {
-    use risunest_cbs_experimental::cbs::processor::{Character, Database, Processor, Snapshot, Source};
-    let database = Database { character: Some(Character::default()), ..Database::default() };
-    let snapshot = Snapshot { source: Source::Database(Box::new(database)), ..Snapshot::default() };
-    Box::new(Processor::new(snapshot, risunest_ir::rng::Tape::new(Vec::new())))
-}
-
 // The oracle's `tag`: JS strings as text or units, numbers as `String(value)`, object keys sorted by UTF-16 units.
 fn text_json(text: &Text) -> Json {
     text.as_unicode().map_or_else(|| json!({ "u": text.units().collect::<Vec<_>>() }), Json::from)
@@ -376,6 +368,8 @@ fn exact_committed_variables(access:&ScriptStoreAccess,store:&Rc<RefCell<Persist
 
 fn owned_oracle_case(case:&Json,expected:&Json)->Result<(),String> {
     use super::lua_edit::{Call,CallStatus};
+    use risunest_cbs_experimental::cbs::processor::{Processor,Snapshot};
+    use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     let budget=budget();
     let (_directory,store)=fixture_records_with(&case["rows"],&case["scriptstate"],case.get("globals"),case.get("authorNote"),|database|{
@@ -391,7 +385,7 @@ fn owned_oracle_case(case:&Json,expected:&Json)->Result<(),String> {
     }).collect::<Vec<_>>()).unwrap_or_default();
     let mut live=StoreSource::new(access.clone(),store.clone(),budget.clone()).with_binding_policy(policy).with_locals(&locals)?;
     if case.get("personaPrompt").is_some(){
-        let processor:PersonaProcessor=Rc::new(RefCell::new(persona_processor()));
+        let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
         live=live.with_processor(processor)?;
     }
     let source:Rc<dyn Conversation>=Rc::new(live);
@@ -1676,11 +1670,13 @@ fn retained_edit_memory_is_bounded_across_repeated_small_writes() {
 
 #[test]
 fn persona_description_uses_the_real_scoped_parser_with_current_variables() {
+    use risunest_cbs_experimental::cbs::processor::{Processor,Snapshot};
+    use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     let budget=budget();
     let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
         root:json!({"username":"User","personaPrompt":"{{getvar::scope}}/{{getvar::pending}}/{{getvar::stored}}"})});
-    let processor:PersonaProcessor=Rc::new(RefCell::new(persona_processor()));
+    let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
     let text=|value| Text::from_str(value,&budget).unwrap();
     let view=LuaView {effects:vec![Effect::ChatVariable {name:text("scope"),value:Value::Text(text("view"))}],
         locals:vec![(text("scope"),Value::Text(text("local")))]};
@@ -1930,11 +1926,13 @@ fn initialization_conversion_uses_the_request_quota_before_an_invalid_key_is_den
 
 #[test]
 fn persona_matcher_objects_keep_catchable_errors() {
+    use risunest_cbs_experimental::cbs::processor::{Processor,Snapshot};
+    use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     for value in ["{a=1}","{__proto__=null}","{var=null,__proto__={var={}}}","{__proto__={var=null}}","{text='X',var={}}","{__proto__={text='P',var={}}}"] {
         let budget=budget();
         let records=Arc::new(ConversationSnapshot {root:json!({"personaPrompt":"{{getvar::k}}"}),..ConversationSnapshot::default()});
-        let processor:PersonaProcessor=Rc::new(RefCell::new(persona_processor()));
+        let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
         let code=format!("function onStart(id)setChatVar(id,'before','kept');setChatVar(id,'k',{value});local ok=pcall(getPersonaDescription,id);assert(not ok);setChatVar(id,'after','kept');return true end");
         let request=trigger_request(&code,"start",false,LuaDeadline::Listener,LuaView::default(),&budget);
         let reply=answer(&mut host(),request,Context {owner:"char-b",triggers:&[],records:Records::ProcessedSnapshot(&records,&processor),cancellation:&Cancellation::default(),budget:&budget});
@@ -2216,13 +2214,15 @@ fn output_data_edits_reach_scoped_cbs_without_reloading_untouched_history() {
 fn persona_variable_flush_preserves_unprepared_history_capability() {
     use super::lua_edit::{Call, CallStatus};
     use super::lua_view::PersonaProcessor;
+    use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+    use risunest_ir::rng::Tape;
     let first_budget = budget();
     let rows = json!([{"role":"user","data":"prefix","chatId":"m0"}, {"role":"char","data":"visible","chatId":"m1"}]);
     let (_directory, store) = fixture_records_with(&rows, &json!({}), None, None,
         |database| database["personaPrompt"] = json!("{{getvar::x}}"));
     let pool = AccessPool::new(settings()).unwrap();
     let access = exposed(&store, &pool, Exposure::Window { start: 1, length: 1 });
-    let processor: PersonaProcessor = Rc::new(RefCell::new(persona_processor()));
+    let processor: PersonaProcessor = Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(), Tape::new(Vec::new())))));
     let live: Rc<dyn Conversation> = Rc::new(StoreSource::new(access, store.clone(), first_budget.clone()).with_processor(processor).unwrap());
     let mut host = host();
     let first = host.call(Call { owner: "char-b", code: "function onStart(id)setChatVar(id,'x','first');return getPersonaDescription(id)end",

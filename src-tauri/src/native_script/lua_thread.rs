@@ -690,7 +690,8 @@ mod tests {
 
     #[test]
     fn an_edit_batch_acquires_each_listener_when_reached_with_the_preceding_writes() {
-        use super::super::lua_edit_tests::persona_processor;
+        use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+        use risunest_ir::rng::Tape;
         let thread = LuaThread::spawn(config()).unwrap();
         let shared = "n = 0 listenEdit('editRequest', function(id, value)
             n = n + 1
@@ -707,7 +708,7 @@ mod tests {
         let mut batch = edit(vec![first.into(), shared.into()]);
         batch.snapshot = Arc::new(ConversationSnapshot { root: serde_json::json!({ "personaPrompt": "+{{getvar::prefix}}" }),
             ..ConversationSnapshot::default() });
-        batch.processor = Some(persona_processor());
+        batch.processor = Some(Box::new(Processor::new(Snapshot::default(), Tape::new(Vec::new()))));
         let (held, batch) = waiting(&thread, batch);
         let other = thread.submit(edit(vec![shared.into()])).ok().unwrap().recv_timeout(Duration::from_secs(10))
             .expect("a later listener must remain available until the batch reaches it");
@@ -826,14 +827,15 @@ mod tests {
 
     #[test]
     fn an_owned_persona_processor_crosses_to_the_lua_thread() {
-        use super::super::lua_edit_tests::persona_processor;
+        use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+        use risunest_ir::rng::Tape;
         let budget = budget();
         let thread = LuaThread::spawn(config()).unwrap();
         let mut job = job("function onStart(id) setChatVar(id, 'scope', 'thread-value') return getPersonaDescription(id) end",
             LuaDeadline::Listener, &budget);
         job.snapshot = Arc::new(ConversationSnapshot { root: serde_json::json!({ "personaPrompt": "persona {{getvar::scope}}" }),
             ..ConversationSnapshot::default() });
-        job.processor = Some(persona_processor());
+        job.processor = Some(Box::new(Processor::new(Snapshot::default(), Tape::new(Vec::new()))));
         let reply = response_once(thread.submit(job).ok().unwrap());
         assert_eq!(text(&reply), Some("persona thread-value"), "{reply:?}");
         assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { effects, .. }))

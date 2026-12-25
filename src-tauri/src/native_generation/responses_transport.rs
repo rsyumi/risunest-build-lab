@@ -1,5 +1,5 @@
 use super::{
-    http, tool_driver, transport, wire_request, Budget, BuiltRequest, DiagnosticSecrets, Failure, FailureCategory, FollowUpSend,
+    http, tool_driver, transport, wire_request, Budget, BuiltRequest, DiagnosticSecrets, Failure, FailureCategory, Finished, FollowUpSend,
     LoopOutcome, OpenAiConfig, Pending, Received, Stage, Text, ToolSession, TransportContext, TransportLimits, Value,
 };
 use risunest_ir::provider::BodyFailure;
@@ -54,14 +54,14 @@ pub(super) fn machine(built: BuiltRequest, config: &OpenAiConfig, stream: bool, 
 }
 
 pub(super) async fn follow_up(built: BuiltRequest, config: &OpenAiConfig, session: &mut ToolSession, limits: TransportLimits,
-    context: &TransportContext, secrets: &DiagnosticSecrets, output_secrets: &Arc<DiagnosticSecrets>, round: ResponsesRound) -> Result<Received, Failure> {
+    context: &TransportContext, secrets: &DiagnosticSecrets, output_secrets: &Arc<DiagnosticSecrets>, round: ResponsesRound) -> Result<Finished, Failure> {
     let budget = &context.budget;
     let mut machine = machine(built, config, false, budget, output_secrets)?;
     let mut sender = ResponsesSend { config, limits };
     let loop_budget = tool_driver::loop_budget(context)?;
     let response = machine.start_buffered_round(round, &loop_budget);
     match tool_driver::finish_buffered(&mut machine, response, session, &mut sender, context, loop_budget).await? {
-        LoopOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+        LoopOutcome::Success(text) => Ok((Received::Text(output_secrets.output(text, budget)?), Vec::new())),
         LoopOutcome::Fail { text, failure, .. } => {
             let status = failure.as_ref().and_then(|f| f.http_status);
             let (category, stage) = match failure.map(|f| (f.category, f.body_failure)) {

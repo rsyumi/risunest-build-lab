@@ -6,7 +6,9 @@ publish = false
 license-file = "../../LICENSE"
 
 [dependencies]
-ryu-js = "=1.0.4"
-pka-rapidcbs = { path = "../pka-rapidcbs" }
+serde = { version = "=1.0.229", features = ["derive"] }
+ryu-js = "=1.0.3"
+getrandom = "=0.3.4"
+libm = "=0.2.16"
 risunest-ir = { path = "../core/ir" }
 risunest-records = { path = "../core/records" }

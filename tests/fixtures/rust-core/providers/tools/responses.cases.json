@@ -5159,6 +5159,228 @@
           }
         ]
       ]
+    },
+    {
+      "id": "stream-incomplete-follow-up",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Cut off\"}\n\n"
+            },
+            {
+              "utf8": "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-incomplete-with-calls",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            },
+            {
+              "utf8": "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-calls-after-incomplete",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Look. \"}\n\n"
+            },
+            {
+              "utf8": "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+            },
+            {
+              "utf8": "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n"
+            },
+            {
+              "utf8": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
     }
   ]
 }
