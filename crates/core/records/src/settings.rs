@@ -33,7 +33,9 @@ impl EffectiveSettings {
                     // protected mirror keeps the loaded root field.
                     let kept;
                     let current = if protected { kept = loaded_root(key)?; Some(&kept) } else { defaults[0].get(key.as_bytes(), budget)? };
-                    let given = preset.fields().get(field, budget)?;
+                    let mut given = preset.fields().get(field, budget)?;
+                    // The display name counts only beside the model it names.
+                    if key == "openrouterRequestModelName" && nullish(preset.fields().get("openrouterRequestModel", budget)?) { given = None; }
                     values.push((key, set_preset(key, given, current, protected, budget)?));
                 }
             }
@@ -48,6 +50,7 @@ impl EffectiveSettings {
                 if let Some(entry) = values.iter_mut().find(|(name, _)| *name == key) { entry.1 = value; }
             }
         }
+        fill_preset_maps(&mut values, budget)?;
         // `personas ??= [...]` gives a root without a persona list one persona made from the loaded root mirrors and an
         // empty prompt, and the load selects it.
         let defaulted = nullish(root_fields.get("personas", budget)?) && persona::selects_first(root, budget)?;
@@ -108,7 +111,7 @@ fn literal(json: &str, budget: &Budget) -> Result<Value, StageError> { Ok(parse_
 
 // `normalizeDatabaseDefaults({})` for the root mirrors [`preset::mirror_defaults`] leaves out, because `setPreset` gives
 // them fallbacks of its own, and for the persona mirrors.
-const ROOT_DEFAULTS: &str = r#"{"NAIadventure":false,"NAIappendName":true,"customProxyRequestModel":"","reverseProxyOobaArgs":{"mode":"instruct"},"top_p":1,"promptSettings":{"assistantPrefill":"","postEndInnerFormat":"","sendChatAsSystem":false,"sendName":false,"utilOverride":false,"customChainOfThought":false,"maxThoughtTagDepth":-1},"repetition_penalty":1,"min_p":0,"top_a":0,"openrouterProvider":{"order":[],"only":[],"ignore":[]},"useInstructPrompt":false,"customPromptTemplateToggle":"","templateDefaultVariables":"","strictJsonSchema":true,"namedMessageRole":"user","seperateParametersEnabled":false,"seperateParameters":{"memory":{},"emotion":{},"translate":{},"otherAx":{},"overrides":{}},"customAPIFormat":0,"systemContentReplacement":"system: {{slot}}","systemRoleReplacement":"user","customFlags":[],"enableCustomFlags":false,"thinkingType":"budget","deepseekThinkingType":"off","adaptiveThinkingEffort":"high","deepseekReasoningEffort":"high","modelTools":[],"fallbackModels":{"memory":[],"emotion":[],"translate":[],"otherAx":[],"model":[]},"verbosity":1,"presetRegex":[],"reasoningEffort":0,"username":"User","userIcon":"","personaPrompt":"","userNote":""}"#;
+const ROOT_DEFAULTS: &str = r#"{"NAIadventure":false,"NAIappendName":true,"customProxyRequestModel":"","reverseProxyOobaArgs":{"mode":"instruct"},"top_p":1,"promptSettings":{"assistantPrefill":"","postEndInnerFormat":"","sendChatAsSystem":false,"sendName":false,"utilOverride":false,"customChainOfThought":false,"maxThoughtTagDepth":-1},"repetition_penalty":1,"min_p":0,"top_a":0,"openrouterProvider":{"order":[],"only":[],"ignore":[]},"useInstructPrompt":false,"customPromptTemplateToggle":"","templateDefaultVariables":"","strictJsonSchema":true,"namedMessageRole":"user","seperateParametersEnabled":false,"seperateModels":{"memory":"","emotion":"","translate":"","otherAx":""},"seperateParameters":{"memory":{},"emotion":{},"translate":{},"otherAx":{},"overrides":{}},"customAPIFormat":0,"systemContentReplacement":"system: {{slot}}","systemRoleReplacement":"user","customFlags":[],"enableCustomFlags":false,"thinkingType":"budget","deepseekThinkingType":"off","adaptiveThinkingEffort":"high","deepseekReasoningEffort":"high","modelTools":[],"fallbackModels":{"memory":[],"emotion":[],"translate":[],"otherAx":[],"model":[]},"verbosity":1,"presetRegex":[],"reasoningEffort":0,"username":"User","userIcon":"","personaPrompt":"","userNote":""}"#;
 
 // The root mirror `key` as the startup load leaves it: read as stored, then `normalizeDatabaseDefaults`
 // gives a nullish field its default, replaces a few fields by type or rebuilds them, and leaves the rest.
@@ -146,11 +149,7 @@ fn loaded(key: &str, given: Option<&Value>, defaults: &[Value; 2], budget: &Budg
             default_property(&mut value, "maxThoughtTagDepth", Value::Number(-1.0), budget)?;
             value
         }
-        "seperateParameters" => {
-            let mut value = or_default(given)?;
-            default_property(&mut value, "overrides", Value::Object(OwnedVec::new(budget)?), budget)?;
-            value
-        }
+        "autoSuggestPrompt" => current_suggestion_prompt(or_default(given)?, &defaults[0], budget)?,
         "NAIsettings" => {
             let mut value = or_default(given)?;
             default_property(&mut value, "starter", Value::Text(Text::from_str("", budget)?), budget)?;
@@ -175,6 +174,30 @@ fn loaded(key: &str, given: Option<&Value>, defaults: &[Value; 2], budget: &Budg
         }
         _ => or_default(given)?,
     })
+}
+
+// The default suggestion prompt of an older version becomes the current one.
+fn current_suggestion_prompt(prompt: Value, defaults: &Value, budget: &Budget) -> Result<Value, StageError> {
+    if !is_text(Some(&prompt), preset::LEGACY_SUGGESTION_PROMPT) { return Ok(prompt); }
+    optional_copy(defaults.get(b"autoSuggestPrompt", budget)?, budget)
+}
+
+// `fillPresetMaps`: the model and parameter maps get the members they lack.
+fn fill_preset_maps(values: &mut [(&'static str, Value)], budget: &Budget) -> Result<(), StageError> {
+    for (key, value) in values {
+        let (members, empty): (&[&str], &str) = match *key {
+            "seperateModels" => (&["memory", "emotion", "translate", "otherAx"], r#""""#),
+            "seperateParameters" => (&["memory", "emotion", "translate", "otherAx", "overrides"], "{}"),
+            "fallbackModels" => (&["memory", "emotion", "translate", "otherAx", "model"], "[]"),
+            _ => continue,
+        };
+        if nullish(Some(&*value)) { *value = Value::Object(OwnedVec::new(budget)?); }
+        if value.object().is_none() { continue; }
+        for member in members {
+            if nullish(value.get(member.as_bytes(), budget)?) { set_property(value, member, literal(empty, budget)?, budget)?; }
+        }
+    }
+    Ok(())
 }
 
 // `given ?? fallback`.
@@ -202,6 +225,8 @@ fn default_property(object: &mut Value, key: &str, value: Value, budget: &Budget
 fn set_preset(key: &str, given: Option<&Value>, current: Option<&Value>, protected: bool, budget: &Budget) -> Result<Value, StageError> {
     Ok(match key {
         "promptTemplate" => normalize_prompt_template(given, budget)?,
+        // `current` is the default of a mirror without protection.
+        "autoSuggestPrompt" if is_text(given, preset::LEGACY_SUGGESTION_PROMPT) => optional_copy(current, budget)?,
         "NAIadventure" | "NAIappendName" | "localStopStrings" | "repetition_penalty" | "min_p" | "top_a" | "openrouterProvider"
         | "dynamicOutput" => optional_copy(given, budget)?,
         "NAIsettings" => {
@@ -405,14 +430,14 @@ mod tests {
     #[test]
     fn effective_settings_match_the_ts_oracle() {
         let (cases, mismatches) = replay(false);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 51);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
     #[test]
     fn a_found_preset_and_persona_replace_the_stored_root_mirrors() {
         let (cases, mismatches) = replay(true);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 51);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 }

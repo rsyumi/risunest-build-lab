@@ -32,12 +32,9 @@ struct Example {
     context: Session,
 }
 
-// The first case of each set is a complete successful generation. Some
+// The first case of each set is a complete successful generation. The other
 // cases include isolated UTF-16 units, so decode just the selected record.
-fn example(provider: &str, id: Option<&str>) -> Example {
-    #[derive(Deserialize)]
-    struct Named { id: String }
-    let named = |record: &&RawValue| id.is_none_or(|id| serde_json::from_str::<Named>(record.get()).unwrap().id == id);
+fn example(provider: &str) -> Example {
     let read = |suffix: &str| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../tests/fixtures/rust-core/services/image/{provider}.{suffix}.json"));
@@ -45,10 +42,10 @@ fn example(provider: &str, id: Option<&str>) -> Example {
     };
     let cases = read("cases");
     let cases: Cases = serde_json::from_str(&cases).unwrap();
-    let entry: Value = serde_json::from_str(cases.cases.iter().find(|record| named(record)).unwrap().get()).unwrap();
+    let entry: Value = serde_json::from_str(cases.cases[0].get()).unwrap();
     let expected = read("expected");
     let expected: Cases = serde_json::from_str(&expected).unwrap();
-    let mut expected: Value = serde_json::from_str(expected.cases.iter().find(|record| named(record)).unwrap().get()).unwrap();
+    let mut expected: Value = serde_json::from_str(expected.cases[0].get()).unwrap();
     assert_eq!(entry["id"], expected["id"]);
     let expected = expected["result"].take();
     let request = serde_json::from_value(json!({
@@ -56,9 +53,6 @@ fn example(provider: &str, id: Option<&str>) -> Example {
         "prompt": entry["call"]["prompt"], "negative": entry["call"]["neg"],
         "returnSdData": entry["call"]["returnSdData"],
         "hubUrl": expected["hubUrl"].as_str().unwrap_or("https://hub.invalid"),
-        "orientation": entry["options"]["orientation"],
-        "characters": entry["options"].get("characters").map(Value::to_string),
-        "useCoords": entry["options"]["use_coords"],
     })).unwrap();
     let random = entry["random"].as_array().map(|values| values.iter().map(|v| v.as_f64().unwrap()).collect())
         .unwrap_or_else(|| cases.boundary_tape.unwrap());
@@ -87,10 +81,8 @@ fn done(response: ImageResponse) -> Value {
 #[tokio::test]
 async fn native_provider_requests_and_images_follow_the_page_oracles() {
     let app = crate::test_app::mock_app();
-    let providers = ["webui", "dalle", "fal", "imagen", "openai-compat", "kei", "comfy", "comfyui", "wavespeed", "novelai"];
-    let sets = providers.map(|provider| (provider, None)).into_iter().chain([("novelai", Some("novelai-characters-with-orientation"))]);
-    for (provider, id) in sets {
-        let Example { request, replies, expected, context } = example(provider, id);
+    for provider in ["webui", "dalle", "fal", "imagen", "openai-compat", "kei", "comfy", "comfyui", "wavespeed", "novelai"] {
+        let Example { request, replies, expected, context } = example(provider);
         let answers = Mutex::new(replies.into_iter());
         let server = Server::start(move |_| match answers.lock().unwrap().next() {
             Some((body, headers)) => Answer::Headed { status: 200, headers, body },
@@ -135,7 +127,7 @@ fn fetch(response: ImageResponse) -> (u32, WireNeed) {
 
 #[tokio::test]
 async fn stability_sends_the_form_and_resumes_with_the_webview_bytes() {
-    let Example { request, replies, expected, context } = example("stability", None);
+    let Example { request, replies, expected, context } = example("stability");
     let app = crate::test_app::mock_app();
     app.manage(webview(context));
     let state = app.state::<ImageState>();
@@ -226,7 +218,7 @@ async fn wavespeed_models_fail_without_echoing_provider_data() {
 
 #[tokio::test(start_paused = true)]
 async fn wavespeed_waits_between_polls_and_can_be_cancelled_while_waiting() {
-    let Example { mut request, replies, context, .. } = example("wavespeed", None);
+    let Example { mut request, replies, context, .. } = example("wavespeed");
     let ImageRequest::Generate(generation) = &mut request else { panic!() };
     let mut db: Value = serde_json::from_str(&generation.settings).unwrap();
     db["usePlainFetch"] = true.into();
@@ -259,9 +251,9 @@ async fn page_reset_stops_an_http_request_and_the_response_bound_fails_oversized
         Ok(())
     });
     let other = running.clone();
-    let task = tokio::spawn(async move { native_image_start(running.state(), example("webui", None).request, started).await.unwrap() });
+    let task = tokio::spawn(async move { native_image_start(running.state(), example("webui").request, started).await.unwrap() });
     let second = tokio::spawn(async move {
-        native_image_start(other.state(), example("webui", None).request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap()
+        native_image_start(other.state(), example("webui").request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap()
     });
     tokio::time::timeout(Duration::from_secs(5), async {
         while server.received().len() < 2 { tokio::task::yield_now().await; }
@@ -279,14 +271,14 @@ async fn page_reset_stops_an_http_request_and_the_response_bound_fails_oversized
     let port = server.port;
     let http = NativeHttp::resolving(move |url| local(port, url));
     let state = ImageState::with_server(session(), http, Caps { response_bytes: 4, ..CAPS }, Arc::new(super::super::Unserved));
-    let result = done(state.start(example("webui", None).request).await);
+    let result = done(state.start(example("webui").request).await);
     assert_eq!(result["outcome"]["returned"], "");
     assert_eq!(result["alerts"], json!([{"message": "\"RangeError: The response body is larger than 4 bytes\""}]));
 }
 
 #[tokio::test]
 async fn comfy_alerts_the_serialized_http_plugin_error_whole() {
-    let Example { request, replies, context, .. } = example("comfy", None);
+    let Example { request, replies, context, .. } = example("comfy");
     let server = Server::start(move |_| Answer::Respond { status: 200, body: replies[0].0.clone() });
     let port = server.port;
     let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

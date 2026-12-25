@@ -548,6 +548,7 @@ pub(super) fn embedding_config(db: &Value, local: bool, budget: &Budget)
     let empty = Text::from_str("", budget)?;
     let target = EmbeddingTarget::capture(&Text::from_str(model, budget)?, None,
         endpoint.as_ref().unwrap_or(&empty), model_name.as_ref().unwrap_or(&empty), budget)?;
+    let target = if local { target.for_local_model() } else { target };
     let capture = move |budget: &Budget| {
         let key = request_key.as_ref();
         if voyage { return CapturedConfig::voyage(key, budget); }

@@ -12,7 +12,6 @@ use risunest_ir::{
     chat::{PromptMessage, Role},
     provider::{FailureCategory, ProviderFailure},
     stage::{HostReply, StageError, SubRequest},
-    thoughts::replace_thought_blocks,
     Budget, Text, Value as Ir,
 };
 use risunest_providers::{
@@ -155,8 +154,7 @@ impl Request {
         match reply {
             HostReply::Llm(Ok(output)) => {
                 let Some(answer) = emotion::answer_text(&output) else { return Err(Failure::Returned("Unexpected response type".into())); };
-                let visible = replace_thought_blocks(&answer.units().collect::<Vec<_>>(), false, |_, _| Ok::<_, risunest_ir::Error>(()), budget)?;
-                let visible = Text::from_units(&visible, budget)?.trim(budget)?;
+                let visible = replace(answer, r"<Thoughts>[\s\S]*?</Thoughts>", &[], budget)?.trim(budget)?;
                 let filled = replace(&prompt.template, r"\{\{slot\}\}", &visible.units().collect::<Vec<_>>(), budget)?;
                 Ok(Image { prompt: saved_text(&filled), negative: saved_text(&prompt.negative) })
             }

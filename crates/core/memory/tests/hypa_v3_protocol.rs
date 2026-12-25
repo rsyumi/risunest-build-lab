@@ -54,8 +54,11 @@ fn window_plan_uses_absolute_positions_and_the_first_surviving_duplicate() {
     let cleaned = metadata().plan(Some(&summaries), false, &budget).unwrap();
     assert_eq!(cleaned.extend_to, Some(6));
     assert_eq!(cleaned.effective_memos, ["두", "later", "두"]);
+    // The deleted message of the last summary is passed over for the latest one that still exists.
     let preserved = metadata().plan(Some(&summaries), true, &budget).unwrap();
-    assert_eq!(preserved.extend_to, None);
+    assert_eq!(preserved.extend_to, Some(7));
+    let deleted = stored(vec![summary(vec![Value::Text(text("earlier", &budget))], &budget), summary(vec![], &budget)], &budget);
+    assert_eq!(metadata().plan(Some(&deleted), true, &budget).unwrap().extend_to, None);
     assert_eq!(metadata().into_effective_memos(), preserved.effective_memos);
 }
 
@@ -69,7 +72,7 @@ fn window_plan_falls_back_to_the_marker_for_empty_or_malformed_summaries() {
         Value::Null,
         stored(vec![], &budget),
         stored(vec![summary(vec![Value::Text(text("gone", &budget))], &budget)], &budget),
-        stored(vec![known(), summary(vec![], &budget)], &budget),
+        stored(vec![summary(vec![], &budget)], &budget),
         stored(vec![summary(vec![Value::Null, Value::Text(text("known", &budget))], &budget)], &budget),
         stored(vec![summary(vec![Value::Number(1.0)], &budget), known()], &budget),
         stored(vec![known(), object(vec![], &budget)], &budget),
