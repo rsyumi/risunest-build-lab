@@ -81,7 +81,6 @@ import {
     hasPendingOfficialPublication,
     publishCurrentOfficialRevision,
 } from "./storage/persistentDataRuntime.svelte";
-import { settleCharacterRemovals } from "./characterRemovals.svelte";
 import { registerLifecycleCommitListeners } from "./storage/lifecycleCommit";
 import { createLifecycleFlush } from "./storage/lifecycleFlush";
 import { forgetDisplayRecovery, installDisplayRecovery, listenForDisplayWorkResume, suspendDisplayWork } from "./displayRecovery.svelte";
@@ -760,10 +759,8 @@ export async function loadData() {
                 heldExitFence = fence
                 return fence
             },
-            async flushLocal() {
+            flushLocal: async () => {
                 await closeNativeGenerationsForExit()
-                // A confirmed removal still waiting to be written would be lost once the exit fences edits.
-                await settleCharacterRemovals()
                 await runtime.flushPendingDataLocally('normal-exit')
             },
             checkpointLocal: async () => {

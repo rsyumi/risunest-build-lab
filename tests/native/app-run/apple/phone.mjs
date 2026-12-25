@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from '../app.mjs'
 import { continues, exchange, groups, heldReply, last, total, unchanged, words } from '../checks.mjs'
-import { templated, token } from '../fixture.mjs'
+import { token } from '../fixture.mjs'
 import { Session } from '../session.mjs'
 
 const menu = 'button[aria-label="Menu"]'
@@ -84,21 +84,14 @@ async function away(s, { question, label, whole, ms }) {
     return { inBackground, exits: s.app.exits.length }
 }
 
-/** Checks of the desktop groups whose controls a phone shows as well, by their numbers. */
-const shared = pattern => groups.flatMap(({ checks }) => checks).filter(([id]) => pattern.test(id))
-
-const checks = [
+export const phoneChecks = [
     ['1.1 the app starts on the seeded library', async s => {
         const { width, height } = await s.app.act('info')
         assert.ok(width < 500, `a phone is ${width} wide`)
         return { width, height }
     }],
     ['1.2 a chat of 2,000 messages opens', async s => ({ ms: await s.openCharacter('long', token('A', 1999)) })],
-    ...shared(/^1\.[78] /),
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
-    ...shared(/^2\.27 /),
-    ['2.28 the request information of a streamed reply that the token limit cut', shared(/^2\.28 /)[0][1]],
-    ...shared(/^2\.29 /),
     ['2.9 reroll', async s => {
         const before = (await s.conversation('long', 'long-a')).message
         const mark = s.mark()
@@ -143,9 +136,8 @@ const checks = [
         assert.ok(text.includes('lua 2000'), text)
         return { text: text.slice(-80) }
     }],
-    ...shared(/^3\.11 /),
     // The app has no close button here, so it goes to the background and is ended there.
-    ...shared(/^2\.2[3-6] /),
+    ...groups.find(({ id }) => id === 'send').checks.filter(([id]) => /^2\.2[3-6] /.test(id)),
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
         await s.idle()
@@ -162,5 +154,3 @@ const checks = [
         return { messages: before.message.length }
     }],
 ]
-
-export const phone = { id: 'phone', options: () => ({ root: { requestInfoInsideChat: true }, more: [templated()] }), checks }

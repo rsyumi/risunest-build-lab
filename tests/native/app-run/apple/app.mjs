@@ -210,16 +210,6 @@ export class SimulatorApp extends AppleApp {
         return { pid: Number(output.trim().split(':').at(-1)) }
     }
 
-    /** The simulator takes no finger from outside, so the page is told of one and the list moves. */
-    send(method, params) {
-        if (method !== 'Input.dispatchMouseEvent') return super.send(method, params)
-        return this.evaluate(top => {
-            const list = document.querySelector('.default-chat-screen')
-            list.dispatchEvent(new Event('touchmove', { bubbles: true }))
-            list.scrollBy({ top, behavior: 'instant' })
-        }, params.deltaY)
-    }
-
     /** The app is no child of the driver, so only its end is seen and no exit code. */
     async ended({ pid }) {
         while (alive(pid)) await delay(100)
