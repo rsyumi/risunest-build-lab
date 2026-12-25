@@ -512,6 +512,8 @@ async function openSharing(s) {
 }
 /** Asks for the PNG card of the character whose page is open. */
 async function exportCharacter(s) {
+    // A press from a script would also reach a page that takes none from a person.
+    await until(() => s.app.evaluate(() => { const tabs = document.querySelector('.risu-charconfig-tabs'); return tabs && !tabs.closest('[inert]') }), 'a page that takes input')
     await until(async () => { await s.do('clickText', 'Export Character'); return true }, 'the button for the export')
     await exportAs(s, 'Character Card V3', 'png')
 }
