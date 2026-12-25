@@ -7,7 +7,7 @@ import { AndroidApp } from './android.mjs'
 import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
 import { MacApp, SimulatorApp } from './apple/app.mjs'
-import { phoneChecks, PhoneSession } from './apple/phone.mjs'
+import { phone, PhoneSession } from './apple/phone.mjs'
 import { groups, stillSaves } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
 import { LinuxApp } from './linux/app.mjs'
@@ -25,7 +25,7 @@ assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge
 // On a simulator the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
-const available = values.device ? [{ id: 'phone', checks: phoneChecks }] : target ? androidGroups(groups) : groups
+const available = values.device ? [phone] : target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
