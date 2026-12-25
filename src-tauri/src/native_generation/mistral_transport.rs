@@ -88,7 +88,8 @@ fn build_failure(error: BuildError) -> Failure {
     }
 }
 
-async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext) -> Result<Text, Failure> {
+async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: TransportLimits, context: &TransportContext)
+    -> Result<(Text, Vec<Option<String>>), Failure> {
     let budget = &context.budget;
     let mut built = config.build(messages, budget).map_err(build_failure)?;
     http::global_fetch_url_refusal(&built)?;
@@ -108,7 +109,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: T
     drop(data);
     match outcome {
         Ok(outcome) => match outcome.result {
-            MistralOutcome::Success(text) => DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?.output(text, budget),
+            MistralOutcome::Success(text) => {
+                let secrets = DiagnosticSecrets::for_output_credential(credential.unwrap_or(""), budget)?;
+                Ok((secrets.output(text, budget)?, transport::finish_reasons([outcome.finish.as_ref()], &secrets, budget)?))
+            }
             MistralOutcome::Fail(text) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
@@ -127,5 +131,5 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &MistralConfi
     if let Err(Failure::Provider { message: Some(_), prefix, .. }) = &mut result {
         *prefix = Some(http::HTTP_ERROR_PREFIX);
     }
-    http::deliver(result, limits, context, sink).await
+    transport::deliver_finished(result, limits, context, sink).await
 }

@@ -8,7 +8,7 @@ use crate::catalog::{self, Source};
 use crate::common::js::tests::budget;
 use crate::common::owner::{settle, Progress, Settled};
 use crate::common::reformat::reformat;
-use crate::common::replay_kit::{message, parse, same_hash, t, to_value, Db, Jv};
+use crate::common::replay_kit::{finish_reasons, message, parse, same_hash, t, to_value, Db, Jv};
 use crate::common::BuildError;
 use crate::text_completion::testkit::{assert_request, common, ids_of, messages, reply, s};
 use risunest_ir::provider::{FailureStage, ProviderCall, ResponseKind};
@@ -94,6 +94,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
         }
         let (LegacyInstructOutcome::Success(text) | LegacyInstructOutcome::Fail(text)) = &read.result;
         assert_eq!(s(text), outcome.need("result").string(), "{id}: result");
+        assert_eq!([read.finish.as_ref().map(s)], *finish_reasons(outcome), "{id}: finish reason");
         assert!(!outcome.has("noRetry"), "{id}: noRetry");
         replies += 1;
     }
@@ -110,7 +111,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
     let b = budget();
     assert_eq!(ids_of(parse(CASES[1], &b).need("cases").list(), "declines"),
         ["missing-choices-throws", "empty-choices-throws", "text-number-declines", "text-missing-declines", "json-null-throws"]);
-    assert_eq!(replay(1, true), (16, 5, 11));
+    assert_eq!(replay(1, true), (18, 5, 13));
 }
 
 struct Stored(Vec<(&'static str, Value)>);

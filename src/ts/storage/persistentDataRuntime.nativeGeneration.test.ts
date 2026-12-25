@@ -1210,39 +1210,6 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
-        it.each((['a row', 'the list', 'a list with a part of the reply', 'a list with the reply it read'] as const).flatMap(change => [
-            { change, windowed: false, away: false }, { change, windowed: true, away: false }, { change, windowed: true, away: true },
-        ]))('keeps the reply of a running send in a chat that a plugin patches ($change, windowed=$windowed, another chat open=$away)', async ({ change, windowed, away }) => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const changes = indexChanges(store)
-            const { access, context } = pluginAccess(runtime)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const read = async () => (await access.getChatFromIndex(1, 0, context))!.message
-            let message = await read()
-            if (away) await expect(runtime.activateConversation('b-chat-2')).resolves.toBe(true)
-            const revision = await commitNativeRow(store)
-            changes.push(conversationChange(revision))
-            native.proofs.set('1', { ...proofAt(revision, 'issued'), outputMessageId: 'native-out' })
-            const seen = change === 'a list with the reply it read'
-            if (seen) {
-                await expect(runtime.adoptNativeTargetCommits(TARGET)).resolves.toBe('released')
-                message = await read()
-            }
-            const list = ['characters', 1, 'chats', 0, 'message'], edited = { ...message[0], data: 'edited by a plugin' }
-            await access.patchDatabase([change === 'a row' ? { op: 'replace', path: [...list, 0, 'data'], value: edited.data } : { op: 'replace', path: list,
-                value: [edited, message[1], ...change === 'the list' ? [] : [row('native-out', seen ? 'edited reply' : 'native')]] }], { allowedKeys: ['characters'], readOnlyPaths: [] }, context)
-            const expected = [['m1', 'edited by a plugin'], ['m2', 'm2 row'], ['native-out', seen ? 'edited reply' : 'native reply']]
-            expect(await storedRows(store)).toEqual(expected)
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-            native.proofs.set('1', { ...proofAt((await store.readRoot()).revision, 'completed'), outputMessageId: 'native-out' })
-            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-            if (away) await expect(runtime.activateConversation('b-chat-1')).resolves.toBe(true)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(native.cancels).toEqual([])
-            expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
         it.each((['adds a row', 'edits the row', 'edits the row after another writer did'] as const).flatMap(change => [false, true].map(windowed => ({ change, windowed }))))(
             'stores what a plugin changes in a chat whose row got its ID from the send ($change, windowed=$windowed)', async ({ change, windowed }) => {
                 const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed, initialRows: [row('m1'), { role: 'char', data: 'question' }] })

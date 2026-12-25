@@ -80,6 +80,8 @@ for (const simplified of [false, true]) add(responses, `tool-round-${simplified}
     db: { nanogptUseSubscriptionEndpoint: true, nanogptProvider: 'tool-provider', simplifiedToolUse: simplified }, tools: [lookup],
     replies: [one('', { tool_calls: [tool] }), one('Synthetic final.')], toolReplies: [[{ type: 'text', text: 'Synthetic tool reply.' }]],
 })
+const reasoned = finish_reason => ({ json: { choices: [{ message: bot('Cut off'), finish_reason }] } })
+add(responses, 'finish-reason', { reply: reasoned('length') })
 write('responses', responses)
 
 const streams = []
@@ -104,5 +106,8 @@ add(streams, 'tool-round', {
     replies: [chunks([event({ tool_calls: [{ index: 0, ...tool }] }), done]), chunks([event({ content: 'Final.' }), done])],
     toolReplies: [[{ type: 'text', text: 'Synthetic stream tool.' }]],
 })
+add(streams, 'event-carriage-returns', { stream: true, reply: chunks([event({ content: 'One.' }).replace(/\n/g, '\r'), event({ content: ' Two.' }).replace(/\n/g, '\r\n'), done.trimEnd()]) })
+add(streams, 'event-unfinished-at-the-end', { stream: true, reply: chunks([event({ content: 'One.' }), event({ content: ' Two.' }).trimEnd()]) })
+add(streams, 'finish-reason', { stream: true, reply: chunks([event({ content: 'Cut' }), `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] })}\n\n`, done]) })
 write('streams', streams)
 console.log(`NanoGPT cases: ${requests.length} requests, ${responses.length} responses, ${streams.length} streams`)
