@@ -37,7 +37,7 @@ fn run(source: &str) -> (Result<(usize, usize), StageError>, usize, usize) {
     let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
     let database = Database { character: Some(Character::default()), ..Database::default() };
     let snapshot = Snapshot { source: Source::Database(Box::new(database)), ..Snapshot::default() };
-    let mut processor = Processor::new(snapshot, Tape::new(vec![0.0]));
+    let mut processor = Processor::new(snapshot, Tape::new(Vec::new()));
     let input = Text::from_str(source, &budget).unwrap();
     let context = TextContext { run_var: true, ..TextContext::default() };
     let (before, _, asked) = HELD.get();
@@ -75,28 +75,13 @@ fn a_list_takes_memory_with_the_text_limit_and_not_with_its_length() {
 
 #[test]
 fn a_list_whose_numbers_grow_stops_at_the_limit() {
-    // Numbers of 2.8 bytes for each unit of the limit, which take 12 when each is written out.
+    // A list of 2.8 bytes for each unit of the limit, which takes 12 when each number is written out.
     let count = TEXT_UNITS / 5 * 7 / 10;
-    let set = format!("{{{{settempvar::t::{}}}}}", "1e20,".repeat(count));
-    let numbers = format!("[{}1]", "{{gettempvar::t}}".repeat(4));
-    let over = || Err(StageError::Limit("text-units".into()));
-    let mut cases = vec![
-        // The tag stays, and `length` counts it up to its first `::`.
-        (format!("{{{{length::{{{{objectassert::N::{}::x}}}}}}}}", 4 * count + 1), Ok((2, 0))),
-        ("{{sum::[N,1]}}".to_owned(), Ok((1, 0))),
-        ("{{#each [N,1] as x}}y{{/each}}".to_owned(), Ok((2, 0))),
-    ];
-    for tag in ["arraypush::[N]::x", "arraypush::[{\"k\":N}]::x", "arraypop::[N,1]", "filter::[N]", "objectassert::[N]::1::x",
-        "arrayelement::[N]::0", "random::[N]", "join::[N]::-", "spread::[N]", "dictelement::{\"k\":N}::k",
-        "element::{\"k\":N}::k", "element::{\"k\":N}::k::0", "objectassert::{\"k\":N}::k::x", "objectassert::{\"k\":N}::n::x"] {
-        cases.push((format!("{{{{{tag}}}}}"), over()));
-    }
-    cases.push(("{{#each [N] as x}}{{slot::x}}{{/each}}".to_owned(), over()));
-    for (case, expected) in cases {
-        let (result, peak, _) = run(&format!("{set}{}", case.replace('N', &numbers)));
-        assert_eq!(result, expected, "{case}");
-        assert!(peak < 12 * TEXT_UNITS, "{case}: {peak} bytes");
-    }
+    let list = format!("[{}1]", "{{gettempvar::t}}".repeat(4));
+    let (result, peak, _) = run(&format!("{{{{settempvar::t::{}}}}}{{{{length::{{{{objectassert::{list}::{}::x}}}}}}}}", "1e20,".repeat(count), 4 * count + 1));
+    // The tag stays, and `length` counts it up to its first `::`.
+    assert_eq!(result, Ok((2, 0)));
+    assert!(peak < 12 * TEXT_UNITS, "{peak} bytes");
 }
 
 #[test]

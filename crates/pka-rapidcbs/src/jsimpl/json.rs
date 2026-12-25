@@ -267,12 +267,7 @@ impl<'a> Item<'a> {
 			// `Number(String(array))`
 			Self::Array(raw) => {
 				let mut text = JsString::new();
-				// no number has a `,`: one is as good as all elements
-				JsonParser { rest: raw }.stringify_js(&mut text, |text| {
-					text.clear();
-					text.push_str(",");
-					true
-				})?;
+				JsonParser { rest: raw }.stringify_js(&mut text)?;
 				to_number(&text)
 			}
 			Self::Object(raw) if has_own_to_string(raw) => return None,
@@ -282,9 +277,8 @@ impl<'a> Item<'a> {
 
 	/// Appends the JavaScript `String(item)` representation of `self` to `out`.
 	///
-	/// Returns `None` if the conversion throws a `TypeError`, and otherwise whether
-	/// the appended bytes fit within `limit`. An array stops at the first element
-	/// past it. Unless `Some(true)` is returned, `out` may hold partial output.
+	/// Returns `None` if the conversion throws a `TypeError`. When `None` is
+	/// returned, `out` may already contain partial output from earlier elements.
 	///
 	/// # Why objects can throw
 	///
@@ -293,48 +287,38 @@ impl<'a> Item<'a> {
 	/// returns the object itself. Because neither method yields a primitive,
 	/// JavaScript `ToPrimitive` throws a `TypeError`. Arrays are flattened via
 	/// `Array.prototype.join(",")` and throw if any element at any depth throws.
-	pub(crate) fn push_string(&self, out: &mut JsString, limit: usize) -> Option<bool> {
-		let end = out.len().saturating_add(limit);
+	pub(crate) fn push_string(&self, out: &mut JsString) -> Option<()> {
 		match self {
 			Self::Str(s) => out.push_str(s),
 			Self::Num(x) => push_number(out, *x),
 			Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
 			Self::Null => out.push_str("null"),
-			Self::Array(raw) => {
-				let whole = JsonParser { rest: raw }.stringify_js(out, |out| {
-					out.push_str(",");
-					out.len() <= end
-				})?;
-				return Some(whole && out.len() <= end);
-			}
+			Self::Array(raw) => JsonParser { rest: raw }.stringify_js(out)?,
 			Self::Object(raw) if has_own_to_string(raw) => return None,
 			Self::Object(_) => out.push_str("[object Object]"),
 		}
-		Some(out.len() <= end)
+		Some(())
 	}
 
 	/// Appends the normalized JavaScript `JSON.stringify(item)` representation
 	/// of `self` to `out`.
 	///
-	/// Returns `None` if that takes more than `limit` bytes, and stops at the first
-	/// element past them. A value that a repeated key replaces counts as written.
-	///
 	/// Non-finite numbers (`NaN`, `±Infinity`) serialize as `"null"`. Strings are
 	/// quoted with unpaired surrogates escaped as `\uXXXX`. Objects deduplicate
 	/// keys (keeping first position and last value) and place array-index keys
 	/// first in ascending numeric order.
-	pub(crate) fn push_json(&self, out: &mut JsString, limit: usize) -> Option<()> {
-		let end = out.len().saturating_add(limit);
+	pub(crate) fn push_json(&self, out: &mut JsString) {
 		match self {
-			Self::Str(s) => JsonWriter { out, limit: end }.push_quoted(s)?,
+			Self::Str(s) => {
+				JsonWriter::new(out, usize::MAX).push_quoted(s).expect("unbounded");
+			}
 			Self::Num(x) if x.is_finite() => push_number(out, *x),
 			Self::Num(_) | Self::Null => out.push_str("null"),
 			Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
 			Self::Array(raw) | Self::Object(raw) => {
-				JsonParser { rest: raw }.stringify(out, end)?;
+				JsonParser { rest: raw }.stringify(out).expect("valid JSON");
 			}
 		}
-		(out.len() <= end).then_some(())
 	}
 
 	/// Simulates strict-mode JavaScript `self[key] = value` (`None` means
@@ -366,10 +350,10 @@ impl<'a> Item<'a> {
 		value: Option<&JsStr>,
 		limit: usize,
 	) -> Option<bool> {
-		let end = out.len().saturating_add(limit);
-		let written = match self {
+		let start = out.len();
+		match self {
 			Self::Object(raw) => {
-				JsonParser { rest: raw }.stringify_assigned(out, key, value, end)
+				JsonParser { rest: raw }.stringify_assigned(out, key, value)
 			}
 			Self::Array(raw) => {
 				let mut items = List::parse(raw);
@@ -395,6 +379,9 @@ impl<'a> Item<'a> {
 				}
 				out.push_str("[");
 				for i in 0..len {
+					if out.len() - start > limit {
+						return Some(false);
+					}
 					if i > 0 {
 						out.push_str(",");
 					}
@@ -404,23 +391,19 @@ impl<'a> Item<'a> {
 						false => item,
 					};
 					// holes, `undefined` -> `null`
-					let item = item.unwrap_or(Item::Null);
-					if item.push_json(out, end.saturating_sub(out.len())).is_none() {
-						return Some(false);
-					}
+					item.unwrap_or(Item::Null).push_json(out);
 				}
 				out.push_str("]");
-				Some(())
 			}
 			Self::Bool(_) | Self::Num(_) | Self::Str(_)
 				if key == JsStr::from_str("__proto__") =>
 			{
-				self.push_json(out, limit)
+				self.push_json(out);
 			}
 			// strict mode: null/primitives take no props
 			_ => return None,
-		};
-		Some(written.is_some() && out.len() <= end)
+		}
+		Some(out.len() - start <= limit)
 	}
 }
 
@@ -455,8 +438,7 @@ impl Prop<'_> {
 		}
 	}
 
-	/// Appends the CBS display form of this property to `out`. Returns `None` if
-	/// that takes more than `limit` bytes.
+	/// Appends the CBS display form of this property to `out`.
 	///
 	/// Matches JavaScript
 	/// `typeof v === 'object' ? JSON.stringify(v) : String(v ?? 'null')`:
@@ -464,16 +446,11 @@ impl Prop<'_> {
 	/// - Arrays, objects, and [`Prop::Proto`] emit their `JSON.stringify` text.
 	/// - Primitives emit their `String(v)` text.
 	/// - [`Prop::Method`] emits `"function <name>() { [native code] }"`.
-	pub(crate) fn push_display(&self, out: &mut JsString, limit: usize) -> Option<()> {
-		let end = out.len().saturating_add(limit);
+	pub(crate) fn push_display(&self, out: &mut JsString) {
 		match self {
 			Self::Undefined => out.push_str("null"),
-			Self::Value(item @ (Item::Array(_) | Item::Object(_))) => {
-				return item.push_json(out, limit);
-			}
-			Self::Value(item) => {
-				item.push_string(out, limit).expect("primitives convert");
-			}
+			Self::Value(item @ (Item::Array(_) | Item::Object(_))) => item.push_json(out),
+			Self::Value(item) => item.push_string(out).expect("primitives convert"),
 			Self::Method(name) => {
 				out.push_str("function ");
 				out.push_utf8(name);
@@ -481,7 +458,6 @@ impl Prop<'_> {
 			}
 			Self::Proto(json) => out.push_str(json),
 		}
-		(out.len() <= end).then_some(())
 	}
 }
 
@@ -535,8 +511,7 @@ impl<'a> ItemsWriter<'a> {
 		}
 		self.push_comma()?;
 		self.scratch.clear();
-		let left = self.writer.limit - self.writer.out.len();
-		item.push_json(&mut self.scratch, left)?;
+		item.push_json(&mut self.scratch);
 		self.writer.push(self.scratch.as_bytes())
 	}
 
@@ -1070,19 +1045,15 @@ impl<'a> JsonParser<'a> {
 	/// Parses one JSON value from `self.rest` and appends its normalized
 	/// `JSON.stringify` output to `out`.
 	///
-	/// Returns `None` on invalid JSON syntax, or if `out` would get longer than `end`
-	/// bytes (leaving partial output in `out`). Uses an explicit container stack
-	/// (`None` for arrays, `Some(Object)` for objects) so arbitrarily deep nesting is
-	/// stack-safe. Short canonical integers (`<= 15` digits) are copied directly via
-	/// [`read_int`](Self::read_int).
-	fn stringify(&mut self, out: &mut JsString, end: usize) -> Option<()> {
+	/// Returns `None` on invalid JSON syntax (leaving partial output in `out`).
+	/// Uses an explicit container stack (`None` for arrays, `Some(Object)` for
+	/// objects) so arbitrarily deep nesting is stack-safe. Short canonical
+	/// integers (`<= 15` digits) are copied directly via [`read_int`](Self::read_int).
+	fn stringify(&mut self, out: &mut JsString) -> Option<()> {
 		// `None` for arrays, `Some` for objects
 		let mut stack: Vec<Option<Object>> = Vec::new();
 		let mut moves = Moves::default();
 		loop {
-			if out.len() > end {
-				return None;
-			}
 			self.skip_whitespace();
 			match self.peek()? {
 				b'[' => {
@@ -1101,13 +1072,13 @@ impl<'a> JsonParser<'a> {
 					out.push_str("{");
 					self.skip_whitespace();
 					if !self.advance(b'}') {
-						self.stringify_key(&mut object, out, end)?;
+						self.stringify_key(&mut object, out)?;
 						stack.push(Some(object));
 						continue;
 					}
 					out.push_str("}");
 				}
-				b'"' => self.stringify_str(out, end)?,
+				b'"' => self.stringify_str(out)?,
 				b't' => out.push_str(self.read_lit("true")?),
 				b'f' => out.push_str(self.read_lit("false")?),
 				b'n' => out.push_str(self.read_lit("null")?),
@@ -1126,13 +1097,13 @@ impl<'a> JsonParser<'a> {
 			loop {
 				let Some(top) = stack.last_mut() else {
 					moves.apply(0, out);
-					return (out.len() <= end).then_some(());
+					return Some(());
 				};
 				self.skip_whitespace();
 				if self.advance(b',') {
 					out.push_str(",");
 					if let Some(object) = top {
-						self.stringify_key(object, out, end)?;
+						self.stringify_key(object, out)?;
 					}
 					break;
 				}
@@ -1146,19 +1117,14 @@ impl<'a> JsonParser<'a> {
 	}
 
 	/// Parses one JSON value from `self.rest` and appends its JavaScript
-	/// `String(value)` representation to `out`. `comma` writes the `,` between two
-	/// elements, and ends the conversion with `Some(false)` by returning `false`.
+	/// `String(value)` representation to `out`.
 	///
 	/// Returns `None` on invalid JSON syntax or if any encountered object has an
 	/// own `"toString"` key (which throws a `TypeError` in JavaScript). Uses a
 	/// `depth` counter instead of recursion to flatten nested arrays via
 	/// `Array.prototype.join(",")`: `null` prints as `""` inside an array
 	/// (`depth > 0`) and as `"null"` at top level (`depth == 0`).
-	fn stringify_js(
-		&mut self,
-		out: &mut JsString,
-		mut comma: impl FnMut(&mut JsString) -> bool,
-	) -> Option<bool> {
+	fn stringify_js(&mut self, out: &mut JsString) -> Option<()> {
 		// `Array.toString` flattens via `join(",")`
 		let mut depth = 0usize;
 		loop {
@@ -1194,13 +1160,11 @@ impl<'a> JsonParser<'a> {
 			}
 			loop {
 				if depth == 0 {
-					return Some(true);
+					return Some(());
 				}
 				self.skip_whitespace();
 				if self.advance(b',') {
-					if !comma(out) {
-						return Some(false);
-					}
+					out.push_str(",");
 					break;
 				}
 				self.advance(b']').then_some(())?;
@@ -1212,18 +1176,12 @@ impl<'a> JsonParser<'a> {
 	/// Parses one object key and its following `:`, appends the normalized
 	/// `"key":` text to `out`, and registers the key in `obj`.
 	///
-	/// Returns `None` if the next token is not a valid JSON string followed by `:`,
-	/// or if the key would make `out` longer than `end` bytes.
-	fn stringify_key(
-		&mut self,
-		obj: &mut Object,
-		out: &mut JsString,
-		end: usize,
-	) -> Option<()> {
+	/// Returns `None` if the next token is not a valid JSON string followed by `:`.
+	fn stringify_key(&mut self, obj: &mut Object, out: &mut JsString) -> Option<()> {
 		self.skip_whitespace();
 		(self.peek() == Some(b'"')).then_some(())?;
 		let key = out.len();
-		self.stringify_str(out, end)?;
+		self.stringify_str(out)?;
 		self.skip_whitespace();
 		self.advance(b':').then_some(())?;
 		obj.push_key(out, key);
@@ -1232,11 +1190,10 @@ impl<'a> JsonParser<'a> {
 	}
 
 	/// Parses a JSON string literal and re-emits it to `out` with canonical
-	/// `JSON.stringify` escaping. Returns `None` if `out` would get longer than
-	/// `end` bytes.
-	fn stringify_str(&mut self, out: &mut JsString, end: usize) -> Option<()> {
+	/// `JSON.stringify` escaping.
+	fn stringify_str(&mut self, out: &mut JsString) -> Option<()> {
 		let s = self.read_str()?;
-		JsonWriter { out, limit: end }.push_quoted(&s)
+		JsonWriter::new(out, usize::MAX).push_quoted(&s)
 	}
 
 	/// Re-serializes a validated JSON object to `out` after simulating
@@ -1249,8 +1206,6 @@ impl<'a> JsonParser<'a> {
 	/// - Assigning a string to `"__proto__"` when the object has no own
 	///   `"__proto__"` key is ignored as a no-op, matching JavaScript.
 	///
-	/// Returns `None` if a member makes `out` longer than `end` bytes.
-	///
 	/// # Preconditions
 	///
 	/// `self.rest` must start with a syntactically valid JSON object (`{...}`).
@@ -1259,8 +1214,7 @@ impl<'a> JsonParser<'a> {
 		out: &mut JsString,
 		key: &JsStr,
 		value: Option<&JsStr>,
-		end: usize,
-	) -> Option<()> {
+	) {
 		let mut moves = Moves::default();
 		let mut members = Object::new(out.len(), &moves);
 		out.push_str("{");
@@ -1277,12 +1231,12 @@ impl<'a> JsonParser<'a> {
 			if *name != *key {
 				members.push_name(out, &name);
 				let raw = &start[..start.len() - self.rest.len()];
-				Self { rest: raw }.stringify(out, end)?;
+				Self { rest: raw }.stringify(out).expect("valid JSON");
 			} else if let Some(value) = value
 				&& !seen_key
 			{
 				members.push_name(out, key);
-				JsonWriter { out, limit: end }.push_quoted(value)?;
+				JsonWriter::new(out, usize::MAX).push_quoted(value).expect("unbounded");
 			}
 			seen_key |= *name == *key;
 			self.skip_whitespace();
@@ -1295,11 +1249,10 @@ impl<'a> JsonParser<'a> {
 			&& key != JsStr::from_str("__proto__")
 		{
 			members.push_name(out, key);
-			JsonWriter { out, limit: end }.push_quoted(value)?;
+			JsonWriter::new(out, usize::MAX).push_quoted(value).expect("unbounded");
 		}
 		members.close(out, &mut moves);
 		moves.apply(0, out);
-		Some(())
 	}
 
 	/// Reads one JSON value from `self.rest` into an [`Item`].
@@ -2979,7 +2932,7 @@ mod tests {
 	/// Serializes `item` into a new [`JsString`] using [`Item::push_json`].
 	fn json_of(item: &Item<'_>) -> JsString {
 		let mut out = JsString::new();
-		item.push_json(&mut out, usize::MAX).expect("unbounded");
+		item.push_json(&mut out);
 		out
 	}
 
@@ -3112,8 +3065,7 @@ mod tests {
 			let text = JsStr::from_str(text);
 			let item = Item::parse(text).expect("valid JSON");
 			let mut out = JsString::new();
-			let got = item.push_string(&mut out, usize::MAX);
-			let got = got.map(|fits| fits.then_some(out).expect("unbounded"));
+			let got = item.push_string(&mut out).map(|()| out);
 			assert_eq!(got, string.map(JsString::from), "String({text:?})");
 			let got = item.to_number().map(|x| {
 				let mut out = JsString::new();
@@ -3134,7 +3086,7 @@ mod tests {
 			let item = Item::parse(text).expect("valid JSON");
 			let got = item.get(key).map(|prop| {
 				let mut out = JsString::new();
-				prop.push_display(&mut out, usize::MAX).expect("unbounded");
+				prop.push_display(&mut out);
 				(out, prop.is_truthy())
 			});
 			let expected = expected.map(|(shown, truthy)| (JsString::from(shown), truthy));
@@ -3155,7 +3107,7 @@ mod tests {
 	fn inherited_matches_node() {
 		let shown = |prop: Prop<'_>| {
 			let mut out = JsString::new();
-			prop.push_display(&mut out, usize::MAX).expect("unbounded");
+			prop.push_display(&mut out);
 			(out, prop.is_truthy())
 		};
 		let proto = inherited(JsStr::from_str("__proto__")).map(shown);
@@ -3302,9 +3254,8 @@ mod tests {
 	}
 
 	/// Verifies exact byte-limit enforcement in [`push_array`], [`ItemsWriter`],
-	/// [`push_object`], [`Item::push_json`], [`Item::push_string`], and
-	/// [`Item::push_set`] (including early rejection before allocating huge sparse
-	/// array holes).
+	/// [`push_object`], and [`Item::push_set`] (including early rejection before
+	/// allocating huge sparse array holes).
 	#[test]
 	fn limits_are_exact() {
 		let mut rng = Rng::new();
@@ -3358,30 +3309,6 @@ mod tests {
 			};
 			assert_limit(full.len(), fits, "push_set");
 		}
-		// elements inside elements, whose numbers grow as they are written
-		let nested = r#"[1e20,[1e20,null,"a\"b"],{"k":[1e20,1e20],"0":true}]"#;
-		let item = Item::parse(JsStr::from_str(nested)).expect("valid");
-		let fits = |limit| item.push_json(&mut JsString::new(), limit).is_some();
-		assert_limit(json_of(&item).len(), fits, "push_json");
-		let list = Item::parse(JsStr::from_str("[1e20,[1e20,null,[1e20]],1]"));
-		let list = list.expect("valid");
-		let mut full = JsString::new();
-		assert_eq!(list.push_string(&mut full, usize::MAX), Some(true));
-		let fits = |limit| {
-			list.push_string(&mut JsString::new(), limit).expect("no throw")
-		};
-		assert_limit(full.len(), fits, "push_string");
-		let object = Item::parse(JsStr::from_str(r#"{"a":[1e20,{"b":1e20}],"k":1}"#));
-		let object = object.expect("valid");
-		for key in ["k", "new"] {
-			let key = JsStr::from_str(key);
-			let mut full = JsString::new();
-			assert_eq!(object.push_set(&mut full, key, value, usize::MAX), Some(true));
-			let fits = |limit| {
-				object.push_set(&mut JsString::new(), key, value, limit).expect("no throw")
-			};
-			assert_limit(full.len(), fits, "push_set on an object");
-		}
 		// far holes are rejected before allocating them
 		let far = |key, value| {
 			array.push_set(&mut JsString::new(), JsStr::from_str(key), value, 100)
@@ -3432,7 +3359,7 @@ mod tests {
 		assert_eq!(count_array(text), Some(1));
 		let item = Item::parse(text).expect("valid");
 		let mut out = JsString::new();
-		assert_eq!(item.push_string(&mut out, usize::MAX), Some(true));
+		assert_eq!(item.push_string(&mut out), Some(()));
 		assert!(out.is_empty());
 		assert!(matches!(
 			item.get(JsStr::from_str("0")),
@@ -3492,17 +3419,11 @@ mod tests {
 			let end = skip.skip_val().map(|()| js.len() - skip.rest.len());
 			let mut emit = JsonParser { rest: js };
 			let mut json = JsString::new();
-			let emitted = emit
-				.stringify(&mut json, usize::MAX)
-				.map(|()| js.len() - emit.rest.len());
+			let emitted = emit.stringify(&mut json).map(|()| js.len() - emit.rest.len());
 			assert_eq!(emitted, end, "stringify {text:?}");
 			let mut convert = JsonParser { rest: js };
 			let mut string = JsString::new();
-			let comma = |out: &mut JsString| {
-				out.push_str(",");
-				true
-			};
-			let converted = convert.stringify_js(&mut string, comma).map(|_| string);
+			let converted = convert.stringify_js(&mut string).map(|()| string);
 			let Some(end) = end else {
 				assert_eq!(converted, None, "stringify_js {text:?}");
 				continue;
@@ -3510,7 +3431,7 @@ mod tests {
 			let item = Item::parse(&js[..end]).expect("skip_val accepted it");
 			assert_eq!(json, json_of(&item), "stringify {text:?}");
 			let mut expected = JsString::new();
-			let expected = item.push_string(&mut expected, usize::MAX).map(|_| expected);
+			let expected = item.push_string(&mut expected).map(|()| expected);
 			assert_eq!(converted, expected, "stringify_js {text:?}");
 		}
 	}

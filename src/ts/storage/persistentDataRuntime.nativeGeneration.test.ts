@@ -1103,6 +1103,36 @@ describe('native generation guard in the save path', () => {
             expect(backgroundErrors).toEqual([])
         })
 
+        it.each((['before the deletion', 'while the deletion is stored'] as const).flatMap(when => [{ when, windowed: false }, { when, windowed: true }]))(
+            'deletes another character although the send stores its reply $when (windowed=$windowed)', async ({ when, windowed }) => {
+                const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
+                const changes = indexChanges(store)
+                runtime.installNativeGenerationGuard(ticket(), TARGET)
+                const reply = () => nativeCommit(store, native, changes,
+                    { conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [structuredClone(NATIVE_ROW)] }] },
+                    [MESSAGES_KEY], 'native-out')
+                if (when === 'before the deletion') await reply()
+                else {
+                    const commit = store.commit.bind(store)
+                    let stored = false
+                    vi.spyOn(store, 'commit').mockImplementation(async input => {
+                        if (!stored && input.unitMutations?.some(({ type }) => type === 'delete')) {
+                            stored = true
+                            await reply()
+                        }
+                        return commit(input)
+                    })
+                }
+                await expect(runtime.deletePersistentCharacters(['char-a'], 'character-removal')).resolves.toBe(1)
+                expect(await store.readCharacter('char-a')).toBeNull()
+                expect(getDatabase().characters.map(({ chaId }) => chaId)).toEqual(['char-b'])
+                expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
+                expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
+                expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
+                expect(saveFailures).toEqual([])
+                expect(backgroundErrors).toEqual([])
+            })
+
         it.each([false, true])('runs a change of the presets once when the save before it met a commit of the send (windowed=%s)', async windowed => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
             const changes = indexChanges(store)

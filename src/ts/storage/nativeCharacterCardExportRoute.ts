@@ -2,7 +2,7 @@ import { prepareCharacterPortraitRendition } from './characterPortraitRendition'
 import { save } from './fileSelection'
 
 import { isTauriIOS, isTauriAndroid, isTauriDesktop } from '../platform'
-import type { CharacterDetail, DataRevision } from './persistentDataStore'
+import type { CharacterDetail, PersistentRevisionLease } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { readPinnedCharacterDetail } from './persistentRecordIterator'
 import {
@@ -15,6 +15,7 @@ import {
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import {
     runNativeContentExport,
+    withNativeContentExportPin,
     type NativeContentExportPickerDependencies,
 } from './nativeContentExportPicker'
 
@@ -40,10 +41,7 @@ interface NativeCharacterCardExportRouteDependencies {
         format: NativeCharacterCardPickerInput['format'],
     ): Promise<string | null>
     runtime(): NativeCharacterCardExportRuntime
-    readCharacter(
-        characterId: string,
-        revision: DataRevision,
-    ): Promise<CharacterDetail>
+    acquireCurrentRevision(): Promise<PersistentRevisionLease>
     preparePortrait?: typeof prepareCharacterPortraitRendition
     runExport(
         input: NativeCharacterCardExportInput,
@@ -69,12 +67,7 @@ const productionDependencies: NativeCharacterCardExportRouteDependencies = {
             ],
         }),
     runtime: getPersistentDataRuntime,
-    readCharacter: (characterId, revision) =>
-        readPinnedCharacterDetail(
-            getPersistentDataStore(),
-            characterId,
-            revision,
-        ),
+    acquireCurrentRevision: () => getPersistentDataStore().acquireCurrentRevision(),
     preparePortrait: prepareCharacterPortraitRendition,
     runExport: runNativeCharacterCardExport,
 }
@@ -89,23 +82,22 @@ export async function exportNativeCharacterCardFromPicker(
         flushReason: 'native-character-card-export',
         chooseDestination: name => dependencies.chooseDestination(name, input.format),
     }, options, dependencies, 'dialog', async (flow, options) => {
-        const readCharacter = () => dependencies.readCharacter(input.characterId, flow.expectedRevision)
-        const portraitCharacter = input.format !== 'json-card' && dependencies.preparePortrait ? await readCharacter() : undefined
-        const rendition = portraitCharacter
-            ? await dependencies.preparePortrait?.(portraitCharacter, flow.expectedRevision, 'png-card', options.signal) : undefined
-        try {
-            return await runNativeCharacterExportWithFallback<Record<string, unknown>>(
-                flow.expectedRevision, () => dependencies.runtime().revision, options.signal,
-                metadata => dependencies.runExport({
-                    characterId: input.characterId,
-                    destination: flow.destination,
-                    expectedRevision: flow.expectedRevision,
-                    ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
-                    format: input.format,
-                    ...(metadata === undefined ? {} : { metadata }),
-                }, options),
-                async () => input.projectCharacter(portraitCharacter ?? await readCharacter()),
-            )
-        } finally { await rendition?.release() }
+        const request = { characterId: input.characterId, destination: flow.destination, format: input.format }
+        const preparePortrait = input.format === 'json-card' ? undefined : dependencies.preparePortrait
+        return runNativeCharacterExportWithFallback(options.signal, project => {
+            if (!project && !preparePortrait) return dependencies.runExport(request, options)
+            return withNativeContentExportPin(dependencies.acquireCurrentRevision, async (reader, lease) => {
+                const character = await readPinnedCharacterDetail(reader, input.characterId)
+                const rendition = await preparePortrait?.(character, reader, 'png-card', options.signal)
+                try {
+                    return await dependencies.runExport({
+                        ...request,
+                        lease,
+                        ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
+                        ...(project ? { metadata: input.projectCharacter(character) } : {}),
+                    }, options)
+                } finally { await rendition?.release() }
+            })
+        })
     })
 }

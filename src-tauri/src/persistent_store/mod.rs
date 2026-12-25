@@ -3052,50 +3052,57 @@ impl PersistentStore {
         &mut self,
         revision: i64,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        let (lease, reader) = snapshot::acquire_revision(
-            &self.database_path,
-            Some(revision),
-            Arc::clone(&self.active_readers),
-        )?;
-        reader.publish_detached_asset_roots()?;
-        Ok(PreparedRisuSaveExport {
-            revision,
-            lease,
-            snapshots_dir: self.snapshots_dir.clone(),
-            database_path: self.database_path.clone(),
-            reader: Some(reader),
-        })
+        self.pin_risu_save_export(Some(revision))
     }
 
-    pub(crate) fn prepare_all_chats_export(&mut self, revision: i64) -> StoreResult<PreparedRisuSaveExport> {
-        let (lease, reader) = snapshot::acquire_revision(
-            &self.database_path,
-            Some(revision),
-            Arc::clone(&self.active_readers),
-        )?;
-        Ok(PreparedRisuSaveExport {
-            revision,
-            lease,
-            snapshots_dir: self.snapshots_dir.clone(),
-            database_path: self.database_path.clone(),
-            reader: Some(reader),
-        })
+    /// Pins what the export of one record reads: the revision that the page pinned as `lease`, which then belongs to
+    /// the export, or else the current one.
+    pub(crate) fn prepare_record_export(
+        &mut self,
+        lease: Option<&str>,
+    ) -> StoreResult<PreparedRisuSaveExport> {
+        match lease {
+            Some(lease) => self.detach_risu_save_export(lease),
+            None => self.pin_risu_save_export(None),
+        }
     }
 
+    fn pin_risu_save_export(&mut self, expected: Option<i64>) -> StoreResult<PreparedRisuSaveExport> {
+        self.pin_export(expected, |reader| reader.publish_detached_asset_roots())
+    }
+
+    /// Pins the current revision for the export of chats, which reads no assets.
+    pub(crate) fn prepare_all_chats_export(&mut self) -> StoreResult<PreparedRisuSaveExport> {
+        self.pin_export(None, |_| Ok(()))
+    }
+
+    /// Pins what the download of one gallery file reads, as `prepare_record_export` does, and keeps only its asset.
     pub(crate) fn prepare_gallery_file_export(
         &mut self,
-        revision: i64,
+        lease: Option<&str>,
         kind: &str,
         key: &str,
     ) -> StoreResult<PreparedRisuSaveExport> {
+        let publish = |reader: &snapshot::RevisionReadLease| reader.publish_detached_gallery_file_root(kind, key);
+        match lease {
+            Some(lease) => self.detach_export(lease, publish),
+            None => self.pin_export(None, publish),
+        }
+    }
+
+    fn pin_export(
+        &mut self,
+        expected: Option<i64>,
+        publish: impl FnOnce(&snapshot::RevisionReadLease) -> StoreResult<()>,
+    ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            Some(revision),
+            expected,
             Arc::clone(&self.active_readers),
         )?;
-        reader.publish_detached_gallery_file_root(kind, key)?;
+        publish(&reader)?;
         Ok(PreparedRisuSaveExport {
-            revision,
+            revision: reader.target.revision,
             lease,
             snapshots_dir: self.snapshots_dir.clone(),
             database_path: self.database_path.clone(),
@@ -3107,6 +3114,14 @@ impl PersistentStore {
         &mut self,
         lease: &str,
     ) -> StoreResult<PreparedRisuSaveExport> {
+        self.detach_export(lease, |reader| reader.publish_detached_asset_roots())
+    }
+
+    fn detach_export(
+        &mut self,
+        lease: &str,
+        publish: impl FnOnce(&snapshot::RevisionReadLease) -> StoreResult<()>,
+    ) -> StoreResult<PreparedRisuSaveExport> {
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3116,7 +3131,7 @@ impl PersistentStore {
             .revision_leases
             .get(lease)
             .ok_or(StoreError::SnapshotReleased)?;
-        reader.publish_detached_asset_roots()?;
+        publish(reader)?;
         let reader = self
             .revision_leases
             .remove(lease)

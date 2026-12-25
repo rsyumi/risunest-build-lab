@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     commitCharacterAddition: vi.fn(async (request: any, _reason: string) => request.install()),
     markPersistentDataDirty: vi.fn(),
     mutatePersistentCharacterDetail: vi.fn(),
-    deletePersistentCharacter: vi.fn(),
+    deletePersistentCharacters: vi.fn(),
     materializePersistentDatabaseSnapshotWithRevision: vi.fn(),
     replacePersistentDatabase: vi.fn(),
     readPersistentCharacterDetail: vi.fn(),
@@ -50,7 +50,6 @@ const mocks = vi.hoisted(() => ({
     downloadFile: vi.fn(),
     desktopExport: false,
     authorityEpoch: 0,
-    exportRevision: 0,
     chooseExportDestination: vi.fn<() => Promise<string | null>>(),
     chooseImportSource: vi.fn<() => Promise<string | null>>(),
     readNativeFile: vi.fn<(path: string) => Promise<Uint8Array>>(),
@@ -154,7 +153,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
         if (!mocks.desktopExport) return mocks.unexpectedNativeRuntimeAccess()
         if (mocks.duplicateRuntime) return mocks.duplicateRuntime
         return {
-            get revision() { return mocks.exportRevision },
+            revision: 0,
             flushPendingData: mocks.flushPendingData,
             store: { readLibraryIdentity: mocks.readLibraryIdentity },
             capturePersistentMutationToken: mocks.capturePersistentMutationToken,
@@ -172,8 +171,8 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     markPersistentDataDirty: mocks.markPersistentDataDirty,
     mutatePersistentCharacterDetail: mocks.mutatePersistentCharacterDetail,
     mutateCharacterDetailFields: mocks.mutatePersistentCharacterDetail,
-    deletePersistentCharacter:
-        mocks.deletePersistentCharacter,
+    deletePersistentCharacters:
+        mocks.deletePersistentCharacters,
     materializePersistentDatabaseSnapshotWithRevision:
         mocks.materializePersistentDatabaseSnapshotWithRevision,
     replacePersistentDatabase: mocks.replacePersistentDatabase,
@@ -186,6 +185,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     acquireCompleteConversation: mocks.acquireCompleteConversation,
     flushPendingData: mocks.flushPendingData,
     getSelectedConversationMode: mocks.getSelectedConversationMode,
+    isCharacterGenerating: () => false,
     editWindowedChatList: mocks.editWindowedChatList,
 }))
 
@@ -350,11 +350,13 @@ describe('runtime chat identity', () => {
             else Object.assign(mocks.database.characters[index], state.character)
             return true
         })
-        mocks.deletePersistentCharacter.mockImplementation(async (id) => {
-            const index = mocks.database.characters.findIndex((character) => character.chaId === id)
-            if (index < 0) return false
-            mocks.database.characters.splice(index, 1)
-            return true
+        mocks.deletePersistentCharacters.mockImplementation(async (ids: string[]) => {
+            const before = mocks.database.characters.length
+            for (const id of ids) {
+                const index = mocks.database.characters.findIndex((character) => character.chaId === id)
+                if (index >= 0) mocks.database.characters.splice(index, 1)
+            }
+            return before - mocks.database.characters.length
         })
         mocks.materializePersistentDatabaseSnapshotWithRevision.mockImplementation(async () => ({
             database: structuredClone(mocks.database),
@@ -578,13 +580,12 @@ describe('runtime chat identity', () => {
 
         await removeChar(first.chaId, first.name, 'permanentForce')
 
-        expect(mocks.deletePersistentCharacter).toHaveBeenCalledWith(
-            first.chaId,
+        expect(mocks.deletePersistentCharacters).toHaveBeenCalledWith(
+            [first.chaId],
             'character-removal',
         )
         expect(mocks.replacePersistentDatabase).not.toHaveBeenCalled()
         expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([second.chaId])
-        expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledTimes(2)
         expect([isDisplayRecoveryMarked(firstChat), isDisplayRecoveryMarked(secondChat)]).toEqual([false, true])
     })
 
@@ -612,8 +613,8 @@ describe('runtime chat identity', () => {
 
         await removeChar(0, first.name, 'permanent')
 
-        expect(mocks.deletePersistentCharacter).toHaveBeenCalledWith(
-            first.chaId,
+        expect(mocks.deletePersistentCharacters).toHaveBeenCalledWith(
+            [first.chaId],
             'character-removal',
         )
         expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([second.chaId])
@@ -631,6 +632,64 @@ describe('runtime chat identity', () => {
         expect(get(selectedCharID)).toBe(0)
         expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledOnce()
         expect(mocks.mutatePersistentCharacterDetail).not.toHaveBeenCalled()
+        expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.catalog.removalBlocked)
+    })
+
+    it('leaves an open character open while another one is removed', async () => {
+        const open = createBlankChar()
+        const other = createBlankChar()
+        mocks.database.characters.push(open, other)
+        selectedCharID.set(0)
+        // A response that started after the confirmation keeps the open character from closing.
+        mocks.deactivateActiveWorkingSet.mockResolvedValue(false)
+
+        await removeChar(other.chaId, other.name, 'permanentForce')
+
+        expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([open.chaId])
+        expect(get(selectedCharID)).toBe(0)
+        expect(mocks.alertToast).not.toHaveBeenCalled()
+    })
+
+    it.each(['the open character stays open', 'another character opens'] as const)(
+        'removes the open character although a navigation takes its closing back and %s', async (outcome) => {
+            const target = createBlankChar()
+            const other = createBlankChar()
+            mocks.database.characters.push(target, other)
+            selectedCharID.set(0)
+            const closing = deferred<boolean>()
+            mocks.deactivateActiveWorkingSet.mockImplementationOnce(() => {
+                mocks.navigationGeneration++
+                return closing.promise
+            })
+
+            const removal = removeChar(target.chaId, target.name, 'permanentForce')
+            await vi.waitFor(() => expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledOnce())
+            const navigation = beginNavigationActivity('character')
+            mocks.navigationGeneration++
+            closing.resolve(false)
+            await new Promise((resolve) => setTimeout(resolve))
+            expect(mocks.database.characters).toHaveLength(2)
+            if (outcome === 'another character opens') selectedCharID.set(1)
+            navigation.finish()
+            await removal
+
+            expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([other.chaId])
+        })
+
+    it('does not open a character whose removal is not saved yet', async () => {
+        const character = createBlankChar()
+        mocks.database.characters.push(character)
+        const deletion = deferred<number>()
+        mocks.deletePersistentCharacters.mockReturnValueOnce(deletion.promise)
+
+        const removal = removeChar(character.chaId, character.name, 'permanentForce')
+        await expect(changeChar(0)).resolves.toBe(false)
+
+        expect(mocks.activateCharacter).not.toHaveBeenCalled()
+        expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.catalog.removing)
+        deletion.resolve(0)
+        await removal
+        await expect(changeChar(0)).resolves.toBe(true)
     })
 
     it('keeps selection when the selected-character trash mutation does not commit', async () => {
@@ -2729,7 +2788,7 @@ describe('chat list operations', () => {
         expect(mocks.alertNormal).not.toHaveBeenCalled()
     })
 
-    const exportOutcomes = ['published', 'picker cancelled', 'library replaced', 'revision conflict', 'job cancelled'] as const
+    const exportOutcomes = ['published', 'picker cancelled', 'library replaced', 'chat removed', 'job cancelled'] as const
     const exportCases = (['json', 'txt', 'html', 'all'] as const).flatMap(scope => exportOutcomes.map(outcome => ({
         scope, outcome, userName: scope === 'txt' ? 'Active at TXT choice' : scope === 'html' ? 'Active at HTML choice' : undefined,
     })))
@@ -2745,11 +2804,12 @@ describe('chat list operations', () => {
             mocks.database.characters.push(other)
             mocks.desktopExport = true
             mocks.authorityEpoch = 2
-            mocks.exportRevision = 11
+            let flushed = false
+            let startedAfterFlush = false
             const destination = deferred<string | null>()
             const singleText = scope === 'txt' || scope === 'html'
             const path = singleText ? `C:\\synthetic\\chat.${scope}` : 'C:\\synthetic\\chats.json'
-            const conflict = 'Synthetic export revision changed'
+            const removed = 'pinned conversation does not exist'
             const jobId = 'synthetic-all-chats'
             const status: NativeFileJobStatus = {
                 jobId,
@@ -2763,13 +2823,16 @@ describe('chat list operations', () => {
                 },
             }
             mocks.chooseExportDestination.mockReturnValueOnce(destination.promise)
-            mocks.flushPendingData.mockImplementationOnce(async () => { mocks.exportRevision = 12 })
+            mocks.flushPendingData.mockImplementationOnce(async () => { flushed = true })
             mocks.nativeInvoke.mockImplementation(async command => {
-                if (command === 'native_file_job_start') return { jobId }
+                if (command === 'native_file_job_start') {
+                    startedAfterFlush = flushed
+                    return { jobId }
+                }
                 if (command === 'native_file_job_forget') return true
                 if (command !== 'native_file_job_status') throw new Error(`Unexpected native command: ${command}`)
-                if (outcome === 'revision conflict') {
-                    return { ...status, state: 'failed', result: undefined, error: { code: 'revision-conflict', message: conflict } }
+                if (outcome === 'chat removed') {
+                    return { ...status, state: 'failed', result: undefined, error: { code: 'invalid-input', message: removed } }
                 }
                 if (outcome === 'job cancelled') return { ...status, state: 'cancelled', result: undefined }
                 return status
@@ -2831,13 +2894,14 @@ describe('chat list operations', () => {
             expect(other.chats[other.chatPage].id).toBe('chat-b')
             expect(mocks.database.characters[get(selectedCharID)]).toBe(other)
             if (outcome !== 'picker cancelled' && outcome !== 'library replaced') {
+                expect(startedAfterFlush).toBe(true)
+                // The job pins what is current when it starts, so the request names no revision.
                 expect(mocks.nativeInvoke).toHaveBeenCalledWith('native_file_job_start', {
                     request: {
                         kind: { json: 'export-chat', txt: 'export-chat-txt', html: 'export-chat-html', all: 'export-all-chats' }[scope],
                         characterId: clicked.chaId,
                         ...(isSingle ? { conversationId: 'chat-a' } : {}),
                         ...(singleText ? { userName: String(userName) } : {}),
-                        expectedRevision: 12,
                         destination: path,
                     },
                 })
@@ -2851,13 +2915,14 @@ describe('chat list operations', () => {
                 expect(open).toBe(outcome !== 'picker cancelled')
                 if (outcome === 'published') expect(terminal?.state).toBe('succeeded')
                 if (outcome === 'job cancelled') expect(terminal?.state).toBe('cancelled')
-                if (outcome === 'library replaced' || outcome === 'revision conflict') {
+                if (outcome === 'library replaced') {
                     expect(terminal).toMatchObject({
                         state: 'failed',
                         reason: language.risuNest.importDialog.reasonExportRevisionConflict,
-                        details: expect.stringContaining(outcome === 'library replaced' ? language.risuSaveRevisionConflict : conflict),
+                        details: expect.stringContaining(language.risuSaveRevisionConflict),
                     })
                 }
+                if (outcome === 'chat removed') expect(terminal).toMatchObject({ state: 'failed', details: expect.stringContaining(removed) })
             } else if (outcome === 'published') {
                 expect(mocks.alertNormal).toHaveBeenCalledWith(language.successExport)
                 expect(mocks.alertError).not.toHaveBeenCalled()
@@ -2865,7 +2930,7 @@ describe('chat list operations', () => {
                 expect(mocks.alertNormal).not.toHaveBeenCalled()
                 if (outcome === 'picker cancelled' || outcome === 'job cancelled') expect(mocks.alertError).not.toHaveBeenCalled()
                 if (outcome === 'library replaced') expect(mocks.alertError).toHaveBeenCalledWith(new Error(language.risuSaveRevisionConflict))
-                if (outcome === 'revision conflict') expect(mocks.alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'revision-conflict', message: conflict }))
+                if (outcome === 'chat removed') expect(mocks.alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-input', message: removed }))
             }
         },
     )

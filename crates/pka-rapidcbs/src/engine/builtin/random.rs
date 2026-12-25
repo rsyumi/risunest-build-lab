@@ -8,24 +8,22 @@ use crate::jsimpl::{self, JsStr, JsString};
 pub(super) fn random(
 	opt: &Options,
 	ctx: &mut dyn Context,
-	limit: usize,
 	args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	Some(choose(opt, ctx.random(), limit, args, out))
+	Some(choose(opt, ctx.random(), args, out))
 }
 
 pub(super) fn pick(
 	opt: &Options,
 	ctx: &mut dyn Context,
-	limit: usize,
 	args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	// no chat: Risu throws
 	let len = ctx.get_list_len(ListContext::MessageTexts)?;
 	let rand = HashRand::new(ctx)?.nth(len as u64);
-	Some(choose(opt, rand, limit, args, out))
+	Some(choose(opt, rand, args, out))
 }
 
 pub(super) fn roll(
@@ -118,7 +116,6 @@ fn charge(left: &mut usize, rolls: f64) -> bool {
 fn choose(
 	opt: &Options,
 	rand: f64,
-	limit: usize,
 	mut args: Args,
 	out: &mut JsString,
 ) -> Eval<'static> {
@@ -139,11 +136,7 @@ fn choose(
 		let mut items = List::parse(first);
 		match items.nth(index(items.len())) {
 			Some(Item::Str(text)) => push(&text),
-			Some(item) => {
-				if item.push_json(out, limit).is_none() {
-					return Eval::Over;
-				}
-			}
+			Some(item) => item.push_json(out),
 			None => {} // empty array
 		}
 	} else {

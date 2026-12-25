@@ -476,7 +476,7 @@ pub enum Chara {
 #[derive(Debug)]
 pub struct TextOutput {
     pub text: Text,
-    /// Variable writes to apply in order, such as `setvar` under `run_var`: one for each variable, with its last value.
+    /// Variable writes in the order TS makes them, such as `setvar` under `run_var`.
     pub effects: Vec<Effect>,
 }
 
@@ -640,7 +640,7 @@ pub struct LoreMatch {
 pub struct LoreOutput {
     /// In the order TS returns them.
     pub fragments: Vec<LoreFragment>,
-    /// Chat-variable writes to apply in order. A text that writes a variable more than once gives its last value alone.
+    /// Chat-variable writes in the order TS makes them.
     pub effects: Vec<Effect>,
     /// `matchLog` in the order TS appends it, which the `test_lorebook` command and the developer tools show
     /// (`src/ts/process/command.ts:242-246`, `src/lib/SideBars/DevTool.svelte:322-344`).
