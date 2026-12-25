@@ -621,18 +621,17 @@ impl JsStr {
 		JsSplit { rest, pat }
 	}
 
-	/// Splits `self` by `pat` using JavaScript UTF-16 `s.split(pat)` semantics,
-	/// and passes each part to `push` until that returns `None`.
+	/// Splits `self` by `pat` using JavaScript UTF-16 `s.split(pat)` semantics.
 	///
 	/// Allocates `Cow::Owned` parts only when splitting inside a 4-byte
 	/// supplementary character (empty `pat` or lone-surrogate-edged `pat`).
-	pub(crate) fn split_js_into<'a, P: AsRef<JsStr> + ?Sized>(
+	pub(crate) fn split_js<'a, P: AsRef<JsStr> + ?Sized>(
 		&'a self,
 		pat: &P,
-		mut push: impl FnMut(Cow<'a, Self>) -> Option<()>,
-	) -> Option<()> {
+	) -> Vec<Cow<'a, Self>> {
 		let pat = pat.as_ref();
 		if pat.is_empty() {
+			let mut parts = Vec::new();
 			let mut at = 0;
 			while at < self.len() {
 				// SAFETY: `at` is on code point boundary.
@@ -646,48 +645,41 @@ impl JsStr {
 						let mut lo = JsString::new();
 						hi.push_code_unit(lead);
 						lo.push_code_unit(trail);
-						push(Cow::Owned(hi))?;
-						push(Cow::Owned(lo))?;
+						parts.push(Cow::Owned(hi));
+						parts.push(Cow::Owned(lo));
 						at += 4;
 					}
 					None => {
 						let len = cp.len_wtf8();
 						// SAFETY: `at..at + len` is one code point.
-						push(Cow::Borrowed(unsafe { self.get_unchecked(at..at + len) }))?;
+						parts
+							.push(Cow::Borrowed(unsafe { self.get_unchecked(at..at + len) }));
 						at += len;
 					}
 				}
 			}
-			return Some(());
+			return parts;
 		}
 		if pat.is_aligned_pattern() {
+			let mut parts = Vec::new();
 			let mut last = 0;
 			for start in memchr::memmem::find_iter(&self.0, &pat.0) {
 				// SAFETY: aligned match is on code point boundaries.
-				push(Cow::Borrowed(unsafe { self.get_unchecked(last..start) }))?;
+				parts.push(Cow::Borrowed(unsafe { self.get_unchecked(last..start) }));
 				last = start + pat.len();
 			}
 			// SAFETY: `last` is on code point boundary.
-			return push(Cow::Borrowed(unsafe { self.get_unchecked(last..self.len()) }));
+			parts.push(Cow::Borrowed(unsafe { self.get_unchecked(last..self.len()) }));
+			return parts;
 		}
 		let (units, pat_len, at) = self.find_units(pat);
+		let mut parts = Vec::with_capacity(at.len() + 1);
 		let mut last = 0;
 		for start in at {
-			push(Cow::Owned(JsString::from_utf16(&units[last..start])))?;
+			parts.push(Cow::Owned(JsString::from_utf16(&units[last..start])));
 			last = start + pat_len;
 		}
-		push(Cow::Owned(JsString::from_utf16(&units[last..])))
-	}
-
-	/// Collects the parts of [`split_js_into`](Self::split_js_into).
-	#[cfg(test)]
-	fn split_js<'a, P: AsRef<JsStr> + ?Sized>(&'a self, pat: &P) -> Vec<Cow<'a, Self>> {
-		let mut parts = Vec::new();
-		let whole = self.split_js_into(pat, |part| {
-			parts.push(part);
-			Some(())
-		});
-		whole.expect("no part is refused");
+		parts.push(Cow::Owned(JsString::from_utf16(&units[last..])));
 		parts
 	}
 
@@ -802,30 +794,6 @@ impl JsStr {
 			return;
 		}
 		Replacer::new(self, from).push(out, to);
-	}
-
-	/// Like [`push_replace_all`](Self::push_replace_all), but stops with `None` once
-	/// `out` is longer than `limit`.
-	///
-	/// Replaces each match as it is found: a long text can hold more matches than
-	/// a [`Replacer`] should keep. Matches of an empty or lone-surrogate-edged
-	/// `from` are still indexed.
-	pub(crate) fn push_replace_within(
-		&self,
-		out: &mut JsString,
-		from: &Self,
-		to: &Self,
-		limit: usize,
-	) -> Option<()> {
-		if self.len() <= 256 || from.is_empty() || !from.is_aligned_pattern() {
-			return Replacer::new(self, from).push_within(out, to, limit);
-		}
-		out.reserve(self.len().min(limit));
-		let at = memchr::memmem::find_iter(&self.0, &from.0);
-		substitute(out, at, from.len(), self.len(), to, limit, |out, range| {
-			// SAFETY: aligned matches are on code point boundaries.
-			out.push_str(unsafe { self.get_unchecked(range) });
-		})
 	}
 
 	/// Returns the UTF-16 code unit at code-unit index `pos` as `f64`, matching
@@ -1721,8 +1689,38 @@ impl<'a> Replacer<'a> {
 			}
 			Matches::Units { units, len, at } => (*len, at.as_slice(), units.len()),
 		};
-		let at = at.iter().copied();
-		substitute(out, at, len, end, to, limit, |out, range| self.push_slice(out, range))
+		let dollars = to.contains("$");
+		let mut last = 0;
+		for &start in at {
+			if out.len() > limit {
+				return None;
+			}
+			self.push_slice(out, last..start);
+			last = start + len;
+			if !dollars {
+				out.push_str(to);
+				continue;
+			}
+			let mut rest = to;
+			while let Some(dollar) = rest.find("$") {
+				out.push_str(&rest[..dollar]);
+				let next = rest.0.get(dollar + 1).copied();
+				match next {
+					Some(b'&') => self.push_slice(out, start..last),
+					Some(b'`') => self.push_slice(out, 0..start),
+					Some(b'\'') => self.push_slice(out, last..end),
+					_ => out.push_utf8("$"),
+				}
+				let skip = usize::from(next.is_some_and(|b| b"$&`'".contains(&b)));
+				rest = &rest[dollar + 1 + skip..];
+				if out.len() > limit {
+					return None;
+				}
+			}
+			out.push_str(rest);
+		}
+		self.push_slice(out, last..end);
+		(out.len() <= limit).then_some(())
 	}
 
 	/// Appends `range` from the cached byte or UTF-16 match representation into `out`.
@@ -1734,54 +1732,6 @@ impl<'a> Replacer<'a> {
 			Matches::Units { units, .. } => out.extend(units[range].iter().copied()),
 		}
 	}
-}
-
-/// Appends a text of length `end` to `out` with the `len` units at each position of
-/// `at` replaced by `to` (supporting JavaScript `$$`, `$&`, `` $` ``, and `$'`
-/// escapes). `push_slice` appends a range of the text. Stops with `None` once `out`
-/// is longer than `limit`.
-#[inline(always)]
-fn substitute(
-	out: &mut JsString,
-	at: impl Iterator<Item = usize>,
-	len: usize,
-	end: usize,
-	to: &JsStr,
-	limit: usize,
-	push_slice: impl Fn(&mut JsString, Range<usize>),
-) -> Option<()> {
-	let dollars = to.contains("$");
-	let mut last = 0;
-	for start in at {
-		if out.len() > limit {
-			return None;
-		}
-		push_slice(out, last..start);
-		last = start + len;
-		if !dollars {
-			out.push_str(to);
-			continue;
-		}
-		let mut rest = to;
-		while let Some(dollar) = rest.find("$") {
-			out.push_str(&rest[..dollar]);
-			let next = rest.0.get(dollar + 1).copied();
-			match next {
-				Some(b'&') => push_slice(out, start..last),
-				Some(b'`') => push_slice(out, 0..start),
-				Some(b'\'') => push_slice(out, last..end),
-				_ => out.push_utf8("$"),
-			}
-			let skip = usize::from(next.is_some_and(|b| b"$&`'".contains(&b)));
-			rest = &rest[dollar + 1 + skip..];
-			if out.len() > limit {
-				return None;
-			}
-		}
-		out.push_str(rest);
-	}
-	push_slice(out, last..end);
-	(out.len() <= limit).then_some(())
 }
 
 /// Cached match positions for [`Replacer`] (byte offsets on the fast path,
