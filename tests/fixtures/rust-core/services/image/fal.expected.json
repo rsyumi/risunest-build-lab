@@ -3,10 +3,10 @@
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
   "fixtureSha256": "d70b7e2875a11e009e4a02734e20fcad5ccf7bc33a50137d58123deeddf67002",
   "tsSourceSha256": {
-    "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/process/stableDiff.ts": "10eeb9d53e66363bb7c662738d34af91bc50cecef88a063c846928bec27ed5d6",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
-    "src/ts/stores.svelte.ts": "a3b867be748eff7deaa99fbe64c07227698ce584640701a00a47ebb2ff064bc5"
+    "src/ts/stores.svelte.ts": "5b4394fa059d9e8622af4d52311b249442b859829c2be75ad5f43fad535aff6b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

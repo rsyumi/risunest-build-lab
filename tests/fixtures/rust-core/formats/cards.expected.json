@@ -3,9 +3,9 @@
   "generator": "benchmarks/rust-core-oracles/formats-cards.oracle.test.ts",
   "fixtureSha256": "3e60ea4134c2a8aa97afcd6d106e9af7964843528582d26037403e6b8658f830",
   "tsSourceSha256": {
-    "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45",
-    "src/ts/onboarding.ts": "53dc52e6d0fabed9660d0696c89c9ca1b17fdb9bed01035128fa2857f4ee7fc2",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/characterCards.ts": "b7fa9bd3786796e5f449719f8a0ba768994e4aa3dec6f00414aa0373b1d5b17b",
+    "src/ts/onboarding.ts": "e26ae8adaf3a14454b488237e8f4b61337cced558f9957d4e8dd7d2f82101a8a",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
     "src/ts/storage/nativePngCardAdapter.ts": "6dd099daa117c7540fc44718edaf8891553b643329660153e767dcab3f603f7d"
   },
   "node": "v24.12.0",

@@ -1,7 +1,7 @@
 //! Host functions of Lua scripts during a send.
 use super::loopback::{serve, Reply, Server};
 use super::{finish, gated, output_harness, phase, reply, stream_line, Harness, USER_AGENT};
-use super::plugin_editoutput::next_call;
+use super::plugin_editoutput::{self, next_call};
 use crate::native_generation::{aux_request::tests::plugin_capture, cbs::PluginCapture, commands::{self, Reservation},
     host_port::{HostAnswerPart, HostExchange, HostPort}, operation::{Phase, Ticket}, redraw::Redraws};
 use crate::persistent_store::commands::PersistentStoreState;
@@ -274,7 +274,8 @@ async fn scripts_that_build_names_edit_the_reply_and_move_messages_and_a_module_
         "root":{"enabledModules":["writer"],"modules":[{"id":"writer","name":"Writer","trigger":[
             lua("_G['on' .. 'Output'] = function(id) removeChat(id, 0) setDescription(id, 'after ' .. getChat(id, -1).data) end")]}]},
         "character":{"triggerscript":[
-            lua("editOutputFuncs[#editOutputFuncs + 1] = function(id, value) return value .. ' Put.' end"),
+            lua("listenEdit('edit' .. 'Output', function(id, value) return value end) \
+                editOutputFuncs[#editOutputFuncs + 1] = function(id, value) return value .. ' Put.' end"),
             lua("for _, mode in ipairs({ 'Request', 'Output' }) do listenEdit('edit' .. mode, function(id, value) \
                 if type(value) == 'table' then value[#value].content = value[#value].content .. ' Asked.' return value end \
                 return value .. ' Built.' end) end")]}}));
@@ -302,6 +303,54 @@ async fn an_output_trigger_asks_a_plugin_model_of_the_page() {
     plugin_model_after_the_reply(json!([
         {"type":"v2RunLLM","model":"submodel","value":"Rewrite {{lastmessage}}","valueType":"value","outputVar":"answer","indent":0},
         {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"answer","valueType":"var","indent":0}])).await;
+}
+
+#[tokio::test]
+async fn a_script_gives_the_default_of_a_dialog_and_the_options_of_an_image() {
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/host-options.cases.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/host-options.expected.json")).unwrap();
+    commands::host_init(USER_AGENT).unwrap();
+    for (case, record) in cases["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
+        let (id, expected) = (&case["id"], &record["result"]);
+        assert_eq!(id, &record["id"]);
+        let server = serve(vec![reply(r#""Reply.""#, None)]).await;
+        let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{}}, "character":{"lowLevelAccess":case["lowLevelAccess"],
+            "triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"triggerlua","code":case["code"]}]}]}}));
+        harness.intent.host.as_mut().unwrap().page_calls = true;
+        let mut ready = harness.ready().await;
+        let port = Arc::new(HostPort::for_page(Arc::default()));
+        ready.attach_host_port(|| Some(port.clone()));
+        let task = harness.execute(ready);
+        let (page, mut delivered, mut calls) = (uuid::Uuid::new_v4(), None, Vec::new());
+        for answer in case["answers"].as_array().unwrap() {
+            let (call_id, call) = next_call(&port, page, &mut delivered).await;
+            let option = |name: &str| call["options"].get(name).cloned().unwrap_or_default();
+            let (shown, answer) = if call["kind"] == "image" {
+                let answer = match answer {
+                    Value::String(key) => json!({"ok":true,"value":format!("{{{{inlay::{key}}}}}")}),
+                    Value::Bool(_) => json!({"ok":true,"value":"Error: Image generation failed"}),
+                    thrown => json!({"ok":false,"message":thrown["throw"]}),
+                };
+                // The page writes an inlay only for a generated image.
+                let name = if answer["value"].as_str().is_some_and(|value| value.starts_with("{{")) { option("name") } else { Value::Null };
+                (json!({"kind":"image","prompt":call["prompt"],"negative":call["negative"],"orientation":call["orientation"],
+                    "characters":option("characters"),"use_coords":option("use_coords"),"name":name}), answer)
+            } else {
+                assert_eq!(call["kind"], "dialog", "{id}");
+                (json!({"kind":call["type"],"msg":call["msg"],"default":call["default"].as_str().unwrap_or_default()}), json!({"ok":true,"value":answer}))
+            };
+            assert_ne!(call.get("options"), Some(&json!({})), "{id}");
+            calls.push(shown);
+            if call["deferred"] == true {
+                let opened = serde_json::from_value(json!({"id":call_id,"index":0,"last":true,"opened":true,"text":""})).unwrap();
+                port.exchange(page, true, Some(call_id), Some(opened), Duration::ZERO).await.unwrap();
+            }
+            delivered = plugin_editoutput::answer(&port, page, call_id, &answer.to_string()).await;
+        }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {:?}", execution.diagnostic);
+        assert_eq!(json!({"calls":calls,"result":harness.conversation()["scriptstate"]["$result"]}), *expected, "{id}");
+    }
 }
 
 async fn plugin_model_after_the_reply(effects: Value) {

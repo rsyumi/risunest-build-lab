@@ -53,11 +53,12 @@ const settle = {
 type Text = string | { u: number[] }
 type Tagged = ['undefined'] | ['null'] | ['bool', boolean] | ['number', string] | ['string', Text] | ['array', Tagged[]] | ['object', [Text, Tagged][]]
 type Row = { role: string; data: unknown; chatId: string; [field: string]: unknown }
-type ObservationChat = { id: string; message: Pick<Row, 'role' | 'data' | 'chatId'>[]; scriptstate: Record<string, unknown>; localLore: unknown[]; note?: unknown; authorNotePreset?: unknown }
+type ObservationChat = { id: string; message: Pick<Row, 'role' | 'data' | 'chatId'>[]; scriptstate: Record<string, unknown>; localLore: unknown[]; note?: unknown; authorNotePreset?: unknown; fmIndex?: unknown }
 type EditCase = OracleCase & {
     mode: string; data: Text | object[]; index: number | null; triggers: string[]; modules: string[]
     rows: Row[]; scriptstate: Record<string, string>; calls: number; textOfNumbers?: boolean; persistence?: 'json-roundtrip' | 'native-json'; globals?: Record<string, unknown>; expectData?: string | string[]
     authorNote?: { note?: unknown; link?: unknown; presets?: unknown }
+    greetings?: { firstMessage?: string; alternateGreetings?: unknown[]; fmIndex?: unknown }
     owner?: 'access' | 'direct-operation'; finish?: 'normal' | 'without-messages'; bodies?: string[]; flushAfter?: number[]
     defaultVariables?: string; templateDefaultVariables?: string; locals?: Record<string, string>; personaPrompt?: string
     expectState?: [Text, Tagged][][]; expectStoredState?: [Text, Tagged][][]; expectMessages?: unknown[][]
@@ -196,10 +197,12 @@ it('runLuaEditTrigger batches across modes', async () => {
                 if ('note' in entry.authorNote) chat.note = entry.authorNote.note
                 if ('link' in entry.authorNote) chat.authorNotePreset = entry.authorNote.link
             }
+            const { fmIndex, ...greetings } = entry.greetings ?? {}
+            if (fmIndex !== undefined) chat.fmIndex = fmIndex
             const trigger = (code: string) => ({ comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code }], lowLevelAccess: false })
             const char = {
                 type: 'character', chaId: `lua-edit-${entry.id}`, name: 'Beta', chatPage: 0, chats: [chat],
-                triggerscript: entry.triggers.map(trigger), defaultVariables: entry.defaultVariables ?? '', globalLore: [], alternateGreetings: [],
+                triggerscript: entry.triggers.map(trigger), defaultVariables: entry.defaultVariables ?? '', globalLore: [], alternateGreetings: [], ...greetings,
             }
             const database = { characters: [char], templateDefaultVariables: entry.templateDefaultVariables ?? '', ...(entry.personaPrompt === undefined ? {} : { personaPrompt: entry.personaPrompt }), ...(entry.globals === undefined ? {} : { globalChatVariables: entry.globals }),
                 ...(entry.authorNote && 'presets' in entry.authorNote ? { authorNotePresets: entry.authorNote.presets } : {}) }

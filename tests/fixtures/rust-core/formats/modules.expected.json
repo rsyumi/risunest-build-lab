@@ -3,16 +3,16 @@
   "generator": "benchmarks/rust-core-oracles/formats-modules.oracle.test.ts",
   "fixtureSha256": "2432f7fdd9c3a84add79e4adc46b1c7cc5db78a8abe92abe554f396ba5a62e1a",
   "tsSourceSha256": {
-    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
+    "src/ts/process/modules.ts": "d52c3b15ba4d871555469fc3f3088cf4ac5dc9b8dccd94fb808234315e5e24c3",
     "src/ts/interchangeability.ts": "e5642066a1dfd630ef083b7ededfb66ea46d26bd08b582229911c8be15158e54",
-    "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
+    "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
     "src/ts/storage/nativeModuleContentActivation.ts": "16c16b5854f152d9ab455c4d1bd60ac48079baca8413b4c9a348d9ef1c97baac",
-    "src/ts/characters.ts": "4e6b03eb5261921f9d6a95e8a8f37feb9a250f4fcc67c2c83c3bdbd75f198328",
-    "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45",
+    "src/ts/characters.ts": "7694c5fb5107f0e9460ae04c9e2d9bbce3e20bc6a86f7930444feb2867650654",
+    "src/ts/characterCards.ts": "b7fa9bd3786796e5f449719f8a0ba768994e4aa3dec6f00414aa0373b1d5b17b",
     "src/ts/process/moduleImportLocation.ts": "d090a557db74080ee931b043bf8aa0b03dd04462eaca49a9f8dc98498131c9f0",
     "src/ts/contentUpdate/merge.ts": "11c5545f61bfa7f75ce5a26fb27eb7ea97ffac3aed419a3a321c41fd20121b4d",
     "src/ts/contentUpdate/flow.svelte.ts": "3ac72a02292325ffda5a050b55cfbdc1fb20757fb3beb6d60254d429c9251224",
-    "src/ts/storage/databasePreparation.ts": "673d34f412aa30243c220a691581d90d9a9e26a7fc8d128268b062d1f5ea3969"
+    "src/ts/storage/databasePreparation.ts": "d7e56a7bbab000765cab5f21c4b33f56d234897e78d2fe170536ffaff6712ad2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

@@ -63,7 +63,7 @@ fn call_of(entry: &Value, b: &Budget) -> Call {
         Some(character) => get(character, "image", b).map(|image| text(image, b)),
     };
     let returned = text(need(call, "returnSdData", b), b);
-    Call { prompt: text(need(call, "prompt", b), b), negative: text(need(call, "neg", b), b), return_sd_data: returned, orientation: None, character_image }
+    Call { prompt: text(need(call, "prompt", b), b), negative: text(need(call, "neg", b), b), return_sd_data: returned, orientation: None, characters: Value::Undefined, use_coords: None, character_image }
 }
 
 fn decode_base64(source: &[u16]) -> Vec<u8> {
@@ -253,7 +253,7 @@ fn stored(changes: &[(&str, &str)], b: &Budget) -> Settings {
 }
 
 fn first_step(settings: Settings, b: &Budget) -> Result<Step<Generated>, ServiceError> {
-    let call = Call { prompt: Text::from_str("a castle", b).unwrap(), negative: Text::from_str("", b).unwrap(), return_sd_data: Text::from_str("inlay", b).unwrap(), orientation: None, character_image: None };
+    let call = Call { prompt: Text::from_str("a castle", b).unwrap(), negative: Text::from_str("", b).unwrap(), return_sd_data: Text::from_str("inlay", b).unwrap(), orientation: None, characters: Value::Undefined, use_coords: None, character_image: None };
     let fixture = parse(WEBUI.0, b);
     Generation::new(settings, call, b)?.start(&mut session(&fixture, b), b)
 }
@@ -294,7 +294,7 @@ fn stored_arrays_and_objects_read_as_empty_text() {
 fn replies_answer_the_outstanding_need() {
     let b = budget();
     let fixture = parse(WEBUI.0, &b);
-    let call = || Call { prompt: Text::from_str("a", &b).unwrap(), negative: Text::from_str("", &b).unwrap(), return_sd_data: Text::from_str("inlay", &b).unwrap(), orientation: None, character_image: None };
+    let call = || Call { prompt: Text::from_str("a", &b).unwrap(), negative: Text::from_str("", &b).unwrap(), return_sd_data: Text::from_str("inlay", &b).unwrap(), orientation: None, characters: Value::Undefined, use_coords: None, character_image: None };
     let mut session = session(&fixture, &b);
     let mut machine = Generation::new(stored(&[], &b), call(), &b).unwrap();
     assert_eq!(machine.resume(&mut session, Reply::Waited, &b).unwrap_err(), ServiceError::Protocol("image-step-order"));
@@ -315,7 +315,7 @@ fn a_call_ending_on_a_limit_does_not_run_again() {
     let limit = 1 << 16;
     let small = Budget::new(Limits { max_owned_bytes: limit, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16, max_depth: 100, max_work: 1 << 30 },
         Arc::new(AtomicBool::new(false))).unwrap();
-    let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, character_image: None };
+    let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, characters: Value::Undefined, use_coords: None, character_image: None };
     // openai-compat without a URL ends at once with an alert, whose text then finds eight bytes left.
     let settings = stored(&[("sdProvider", "\"openai-compat\""), ("openaiCompatImage", "{}")], &b);
     let mut machine = Generation::new(settings, call, &small).unwrap();
@@ -335,7 +335,7 @@ fn response_copies_are_charged_before_they_are_built() {
     let outcome = |provider: &str, body: Vec<u8>| {
         let small = Budget::new(Limits { max_owned_bytes: 650_000, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
             Arc::new(AtomicBool::new(false))).unwrap();
-        let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, character_image: None };
+        let call = Call { prompt: Text::from_str("a", &small).unwrap(), negative: Text::from_str("", &small).unwrap(), return_sd_data: Text::from_str("inlay", &small).unwrap(), orientation: None, characters: Value::Undefined, use_coords: None, character_image: None };
         let mut machine = Generation::new(stored(&[("sdProvider", provider)], &b), call, &small).unwrap();
         let mut session = session(&fixture, &b);
         assert!(matches!(machine.start(&mut session, &small), Ok(Step::Need(Need::Http(_)))), "{provider}");
