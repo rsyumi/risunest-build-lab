@@ -161,7 +161,7 @@ fn push_member(member: &Prop<'_>, out: &mut JsString) {
 	match member {
 		// `String(Object.prototype)`
 		Prop::Proto(_) => out.push_str("[object Object]"),
-		member => member.push_display(out, usize::MAX).expect("unbounded"),
+		member => member.push_display(out),
 	}
 }
 

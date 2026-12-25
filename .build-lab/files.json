@@ -2961,8 +2961,8 @@
     {
       "path": "crates/cbs-experimental/tests/cost.rs",
       "mode": "100644",
-      "bytes": 6374,
-      "sha256": "eb60fe347886a3a8b19b9e9792ca05e12b55f6b5cfd54f0e1c6ae3d5d7a23395"
+      "bytes": 5494,
+      "sha256": "b2273a4ff90c6a757960ecd077cdf6f3254445ac2ed7210bcb6a1cbf370c5a51"
     },
     {
       "path": "crates/compression-codecs/.cargo_vcs_info.json",
@@ -7563,8 +7563,8 @@
     {
       "path": "crates/pka-rapidcbs/UPSTREAM.toml",
       "mode": "100644",
-      "bytes": 6590,
-      "sha256": "3fa3a94c875d94f074c655015dd82dc5c30efec55c0928e86ec3815f0269fc73"
+      "bytes": 6011,
+      "sha256": "264043f9b07c8c8e84e84c7df634b5d24c843a717b03ad3f8cbe717f117e6293"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/buffer.rs",
@@ -7575,8 +7575,8 @@
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/array.rs",
       "mode": "100644",
-      "bytes": 12014,
-      "sha256": "642827bafe30bf35028a18efc48d96ff5b230378671d8e652ab09bb431673d06"
+      "bytes": 11915,
+      "sha256": "02f0c7b7d2868f96dffbac6cc3a56efff7777487e9777f9f4fccf60dbbff3449"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/chat.rs",
@@ -7599,8 +7599,8 @@
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/mod.rs",
       "mode": "100644",
-      "bytes": 17855,
-      "sha256": "05bda7f96eec7ec17d6c1d13ca4fd783ec865ee887c34ceaf354d0f57ff1d46d"
+      "bytes": 17834,
+      "sha256": "38d0fa74c55d471f1cc02fa9d2b06f2094d0baf6ba393cce3dd2620d28ea0b4f"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/ops.rs",
@@ -7617,8 +7617,8 @@
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/random.rs",
       "mode": "100644",
-      "bytes": 5829,
-      "sha256": "c9c36e5c71ca0fdf8c5b8aca4c3142a2ea4758545a597cb800379cee0f269a23"
+      "bytes": 5708,
+      "sha256": "2a80e790aa58fcd175dbb6e09603fdbc79534ebda2d48854aa6ec0bea518e8ac"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/text.rs",
@@ -7635,14 +7635,14 @@
     {
       "path": "crates/pka-rapidcbs/src/engine/builtin/vars.rs",
       "mode": "100644",
-      "bytes": 4664,
-      "sha256": "a85d07f81f4b8558bf9fd974c2b16c8d0c559a9fc0f2711ec197a2352ada9397"
+      "bytes": 4632,
+      "sha256": "5c88bf24e47e86d6ab271b908cfdf82f8012dc17220d2c55eca8033cf92f69ac"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/control/each.rs",
       "mode": "100644",
-      "bytes": 2164,
-      "sha256": "f7321ba7540604ab45bf1ba0466fcb662878778e36567efdac2d48341a274cdb"
+      "bytes": 2027,
+      "sha256": "15c6a909160d72b373c95ab24146b3137b23b210dd864ac5e252c1707490f7ec"
     },
     {
       "path": "crates/pka-rapidcbs/src/engine/control/func.rs",
@@ -7701,8 +7701,8 @@
     {
       "path": "crates/pka-rapidcbs/src/jsimpl/json.rs",
       "mode": "100644",
-      "bytes": 121845,
-      "sha256": "485c41f38f417224e352f9c982d24de9d1ea7eb2bfde782b42adae17791673cd"
+      "bytes": 118753,
+      "sha256": "6f5800e0b1a1cd17daa543f79f767a9e46229b66f7f518953a21f7d43aaf1e30"
     },
     {
       "path": "crates/pka-rapidcbs/src/jsimpl/jsstr.rs",
@@ -30945,8 +30945,8 @@
     {
       "path": "src/ts/text/textService.ts",
       "mode": "100644",
-      "bytes": 26763,
-      "sha256": "5e02ea9e48b8f51fb93ac2dd2c9f90af91ff1180f768c2d35481d57c9b482be4"
+      "bytes": 26706,
+      "sha256": "05b02ade90dcf292c8172a9f7856f3e762fb53d91c5fa80a3c3d2ce8e6147b28"
     },
     {
       "path": "src/ts/text/textService.web.test.ts",
@@ -34701,8 +34701,8 @@
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 11394,
-      "sha256": "7b7c349a15bd26e3b4bfc09537258f7dfc7360819591eeb9c142d1ec8ac75134"
+      "bytes": 11881,
+      "sha256": "03e5795ddd26f1919b729a864d7768747dccdf64d8065373619094c59c9d17ba"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -34731,8 +34731,8 @@
     {
       "path": "tests/native/app-run/apple/phone.mjs",
       "mode": "100644",
-      "bytes": 7477,
-      "sha256": "d2e7741fb27911c5fb81e416aef3211bf1a7cb79a02483224c3a54b69973827f"
+      "bytes": 7945,
+      "sha256": "e7e876b1907e16bc59e1e1c659c049acd12484f614bdc39faa3af22f9630222c"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
@@ -34785,8 +34785,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 12371,
-      "sha256": "763612f828139ceb98cd4c3df78b90e70ddd6922137fcc7e0966270f4b40f848"
+      "bytes": 12334,
+      "sha256": "8aa7246324956d89e49baad6d3189022095a182af20cfa5d637a4e63cc5194d9"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
