@@ -729,8 +729,6 @@ export interface PersistentDataRuntime {
     getNativeGenerationGuards(): NativeGenerationGuardEntry[]
     /** The present moment, for a write that must know later whether it began beside a native generation. */
     markNativeGenerations(): number
-    /** The reply that a native generation stored in the conversation, when one guards it now or did since the mark. */
-    getNativeReplySince(target: NativeGenerationGuardTarget, mark: number): NativeStoredReply | undefined
     /** Waits until no native generation runs in the conversation. */
     waitForNativeGenerationTarget(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
     /** Resolves once native tried to settle a send that an ended process left in the conversation, and could not. */
@@ -795,12 +793,6 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
     }
     affectedKeys.push(...conversationPatchKeys(conversations))
     return affectedKeys
-}
-
-interface NativeStoredReply {
-    readonly messageId: string
-    /** The revision at which the working set took the row as it is stored. */
-    readonly revision: DataRevision
 }
 
 const nativeTicketId = (ticket: NativeGenerationGuardTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
@@ -901,9 +893,6 @@ export function createPersistentDataRuntime(
         stalled?: { reached: Promise<'stalled'>; report(): void; replaced?: boolean }
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
-    /** The reply that the last ticket of each conversation stored. */
-    const nativeReplies = new Map<string, NativeStoredReply>()
-    const nativeReplyKey = ({ characterId, conversationId }: NativeGenerationGuardTarget) => JSON.stringify([characterId, conversationId])
     /**
      * Tickets a refresh retry adopts again: fenced ones, with the status, failure and reason of
      * their last fence, and held ones a write that lost the race to them twice is fenced behind.
@@ -947,7 +936,6 @@ export function createPersistentDataRuntime(
             pin: null, pinRevision: null,
         }
         nativeTickets.set(id, record)
-        nativeReplies.delete(nativeReplyKey(target))
         // A superseded baseline can no longer be leased, and native may commit before an edit is recorded.
         pinNativeBaseline(record)
     }
@@ -1421,13 +1409,7 @@ export function createPersistentDataRuntime(
         })
         record.adopted = coordinator.revision
         variables.show()
-        if (proof.outputMessageId) {
-            record.reply = 'placed'
-            const key = nativeReplyKey(record.target)
-            if (nativeReplies.get(key)?.messageId !== proof.outputMessageId || proof.affectedUnitKeys.includes(JSON.stringify(['messages', characterId, conversationId]))) {
-                nativeReplies.set(key, { messageId: proof.outputMessageId, revision: coordinator.revision })
-            }
-        }
+        if (proof.outputMessageId) record.reply = 'placed'
         if (ended) return
         // Repinning paused while the projection moved the baseline.
         pinNativeBaseline(record)
@@ -4151,7 +4133,6 @@ export function createPersistentDataRuntime(
         closeNativeGenerations: (boundMs) => trackNative(nativeGuard.close(boundMs)),
         getNativeGenerationGuards: () => nativeGuard.snapshot(),
         markNativeGenerations: () => nativeGuard.mark(),
-        getNativeReplySince: (target, mark) => nativeGuard.guardedSince(target, mark) ? nativeReplies.get(nativeReplyKey(target)) : undefined,
         waitForNativeGenerationTarget: ({ characterId, conversationId }) => nativeGuard.holdConflict([
             { kind: 'conversation', key1: characterId, key2: conversationId },
         ])?.settled ?? Promise.resolve('released'),
