@@ -7,7 +7,7 @@ import type { PersistentDataRuntimeStateAdapter } from 'src/ts/storage/persisten
 
 // The real chat screen, sendChat and store. Only the provider, the tokenizer and the message list are stand-ins.
 const mocks = vi.hoisted(() => ({
-    runtime: null as any, store: null as any, limited: false, rows: 64, chats: null as any, request: vi.fn(),
+    runtime: null as any, store: null as any, limited: false, chats: null as any, request: vi.fn(),
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', async (importOriginal) => ({
     ...await importOriginal<typeof import('src/ts/storage/persistentDataRuntime.svelte')>(),
@@ -84,7 +84,7 @@ async function openScreen() {
         publishConversationReplacement: (result) => { publishPersistentConversationReplacementToWorkingSet(DBState.db, result) },
         canUseWindowedSelectedConversation: () => true,
         isConversationOperationActive: () => false,
-        conversationViewportRowBudget: mocks.rows,
+        conversationViewportRowBudget: 64,
     }
     mocks.store = store
     mocks.runtime = createPersistentDataRuntime({ store, state, onBackgroundError: (error) => { throw error }, prepareDatabase: async (candidate) => candidate })
@@ -167,26 +167,25 @@ it.each([true, false])('asks for suggestions once for each finished reply and fo
 
 it('leaves the suggestions of a chat alone that is opened while those of the former chat are saved', async () => {
     mocks.limited = true
-    mocks.rows = 16
-    onTestFinished(() => { mocks.rows = 64 })
     await openScreen()
+    const loads = vi.spyOn(mocks.runtime, 'acquireCompleteConversation')
+    const acquireRevision = mocks.store.acquireRevision.bind(mocks.store)
     let open!: () => void
     const opened = new Promise<void>(resolve => { open = resolve })
     const saving = vi.fn()
-    const read = vi.fn()
+    const closed = vi.fn()
     reply = async () => ({ type: 'success', result: 'Answer' })
     const provide = mocks.request.getMockImplementation()!
     mocks.request.mockImplementation(async (...args) => {
         const result = await provide(...args)
-        if (args[1] !== 'submodel') return result
-        // The reader scrolled away from the end, so the write reads the end again.
-        const source = mocks.runtime.getActiveConversationViewportSource()
-        await source.ensureRange({ startIndex: 0, limit: 16, reason: 'viewport' })
-        const ensureRange = source.ensureRange.bind(source)
-        vi.spyOn(source, 'ensureRange').mockImplementationOnce(async (range) => {
+        // The next read opens the history window of the write.
+        if (args[1] === 'submodel') vi.spyOn(mocks.store, 'acquireRevision').mockImplementationOnce(async (revision) => {
             saving()
             await opened
-            try { await ensureRange(range) } finally { read() }
+            const lease = await acquireRevision(revision)
+            const release = lease.release.bind(lease)
+            lease.release = async () => { await release(); closed() }
+            return lease
         })
         return result
     })
@@ -194,66 +193,12 @@ it('leaves the suggestions of a chat alone that is opened while those of the for
     await vi.waitFor(() => expect(saving).toHaveBeenCalled())
     await mocks.runtime.activateConversation('second')
     open()
-    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled())
+    // A write that went on would load the chat that is open now.
+    await new Promise(resolve => setTimeout(resolve))
+    await Promise.all(loads.mock.results.map(({ value }) => value))
     await new Promise(resolve => setTimeout(resolve))
     expect(shown()).toEqual(['of the second'])
     expect(DBState.db.characters[0].chats[1].suggestMessages).toEqual(['of the second'])
     expect(asked).toEqual(['Synthetic:Answer'])
-})
-
-it('keeps the suggestions of a reply while other saves draw the rows again', async () => {
-    mocks.limited = true
-    await openScreen()
-    const commit = async () => {
-        const drawn = mocks.runtime.getActiveConversationViewportSource().snapshot().keyAt(0)
-        await mocks.runtime.runStorageOnlyMutation(async (expectedRevision: number) =>
-            (await mocks.store.commit({ expectedRevision, rootMutations: [{ type: 'set', key: 'username', value: 'Save ' + expectedRevision }] })).revision)
-        expect(mocks.runtime.getActiveConversationViewportSource().snapshot().keyAt(0)).not.toBe(drawn)
-    }
-    let saves = Promise.resolve()
-    reply = async () => ({ type: 'success', result: 'Answer' })
-    const provide = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation(async (...args) => {
-        const result = await provide(...args)
-        if (args[1] !== 'submodel') return result
-        await commit()
-        saves = (async () => { for (let count = 0; count < 5; count++) await commit() })()
-        return result
-    })
-    send('Question')
-    await vi.waitFor(() => expect(shown()).toEqual(['new 1']))
-    await saves
-    expect(DBState.db.characters[0].chats[0].suggestMessages).toEqual(['new 1'])
-    expect(asked).toHaveLength(1)
-})
-
-it('gives up the suggestions of a reply when the drawn rows stay behind the saved ones', async () => {
-    mocks.limited = true
-    mocks.rows = 16
-    onTestFinished(() => { mocks.rows = 64 })
-    await openScreen()
-    let behind = 0
-    reply = async () => ({ type: 'success', result: 'Answer' })
-    const provide = mocks.request.getMockImplementation()!
-    mocks.request.mockImplementation(async (...args) => {
-        const result = await provide(...args)
-        if (args[1] !== 'submodel') return result
-        const source = mocks.runtime.getActiveConversationViewportSource()
-        await source.ensureRange({ startIndex: 0, limit: 16, reason: 'viewport' })
-        const snapshot = source.snapshot.bind(source)
-        // The rows catch up long after the write should have ended, so that a write without an end fails here.
-        vi.spyOn(source, 'snapshot').mockImplementation(() => {
-            const current = snapshot()
-            return ++behind > 200 ? current : Object.create(current, { storeRevision: { value: current.storeRevision - 1 } })
-        })
-        return result
-    })
-    send('Question')
-    await vi.waitFor(() => expect(behind).toBeGreaterThan(0))
-    await vi.waitFor(() => {
-        flushSync()
-        expect(document.body.textContent).not.toContain(language.creatingSuggestions)
-    })
-    expect(behind).toBeLessThan(200)
-    expect(DBState.db.characters[0].chats[0].suggestMessages).toEqual(['former'])
 })

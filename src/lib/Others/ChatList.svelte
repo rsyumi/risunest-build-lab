@@ -8,8 +8,6 @@
     import { addNewChat, exportChat, importChat, removeChat } from "../../ts/characters";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import { changeChatTo } from "src/ts/globalApi.svelte";
-    import { conversationMutationBlockedByGeneration } from "src/ts/chatBindings.svelte";
-    import { nativeGenerationNavigation } from "src/ts/process/generationState";
 
     let editMode = $state(false)
     /** @type {{close?: any}} */
@@ -26,14 +24,14 @@
                 </button>
             </div>
         </div>
-        {#each DBState.db.characters[$selectedCharID].chats as chat, i (chat)}
+        {#each DBState.db.characters[$selectedCharID].chats as chat, i}
             <button onclick={async () => {
                 if(!editMode){
                     if(await changeChatTo(chat.id)) close()
                 }
             }} class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer" class:bg-selected={i === DBState.db.characters[$selectedCharID].chatPage}>
-                {#if editMode && !$nativeGenerationNavigation}
-                    <TextInput bind:value={chat.name} padding={false}/>
+                {#if editMode}
+                    <TextInput bind:value={DBState.db.characters[$selectedCharID].chats[i].name} padding={false}/>
                 {:else}
                     <span>{chat.name}</span>
                 {/if}
@@ -76,8 +74,6 @@
                 <HardDriveUploadIcon size={18}/>
             </button>
             <button class="text-textcolor2 hover:text-green-500 cursor-pointer" onclick={() => {
-                // During a reply of the app core the list is open to switch chats, not to change them.
-                if ($nativeGenerationNavigation && conversationMutationBlockedByGeneration()) return
                 editMode = !editMode
             }}>
                 <SquarePenIcon size={18}/>

@@ -1,30 +1,18 @@
-pub(crate) mod conversation_rebase;
-pub(crate) mod receive_evidence;
-pub(crate) mod receive_batches;
 pub(crate) mod archive;
-pub(crate) mod archive_reconcile;
 mod archive_asset_names;
 pub(crate) mod author_note;
 mod asset_alias_orphans;
-pub(crate) mod asset_lists;
 pub(crate) mod gallery;
-pub(crate) mod generation;
-mod reroll;
-pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
 pub(crate) mod asset_residency;
 pub(crate) mod commands;
-pub(crate) mod all_chats_import;
-pub(crate) mod duplicate_chat;
 pub(crate) mod commit;
-pub(crate) mod conflict_copy;
 pub(crate) mod compaction;
 pub(crate) mod content_capture;
 pub(crate) mod held_binary;
 mod message_pages;
 #[cfg(test)]
 mod message_pages_copied_database_tests;
-pub(crate) mod named_fields;
 #[cfg(test)]
 pub(crate) mod hash_work;
 pub(crate) mod content_change_index;
@@ -1205,7 +1193,6 @@ pub(crate) enum RootMutation {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LeaseResult {
     pub(crate) lease: String,
-    pub(crate) revision: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1261,10 +1248,9 @@ pub(crate) struct PersistentStore {
     message_object_roots: MessageObjectRootsCache,
     status_library_roots: Arc<StatusLibraryRoots>,
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
-    asset_lists: Arc<crate::asset_lists::KnownLists>,
-    // The bound `waiting_for_admission` applies, and the one in force while it runs.
-    admission_wait: lww::AdmissionWait,
-    waiting_admission: Option<lww::AdmissionWait>,
+    /// The library as the last receive left it, when every row it left held still waits for its parent.
+    /// While the library stays the same, only rows that arrive later can make such a row ready.
+    held_rows_waiting: Option<sync_selection::CaptureIdentity>,
 }
 
 /// Disk-backed roots each sweep target last read, kept while neither
@@ -2053,11 +2039,8 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
-            asset_lists: Arc::default(),
-            admission_wait: lww::AdmissionWait::DEFAULT,
-            waiting_admission: None,
+            held_rows_waiting: None,
         };
-        if store.device_store.is_ok() { store.initialize_receive_history()?; }
         store.note_lww_connection()?;
         // A pending intent may still need its staging generation, so the sweep waits until
         // every intent recovery still runs has settled.
@@ -2186,9 +2169,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::clone(&self.status_library_roots),
             checked_representative_images: Arc::clone(&self.checked_representative_images),
-            asset_lists: Arc::default(),
-            admission_wait: self.admission_wait,
-            waiting_admission: None,
+            held_rows_waiting: None,
         })
     }
 
@@ -2215,12 +2196,7 @@ impl PersistentStore {
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
-    /// Names this opening of the store. A store opened again can hold another library at the same revision.
-    pub(crate) fn instance(&self) -> &str { &self.gc_instance }
-
-    /// The asset lists that were looked up in this opening of the store.
-    pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
-
+    #[cfg(test)]
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)
@@ -2626,29 +2602,9 @@ impl PersistentStore {
         commit: &WorkingSetCommit,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, None, None, hold)
-    }
-
-    pub(crate) fn commit_holding_checked<G>(
-        &mut self,
-        commit: &WorkingSetCommit,
-        before_reserve: impl Fn() -> StoreResult<()>,
-        hold: impl FnOnce(&Self) -> StoreResult<G>,
-    ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, Some(&before_reserve), None, hold)
-    }
-
-    /// `on_reserve` writes in the device transaction that reserves the commit's intent.
-    fn commit_holding_inner<G>(
-        &mut self,
-        commit: &WorkingSetCommit,
-        before_reserve: Option<&dyn Fn() -> StoreResult<()>>,
-        on_reserve: Option<&dyn Fn(&rusqlite::Connection) -> StoreResult<()>>,
-        hold: impl FnOnce(&Self) -> StoreResult<G>,
-    ) -> StoreResult<RevisionResult> {
         let document = crate::generation_diagnostics::commit_document();
         let mut committed_revision = None;
-        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, before_reserve, on_reserve, hold);
+        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, hold);
         crate::generation_diagnostics::commit_finished(document, commit.expected_revision, &result, committed_revision);
         result
     }
@@ -2956,18 +2912,13 @@ impl PersistentStore {
     }
 
     pub(crate) fn acquire_revision(&mut self, revision: i64) -> StoreResult<LeaseResult> {
-        self.pin_revision(Some(revision))
-    }
-
-    pub(crate) fn pin_revision(&mut self, expected: Option<i64>) -> StoreResult<LeaseResult> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            expected,
+            revision,
             Arc::clone(&self.active_readers),
         )?;
-        let revision = reader.target.revision;
         self.revision_leases.insert(lease.clone(), reader);
-        Ok(LeaseResult { lease, revision })
+        Ok(LeaseResult { lease })
     }
 
     pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> {
@@ -3054,25 +3005,10 @@ impl PersistentStore {
     ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            Some(revision),
+            revision,
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_asset_roots()?;
-        Ok(PreparedRisuSaveExport {
-            revision,
-            lease,
-            snapshots_dir: self.snapshots_dir.clone(),
-            database_path: self.database_path.clone(),
-            reader: Some(reader),
-        })
-    }
-
-    pub(crate) fn prepare_all_chats_export(&mut self, revision: i64) -> StoreResult<PreparedRisuSaveExport> {
-        let (lease, reader) = snapshot::acquire_revision(
-            &self.database_path,
-            Some(revision),
-            Arc::clone(&self.active_readers),
-        )?;
         Ok(PreparedRisuSaveExport {
             revision,
             lease,
@@ -3090,7 +3026,7 @@ impl PersistentStore {
     ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            Some(revision),
+            revision,
             Arc::clone(&self.active_readers),
         )?;
         reader.publish_detached_gallery_file_root(kind, key)?;
