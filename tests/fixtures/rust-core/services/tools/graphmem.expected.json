@@ -1,0 +1,2511 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-tools.oracle.test.ts",
+  "fixtureSha256": "d997027989a4d9588e4ceb6290c2e88f0eb824384539f54eb0d25724ce042952",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/graphmem.ts": "33b33ed7a38cb062b4577ee6a46ef913699bc725081bd7697d349be2ae771c63",
+    "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
+    "src/ts/process/memory/hypamemory.ts": "d57402e49605655f28f77b3b0acfd9ce0936b72f01436c56794d5482bfa58443",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "server-info",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"GraphMem\",\"version\":\"1.0.0\"},\"instructions\":\"Memory management using graph database.\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "list",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"name\":\"writeMemory\",\"description\":\"Write a memory entry to the graph database.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"The name of the memory entry.\"},\"summary\":{\"type\":\"string\",\"description\":\"A brief summary of the memory entry.\"},\"connections\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"description\":\"Names of related memory entries.\"},\"description\":\"Connections to other memory entries.\"}},\"required\":[\"name\",\"summary\"]}},{\"name\":\"readMemory\",\"description\":\"Read a memory entry from the graph database.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"The query terms to search for memory entries.\"},\"search_depth\":{\"type\":\"number\",\"description\":\"The depth of connections to explore in the graph. default is 2.\"}},\"required\":[\"query\"]}}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "handshake",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"GraphMem\",\"version\":\"1.0.0\"},\"instructions\":\"Memory management using graph database.\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "close",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "undefined": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-tool",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Unknown tool: deleteMemory\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-tool-empty-name",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Unknown tool: \"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-first",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Alice\",\"summary\":\"A friend from school.\",\"connections\":[\"Bob\"]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Alice\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-append",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Carol\",\"summary\":\"A neighbour.\",\"connections\":[\"Alice\",\"Bob\"]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Carol\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-default-connections",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Dana\",\"summary\":\"No connections given.\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Dana\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-null-connections",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Dana\",\"summary\":\"s\",\"connections\":null}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Dana\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-missing-name",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"summary\":\"Unnamed.\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"undefined\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-extra-keys",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Eve\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Eve\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-args-undefined",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'name' of 'args' as it is undefined.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-args-null",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'name' of 'args' as it is null.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-args-string",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"undefined\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-args-array",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"undefined\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-number",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":42,\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"42\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-boolean",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":true,\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"true\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-null",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":null,\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"null\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-object",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":{\"first\":\"A\"},\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"[object Object]\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-array",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":[\"A\",[\"B\",null]],\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"A,B,\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-name-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":{\"toString\":\"x\"},\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot convert object to primitive value\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-isolated-surrogate",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Ann 😀\",\"summary\":\"x\\ud800y\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Ann 😀\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-object",
+      "result": {
+        "ops": [
+          {
+            "read": "{\"name\":\"Alice\"}",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Bob\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Bob\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-invalid",
+      "result": {
+        "ops": [
+          {
+            "read": "not json",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Bob\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Bob\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-empty",
+      "result": {
+        "ops": [
+          {
+            "read": "",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Bob\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Bob\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-renormalized",
+      "result": {
+        "ops": [
+          {
+            "read": " [ {\"name\":\"a\",\"n\":1.50,\"e\":1E2,\"z\":-0,\"u\":\"\\u0041\",\"s\":\"\\ud800\"}, 7, null ] ",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"a\",\"n\":1.5,\"e\":100,\"z\":0,\"u\":\"A\",\"s\":\"\\ud800\"},7,null,{\"name\":\"b\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"b\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-duplicate-keys",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"a\",\"summary\":\"x\",\"name\":\"b\"}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"b\",\"summary\":\"x\"},{\"name\":\"c\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"c\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-key-order",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"b\":1,\"2\":2,\"1\":3,\"__proto__\":4}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"1\":3,\"2\":2,\"b\":1,\"__proto__\":4},{\"name\":\"c\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"c\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-default-character",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]},{\"name\":\"Next\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Next\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-default-template",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]},{\"name\":\"Next\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Next\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-default-both",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]},{\"name\":\"Next\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Next\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-over-default",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Stored\",\"summary\":\"Summary of Stored.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Stored\",\"summary\":\"Summary of Stored.\",\"connections\":[]},{\"name\":\"Next\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Next\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-variable-null",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]},{\"name\":\"Next\",\"summary\":\"s\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"Next\\\" written successfully.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "write-twice-then-read",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"A\",\"summary\":\"first\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"A\\\" written successfully.\"}]"
+            }
+          },
+          {
+            "read": "[{\"name\":\"A\",\"summary\":\"first\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"name\":\"A\",\"summary\":\"first\",\"connections\":[]},{\"name\":\"B\",\"summary\":\"second\",\"connections\":[\"A\"]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"B\\\" written successfully.\"}]"
+            }
+          },
+          {
+            "read": "[{\"name\":\"A\",\"summary\":\"first\",\"connections\":[]},{\"name\":\"B\",\"summary\":\"second\",\"connections\":[\"A\"]}]",
+            "documents": [
+              "A",
+              "B"
+            ],
+            "searches": [
+              {
+                "query": "A",
+                "ranked": [
+                  "A",
+                  "B"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"A\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"A\\\",\\n        \\\"summary\\\": \\\"first\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"B\\\",\\n        \\\"summary\\\": \\\"second\\\",\\n        \\\"connections\\\": [\\n          \\\"A\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-args-undefined",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'query' of 'args' as it is undefined.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-args-null",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot destructure property 'query' of 'args' as it is null.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-args-string",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-missing",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-string",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-empty",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-object",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-null",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Query must be a non-empty array of strings.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-no-variable",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No memory entries found in the graph database.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-variable-empty-array",
+      "result": {
+        "ops": [
+          {
+            "read": "[]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No memory entries found in the graph database.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-variable-object",
+      "result": {
+        "ops": [
+          {
+            "read": "{\"0\":{\"name\":\"Alice\"},\"length\":1}",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No memory entries found in the graph database.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-variable-invalid",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"No memory entries found in the graph database.\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-variable-null-entry",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\"},null]",
+            "documents": [],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot read properties of null (reading 'name')\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-closest-three",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Carol\",\"summary\":\"Summary of Carol.\",\"connections\":[\"Bob\"]},{\"name\":\"Dana\",\"summary\":\"Summary of Dana.\",\"connections\":[\"Carol\"]},{\"name\":\"Eve\",\"summary\":\"Summary of Eve.\",\"connections\":[\"Dana\"]}]",
+            "documents": [
+              "Alice",
+              "Bob",
+              "Carol",
+              "Dana",
+              "Eve"
+            ],
+            "searches": [
+              {
+                "query": "Alice",
+                "ranked": [
+                  "Alice",
+                  "Dana",
+                  "Bob",
+                  "Carol",
+                  "Eve"
+                ]
+              },
+              {
+                "query": "Eve",
+                "ranked": [
+                  "Eve",
+                  "Alice",
+                  "Bob",
+                  "Carol",
+                  "Dana"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Alice\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Dana\\\",\\n        \\\"summary\\\": \\\"Summary of Dana.\\\",\\n        \\\"connections\\\": [\\n          \\\"Carol\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Eve\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Eve\\\",\\n        \\\"summary\\\": \\\"Summary of Eve.\\\",\\n        \\\"connections\\\": [\\n          \\\"Dana\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-default-character",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]},{\"name\":\"Sprout\",\"summary\":\"Summary of Sprout.\",\"connections\":[\"Seed\"]}]",
+            "documents": [
+              "Seed",
+              "Sprout"
+            ],
+            "searches": [
+              {
+                "query": "Seed",
+                "ranked": [
+                  "Seed",
+                  "Sprout"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Seed\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Seed\\\",\\n        \\\"summary\\\": \\\"Summary of Seed.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Sprout\\\",\\n        \\\"summary\\\": \\\"Summary of Sprout.\\\",\\n        \\\"connections\\\": [\\n          \\\"Seed\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-default-template",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]",
+            "documents": [
+              "Template"
+            ],
+            "searches": [
+              {
+                "query": "Template",
+                "ranked": [
+                  "Template"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Template\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Template\\\",\\n        \\\"summary\\\": \\\"Summary of Template.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-terms-unicode",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": "café",
+                "ranked": [
+                  "Bob",
+                  "Alice"
+                ]
+              },
+              {
+                "query": "😀",
+                "ranked": [
+                  "Alice",
+                  "Bob"
+                ]
+              },
+              {
+                "query": "x\ud800",
+                "ranked": [
+                  "Bob",
+                  "Alice"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"café\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"😀\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"x\\\\ud800\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-repeated-term",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "again",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"again\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"again\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-same-names",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"first\",\"connections\":[\"Bob\"]},{\"name\":\"Alice\",\"summary\":\"second\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"x\"},{\"name\":\"Bob\",\"summary\":\"y\"}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": "Alice",
+                "ranked": [
+                  "Alice"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Alice\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"first\\\",\\n        \\\"connections\\\": [\\n          \\\"Bob\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"second\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"x\\\"\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"y\\\"\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-connection-by-search",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"s\",\"connections\":[\"Bobby\",\"the mayor\",\"Bobby\"]},{\"name\":\"Bob\",\"summary\":\"s\",\"connections\":[\"the mayor\"]},{\"name\":\"Dana\",\"summary\":\"s\"}]",
+            "documents": [
+              "Alice",
+              "Bob",
+              "Dana"
+            ],
+            "searches": [
+              {
+                "query": "Alice",
+                "ranked": [
+                  "Alice"
+                ]
+              },
+              {
+                "query": "Bobby",
+                "ranked": [
+                  "Bob",
+                  "Alice"
+                ]
+              },
+              {
+                "query": "the mayor",
+                "ranked": [
+                  "Dana"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Alice\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"s\\\",\\n        \\\"connections\\\": [\\n          \\\"Bobby\\\",\\n          \\\"the mayor\\\",\\n          \\\"Bobby\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"s\\\",\\n        \\\"connections\\\": [\\n          \\\"the mayor\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Dana\\\",\\n        \\\"summary\\\": \\\"s\\\"\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"the mayor\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Dana\\\",\\n        \\\"summary\\\": \\\"s\\\"\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-connection-cycle",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"A\",\"summary\":\"s\",\"connections\":[\"B\",\"A\"]},{\"name\":\"B\",\"summary\":\"s\",\"connections\":[\"A\"]}]",
+            "documents": [
+              "A",
+              "B"
+            ],
+            "searches": [
+              {
+                "query": "A",
+                "ranked": [
+                  "A"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"A\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"A\\\",\\n        \\\"summary\\\": \\\"s\\\",\\n        \\\"connections\\\": [\\n          \\\"B\\\",\\n          \\\"A\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"B\\\",\\n        \\\"summary\\\": \\\"s\\\",\\n        \\\"connections\\\": [\\n          \\\"A\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-connections-not-arrays",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"A\",\"connections\":\"B\"},{\"name\":\"B\",\"connections\":null},{\"name\":\"C\",\"connections\":[[\"D\"],\"D\"]},{\"name\":\"D\"},{\"name\":\"E\",\"connections\":4}]",
+            "documents": [
+              "A",
+              "B",
+              "C",
+              "D",
+              "E"
+            ],
+            "searches": [
+              {
+                "query": "A",
+                "ranked": [
+                  "A",
+                  "C",
+                  "E"
+                ]
+              },
+              {
+                "query": [
+                  "D"
+                ],
+                "ranked": [
+                  "B"
+                ]
+              },
+              {
+                "query": 4,
+                "ranked": [
+                  "B"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"A\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"A\\\",\\n        \\\"connections\\\": \\\"B\\\"\\n      },\\n      {\\n        \\\"name\\\": \\\"C\\\",\\n        \\\"connections\\\": [\\n          [\\n            \\\"D\\\"\\n          ],\\n          \\\"D\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"E\\\",\\n        \\\"connections\\\": 4\\n      },\\n      {\\n        \\\"name\\\": \\\"B\\\",\\n        \\\"connections\\\": null\\n      },\\n      {\\n        \\\"name\\\": \\\"D\\\"\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-thirty-entries",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Hub\",\"summary\":\"The centre.\",\"connections\":[\"Leaf 1\",\"Leaf 2\",\"Leaf 3\",\"Leaf 4\",\"Leaf 5\",\"Leaf 6\",\"Leaf 7\",\"Leaf 8\",\"Leaf 9\",\"Leaf 10\",\"Leaf 11\",\"Leaf 12\",\"Leaf 13\",\"Leaf 14\",\"Leaf 15\",\"Leaf 16\",\"Leaf 17\",\"Leaf 18\",\"Leaf 19\",\"Leaf 20\",\"Leaf 21\",\"Leaf 22\",\"Leaf 23\",\"Leaf 24\",\"Leaf 25\",\"Leaf 26\",\"Leaf 27\",\"Leaf 28\",\"Leaf 29\",\"Leaf 30\",\"Leaf 31\",\"Leaf 32\",\"Leaf 33\",\"Leaf 34\",\"Leaf 35\",\"Leaf 36\",\"Leaf 37\",\"Leaf 38\",\"Leaf 39\",\"Leaf 40\"]},{\"name\":\"Leaf 1\",\"summary\":\"Summary of Leaf 1.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 2\",\"summary\":\"Summary of Leaf 2.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 3\",\"summary\":\"Summary of Leaf 3.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 4\",\"summary\":\"Summary of Leaf 4.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 5\",\"summary\":\"Summary of Leaf 5.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 6\",\"summary\":\"Summary of Leaf 6.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 7\",\"summary\":\"Summary of Leaf 7.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 8\",\"summary\":\"Summary of Leaf 8.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 9\",\"summary\":\"Summary of Leaf 9.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 10\",\"summary\":\"Summary of Leaf 10.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 11\",\"summary\":\"Summary of Leaf 11.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 12\",\"summary\":\"Summary of Leaf 12.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 13\",\"summary\":\"Summary of Leaf 13.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 14\",\"summary\":\"Summary of Leaf 14.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 15\",\"summary\":\"Summary of Leaf 15.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 16\",\"summary\":\"Summary of Leaf 16.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 17\",\"summary\":\"Summary of Leaf 17.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 18\",\"summary\":\"Summary of Leaf 18.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 19\",\"summary\":\"Summary of Leaf 19.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 20\",\"summary\":\"Summary of Leaf 20.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 21\",\"summary\":\"Summary of Leaf 21.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 22\",\"summary\":\"Summary of Leaf 22.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 23\",\"summary\":\"Summary of Leaf 23.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 24\",\"summary\":\"Summary of Leaf 24.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 25\",\"summary\":\"Summary of Leaf 25.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 26\",\"summary\":\"Summary of Leaf 26.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 27\",\"summary\":\"Summary of Leaf 27.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 28\",\"summary\":\"Summary of Leaf 28.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 29\",\"summary\":\"Summary of Leaf 29.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 30\",\"summary\":\"Summary of Leaf 30.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 31\",\"summary\":\"Summary of Leaf 31.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 32\",\"summary\":\"Summary of Leaf 32.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 33\",\"summary\":\"Summary of Leaf 33.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 34\",\"summary\":\"Summary of Leaf 34.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 35\",\"summary\":\"Summary of Leaf 35.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 36\",\"summary\":\"Summary of Leaf 36.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 37\",\"summary\":\"Summary of Leaf 37.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 38\",\"summary\":\"Summary of Leaf 38.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 39\",\"summary\":\"Summary of Leaf 39.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 40\",\"summary\":\"Summary of Leaf 40.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Far\",\"summary\":\"Two steps away.\",\"connections\":[]}]",
+            "documents": [
+              "Hub",
+              "Leaf 1",
+              "Leaf 2",
+              "Leaf 3",
+              "Leaf 4",
+              "Leaf 5",
+              "Leaf 6",
+              "Leaf 7",
+              "Leaf 8",
+              "Leaf 9",
+              "Leaf 10",
+              "Leaf 11",
+              "Leaf 12",
+              "Leaf 13",
+              "Leaf 14",
+              "Leaf 15",
+              "Leaf 16",
+              "Leaf 17",
+              "Leaf 18",
+              "Leaf 19",
+              "Leaf 20",
+              "Leaf 21",
+              "Leaf 22",
+              "Leaf 23",
+              "Leaf 24",
+              "Leaf 25",
+              "Leaf 26",
+              "Leaf 27",
+              "Leaf 28",
+              "Leaf 29",
+              "Leaf 30",
+              "Leaf 31",
+              "Leaf 32",
+              "Leaf 33",
+              "Leaf 34",
+              "Leaf 35",
+              "Leaf 36",
+              "Leaf 37",
+              "Leaf 38",
+              "Leaf 39",
+              "Leaf 40",
+              "Far"
+            ],
+            "searches": [
+              {
+                "query": "Hub",
+                "ranked": [
+                  "Hub"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Hub\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Hub\\\",\\n        \\\"summary\\\": \\\"The centre.\\\",\\n        \\\"connections\\\": [\\n          \\\"Leaf 1\\\",\\n          \\\"Leaf 2\\\",\\n          \\\"Leaf 3\\\",\\n          \\\"Leaf 4\\\",\\n          \\\"Leaf 5\\\",\\n          \\\"Leaf 6\\\",\\n          \\\"Leaf 7\\\",\\n          \\\"Leaf 8\\\",\\n          \\\"Leaf 9\\\",\\n          \\\"Leaf 10\\\",\\n          \\\"Leaf 11\\\",\\n          \\\"Leaf 12\\\",\\n          \\\"Leaf 13\\\",\\n          \\\"Leaf 14\\\",\\n          \\\"Leaf 15\\\",\\n          \\\"Leaf 16\\\",\\n          \\\"Leaf 17\\\",\\n          \\\"Leaf 18\\\",\\n          \\\"Leaf 19\\\",\\n          \\\"Leaf 20\\\",\\n          \\\"Leaf 21\\\",\\n          \\\"Leaf 22\\\",\\n          \\\"Leaf 23\\\",\\n          \\\"Leaf 24\\\",\\n          \\\"Leaf 25\\\",\\n          \\\"Leaf 26\\\",\\n          \\\"Leaf 27\\\",\\n          \\\"Leaf 28\\\",\\n          \\\"Leaf 29\\\",\\n          \\\"Leaf 30\\\",\\n          \\\"Leaf 31\\\",\\n          \\\"Leaf 32\\\",\\n          \\\"Leaf 33\\\",\\n          \\\"Leaf 34\\\",\\n          \\\"Leaf 35\\\",\\n          \\\"Leaf 36\\\",\\n          \\\"Leaf 37\\\",\\n          \\\"Leaf 38\\\",\\n          \\\"Leaf 39\\\",\\n          \\\"Leaf 40\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 1\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 1.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 2\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 3\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 4\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 5\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 6\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 7\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 8\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 9\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 9.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 10\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 10.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 11\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 11.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 12\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 12.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 13\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 13.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 14\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 14.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 15\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 15.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 16\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 16.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 17\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 17.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 18\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 18.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 19\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 19.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 20\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 20.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 21\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 21.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 22\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 22.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 23\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 23.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 24\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 24.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 25\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 25.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 26\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 26.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 27\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 27.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 28\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 28.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 29\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 29.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-below-thirty-entries",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Hub\",\"summary\":\"The centre.\",\"connections\":[\"Leaf 1\",\"Leaf 2\",\"Leaf 3\",\"Leaf 4\",\"Leaf 5\",\"Leaf 6\",\"Leaf 7\",\"Leaf 8\",\"Leaf 9\",\"Leaf 10\",\"Leaf 11\",\"Leaf 12\",\"Leaf 13\",\"Leaf 14\",\"Leaf 15\",\"Leaf 16\",\"Leaf 17\",\"Leaf 18\",\"Leaf 19\",\"Leaf 20\",\"Leaf 21\",\"Leaf 22\",\"Leaf 23\",\"Leaf 24\",\"Leaf 25\",\"Leaf 26\",\"Leaf 27\",\"Leaf 28\"]},{\"name\":\"Leaf 1\",\"summary\":\"Summary of Leaf 1.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 2\",\"summary\":\"Summary of Leaf 2.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 3\",\"summary\":\"Summary of Leaf 3.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 4\",\"summary\":\"Summary of Leaf 4.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 5\",\"summary\":\"Summary of Leaf 5.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 6\",\"summary\":\"Summary of Leaf 6.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 7\",\"summary\":\"Summary of Leaf 7.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 8\",\"summary\":\"Summary of Leaf 8.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 9\",\"summary\":\"Summary of Leaf 9.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 10\",\"summary\":\"Summary of Leaf 10.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 11\",\"summary\":\"Summary of Leaf 11.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 12\",\"summary\":\"Summary of Leaf 12.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 13\",\"summary\":\"Summary of Leaf 13.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 14\",\"summary\":\"Summary of Leaf 14.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 15\",\"summary\":\"Summary of Leaf 15.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 16\",\"summary\":\"Summary of Leaf 16.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 17\",\"summary\":\"Summary of Leaf 17.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 18\",\"summary\":\"Summary of Leaf 18.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 19\",\"summary\":\"Summary of Leaf 19.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 20\",\"summary\":\"Summary of Leaf 20.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 21\",\"summary\":\"Summary of Leaf 21.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 22\",\"summary\":\"Summary of Leaf 22.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 23\",\"summary\":\"Summary of Leaf 23.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 24\",\"summary\":\"Summary of Leaf 24.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 25\",\"summary\":\"Summary of Leaf 25.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 26\",\"summary\":\"Summary of Leaf 26.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 27\",\"summary\":\"Summary of Leaf 27.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 28\",\"summary\":\"Summary of Leaf 28.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Far\",\"summary\":\"Two steps away.\",\"connections\":[]}]",
+            "documents": [
+              "Hub",
+              "Leaf 1",
+              "Leaf 2",
+              "Leaf 3",
+              "Leaf 4",
+              "Leaf 5",
+              "Leaf 6",
+              "Leaf 7",
+              "Leaf 8",
+              "Leaf 9",
+              "Leaf 10",
+              "Leaf 11",
+              "Leaf 12",
+              "Leaf 13",
+              "Leaf 14",
+              "Leaf 15",
+              "Leaf 16",
+              "Leaf 17",
+              "Leaf 18",
+              "Leaf 19",
+              "Leaf 20",
+              "Leaf 21",
+              "Leaf 22",
+              "Leaf 23",
+              "Leaf 24",
+              "Leaf 25",
+              "Leaf 26",
+              "Leaf 27",
+              "Leaf 28",
+              "Far"
+            ],
+            "searches": [
+              {
+                "query": "Hub",
+                "ranked": [
+                  "Hub"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Hub\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Hub\\\",\\n        \\\"summary\\\": \\\"The centre.\\\",\\n        \\\"connections\\\": [\\n          \\\"Leaf 1\\\",\\n          \\\"Leaf 2\\\",\\n          \\\"Leaf 3\\\",\\n          \\\"Leaf 4\\\",\\n          \\\"Leaf 5\\\",\\n          \\\"Leaf 6\\\",\\n          \\\"Leaf 7\\\",\\n          \\\"Leaf 8\\\",\\n          \\\"Leaf 9\\\",\\n          \\\"Leaf 10\\\",\\n          \\\"Leaf 11\\\",\\n          \\\"Leaf 12\\\",\\n          \\\"Leaf 13\\\",\\n          \\\"Leaf 14\\\",\\n          \\\"Leaf 15\\\",\\n          \\\"Leaf 16\\\",\\n          \\\"Leaf 17\\\",\\n          \\\"Leaf 18\\\",\\n          \\\"Leaf 19\\\",\\n          \\\"Leaf 20\\\",\\n          \\\"Leaf 21\\\",\\n          \\\"Leaf 22\\\",\\n          \\\"Leaf 23\\\",\\n          \\\"Leaf 24\\\",\\n          \\\"Leaf 25\\\",\\n          \\\"Leaf 26\\\",\\n          \\\"Leaf 27\\\",\\n          \\\"Leaf 28\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 1\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 1.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 2\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 3\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 4\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 5\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 6\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 7\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 8\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 9\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 9.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 10\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 10.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 11\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 11.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 12\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 12.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 13\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 13.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 14\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 14.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 15\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 15.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 16\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 16.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 17\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 17.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 18\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 18.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 19\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 19.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 20\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 20.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 21\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 21.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 22\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 22.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 23\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 23.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 24\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 24.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 25\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 25.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 26\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 26.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 27\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 27.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 28\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 28.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Far\\\",\\n        \\\"summary\\\": \\\"Two steps away.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-thirty-of-the-second-level",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Hub\",\"summary\":\"The centre.\",\"connections\":[\"Leaf 1\",\"Leaf 2\",\"Leaf 3\",\"Leaf 4\",\"Leaf 5\",\"Leaf 6\",\"Leaf 7\",\"Leaf 8\",\"Leaf 9\",\"Leaf 10\",\"Leaf 11\",\"Leaf 12\",\"Leaf 13\",\"Leaf 14\",\"Leaf 15\",\"Leaf 16\",\"Leaf 17\",\"Leaf 18\",\"Leaf 19\",\"Leaf 20\",\"Leaf 21\",\"Leaf 22\",\"Leaf 23\",\"Leaf 24\",\"Leaf 25\",\"Leaf 26\",\"Leaf 27\",\"Leaf 28\",\"Leaf 29\",\"Leaf 30\",\"Leaf 31\",\"Leaf 32\",\"Leaf 33\",\"Leaf 34\",\"Leaf 35\"]},{\"name\":\"Leaf 1\",\"summary\":\"Summary of Leaf 1.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 2\",\"summary\":\"Summary of Leaf 2.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 3\",\"summary\":\"Summary of Leaf 3.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 4\",\"summary\":\"Summary of Leaf 4.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 5\",\"summary\":\"Summary of Leaf 5.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 6\",\"summary\":\"Summary of Leaf 6.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 7\",\"summary\":\"Summary of Leaf 7.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 8\",\"summary\":\"Summary of Leaf 8.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 9\",\"summary\":\"Summary of Leaf 9.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 10\",\"summary\":\"Summary of Leaf 10.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 11\",\"summary\":\"Summary of Leaf 11.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 12\",\"summary\":\"Summary of Leaf 12.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 13\",\"summary\":\"Summary of Leaf 13.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 14\",\"summary\":\"Summary of Leaf 14.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 15\",\"summary\":\"Summary of Leaf 15.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 16\",\"summary\":\"Summary of Leaf 16.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 17\",\"summary\":\"Summary of Leaf 17.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 18\",\"summary\":\"Summary of Leaf 18.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 19\",\"summary\":\"Summary of Leaf 19.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 20\",\"summary\":\"Summary of Leaf 20.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 21\",\"summary\":\"Summary of Leaf 21.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 22\",\"summary\":\"Summary of Leaf 22.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 23\",\"summary\":\"Summary of Leaf 23.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 24\",\"summary\":\"Summary of Leaf 24.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 25\",\"summary\":\"Summary of Leaf 25.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 26\",\"summary\":\"Summary of Leaf 26.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 27\",\"summary\":\"Summary of Leaf 27.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 28\",\"summary\":\"Summary of Leaf 28.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 29\",\"summary\":\"Summary of Leaf 29.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 30\",\"summary\":\"Summary of Leaf 30.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 31\",\"summary\":\"Summary of Leaf 31.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 32\",\"summary\":\"Summary of Leaf 32.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 33\",\"summary\":\"Summary of Leaf 33.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 34\",\"summary\":\"Summary of Leaf 34.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Leaf 35\",\"summary\":\"Summary of Leaf 35.\",\"connections\":[\"Hub\",\"Far\"]},{\"name\":\"Far\",\"summary\":\"Two steps away.\",\"connections\":[]}]",
+            "documents": [
+              "Hub",
+              "Leaf 1",
+              "Leaf 2",
+              "Leaf 3",
+              "Leaf 4",
+              "Leaf 5",
+              "Leaf 6",
+              "Leaf 7",
+              "Leaf 8",
+              "Leaf 9",
+              "Leaf 10",
+              "Leaf 11",
+              "Leaf 12",
+              "Leaf 13",
+              "Leaf 14",
+              "Leaf 15",
+              "Leaf 16",
+              "Leaf 17",
+              "Leaf 18",
+              "Leaf 19",
+              "Leaf 20",
+              "Leaf 21",
+              "Leaf 22",
+              "Leaf 23",
+              "Leaf 24",
+              "Leaf 25",
+              "Leaf 26",
+              "Leaf 27",
+              "Leaf 28",
+              "Leaf 29",
+              "Leaf 30",
+              "Leaf 31",
+              "Leaf 32",
+              "Leaf 33",
+              "Leaf 34",
+              "Leaf 35",
+              "Far"
+            ],
+            "searches": [
+              {
+                "query": "Hub",
+                "ranked": [
+                  "Hub",
+                  "Leaf 35",
+                  "Far"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Hub\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Hub\\\",\\n        \\\"summary\\\": \\\"The centre.\\\",\\n        \\\"connections\\\": [\\n          \\\"Leaf 1\\\",\\n          \\\"Leaf 2\\\",\\n          \\\"Leaf 3\\\",\\n          \\\"Leaf 4\\\",\\n          \\\"Leaf 5\\\",\\n          \\\"Leaf 6\\\",\\n          \\\"Leaf 7\\\",\\n          \\\"Leaf 8\\\",\\n          \\\"Leaf 9\\\",\\n          \\\"Leaf 10\\\",\\n          \\\"Leaf 11\\\",\\n          \\\"Leaf 12\\\",\\n          \\\"Leaf 13\\\",\\n          \\\"Leaf 14\\\",\\n          \\\"Leaf 15\\\",\\n          \\\"Leaf 16\\\",\\n          \\\"Leaf 17\\\",\\n          \\\"Leaf 18\\\",\\n          \\\"Leaf 19\\\",\\n          \\\"Leaf 20\\\",\\n          \\\"Leaf 21\\\",\\n          \\\"Leaf 22\\\",\\n          \\\"Leaf 23\\\",\\n          \\\"Leaf 24\\\",\\n          \\\"Leaf 25\\\",\\n          \\\"Leaf 26\\\",\\n          \\\"Leaf 27\\\",\\n          \\\"Leaf 28\\\",\\n          \\\"Leaf 29\\\",\\n          \\\"Leaf 30\\\",\\n          \\\"Leaf 31\\\",\\n          \\\"Leaf 32\\\",\\n          \\\"Leaf 33\\\",\\n          \\\"Leaf 34\\\",\\n          \\\"Leaf 35\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 35\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 35.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Far\\\",\\n        \\\"summary\\\": \\\"Two steps away.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 1\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 1.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 2\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 3\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 4\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 5\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 6\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 7\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 8\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 9\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 9.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 10\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 10.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 11\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 11.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 12\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 12.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 13\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 13.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 14\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 14.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 15\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 15.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 16\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 16.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 17\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 17.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 18\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 18.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 19\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 19.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 20\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 20.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 21\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 21.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 22\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 22.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 23\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 23.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 24\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 24.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 25\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 25.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 26\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 26.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Leaf 27\\\",\\n        \\\"summary\\\": \\\"Summary of Leaf 27.\\\",\\n        \\\"connections\\\": [\\n          \\\"Hub\\\",\\n          \\\"Far\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-default",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-zero",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-negative",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-one",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-half",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-one-half",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-three",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-thousand",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string-zero",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string-padded",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string-hex",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string-text",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-string-empty",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-null",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-true",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-false",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-empty-array",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-array",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [
+              {
+                "query": "Entry 8",
+                "ranked": [
+                  "Entry 8",
+                  "Entry 7",
+                  "Entry 6",
+                  "Entry 5",
+                  "Entry 4",
+                  "Entry 3",
+                  "Entry 2",
+                  "Entry 1"
+                ]
+              },
+              {
+                "query": "Carol",
+                "ranked": [
+                  "Entry 5",
+                  "Entry 1",
+                  "Entry 2",
+                  "Entry 3",
+                  "Entry 4",
+                  "Entry 6",
+                  "Entry 7",
+                  "Entry 8"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 8\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 8.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 7\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 7\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 7.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 6\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 6\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 6.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Entry 5\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 5.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 4\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 1\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 1.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 2\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 2.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 1\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 4\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 4.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 3\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Entry 3\\\",\\n        \\\"summary\\\": \\\"Summary of Entry 3.\\\",\\n        \\\"connections\\\": [\\n          \\\"Entry 2\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-array-two",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-object",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-object-value-of",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Entry 8\\\",\\n    \\\"entries\\\": []\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"Carol\\\",\\n    \\\"entries\\\": []\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "depth-own-tostring",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Entry 1\",\"summary\":\"Summary of Entry 1.\",\"connections\":[]},{\"name\":\"Entry 2\",\"summary\":\"Summary of Entry 2.\",\"connections\":[\"Entry 1\"]},{\"name\":\"Entry 3\",\"summary\":\"Summary of Entry 3.\",\"connections\":[\"Entry 2\"]},{\"name\":\"Entry 4\",\"summary\":\"Summary of Entry 4.\",\"connections\":[\"Entry 3\"]},{\"name\":\"Entry 5\",\"summary\":\"Summary of Entry 5.\",\"connections\":[\"Entry 4\"]},{\"name\":\"Entry 6\",\"summary\":\"Summary of Entry 6.\",\"connections\":[\"Entry 5\"]},{\"name\":\"Entry 7\",\"summary\":\"Summary of Entry 7.\",\"connections\":[\"Entry 6\"]},{\"name\":\"Entry 8\",\"summary\":\"Summary of Entry 8.\",\"connections\":[\"Entry 7\"]}]",
+            "documents": [
+              "Entry 1",
+              "Entry 2",
+              "Entry 3",
+              "Entry 4",
+              "Entry 5",
+              "Entry 6",
+              "Entry 7",
+              "Entry 8"
+            ],
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot convert object to primitive value\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-documents",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "error": "Custom model requires a Custom Server URL"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Custom model requires a Custom Server URL\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-documents-rejection",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "nonError": "{\"error\":\"synthetic\"}"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Unknown error occurred\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-search",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": "Alice",
+                "error": "synthetic model failure"
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: synthetic model failure\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-second-search",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": "Alice",
+                "ranked": [
+                  "Alice",
+                  "Bob"
+                ]
+              },
+              {
+                "query": "Carol",
+                "nonError": "busy"
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Unknown error occurred\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-connection-search",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"A\",\"connections\":[\"Nobody\"]}]",
+            "documents": [
+              "A"
+            ],
+            "searches": [
+              {
+                "query": "A",
+                "ranked": [
+                  "A"
+                ]
+              },
+              {
+                "query": "Nobody",
+                "error": "synthetic model failure"
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: synthetic model failure\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-unknown-model",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "error": "Cannot read properties of null (reading 'data')"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot read properties of null (reading 'data')\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-custom-no-url",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "error": "Custom model requires a Custom Server URL"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Custom model requires a Custom Server URL\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-status",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "nonError": "{\"error\":\"synthetic\"}"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Unknown error occurred\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-query-terms-not-strings",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": 7,
+                "ranked": [
+                  "Alice",
+                  "Bob"
+                ]
+              },
+              {
+                "query": null,
+                "ranked": [
+                  "Bob",
+                  "Alice"
+                ]
+              },
+              {
+                "query": true,
+                "ranked": [
+                  "Alice",
+                  "Bob"
+                ]
+              },
+              {
+                "query": "x",
+                "ranked": [
+                  "Bob",
+                  "Alice"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": 7,\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": null,\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": true,\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      }\\n    ]\\n  },\\n  {\\n    \\\"queryTerm\\\": \\\"x\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"summary\\\": \\\"Summary of Bob.\\\",\\n        \\\"connections\\\": [\\n          \\\"Alice\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": \\\"Alice\\\",\\n        \\\"summary\\\": \\\"Summary of Alice.\\\",\\n        \\\"connections\\\": []\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-names-not-strings",
+      "result": {
+        "ops": [
+          {
+            "read": "null",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"summary\":\"No name.\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"undefined\\\" written successfully.\"}]"
+            }
+          },
+          {
+            "read": "[{\"summary\":\"No name.\",\"connections\":[]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"summary\":\"No name.\",\"connections\":[]},{\"name\":42,\"summary\":\"A number.\",\"connections\":[\"ok\"]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"42\\\" written successfully.\"}]"
+            }
+          },
+          {
+            "read": "[{\"summary\":\"No name.\",\"connections\":[]},{\"name\":42,\"summary\":\"A number.\",\"connections\":[\"ok\"]}]",
+            "documents": [],
+            "searches": [],
+            "written": "[{\"summary\":\"No name.\",\"connections\":[]},{\"name\":42,\"summary\":\"A number.\",\"connections\":[\"ok\"]},{\"name\":\"ok\",\"summary\":\"Text.\",\"connections\":[]}]",
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Memory entry \\\"ok\\\" written successfully.\"}]"
+            }
+          },
+          {
+            "read": "[{\"summary\":\"No name.\",\"connections\":[]},{\"name\":42,\"summary\":\"A number.\",\"connections\":[\"ok\"]},{\"name\":\"ok\",\"summary\":\"Text.\",\"connections\":[]}]",
+            "documents": [
+              null,
+              42,
+              "ok"
+            ],
+            "searches": [
+              {
+                "query": "ok",
+                "ranked": [
+                  "ok",
+                  42
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"ok\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"ok\\\",\\n        \\\"summary\\\": \\\"Text.\\\",\\n        \\\"connections\\\": []\\n      },\\n      {\\n        \\\"name\\\": 42,\\n        \\\"summary\\\": \\\"A number.\\\",\\n        \\\"connections\\\": [\\n          \\\"ok\\\"\\n        ]\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "read-entries-not-objects",
+      "result": {
+        "ops": [
+          {
+            "read": "[7,\"s\",true,[1],{\"name\":5},{\"name\":\"Bob\",\"connections\":[5,\"5\"]}]",
+            "documents": [
+              null,
+              5,
+              "Bob"
+            ],
+            "searches": [
+              {
+                "query": "Bob",
+                "ranked": [
+                  "Bob"
+                ]
+              },
+              {
+                "query": "5",
+                "ranked": [
+                  "Bob"
+                ]
+              }
+            ],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"[\\n  {\\n    \\\"queryTerm\\\": \\\"Bob\\\",\\n    \\\"entries\\\": [\\n      {\\n        \\\"name\\\": \\\"Bob\\\",\\n        \\\"connections\\\": [\\n          5,\\n          \\\"5\\\"\\n        ]\\n      },\\n      {\\n        \\\"name\\\": 5\\n      }\\n    ]\\n  }\\n]\"}]"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
