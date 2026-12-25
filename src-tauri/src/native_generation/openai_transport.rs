@@ -356,9 +356,6 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budge
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
 enum Received { Text(Text), Lines(Vec<Text>) }
 
-/// A buffered reply and why the model ended each of its results.
-type Finished = (Received, Vec<Option<String>>);
-
 fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, Failure> {
     let (messages, prompt) = format_messages(messages, config, budget)?;
     build_formatted(messages, config, prompt, budget).map_err(|error| match error {
@@ -376,7 +373,7 @@ fn first_spec(request: &mut BuiltRequest) -> HttpRequestSpec {
 }
 
 async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
-    context: &TransportContext) -> Result<Finished, Failure> {
+    context: &TransportContext) -> Result<Received, Failure> {
     let budget = &context.budget;
     // Even without offers, a provider may ask for tools. Only listed names can run.
     let mut built = build_for_send(messages, config, budget)?;
@@ -439,8 +436,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
             responses_response::read_buffered(&reply, &parse, budget).map_err(decode_error)?
         };
         return match outcome.result {
-            // Only a streamed answer of the Responses API says why it ended.
-            ResponsesOutcome::Success(text) => Ok((Received::Text(output_secrets.output(text, budget)?), Vec::new())),
+            ResponsesOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
             ResponsesOutcome::Fail(shown) => {
                 let category = if (200..300).contains(&status) { "decode" } else { "http" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
@@ -452,12 +448,11 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
         extract_json: config.extract_json.as_ref(), http_error_prefix: &empty };
     let multiline = |texts: Vec<Text>| texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
         .map(Received::Lines);
-    let finish = |reasons: Vec<Option<&Text>>| transport::finish_reasons(reasons, &output_secrets, budget);
     let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget);
     match outcome {
         Ok(outcome) => match outcome.result {
-            Buffered::Success(text) => Ok((Received::Text(output_secrets.output(text, budget)?), finish(outcome.finish.iter().map(Option::as_ref).collect())?)),
-            Buffered::Multiline(texts) => Ok((multiline(texts)?, finish(outcome.finish.iter().map(Option::as_ref).collect())?)),
+            Buffered::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+            Buffered::Multiline(texts) => multiline(texts),
             Buffered::Fail(shown) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
@@ -467,8 +462,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
                 let (Some((session, mut machine)), Some(body)) = (kept, body) else { return Err(unsupported()) };
                 let mut sender = ChatFollowUp { config, limits };
                 match tool_driver::run_buffered(&mut machine, status, &body, session, &mut sender, context).await? {
-                    LoopOutcome::Success(text) => Ok((Received::Text(output_secrets.output(text, budget)?), finish(machine.finish_reasons())?)),
-                    LoopOutcome::Multiline(texts) => Ok((multiline(texts)?, finish(machine.finish_reasons())?)),
+                    LoopOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+                    LoopOutcome::Multiline(texts) => multiline(texts),
                     LoopOutcome::Fail { text, failure, .. } => {
                         let category = if failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                         Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
@@ -531,18 +526,16 @@ pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &O
             *prefix = Some(http::HTTP_ERROR_PREFIX);
         }
     }
-    let mut delivery = Delivery::new(context, sink);
     let result = match result {
-        Ok((reply, finish)) => {
-            delivery.finished(finish);
-            match reply {
-                Received::Text(text) => delivery.publish_buffered(Value::Text(text), limits).await,
-                Received::Lines(texts) => delivery.publish_multiline(MessageRole::Char, texts, limits).await,
-            }
+        Ok(Received::Text(text)) => Ok(text),
+        Ok(Received::Lines(texts)) => {
+            let mut delivery = Delivery::new(context, sink);
+            let result = delivery.publish_multiline(MessageRole::Char, texts, limits).await;
+            return delivery.settle(result);
         }
         Err(failure) => Err(failure),
     };
-    delivery.settle(result)
+    http::deliver(result, limits, context, sink).await
 }
 
 fn stream_failure(error: BuildError, stage: Stage, detail: &'static str, status: u16) -> Failure {
@@ -611,27 +604,16 @@ impl OpenAiStream<'_> {
         }.map_err(|error| stream_failure(error, Stage::StreamJson, "stream-reply", status))
     }
 
-    /// Why the model ended the answer, once the stream is over.
-    fn finish_reasons(&self) -> Vec<Option<&Text>> {
-        match self {
-            Self::Chat(session) => vec![session.finish_reason()],
-            Self::Responses(session) => vec![session.finish_reason()],
-            Self::Tools(machine, _) => machine.finish_reasons(),
-        }
-    }
-
     fn finish(&mut self, secrets: &DiagnosticSecrets, status: u16, budget: &Budget) -> Result<RoundEnd<'_>, Failure> {
         let failed = |error| stream_failure(error, Stage::StreamJson, "stream-reply", status);
         let tools = || http::diagnostic("decode", Stage::StreamJson, Some("unsupported-reply"), Some(status), None);
         match self {
-            Self::Chat(session) => {
-                // The end of the body can complete one more event.
-                let latest = session.end(budget).map_err(failed)?.then(|| session.snapshot(budget)).transpose().map_err(failed)?;
-                match session.finish(budget).map_err(failed)? {
-                    StreamEnd::Complete => Ok(RoundEnd::Complete(latest)),
-                    StreamEnd::ToolRound(_) => Err(tools()),
-                }
-            }
+            Self::Chat(session) => match session.finish(budget).map_err(failed)? {
+                StreamEnd::Complete => Ok(RoundEnd::Complete(None)),
+                StreamEnd::Errored(message) => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"),
+                    Some(status), Some(secrets.shown(&message, budget)?))),
+                StreamEnd::ToolRound(_) => Err(tools()),
+            },
             Self::Responses(session) => {
                 let end = session.finish_latest(budget).map_err(failed)?;
                 if end.decline.is_some() { return Err(tools()); }
@@ -833,7 +815,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
     };
     if let Ok(terminal) = result {
         if terminal.is_some() { delivery.stream_updated(); }
-        delivery.finished(transport::finish_reasons(session.finish_reasons(), &output_secrets, budget)?);
         // Responses emits an empty fallback on its first flush. Chat can close without emitting anything.
         if !delivery.has_stream_update() && !config.is_responses() {
             return delivery.publish_snapshot(Value::Undefined, limits, false, true).await;

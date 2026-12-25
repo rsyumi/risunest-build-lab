@@ -58,8 +58,6 @@ pub struct Projected {
     pub sampling: Vec<(Text, Value)>,
     /// `getGenerationModelString(aiModel)`, the model name a generation records.
     pub label: Text,
-    /// `arg.chatSessionId`, which only a chat's own request sets.
-    pub chat_session_id: Option<Text>,
     pub settings: Settings,
     responses_sampling: Option<SamplingSettings>,
     model_tools_search: bool,
@@ -110,7 +108,6 @@ impl Projected {
             multi_gen,
             main_model_has_image_input: self.main_model_has_image_input,
             instruct_prompt: None,
-            chat_session_id: self.chat_session_id.as_ref(),
             settings: &self.settings,
         }
     }
@@ -133,7 +130,7 @@ impl Projected {
                 .map(|(key, value)| Ok((key.copy(budget)?, value.copy(budget)?))).collect::<Result<_, Error>>()?,
         };
         let inputs = ResponsesInputs { ai_model: &self.ai_model, key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), key_identifier: None,
-            max_tokens: self.max_tokens, chat_session_id: self.chat_session_id.as_ref(), sampling, settings: &settings };
+            max_tokens: self.max_tokens, sampling, settings: &settings };
         responses_request::build_request(call, &inputs, decode_tool_call, budget)
     }
 }
@@ -270,7 +267,6 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         main_model_has_image_input,
         sampling,
         label,
-        chat_session_id: None,
         responses_sampling,
         model_tools_search: responses && stored::items(reader.get("modelTools")).iter()
             .any(|tool| matches!(tool, Value::Text(name) if name.equals_ascii(b"search"))),

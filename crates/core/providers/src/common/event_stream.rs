@@ -145,8 +145,6 @@ mod tests {
             ("data: {\"a\":1}\n\ndata: [DONE]\n\n", &["{\"a\":1}", "[DONE]"]),
             ("data: {\"a\":1}\r\n\r\ndata: x\r\n\r\n", &["{\"a\":1}", "x"]),
             ("data: {\"a\":1}\r\rdata: {\"b\":2}\r\r", &["{\"a\":1}", "{\"b\":2}"]),
-            // The line feed after a carriage return is no blank line.
-            ("data: {\"a\":\r\ndata: 1}\r\n\r\n", &["{\"a\":\n1}"]),
             // Other fields and comments neither add to an event nor end it.
             (": ping\nevent: message\nid: 7\ndata\ndata: {\"a\":\n: ping\ndata:1}\nretry: 5\n\n", &["{\"a\":\n1}"]),
             // One white-space character after the colon belongs to the field.

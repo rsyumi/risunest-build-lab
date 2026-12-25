@@ -355,6 +355,17 @@ enum GeminiStream<'a> {
 }
 
 impl GeminiStream<'_> {
+    /// Reads a part of the body, or its end without one: whether there is a new snapshot.
+    fn read(&mut self, part: Option<&[u8]>, status: u16, sender: &GeminiFollowUp<'_>, budget: &Budget) -> Result<bool, Failure> {
+        let units = sender.limits.max_output_value_units;
+        match self {
+            Self::Plain(reader) => match part { Some(part) => reader.push(part, units, budget), None => reader.end(units, budget) }
+                .map_err(|error| provider_error(error, Stage::StreamJson, Some(status), &sender.secrets.diagnostics, budget)),
+            Self::Tools(machine, tools) => match part { Some(part) => machine.push_stream(part, units, budget), None => machine.end_stream(units, budget) }
+                .map_err(|error| sender.machine_failure(error, tools.tools_ran())),
+        }
+    }
+
     fn snapshot(&self, budget: &Budget) -> Result<Text, Failure> {
         match self {
             Self::Plain(reader) => reader.snapshot(budget),
@@ -395,17 +406,20 @@ async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender
                 }
             }
         };
+        let mut ended = false;
         let pushed = match part {
-            Ok(Some(part)) => match session {
-                GeminiStream::Plain(reader) => reader.push(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget)
-                    .map_err(|error| provider_error(error, Stage::StreamJson, Some(status), &sender.secrets.diagnostics, budget)),
-                GeminiStream::Tools(machine, tools) => machine.push_stream(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget)
-                    .map_err(|error| sender.machine_failure(error, tools.tools_ran())),
-            },
-            Ok(None) => return Ok((session.snapshot(budget)?, pending)),
+            Ok(Some(part)) => session.read(Some(part.bytes()), status, sender, budget),
+            Ok(None) => {
+                ended = true;
+                session.read(None, status, sender, budget)
+            }
             Err(error) => Err(http::read_failure(error.into(), status)),
         };
         match pushed {
+            Ok(updated) if ended => {
+                if updated { delivery.stream_updated(); }
+                return Ok((session.snapshot(budget)?, pending || updated));
+            }
             Ok(true) => {
                 delivery.stream_updated();
                 if delivery.stream_ready_at().is_some() { pending = true; }

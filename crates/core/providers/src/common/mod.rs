@@ -9,7 +9,6 @@ pub mod js;
 pub mod jsprop;
 pub mod owner;
 pub mod params;
-pub(crate) mod prompt_cache;
 pub mod reformat;
 #[cfg(test)]
 pub(crate) mod replay_kit;
