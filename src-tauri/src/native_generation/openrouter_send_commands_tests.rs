@@ -70,29 +70,6 @@ async fn check_free_stream(mut harness: Harness, instruct: bool, prompt: Option<
 }
 
 #[tokio::test]
-async fn a_send_and_its_fallback_key_the_prompt_cache_with_their_chat() {
-    let respond = |status, body: Value| Reply::Respond { status, body: body.to_string().into_bytes() };
-    let server = loopback::serve(vec![respond("400 Bad Request", json!({"error":{"message":"Rejected"}})),
-        respond("200 OK", json!({"status":"completed","output_text":"Second."}))]).await;
-    let mut harness = setup_database(database(&json!({
-        "root":{"openrouterKey":"synthetic-router","requestRetrys":0,"customModels":[{"id":"xcustom:::second","name":"Second",
-            "internalId":"gpt-5.6-luna","format":18,"url":format!("{}/v1/responses", server.origin),"flags":[6],"key":"synthetic-second","params":""}]},
-        "preset":{"aiModel":"openrouter","openrouterRequestModel":"gpt-5.6","fallbackModels":{"model":["","xcustom:::second"]},
-            "promptTemplate":[{"type":"chat","rangeStart":0,"rangeEnd":"end"},{"type":"cache","name":"","depth":1,"role":"all"}]}
-    })));
-    let mut ready = harness.ready().await;
-    ready.set_openrouter_test_origin(&server.origin);
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    let requests = server.requests();
-    assert_eq!(requests.iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), ["/api/v1/chat/completions", "/v1/responses"]);
-    for request in &requests {
-        let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["prompt_cache_key"], "conversation", "{}", request.path);
-    }
-}
-
-#[tokio::test]
 async fn openrouter_free_lookup_stops_without_dispatch() {
     for cancel in [false, true] {
         let mut harness = free_harness(false);

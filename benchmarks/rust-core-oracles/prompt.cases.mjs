@@ -3,7 +3,7 @@
 // `node benchmarks/rust-core-oracles/prompt.cases.mjs` and then the oracle with RUST_CORE_ORACLE_WRITE=1 to refresh the
 // expectations. A case's `decline` names the input the Rust machine declines before any host request, dropping the
 // changes collected by then; the oracle still records what TS does with it.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -423,6 +423,39 @@ function writeSend() {
             ['user', 'Next.'],
         ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
     )
+    // Every reasoning block of a message is its own thought, and the line breaks behind it go with it. An opening tag
+    // without an end of its own is text of the block around it.
+    cases.push({ id: 'thoughts-nested-blocks', messages: [
+        msg('char', 'Before.\n<Thoughts>Outer <Thoughts>inner</Thoughts> rest</Thoughts>\n\nBetween.\n<Thoughts>Second\nblock</Thoughts>\n\n\nAfter.', 'tn-a'),
+        msg('user', '<Thoughts>One</Thoughts>\n<Thoughts>Two</Thoughts>\nQuestion.', 'tn-b'),
+        msg('char', 'Mentions <Thoughts>a <Thoughts> tag</Thoughts>\n\nOpen answer.', 'tn-c')] })
+
+    // The part of the prompt each input token comes from. These models join system messages that follow each other, so
+    // one message can hold several parts and its count is shared out between them.
+    const joined = { tokenizer: 'none', capture: 'replacer' }
+    addLore('tokens-format-order', [lore('Order lore.'), placed('before_desc', 'Lore before.'), placed('after_desc', 'Lore after.', 'user'),
+        lore('@@depth 0\nLore at the end.'), lore('@@depth 1\nLore between the chats.'),
+        lore('@@reverse_depth 1\n@@role user\nLore below the start.')], { ...joined, preset: { aiModel: 'gpt4o' },
+        root: { jailbreakToggle: true, chainOfThought: true }, character: { depth_prompt: { depth: 2, prompt: 'Depth note.' } } })
+    // The lorebook blocks place the same entries again: with what joined them before, below another block, twice in a row.
+    addLore('tokens-repeated-blocks', [lore('Lore.', { insertorder: 200 }), lore('Synthetic persona.')], { ...joined,
+        preset: { aiModel: 'claude-synthetic', promptTemplate: [
+            { type: 'lorebook' }, { type: 'persona' }, { type: 'chat', rangeStart: 0, rangeEnd: 1 },
+            { type: 'plain', type2: 'main', text: ' Template main. \n', role: 'system' }, { type: 'lorebook' },
+            { type: 'description', innerFormat: '<desc>{{slot}}</desc>' }, { type: 'chat', rangeStart: 1, rangeEnd: -1 },
+            { type: 'lorebook' }, { type: 'lorebook' }, { type: 'chat', rangeStart: -1, rangeEnd: 'end' },
+            { type: 'authornote' }, { type: 'postEverything' }] } })
+    // The first block places the chats as they are and the last one as system text, which joins the block before it.
+    addLore('tokens-chat-as-system', [placed('before_desc', 'Lore before.'), lore('@@depth 1\nLore between the chats.')], { ...joined,
+        preset: { aiModel: 'gpt4o', promptSettings: ps({ sendChatAsSystem: true, postEndInnerFormat: 'Final format line.' }), promptTemplate: [
+            { ...chatAll, chatAsOriginalOnSystem: true }, { type: 'description' }, mainPlain, chatAll, { type: 'postEverything' }] } })
+    // A Lua listener turns the messages around, rewrites one, leaves one out, repeats one and adds one.
+    cases.push({ id: 'tokens-request-edit', ...joined, decline: 'trigger-effect-triggerlua', preset: { aiModel: 'gpt4o' },
+        character: { triggerscript: startTrigger({ type: 'triggerlua', code: 'listenEdit("editRequest", function(id, value)\n'
+            + '  local edited = {}\n  for i = #value, 1, -1 do edited[#edited + 1] = value[i] end\n'
+            + '  edited[1].content = edited[1].content .. " Rewritten."\n  table.remove(edited, 2)\n'
+            + '  edited[#edited + 1] = { role = edited[2].role, content = edited[2].content }\n'
+            + '  edited[#edited + 1] = { role = "user", content = "Added." }\n  return edited\nend)\n' }) } })
     write('send', { schema: 1, base, cases })
     return cases.length
 }
@@ -432,7 +465,7 @@ const mirrorKeys = [
     'apiType', 'localNetworkMode', 'localNetworkTimeoutSec', 'mainPrompt', 'jailbreak', 'globalNote', 'temperature', 'maxContext',
     'maxResponse', 'frequencyPenalty', 'PresensePenalty', 'formatingOrder', 'aiModel', 'subModel', 'currentPluginProvider', 'textgenWebUIStreamURL',
     'textgenWebUIBlockingURL', 'forceReplaceUrl', 'promptPreprocess', 'bias', 'koboldURL', 'proxyKey', 'ooba', 'ainconfig',
-    'proxyRequestModel', 'openrouterRequestModel', 'promptTemplate', 'NAIadventure', 'NAIappendName', 'localStopStrings', 'autoSuggestPrompt', 'autoSuggestPrefix',
+    'proxyRequestModel', 'openrouterRequestModel', 'openrouterRequestModelName', 'promptTemplate', 'NAIadventure', 'NAIappendName', 'localStopStrings', 'autoSuggestPrompt', 'autoSuggestPrefix',
     'autoSuggestClean', 'customProxyRequestModel', 'reverseProxyOobaArgs', 'top_p', 'promptSettings', 'repetition_penalty', 'min_p', 'top_a',
     'openrouterProvider', 'useInstructPrompt', 'customPromptTemplateToggle', 'templateDefaultVariables', 'moduleIntergration', 'top_k', 'instructChatTemplate', 'JinjaTemplate',
     'jsonSchemaEnabled', 'jsonSchema', 'strictJsonSchema', 'extractJson', 'namedMessageRole', 'messageNameTemplate', 'seperateParametersEnabled', 'seperateParameters',
@@ -465,6 +498,9 @@ function writeSettings() {
             formatingOrder: ['main', 'description', 'personaPrompt', 'chats', 'lastChat', 'jailbreak', 'lorebook', 'globalNote', 'authorNote'],
         },
     }
+    // The default suggestion prompt of an older version, which a load replaces.
+    const prompts = readFileSync(new URL('../../src/ts/storage/defaultPrompts.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+    const suggestions = /legacyAutoSuggestPrompt = `([^`]*)`/.exec(prompts)[1]
     const models = (memory) => ({ memory, emotion: '', translate: '', otherAx: '' })
     const parameters = (memory) => ({ memory, emotion: {}, translate: {}, otherAx: {}, overrides: {} })
     const cases = [
@@ -540,6 +576,27 @@ function writeSettings() {
             fallbackModels: { emotion: [''], memory: ['memory-model', ''], model: ['', 'fallback-model'], otherAx: [], translate: [] },
             NAIsettings: { topK: 1 }, promptSettings: { assistantPrefill: 'Synthetic prefill.' }, seperateParameters: { memory: {} },
             promptTemplate: [{ type: 'plain', type2: 'normal', role: 'assistant', text: 'Synthetic card.' }], formatingOrder: ['chats'] } } },
+        // The preset is saved with it after the load, which would replace it.
+        { id: 'preset-suggestion-prompt-old', edit: { set: { botPresets: [{ ...base.preset, autoSuggestPrompt: suggestions }] } } },
+        { id: 'preset-suggestion-prompt-own', preset: { autoSuggestPrompt: `${suggestions}\n` } },
+        { id: 'preset-negative-suggestion-prompt-old', edit: { set: { botPresetsId: -1, autoSuggestPrompt: suggestions } } },
+        { id: 'preset-openrouter-name', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
+            preset: { openrouterRequestModel: 'synthetic/model', openrouterRequestModelName: 'Synthetic name' } },
+        { id: 'preset-openrouter-without-name', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
+            preset: { openrouterRequestModel: 'synthetic/model' } },
+        { id: 'preset-openrouter-name-only', root: { openrouterRequestModel: 'root/model', openrouterRequestModelName: 'Root name' },
+            preset: { openrouterRequestModelName: 'Synthetic name' } },
+        { id: 'preset-negative-openrouter-name', edit: { set: { botPresetsId: -1, openrouterRequestModel: 'root/model',
+            openrouterRequestModelName: 'Root name' } } },
+        // A preset or a protected value that lacks members of a map gets them empty; another value stays.
+        { id: 'preset-maps-partial', preset: { seperateModels: { memory: 'preset-memory', emotion: null }, seperateParameters: { otherAx: { top_p: 0.5 } },
+            fallbackModels: { model: ['preset-fallback', ''], translate: null } } },
+        { id: 'preset-maps-odd', preset: { seperateModels: 'text', seperateParameters: 5, fallbackModels: [] } },
+        { id: 'protected-maps-partial', root: { doNotChangeSeperateModels: true, doNotChangeFallbackModels: true,
+            disableSeperateParameterChangeOnPresetChange: true, protectedPresetValues: { seperateModels: { translate: 'protected-translate' },
+                seperateParameters: { emotion: { top_k: 1 } }, fallbackModels: {} } } },
+        { id: 'preset-negative-maps-partial', edit: { set: { botPresetsId: -1, seperateModels: { otherAx: 'root-other' },
+            seperateParameters: { emotion: null }, fallbackModels: { model: ['', 'root-fallback'] } } } },
     ]
     write('settings', { schema: 1, base, cases })
     return cases.length

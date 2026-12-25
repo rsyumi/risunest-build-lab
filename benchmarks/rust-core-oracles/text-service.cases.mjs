@@ -10,7 +10,7 @@
 // - scripts: { text, index?, conditions? };
 // - display: { text }, an `editdisplay` text that belongs to no message and no character;
 // - lore: nothing;
-// - markdown: { texts, postTranslation?, tex?, code? }, where `tex` are the formulas and `code` the [language, code]
+// - markdown: { texts, postTranslation?, inline?, tex?, code? }, where `tex` are the formulas and `code` the [language, code]
 //   blocks that the page renders for each text.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -186,6 +186,8 @@ const markdown = (id, texts, values = {}) => add(id, 'markdown', { texts, tex: t
 markdown('markdown-texts', ['**bold** *italic* ~~gone~~', '# Title\n\n- a\n- b\n\n> quote', '"spoken" and \'thought\'', '<div>raw</div>\n\n<script>x</script>', '', 'line one\nline two'])
 markdown('markdown-code', ['```js\nlet a = 1\n```', '`inline`'])
 markdown('markdown-math', ['before $$x^2$$ after', '$$\\frac{1}{2}$$ and $$\\bad{$$'], { tex: [['x^2'], ['\\frac{1}{2}', '\\bad{']] })
+markdown('markdown-inline', ['plain', '**bold** and "spoken"', 'one\n\ntwo\n', '\n    # Title\n    - a\n', 'a & b <b>c</b>', '', '$$x$$ *y*'],
+    { inline: true, tex: [[], [], [], [], [], [], ['x']] })
 markdown('markdown-quotes', ['"spoken" and \'thought\''], { root: { customQuotes: true, customQuotesData: ['<<', '>>', '<', '>'] } })
 markdown('markdown-plain-quotes', ['"spoken"\n\n> quote'], { root: { unformatQuotes: true, blockquoteStyling: true } })
 markdown('markdown-translation', ['<div>\n    <b>x</b>\n    kept\n</div>\n\ntext **b**\n\n```js\nlet a = "<b>"\n```\n\n```zzz\nplain\n```'], { postTranslation: true, code: [[['javascript', 'let a = "<b>"\n']]] })

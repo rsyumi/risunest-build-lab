@@ -3,22 +3,22 @@
   "generator": "benchmarks/generation-send/anthropic-oracle.test.ts",
   "fixtureSha256": "2abc1667a10bb8a24a10618a014a5b543cf563eeb25e978ac573cc23913c6edf",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "a6e25203f3dc83011ef476d96fa296dcba0ed41cf155af127bd674d090834e7b",
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
-    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
+    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
-    "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
-    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
-    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
+    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
+    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/effectiveIdentityState.ts": "0200ba56b1771e75c5e3b7ba3d0973d593a34fb7d413809343abbce1caff6006",
     "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
     "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
-    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
-    "src/ts/storage/persistentDataRuntime.svelte.ts": "b906d9931eafa4701fcb6796b9fe3f81e72ff7757361082fdb867cbc7a91fafc",
+    "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
+    "src/ts/conversationMutations.ts": "f40bad5f447873de90bd42acffb9128f57d4266a555b8cf02940fe3de92c9277",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "36dfe49d65780f5d7aaed175cbb9c310c80ab8358768050baa14de59dd485c2d",
     "src/ts/process/templates/templates.ts": "cc7e519693e08015f14d4b6aba8169553d61cb56489ebd90d158d9e41da05fea"
   },
   "node": "v24.12.0",
@@ -200,6 +200,7 @@
             "autoSuggestPrompt": "",
             "autoSuggestPrefix": "",
             "OAIPrediction": "",
+            "requestLocation": "",
             "autoSuggestClean": true,
             "imageCompression": true,
             "enableBlockPartialEdit": false,
@@ -252,9 +253,12 @@
             },
             "openrouterKey": "",
             "openrouterRequestModel": "anthropic/claude-2",
+            "openrouterRequestModelName": "",
+            "openrouterInputMode": "list",
             "nanogptKey": "",
             "nanogptRequestModel": "",
             "nanogptRequestModelName": "",
+            "nanogptInputMode": "list",
             "nanogptProvider": "",
             "nanogptSubscriptionState": "",
             "nanogptUseSubscriptionEndpoint": false,
@@ -278,6 +282,7 @@
             },
             "assetWidth": -1,
             "animationSpeed": 0.4,
+            "radiusScale": 1,
             "colorScheme": {
               "bgcolor": "#282a36",
               "darkbg": "#21222c",
@@ -437,12 +442,25 @@
             "vertexPrivateKey": "",
             "vertexRegion": "global",
             "seperateParametersEnabled": false,
+            "seperateModels": {
+              "memory": "",
+              "emotion": "",
+              "translate": "",
+              "otherAx": ""
+            },
             "seperateParameters": {
               "memory": {},
               "emotion": {},
               "translate": {},
               "otherAx": {},
               "overrides": {}
+            },
+            "fallbackModels": {
+              "memory": [],
+              "emotion": [],
+              "translate": [],
+              "otherAx": [],
+              "model": []
             },
             "customFlags": [],
             "enableCustomFlags": false,
@@ -642,13 +660,6 @@
                 "action": "loadout"
               }
             ],
-            "fallbackModels": {
-              "memory": [],
-              "emotion": [],
-              "translate": [],
-              "otherAx": [],
-              "model": []
-            },
             "customModels": [],
             "authRefreshes": [],
             "openAIFlexProcessing": false,
@@ -727,12 +738,6 @@
             "thinkingTokens": null,
             "outputImageModal": false,
             "seperateModelsForAxModels": false,
-            "seperateModels": {
-              "memory": "",
-              "emotion": "",
-              "translate": "",
-              "otherAx": ""
-            },
             "fallbackWhenBlankResponse": false
           },
           "preset": {
@@ -1087,7 +1092,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 949,
@@ -1280,7 +1286,7 @@
                   1.5
                 ]
               ],
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -1386,7 +1392,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -1562,7 +1569,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -1661,7 +1668,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -1838,7 +1846,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -1944,7 +1952,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -2121,7 +2130,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -2227,7 +2236,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -2410,7 +2420,7 @@
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
               "proxyKey": "<redacted>",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "synthetic-proxy-claude",
               "promptSettings": {
@@ -2517,7 +2527,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "custom-synthetic-proxy-claude",
                 "inputTokens": 45,
@@ -2701,7 +2712,7 @@
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
               "proxyKey": "<redacted>",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "synthetic-proxy-claude",
               "promptSettings": {
@@ -2808,7 +2819,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "custom-synthetic-proxy-claude",
                 "inputTokens": 45,
@@ -2985,7 +2997,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -3091,7 +3103,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-opus-4-7",
                 "inputTokens": 53,
@@ -3268,7 +3281,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -3375,7 +3388,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -3551,7 +3565,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -3703,7 +3717,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -3741,7 +3756,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 69,
@@ -3935,7 +3951,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -4059,7 +4075,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 42,
@@ -4254,7 +4271,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -4386,7 +4403,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 42,
@@ -4575,7 +4593,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -4693,7 +4711,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 42,
@@ -4883,7 +4902,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -5009,7 +5028,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 42,
@@ -5197,7 +5217,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -5315,7 +5335,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 54,
@@ -5492,7 +5513,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -5608,7 +5629,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 26,
@@ -5787,7 +5809,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -5895,7 +5917,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -6072,7 +6095,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -6168,7 +6191,7 @@
                   "application/json"
                 ]
               ],
-              "body": "{\"model\":\"claude-opus-4-7\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Start\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic greeting.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"First question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First answer.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Second question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic ending.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Please continue the synthetic explanation.\"}]}],\"system\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\",\"max_tokens\":1000,\"stream\":false,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"high\"}}",
+              "body": "{\"model\":\"claude-opus-4-7\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Start\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic greeting.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"First question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"First answer.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Second question.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic visible reply. Synthetic ending.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Please continue the synthetic explanation.\"}]}],\"system\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\",\"max_tokens\":1000,\"stream\":false,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"high\"}}",
               "wire": {
                 "origin": "primary",
                 "path": "/v1/messages",
@@ -6224,7 +6247,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-opus-4-7",
                 "inputTokens": 53,
@@ -6262,10 +6286,11 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-opus-4-7",
-                "inputTokens": 69,
+                "inputTokens": 74,
                 "outputTokens": 1000,
                 "maxContext": 4000,
                 "stageTimingKeys": [
@@ -6451,7 +6476,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -6569,7 +6594,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-2.1",
                 "inputTokens": 52,
@@ -6756,7 +6782,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -6870,7 +6896,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 53,
@@ -7060,7 +7087,7 @@
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
               "proxyKey": "<redacted>",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "synthetic-proxy-claude",
               "promptSettings": {
@@ -7167,7 +7194,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "custom-synthetic-proxy-claude",
                 "inputTokens": 45,
@@ -7414,7 +7442,7 @@
               "PresensePenalty": 70,
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "",
               "promptSettings": {
@@ -7520,7 +7548,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "claude-sonnet-4-6",
                 "inputTokens": 202,
@@ -7774,7 +7803,7 @@
               "textgenWebUIStreamURL": "wss://localhost/api/",
               "textgenWebUIBlockingURL": "https://localhost/api/",
               "proxyKey": "<redacted>",
-              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+              "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
               "openrouterRequestModel": "openai/gpt-3.5-turbo",
               "customProxyRequestModel": "synthetic-proxy-claude",
               "promptSettings": {
@@ -7881,7 +7910,8 @@
                   "maxContext",
                   "model",
                   "outputTokens",
-                  "stageTiming"
+                  "stageTiming",
+                  "tokenBreakdown"
                 ],
                 "model": "custom-synthetic-proxy-claude",
                 "inputTokens": 169,

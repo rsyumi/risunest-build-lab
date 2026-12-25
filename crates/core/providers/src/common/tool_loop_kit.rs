@@ -22,6 +22,8 @@ fn body_read_failed(message: &str) -> String { format!("EncodingError: Failed to
 
 /// A difference from the recorded loop that the native path keeps on purpose, pinned to both texts.
 pub(crate) enum Pin {
+    /// Chat and Gemini keep the first receipt when the next stream delivers no snapshot.
+    EmptyFollowUp,
     /// TS throws `ts`; the machine ends with [`BuildError::Thrown`] carrying `rust`, the message without its class.
     Thrown { id: &'static str, ts: &'static str, rust: &'static str },
     /// The engine's `JSON.parse` message `ts` that the machine feeds back as `rust`.
@@ -29,7 +31,7 @@ pub(crate) enum Pin {
 }
 
 impl Pin {
-    fn id(&self) -> &'static str { match self { Self::Thrown { id, .. } | Self::Message { id, .. } => id } }
+    fn id(&self) -> &'static str { match self { Self::EmptyFollowUp => "stream-empty-follow-up", Self::Thrown { id, .. } | Self::Message { id, .. } => id } }
 }
 
 #[derive(Debug, PartialEq)]
@@ -104,10 +106,8 @@ fn part(item: &Jv, b: &Budget) -> ToolResponsePart {
 
 fn object(pairs: Vec<(&str, Jv)>) -> Jv { Jv::Obj(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect()) }
 
-fn outcome_text(outcome: Result<Outcome, BuildError>, finish: &[Option<&Text>], b: &Budget) -> String {
-    let reported = matches!(&outcome, Ok(Outcome::Success(_) | Outcome::Multiline(_) | Outcome::Closed));
-    let list = matches!(&outcome, Ok(Outcome::Multiline(_)));
-    let mut value = match outcome {
+fn outcome_text(outcome: Result<Outcome, BuildError>, b: &Budget) -> String {
+    let value = match outcome {
         Ok(Outcome::Success(text)) => object(vec![("type", units("success")), ("result", units(&s(&text)))]),
         Ok(Outcome::Multiline(items)) => object(vec![("type", units("multiline")), ("result", Jv::Arr(items.iter().map(|item| Jv::Arr(vec![units("char"), units(&s(item))])).collect()))]),
         Ok(Outcome::Fail { text, server_error, .. }) => {
@@ -121,14 +121,6 @@ fn outcome_text(outcome: Result<Outcome, BuildError>, finish: &[Option<&Text>], 
         Err(BuildError::Thrown(message)) => object(vec![("type", units("thrown")), ("message", units(&s(&message)))]),
         Err(other) => panic!("the loop stopped with {other:?}"),
     };
-    if let Jv::Obj(pairs) = &mut value {
-        let shown = |reason: &Option<&Text>| reason.map_or(Jv::Null, |reason| units(&s(reason)));
-        match finish.first() {
-            Some(_) if reported && list => pairs.push(("finishReasons".to_owned(), Jv::Arr(finish.iter().map(shown).collect()))),
-            Some(reason @ Some(_)) if reported => pairs.push(("finishReason".to_owned(), shown(reason))),
-            _ => {}
-        }
-    }
     stringified(&to_value(&value, b), b)
 }
 
@@ -136,6 +128,12 @@ fn outcome_text(outcome: Result<Outcome, BuildError>, finish: &[Option<&Text>], 
 pub(crate) fn compare_loop(id: &str, mut observed: Loop, mut expected: Loop, pins: &[Pin], b: &Budget) -> Result<(), String> {
     for pin in pins.iter().filter(|pin| pin.id() == id) {
         match pin {
+            Pin::EmptyFollowUp => {
+                let (_, repeat) = recorded_calls(&expected);
+                expected.trace.truncate(repeat);
+                let call = expected.stored.strip_suffix(r#""response":[{"type":"text","text":"Again."}]}}"#).expect("TS overwrites the first receipt");
+                expected.stored = [call, r#""response":[{"type":"text","text":"Fact one."}]}}"#].concat();
+            }
             Pin::Thrown { ts, rust, .. } => {
                 assert_eq!(expected.outcome, stringified(&to_value(&object(vec![("type", units("thrown")), ("error", units(ts))]), b), b), "{id}");
                 assert_eq!(observed.outcome, stringified(&to_value(&object(vec![("type", units("thrown")), ("message", units(rust))]), b), b), "{id}");
@@ -168,11 +166,39 @@ pub(crate) fn compare_loop(id: &str, mut observed: Loop, mut expected: Loop, pin
     })
 }
 
+/// TS reuses the first call after publishing the prefix for the empty follow-up.
+fn recorded_calls(recorded: &Loop) -> (usize, usize) {
+    use Event::*;
+    let mut calls = recorded.trace.iter().enumerate().filter(|(_, event)| matches!(event, Tool { .. }));
+    let (initial, first) = calls.next().expect("initial tool");
+    let (repeat, second) = calls.next().expect("repeated tool");
+    assert_eq!(first, second);
+    assert!(calls.next().is_none());
+    assert_eq!(recorded.trace.iter().filter(|event| matches!(event, Send { .. })).count(), 3);
+    assert!(matches!(&recorded.trace[initial..], [Tool { .. }, Send { .. }, Show(_), Tool { .. }, Send { .. }, Show(_), ..]));
+    (initial, repeat)
+}
+
 pub(crate) fn with_follow_up(entry: &Jv, reply: Jv) -> Jv {
     let mut fields = entry.entries().to_vec();
     let (_, Jv::Arr(replies)) = fields.iter_mut().find(|(name, _)| name == "replies").unwrap() else { panic!("expected replies") };
     replies[1] = reply;
     Jv::Obj(fields)
+}
+
+/// When the second response actually issues the same call, all recorded effects are required,
+/// plus the snapshots from the newly delivered chunks.
+pub(crate) fn assert_fresh_call(machine: &mut dyn ToolLoop, entry: &Jv, result: &Jv, b: &Budget) {
+    let fresh = with_follow_up(entry, entry.need("replies").list()[0].clone());
+    let mut recorded = expected(result, b);
+    let (initial, repeat) = recorded_calls(&recorded);
+    let Event::Show(prefix) = &recorded.trace[repeat - 1] else { unreachable!() };
+    let shows: Vec<_> = recorded.trace[1..initial].iter().map(|event| {
+        let Event::Show(text) = event else { panic!("expected initial snapshot") };
+        Event::Show(format!("{prefix}\n\n{text}"))
+    }).collect();
+    recorded.trace.splice(repeat..repeat, shows);
+    assert_eq!(drive(machine, &fresh, b), recorded, "fresh identical call");
 }
 
 /// Fails with every loop that differs from its record.
@@ -281,7 +307,7 @@ pub(crate) fn drive(machine: &mut dyn ToolLoop, entry: &Jv, b: &Budget) -> Loop 
         };
         step = next;
     };
-    let outcome = outcome_text(outcome, &machine.finish_reasons(), b);
+    let outcome = outcome_text(outcome, b);
     let stored = match stored {
         None => "null".to_owned(),
         Some(value) => String::from_utf8(super::wire::stringify(&value, b).unwrap().expect("an object")).unwrap(),

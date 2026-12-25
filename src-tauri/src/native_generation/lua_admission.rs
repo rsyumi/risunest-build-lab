@@ -907,9 +907,8 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     interactions: bool, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<(HostReply, bool), StageError> {
     let character = &snapshot.history.character;
     let triggers = match &request {
-        // `runLuaEditTrigger(char, 'editRequest', formated)` passes the prompt through `json.lua` in the engine of each
-        // trigger led by `triggerlua`, with no listener too (`callListenMain`): a lone surrogate comes back as U+FFFD,
-        // and the card's code may have replaced what that round trip calls.
+        // `runLuaEditTrigger(char, 'editRequest', formated)` runs the code of each trigger led by `triggerlua`, and calls
+        // the engines whose code registered a listener for the mode.
         HostRequest::Lua { mode: LuaMode::EditRequest | LuaMode::Script(ScriptMode::EditOutput), .. } => {
             let mut codes = edit_triggers(character);
             codes.extend(modules.iter().map(|(code, _)| source_text(code).into_owned()));

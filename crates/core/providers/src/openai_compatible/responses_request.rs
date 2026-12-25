@@ -7,7 +7,6 @@ use super::request::has_tool_marker;
 use super::schema::simplify_schema;
 use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
 use crate::common::params;
-use crate::common::prompt_cache;
 use crate::common::settings::SamplingSettings;
 use crate::common::tools::{arguments_text, DecodedToolCall, ToolResponsePart};
 use crate::common::{wire, BuildError};
@@ -66,8 +65,6 @@ pub struct ResponsesInputs<'a> {
     pub key_identifier: Option<&'a Text>,
     /// `arg.maxTokens`.
     pub max_tokens: f64,
-    /// `arg.chatSessionId`: the id of the chat the request belongs to.
-    pub chat_session_id: Option<&'a Text>,
     pub sampling: &'a SamplingSettings,
     pub settings: &'a ResponsesSettings,
 }
@@ -132,12 +129,12 @@ fn input_part(item: &Multimodal, quality: &Text, budget: &Budget) -> Result<J, B
 
 /// `buildResponseInputItems(arg)`.
 fn input_items(
-    call: &ProviderCall, breakpoints: bool, settings: &ResponsesSettings, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
+    call: &ProviderCall, settings: &ResponsesSettings, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
 ) -> Result<Vec<J>, BuildError> {
     let developer = call.model.flags.contains(&LlmFlag::DeveloperRole);
     let mut items = Vec::new();
     for message in &call.messages {
-        message_items(message, developer, breakpoints, settings, decode, &mut items, budget)?;
+        message_items(message, developer, settings, decode, &mut items, budget)?;
     }
     Ok(items)
 }
@@ -184,7 +181,7 @@ fn tool_output(message: &PromptMessage, budget: &Budget) -> Result<J, BuildError
 }
 
 fn message_items(
-    message: &PromptMessage, developer: bool, breakpoints: bool, settings: &ResponsesSettings,
+    message: &PromptMessage, developer: bool, settings: &ResponsesSettings,
     decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, items: &mut Vec<J>, budget: &Budget,
 ) -> Result<(), BuildError> {
     let own_role = message.role_text(budget)?;
@@ -211,7 +208,6 @@ fn message_items(
                 content.push(object(vec![("type", s("input_text", budget)?), ("text", J::Str(text))], budget)?);
             }
             for item in message.multimodals.iter().flatten() { content.push(input_part(item, &settings.gpt_vision_quality, budget)?); }
-            if breakpoints && message.cache_point == Some(true) { prompt_cache::mark_responses_content(&mut content, budget)?; }
             if !content.is_empty() { items.push(object(vec![("content", J::Arr(content)), ("role", J::Str(role))], budget)?); }
         }
     }
@@ -302,7 +298,8 @@ fn external_body(body: &J, budget: &Budget) -> Result<J, BuildError> {
 
 fn effective_names(call: &ProviderCall) -> Vec<&Text> {
     call.model.parameters.iter().filter(|name| {
-        name.as_unicode().is_some_and(|name| matches!(name, "temperature" | "top_p" | "reasoning_effort" | "verbosity") || params::is_effort_capability(name))
+        ["temperature", "top_p", "reasoning_effort", "verbosity"].iter().any(|wanted| name.equals_ascii(wanted.as_bytes()))
+            || ["reasoning_effort_min_medium", "reasoning_effort_none", "reasoning_effort_xhigh"].iter().any(|wanted| name.equals_ascii(wanted.as_bytes()))
     }).collect()
 }
 
@@ -362,8 +359,7 @@ pub fn build_request(
         None if ai_model.len_units() != 0 => ai_model.copy(budget)?,
         None => js::text("gpt-4.1", budget)?,
     };
-    let items = input_items(call, prompt_cache::takes_breakpoints(&model), settings, decode_tool_call, budget)?;
-    let cache_key = prompt_cache::cache_key(&model, &items, inputs.chat_session_id, budget)?;
+    let items = input_items(call, settings, decode_tool_call, budget)?;
     let mut body = object(vec![
         ("model", J::Str(model)), ("input", J::Arr(items)), ("max_output_tokens", J::Num(inputs.max_tokens)),
         ("tools", J::Arr(tools)), ("store", J::Bool(false)),
@@ -392,7 +388,6 @@ pub fn build_request(
         ], budget)?;
         js::set_str(js::get_mut(&mut body, "text").expect("set above"), "format", wrapper, budget)?;
     }
-    if let Some(key) = cache_key { js::set_str(&mut body, "prompt_cache_key", J::Str(key), budget)?; }
 
     // URL and headers.
     let mut url = inputs.custom_url.map(|value| value.copy(budget)).transpose()?.unwrap_or(js::text(DEFAULT_URL, budget)?);

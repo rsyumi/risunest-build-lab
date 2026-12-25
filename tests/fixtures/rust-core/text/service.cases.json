@@ -159,6 +159,7 @@
 {"id":"markdown-texts","kind":"markdown","texts":["**bold** *italic* ~~gone~~","# Title\n\n- a\n- b\n\n> quote","\"spoken\" and 'thought'","<div>raw</div>\n\n<script>x</script>","","line one\nline two"],"tex":[[],[],[],[],[],[]],"code":[[],[],[],[],[],[]]},
 {"id":"markdown-code","kind":"markdown","texts":["```js\nlet a = 1\n```","`inline`"],"tex":[[],[]],"code":[[],[]]},
 {"id":"markdown-math","kind":"markdown","texts":["before $$x^2$$ after","$$\\frac{1}{2}$$ and $$\\bad{$$"],"tex":[["x^2"],["\\frac{1}{2}","\\bad{"]],"code":[[],[]]},
+{"id":"markdown-inline","kind":"markdown","texts":["plain","**bold** and \"spoken\"","one\n\ntwo\n","\n    # Title\n    - a\n","a & b <b>c</b>","","$$x$$ *y*"],"tex":[[],[],[],[],[],[],["x"]],"code":[[],[],[],[],[],[],[]],"inline":true},
 {"id":"markdown-quotes","kind":"markdown","texts":["\"spoken\" and 'thought'"],"tex":[[]],"code":[[]],"root":{"customQuotes":true,"customQuotesData":["<<",">>","<",">"]}},
 {"id":"markdown-plain-quotes","kind":"markdown","texts":["\"spoken\"\n\n> quote"],"tex":[[]],"code":[[]],"root":{"unformatQuotes":true,"blockquoteStyling":true}},
 {"id":"markdown-translation","kind":"markdown","texts":["<div>\n    <b>x</b>\n    kept\n</div>\n\ntext **b**\n\n```js\nlet a = \"<b>\"\n```\n\n```zzz\nplain\n```"],"tex":[[]],"code":[[["javascript","let a = \"<b>\"\n"]]],"postTranslation":true}

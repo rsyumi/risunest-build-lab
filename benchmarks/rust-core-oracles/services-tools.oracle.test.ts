@@ -12,7 +12,7 @@ vi.mock('svelte/internal/client', async (original) => {
 // prompt answers from the case, and the graph memory's embedding search ranks as the case says. A command a run invokes
 // and an alert are recorded and fail the case.
 const boundary = vi.hoisted(() => ({
-    prompt: null as null | ((message: string) => Promise<string>),
+    prompt: null as null | ((message: string, filled?: string) => Promise<string>),
     invokes: [] as string[],
     alerts: [] as string[],
 }))
@@ -31,7 +31,7 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
 vi.mock('../../src/ts/alert', async (original) => ({
     ...await original<typeof import('../../src/ts/alert')>(),
     alertError: (message: string | Error) => { boundary.alerts.push(String(message)) },
-    alertInput: (async (message: string) => boundary.prompt!(message)) satisfies typeof import('../../src/ts/alert')['alertInput'],
+    alertInput: (async (message: string, _datalist?: unknown, filled?: string) => boundary.prompt!(message, filled)) satisfies typeof import('../../src/ts/alert')['alertInput'],
 }))
 
 import * as http from '@tauri-apps/plugin-http'
@@ -182,9 +182,10 @@ function stubWebViewFetch(harness: string[]) {
 
 type GoogleCase = OracleCase & { db?: Record<string, Json>; answers?: string[]; replies?: HttpReply[]; ops: Op[] }
 // Prompts and requests in the order the op made them.
-type GoogleEvent = { prompt: string; answer: string } | { request: { method: string; url: string; headers: [string, string][] } }
-// `stored` holds the two root settings after the op.
-type GoogleResult = { ops: { events: GoogleEvent[]; outcome: Outcome; stored: [Json, Json] }[] }
+// `default` is the text a prompt is filled with.
+type GoogleEvent = { prompt: string; default?: string; answer: string } | { request: { method: string; url: string; headers: [string, string][] } }
+// `stored` holds the three root settings after the op.
+type GoogleResult = { ops: { events: GoogleEvent[]; outcome: Outcome; stored: [Json, Json, Json] }[] }
 
 const googleSources = ['src/ts/process/mcp/googlesearchclient.ts', 'src/ts/process/mcp/internalmcp.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/network/tauriHttpStream.ts']
 
@@ -194,13 +195,13 @@ async function observeGoogle(entry: GoogleCase): Promise<GoogleResult> {
     const replies = structuredClone(entry.replies ?? [])
     const harness: string[] = []
     let events: GoogleEvent[] = []
-    boundary.prompt = async (message) => {
+    boundary.prompt = async (message, filled) => {
         const answer = answers.shift()
         if (answer === undefined) {
             harness.push(`an unscripted prompt: ${message}`)
             throw new Error('Harness: no scripted answer')
         }
-        events.push({ prompt: message, answer })
+        events.push({ prompt: message, ...(filled === undefined ? {} : { default: filled }), answer })
         return answer
     }
     vi.mocked(http.fetch).mockImplementation(async (input: unknown, init?: unknown) => {
@@ -227,7 +228,7 @@ async function observeGoogle(entry: GoogleCase): Promise<GoogleResult> {
             guardRun(entry.id, harness)
             checkEngine(entry.id, op, outcome)
             const database = getDatabase()
-            result.ops.push({ events, outcome, stored: [database.risunestGoogleSearchApiKey ?? null, database.risunestGoogleSearchEngineId ?? null] })
+            result.ops.push({ events, outcome, stored: [database.risunestGoogleSearchApiKey ?? null, database.risunestGoogleSearchEngineId ?? null, database.risunestGoogleSearchBaseUrl ?? null] })
         }
     } finally {
         vi.unstubAllGlobals()

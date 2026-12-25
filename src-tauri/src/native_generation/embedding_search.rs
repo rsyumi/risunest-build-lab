@@ -22,9 +22,6 @@ use serde_json::{value::RawValue, Value};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tauri::AppHandle;
 
-/// `embedDocuments` sends this many texts in one request.
-const REQUEST_ROWS: usize = 50;
-
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(name.into()) }
 
 // A retrieval step can open the device store or commit a batch of vectors.
@@ -43,14 +40,20 @@ async fn advance<R: Retrieval + Send + 'static>(mut retrieval: R, operation: &Op
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search(settings: &Value, documents: Vec<Text>, query: Text, operation: &Operation, cache: NativeCache,
     port: Option<&HostPort>, requested: &mut bool) -> Result<Vec<ScoredDocument>, StageError> {
+    retrieve(settings, documents, Some(query), operation, cache, port, requested).await
+}
+
+/// Without a query it ends once the cache holds the documents.
+#[allow(clippy::too_many_arguments)]
+async fn retrieve(settings: &Value, documents: Vec<Text>, mut query: Option<Text>, operation: &Operation, cache: NativeCache,
+    port: Option<&HostPort>, requested: &mut bool) -> Result<Vec<ScoredDocument>, StageError> {
     let budget = operation.budget();
     let retrieval = super::memory::search_retrieval(settings, DependencyCut::default(), Dependency::TriggerSearch, Some((operation, cache)), budget)?;
-    let mut query = Some(query);
     let (mut retrieval, mut step) = advance(retrieval, operation, move |search, budget| search.prepare(documents, budget)).await?;
     loop {
         (retrieval, step) = match step {
             Step::Done(RetrievalOutput::Prepared) => {
-                let query = query.take().ok_or_else(|| invalid("embedding-query"))?;
+                let Some(query) = query.take() else { return Ok(Vec::new()) };
                 advance(retrieval, operation, move |search, budget| search.query(query, budget)).await?
             }
             Step::Done(RetrievalOutput::Scored(rows)) => return Ok(rows),
@@ -114,8 +117,8 @@ pub(crate) struct Request {
     operation: String,
     /// The settings `HypaProcesser` reads, with its own model, URL and key in place of the stored ones.
     settings: Value,
-    /// The JSON text of `{documents, query}` for a search and of `{texts, purpose}` for the vectors. A command string
-    /// cannot carry the isolated surrogates this can.
+    /// The JSON text of `{documents, query}` for a search, of `{documents}` to embed them ahead of one, and of
+    /// `{texts, purpose}` for the vectors. A command string cannot carry the isolated surrogates this can.
     input: String,
 }
 
@@ -124,6 +127,7 @@ pub(crate) struct Request {
 pub(crate) enum Reply {
     /// `[text, score]` in ranked order. A surplus vector has no text, and a score JSON cannot hold is null.
     Scored(Box<RawValue>),
+    Prepared,
     Vectors(Vec<Option<Vec<f64>>>),
     /// `thrown_text`: `HypaProcesser` throws the message itself and not an `Error`.
     #[serde(rename_all = "camelCase")]
@@ -131,7 +135,7 @@ pub(crate) enum Reply {
     Cancelled,
 }
 
-enum Input { Search { documents: Vec<Text>, query: Text }, Vectors { inputs: Vec<EmbeddingInput>, purpose: EmbeddingPurpose } }
+enum Input { Search { documents: Vec<Text>, query: Option<Text> }, Vector(Text, EmbeddingPurpose), Vectors(Vec<Text>, EmbeddingPurpose) }
 
 impl Input {
     fn parse(input: &str, budget: &Budget) -> Result<Self, StageError> {
@@ -141,23 +145,21 @@ impl Input {
             let Ir::Array(items) = value else { return Err(malformed()); };
             items.as_slice().iter().map(|item| match item { Ir::Text(text) => Ok(text.copy(budget)?), _ => Err(malformed()) }).collect()
         };
-        if let (Some(documents), Some(Ir::Text(query))) = (input.get(b"documents", budget)?, input.get(b"query", budget)?) {
-            return Ok(Self::Search { documents: texts(documents)?, query: query.copy(budget)? });
+        if let Some(documents) = input.get(b"documents", budget)? {
+            let query = match input.get(b"query", budget)? {
+                None => None, Some(Ir::Text(query)) => Some(query.copy(budget)?), Some(_) => return Err(malformed()),
+            };
+            return Ok(Self::Search { documents: texts(documents)?, query });
         }
         let purpose = match input.get(b"purpose", budget)? {
             Some(Ir::Text(purpose)) if purpose.equals_ascii(b"document") => EmbeddingPurpose::Document,
             Some(Ir::Text(purpose)) if purpose.equals_ascii(b"query") => EmbeddingPurpose::Query,
             _ => return Err(malformed()),
         };
-        let inputs = match input.get(b"texts", budget)?.ok_or_else(malformed)? {
-            Ir::Text(text) => vec![EmbeddingInput::Scalar(text.copy(budget)?)],
-            values => texts(values)?.chunks(REQUEST_ROWS).map(|texts| {
-                let mut batch = OwnedVec::new(budget)?;
-                for text in texts { batch.push(text.copy(budget)?)?; }
-                Ok(EmbeddingInput::Batch(batch))
-            }).collect::<Result<_, StageError>>()?,
-        };
-        Ok(Self::Vectors { inputs, purpose })
+        Ok(match input.get(b"texts", budget)?.ok_or_else(malformed)? {
+            Ir::Text(text) => Self::Vector(text.copy(budget)?, purpose),
+            values => Self::Vectors(texts(values)?, purpose),
+        })
     }
 }
 
@@ -180,18 +182,37 @@ async fn answer(request: &Request, operation: &Operation, cache: NativeCache, po
     let budget = operation.budget();
     let settings = settings(&request.settings);
     match Input::parse(&request.input, budget)? {
-        Input::Search { documents, query } => scored(search(&settings, documents, query, operation, cache, Some(port), requested).await?, budget),
-        Input::Vectors { inputs, purpose } => {
-            let mut rows = Vec::new();
-            for input in inputs {
-                let embedded = memory_retrieval::embed(&settings, local(&settings), purpose, input, operation, Some(port),
-                    OwnerLimits::production().transport, None).await;
-                let embedded = embedded.map_err(|failure| { *requested = failure.provider.is_some(); failure.error })?;
-                rows.extend(embedded.as_slice().iter().map(|row| row.as_ref().map(vector)));
+        Input::Search { documents, query } => {
+            let ranked = query.is_some();
+            let rows = retrieve(&settings, documents, query, operation, cache, Some(port), requested).await?;
+            if ranked { scored(rows, budget) } else { Ok(Reply::Prepared) }
+        }
+        Input::Vector(text, purpose) => vectors(&settings, vec![EmbeddingInput::Scalar(text)], purpose, operation, port, requested).await,
+        Input::Vectors(texts, purpose) => {
+            let (target, ..) = super::memory::embedding_config(&settings, local(&settings), budget)?;
+            let mut inputs = Vec::new();
+            let mut start = 0;
+            for &end in target.request_ends(&texts, purpose, budget)?.as_slice() {
+                let mut batch = OwnedVec::new(budget)?;
+                for text in &texts[start..end] { batch.push(text.copy(budget)?)?; }
+                inputs.push(EmbeddingInput::Batch(batch));
+                start = end;
             }
-            Ok(Reply::Vectors(rows))
+            vectors(&settings, inputs, purpose, operation, port, requested).await
         }
     }
+}
+
+async fn vectors(settings: &Value, inputs: Vec<EmbeddingInput>, purpose: EmbeddingPurpose, operation: &Operation, port: &HostPort,
+    requested: &mut bool) -> Result<Reply, StageError> {
+    let mut rows = Vec::new();
+    for input in inputs {
+        let embedded = memory_retrieval::embed(settings, local(settings), purpose, input, operation, Some(port),
+            OwnerLimits::production().transport, None).await;
+        let embedded = embedded.map_err(|failure| { *requested = failure.provider.is_some(); failure.error })?;
+        rows.extend(embedded.as_slice().iter().map(|row| row.as_ref().map(vector)));
+    }
+    Ok(Reply::Vectors(rows))
 }
 
 async fn run(request: Request, cache: NativeCache) -> StoreResult<Reply> {

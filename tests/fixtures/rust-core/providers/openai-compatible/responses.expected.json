@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "0ad1ddb411963aff5f06eb995c64039b8d612fed33a3149fce98157cd57fcbac",
+  "fixtureSha256": "f5fa8dd1f0760d99ffabcfb843e95b79c7c177ce148f5cf9b11d53707afbc546",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
+    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
   "node": "v24.12.0",
@@ -60,8 +60,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Hi there.",
-          "finishReason": "stop"
+          "result": "Hi there."
         }
       }
     },
@@ -109,8 +108,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "",
-          "finishReason": "stop"
+          "result": ""
         }
       }
     },
@@ -158,8 +156,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "",
-          "finishReason": "stop"
+          "result": ""
         }
       }
     },
@@ -255,8 +252,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "안녕하세요 😀 \"q\" \\ \n tab\t",
-          "finishReason": "stop"
+          "result": "안녕하세요 😀 \"q\" \\ \n tab\t"
         }
       }
     },
@@ -496,8 +492,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nI thought.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nI thought.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -593,8 +588,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nx\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nx\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -642,8 +636,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nRouter reasoning.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nRouter reasoning.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -691,8 +684,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nSecond.\n</Thoughts>\n<Thoughts>\nFirst.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nSecond.\n</Thoughts>\n<Thoughts>\nFirst.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -740,8 +732,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Answer",
-          "finishReason": "stop"
+          "result": "Answer"
         }
       }
     },
@@ -788,8 +779,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nHmm.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nHmm.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -836,8 +826,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nHmm. so.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nHmm. so.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -884,8 +873,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<think>unfinished Answer",
-          "finishReason": "stop"
+          "result": "<think>unfinished Answer"
         }
       }
     },
@@ -932,8 +920,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nreal\n</Thoughts>\n<think>x</think>Answer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nreal\n</Thoughts>\n<think>x</think>Answer"
         }
       }
     },
@@ -980,8 +967,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\na</think>b\n</Thoughts>\nc",
-          "finishReason": "stop"
+          "result": "<Thoughts>\na</think>b\n</Thoughts>\nc"
         }
       }
     },
@@ -1028,8 +1014,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\n\nline1\nline2\n\n</Thoughts>\n\nAnswer\n",
-          "finishReason": "stop"
+          "result": "<Thoughts>\n\nline1\nline2\n\n</Thoughts>\n\nAnswer\n"
         }
       }
     },
@@ -1076,8 +1061,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Answer",
-          "finishReason": "stop"
+          "result": "Answer"
         }
       }
     },
@@ -1125,8 +1109,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<think>x</think>Answer",
-          "finishReason": "stop"
+          "result": "<think>x</think>Answer"
         }
       }
     },
@@ -1174,8 +1157,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "yes",
-          "finishReason": "stop"
+          "result": "yes"
         }
       }
     },
@@ -1223,8 +1205,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "42.5",
-          "finishReason": "stop"
+          "result": "42.5"
         }
       }
     },
@@ -1272,8 +1253,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "true",
-          "finishReason": "stop"
+          "result": "true"
         }
       }
     },
@@ -1321,8 +1301,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "",
-          "finishReason": "stop"
+          "result": ""
         }
       }
     },
@@ -1370,8 +1349,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "",
-          "finishReason": "stop"
+          "result": ""
         }
       }
     },
@@ -1419,8 +1397,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "plain words",
-          "finishReason": "stop"
+          "result": "plain words"
         }
       }
     },
@@ -1468,8 +1445,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "```json\n{\"answer\":\"fenced\"}\n```",
-          "finishReason": "stop"
+          "result": "```json\n{\"answer\":\"fenced\"}\n```"
         }
       }
     },
@@ -1517,8 +1493,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nhidden\n</Thoughts>\n{\"answer\":\"a\"}",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nhidden\n</Thoughts>\n{\"answer\":\"a\"}"
         }
       }
     },
@@ -1566,8 +1541,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "{\"answer\": }",
-          "finishReason": "stop"
+          "result": "{\"answer\": }"
         }
       }
     },
@@ -1615,8 +1589,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "deep",
-          "finishReason": "stop"
+          "result": "deep"
         }
       }
     },
@@ -1664,8 +1637,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "flat",
-          "finishReason": "stop"
+          "result": "flat"
         }
       }
     },
@@ -1713,8 +1685,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "db",
-          "finishReason": "stop"
+          "result": "db"
         }
       }
     },
@@ -1761,8 +1732,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "still extracted",
-          "finishReason": "stop"
+          "result": "still extracted"
         }
       }
     },
@@ -1810,8 +1780,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "{\"answer\":\"raw\"}",
-          "finishReason": "stop"
+          "result": "{\"answer\":\"raw\"}"
         }
       }
     },
@@ -1868,10 +1837,6 @@
               "char",
               "two"
             ]
-          ],
-          "finishReasons": [
-            null,
-            null
           ]
         }
       }
@@ -1929,10 +1894,6 @@
               "char",
               "two"
             ]
-          ],
-          "finishReasons": [
-            null,
-            null
           ]
         }
       }
@@ -1990,10 +1951,6 @@
               "char",
               "two"
             ]
-          ],
-          "finishReasons": [
-            null,
-            null
           ]
         }
       }
@@ -2640,8 +2597,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nCats are mammals.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nCats are mammals."
         }
       }
     },
@@ -2711,8 +2667,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "Let me look.\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "Let me look.\n\n\n\nDone."
         }
       }
     },
@@ -2775,8 +2730,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nSorry.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nSorry."
         }
       }
     },
@@ -2846,8 +2800,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nEmpty.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nEmpty."
         }
       }
     },
@@ -2917,8 +2870,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nFailed.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nFailed."
         }
       }
     },
@@ -2988,8 +2940,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nok",
-          "finishReason": "stop"
+          "result": "\n\n\n\nok"
         }
       }
     },
@@ -3059,8 +3010,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\nFinal.",
-          "finishReason": "stop"
+          "result": "\n\nFinal."
         }
       }
     },
@@ -3134,8 +3084,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nBoth done.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nBoth done."
         }
       }
     },
@@ -3211,8 +3160,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nMerged.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nMerged."
         }
       }
     },
@@ -3280,8 +3228,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nEmpty args.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nEmpty args."
         }
       }
     },
@@ -3344,8 +3291,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nNo tools.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nNo tools."
         }
       }
     },
@@ -3408,8 +3354,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nSkipped.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nSkipped."
         }
       }
     },
@@ -3479,8 +3424,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nbecause\n</Thoughts>\nhm\n\n\n\nFine.",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nbecause\n</Thoughts>\nhm\n\n\n\nFine."
         }
       }
     },
@@ -3641,8 +3585,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\n\n\n\n\nThird.",
-          "finishReason": "stop"
+          "result": "\n\n\n\n\n\n\n\nThird."
         }
       }
     },
@@ -3711,8 +3654,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nwhy\n</Thoughts>\nx\n\n\n\nFine.",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nwhy\n</Thoughts>\nx\n\n\n\nFine."
         }
       }
     },
@@ -3781,8 +3723,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\npondering\n</Thoughts>\nVisible.\n\n\n\nEnd.",
-          "finishReason": "stop"
+          "result": "<Thoughts>\npondering\n</Thoughts>\nVisible.\n\n\n\nEnd."
         }
       }
     },
@@ -4554,8 +4495,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Proxy says hi.",
-          "finishReason": "stop"
+          "result": "Proxy says hi."
         }
       }
     },
@@ -4681,8 +4621,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -4734,8 +4673,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Single.",
-          "finishReason": "stop"
+          "result": "Single."
         }
       }
     },
@@ -4795,8 +4733,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "<Thoughts>\nRouter reasoning.\n</Thoughts>\nAnswer",
-          "finishReason": "stop"
+          "result": "<Thoughts>\nRouter reasoning.\n</Thoughts>\nAnswer"
         }
       }
     },
@@ -4946,8 +4883,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -4996,8 +4932,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "Custom says hi.",
-          "finishReason": "stop"
+          "result": "Custom says hi."
         }
       }
     },
@@ -5046,8 +4981,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "No key.",
-          "finishReason": "stop"
+          "result": "No key."
         }
       }
     },
@@ -5104,10 +5038,6 @@
               "char",
               "Two"
             ]
-          ],
-          "finishReasons": [
-            null,
-            null
           ]
         }
       }
@@ -5178,8 +5108,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "Looking. \n\n<tool_call>call_1lookup</tool_call>\n\n\n\nFound.",
-          "finishReason": "stop"
+          "result": "Looking. \n\n<tool_call>call_1lookup</tool_call>\n\n\n\nFound."
         }
       }
     },
@@ -5253,8 +5182,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n<tool_call>call_1lookup</tool_call>\n\n\n\n<tool_call>call_2other</tool_call>\n\n\n\nBoth.",
-          "finishReason": "stop"
+          "result": "\n\n<tool_call>call_1lookup</tool_call>\n\n\n\n<tool_call>call_2other</tool_call>\n\n\n\nBoth."
         }
       }
     },
@@ -5324,8 +5252,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "<tool_call>call_1lookup</tool_call>\n\n\n\nFound.",
-          "finishReason": "stop"
+          "result": "<tool_call>call_1lookup</tool_call>\n\n\n\nFound."
         }
       }
     },
@@ -5465,8 +5392,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5529,8 +5455,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5600,8 +5525,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5671,8 +5595,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5742,8 +5665,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5806,8 +5728,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5870,8 +5791,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -5934,8 +5854,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -6005,8 +5924,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -6069,8 +5987,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -6133,8 +6050,7 @@
         "toolCalls": [],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -6202,8 +6118,7 @@
         ],
         "outcome": {
           "type": "success",
-          "result": "\n\n\n\nDone.",
-          "finishReason": "stop"
+          "result": "\n\n\n\nDone."
         }
       }
     },
@@ -6289,986 +6204,6 @@
         "outcome": {
           "type": "success",
           "result": "\n\n\n\nAgain.\n\n\n\nok"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-length",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "Answer",
-          "finishReason": "length"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-missing",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "Answer"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-null",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "Answer",
-          "finishReason": null
-        }
-      }
-    },
-    {
-      "id": "finish-reason-empty",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "Answer",
-          "finishReason": ""
-        }
-      }
-    },
-    {
-      "id": "finish-reason-legacy-text",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "completion text",
-          "finishReason": "length"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-extract-json",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "yes",
-          "finishReason": "length"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-http-error",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "fail",
-          "result": "Error: error in request:down"
-        }
-      }
-    },
-    {
-      "id": "finish-reasons-of-choices",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"n\":2}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "multiline",
-          "result": [
-            [
-              "char",
-              "one"
-            ],
-            [
-              "char",
-              "two"
-            ],
-            [
-              "char",
-              "three"
-            ]
-          ],
-          "finishReasons": [
-            "stop",
-            null,
-            "length"
-          ]
-        }
-      }
-    },
-    {
-      "id": "finish-reasons-extract-json",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"n\":2}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "multiline",
-          "result": [
-            [
-              "char",
-              "one"
-            ],
-            [
-              "char",
-              "two"
-            ]
-          ],
-          "finishReasons": [
-            "length",
-            "stop"
-          ]
-        }
-      }
-    },
-    {
-      "id": "finish-reason-tool-round-missing-in-the-last",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          },
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          }
-        ],
-        "toolCalls": [
-          {
-            "name": "lookup",
-            "args": {
-              "query": "x"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "\n\n\n\nAnswer"
-        }
-      }
-    },
-    {
-      "id": "finish-reason-tool-round-length",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          },
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          }
-        ],
-        "toolCalls": [
-          {
-            "name": "lookup",
-            "args": {
-              "query": "x"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "\n\n\n\nAnswer",
-          "finishReason": "length"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-after-json",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "a",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-nested-after-json",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "a",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-empty-after-json",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "a",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-several",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "a",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-unbalanced",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "a",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "extract-thoughts-unclosed",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.openai.com/v1/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-openai"
-              ]
-            ],
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}}}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "{\"answer\":\"a\"}<Thoughts>x}",
-          "finishReason": "stop"
-        }
-      }
-    },
-    {
-      "id": "tool-deepseek-toggle-follow-up-body",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "deepseek-v4-pro",
-          "internalID": "deepseek-v4-pro",
-          "format": 0,
-          "flags": [
-            "hasFirstSystemPrompt",
-            "requiresAlternateRole",
-            "mustStartWithUserInput",
-            "hasPrefill",
-            "deepSeekPrefix",
-            "deepSeekThinkingInput",
-            "deepSeekThinkingOutput",
-            "deepSeekThinkingToggle",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "frequency_penalty",
-            "presence_penalty",
-            "temperature",
-            "top_p"
-          ],
-          "endpoint": "https://api.deepseek.com/beta/chat/completions",
-          "keyIdentifier": "deepseek",
-          "provider": 12,
-          "mainImageInput": false
-        },
-        "requests": [
-          {
-            "url": "https://api.deepseek.com/beta/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-deepseek"
-              ]
-            ],
-            "body": "{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"}],\"max_tokens\":300,\"stream\":false,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          },
-          {
-            "url": "https://api.deepseek.com/beta/chat/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Authorization",
-                "Bearer sk-synthetic-deepseek"
-              ]
-            ],
-            "body": "{\"model\":\"deepseek-v4-pro\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Hello\"},{\"role\":\"assistant\",\"content\":\"x\",\"reasoning_content\":\"why\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"r\",\"tool_call_id\":\"call_1\"}],\"max_tokens\":300,\"stream\":false,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Find a record\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
-          }
-        ],
-        "toolCalls": [
-          {
-            "name": "lookup",
-            "args": {
-              "query": "x"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "<Thoughts>\nwhy\n</Thoughts>\nx\n\n\n\nFine.",
-          "finishReason": "stop"
         }
       }
     },

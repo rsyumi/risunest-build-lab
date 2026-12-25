@@ -232,18 +232,29 @@ export async function parseAdditionalAssets(data:string, char:simpleCharacterArg
     return data
 }
 
+/** The images among `ids`. Hidden images are told apart by metadata alone, so no source is resolved for them. */
+async function imageInlayIds(ids:readonly string[]): Promise<Set<string>> {
+    const images = new Set<string>()
+    await Promise.all(ids.map(async (id) => {
+        if((await getInlayAssetMetadata(id))?.inlayType === 'image') images.add(id)
+    }))
+    return images
+}
+
+/** The native sources of `ids`. A hidden image comes back as a bare image without a url. */
+export async function nativeInlaySources(ids:readonly string[], hideAllImages:boolean): Promise<Map<string, InlayRenderSource | null>> {
+    const hidden = hideAllImages ? await imageInlayIds(ids) : new Set<string>()
+    const sources = await getInlayRenderSources(ids.filter((id) => !hidden.has(id)), true)
+    for(const id of hidden) sources.set(id, { url: '', mime: '', type: 'image', name: '', size: 0, objectUrl: false })
+    return sources
+}
+
 export async function parseInlayAssets(data:string, deferredInlays?:DeferredInlayMarkerRegistry, hideAllImages?: boolean){
     const markerRegistry = deferredInlays ?? new DeferredInlayMarkerRegistry()
     const inlayMatch = data.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g)
     if(inlayMatch){
         const ids = [...new Set(inlayMatch.map((inlay) => inlay.substring(inlay.indexOf('::') + 2, inlay.length - 2)))]
-        // Hidden images are told apart by metadata alone, so no source is resolved for them.
-        const hiddenIds = new Set<string>()
-        if(hideAllImages ?? DBState.db.hideAllImages){
-            await Promise.all(ids.map(async (id) => {
-                if((await getInlayAssetMetadata(id))?.inlayType === 'image') hiddenIds.add(id)
-            }))
-        }
+        const hiddenIds = (hideAllImages ?? DBState.db.hideAllImages) ? await imageInlayIds(ids) : new Set<string>()
         const nativeSources = isTauri
             ? await getInlayRenderSources(ids.filter((id) => !hiddenIds.has(id)), true)
             : null

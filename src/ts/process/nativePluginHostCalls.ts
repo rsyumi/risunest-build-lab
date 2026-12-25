@@ -170,7 +170,7 @@ export async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }
                 await sayTTS(null, call.msg as string)
                 return '{"ok":true}'
             }
-            case 'input': return replacerAnswer(await alertInput(call.msg as string))
+            case 'input': return replacerAnswer(await alertInput(call.msg as string, undefined, call.default as string | undefined))
             case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
             case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
         }
@@ -230,14 +230,16 @@ export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?
         const { newInlayMetadata, writeInlayImage, removeInlayAsset } = await import('./files/inlays')
         signal.throwIfAborted()
         if (ownsOutput && !ownsOutput()) return
-        const options = call.orientation ? { orientation: call.orientation } : undefined
+        const { name, ...characterOptions } = call.options ?? {}
+        const options = call.orientation || call.options
+            ? { ...(call.orientation && { orientation: call.orientation }), ...characterOptions } : undefined
         const metadata = newInlayMetadata()
         const generated = await generateAIImage(call.prompt, call.character, call.negative, 'inlay', options, signal)
         signal.throwIfAborted()
         if (!generated) return replacerAnswer(call.v2 ? 'null' : 'Error: Image generation failed')
         const image = new Image()
         image.src = generated
-        const id = await writeInlayImage(image, { signal, metadata })
+        const id = await writeInlayImage(image, { ...(name && { name }), signal, metadata })
         if (signal.aborted) {
             await removeInlayAsset(id)
             signal.throwIfAborted()
@@ -250,8 +252,7 @@ export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?
 }
 
 export type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
-export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'delta' | 'error'; value: string }
-    | { kind: 'fail'; value: string; noRetry?: true }
+export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
 
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
@@ -299,7 +300,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         if (!result.success) {
             const value = content instanceof ReadableStream
                 ? await readPluginError(content, signal) : content
-            yield result.noRetry === true ? { kind: 'fail', value, noRetry: true } : { kind: 'fail', value }
+            yield { kind: 'fail', value }
             return
         }
         if (!(content instanceof ReadableStream)) {

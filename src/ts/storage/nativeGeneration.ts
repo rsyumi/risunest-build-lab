@@ -6,8 +6,8 @@ import { language } from '../../lang'
 import { isTauri } from '../platform'
 import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
+import type { NAICharacterPrompt } from '../process/naiCharacterPrompts'
 import type { LLMModel } from '../model/types'
-import type { PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
@@ -158,9 +158,11 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'assetImage'; path: string }
     | { kind: 'storeInlay'; key: string; data: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
+        options?: { characters?: NAICharacterPrompt[]; use_coords?: boolean; name?: string }
         character: { chaId: string; image?: string } }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'speak'; msg: unknown }
-    | { kind: 'dialog'; type: 'input' | 'confirm'; msg: unknown; deferred?: true }
+    | { kind: 'dialog'; type: 'input'; msg: unknown; default?: unknown; deferred?: true }
+    | { kind: 'dialog'; type: 'confirm'; msg: unknown; deferred?: true }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown; deferred?: true }
 )
 
@@ -251,7 +253,6 @@ export interface NativeGenerationStatus {
         inputTokens: number
         outputTokens: number
         maxContext: number
-        tokenBreakdown?: PromptTokenBreakdown
         stage1: number
         returnedFailure: boolean
     }

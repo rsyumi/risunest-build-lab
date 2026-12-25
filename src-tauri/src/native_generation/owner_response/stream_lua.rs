@@ -17,7 +17,7 @@ pub(super) fn records(response: &Response, snapshot: &PreparationSnapshot, evalu
             "role": "char", "data": "", "saying": snapshot.history.character["chaId"].as_str().unwrap_or_default(),
             "time": message_time, "chatId": response.message_id,
         });
-        let Source::Database(database) = &mut base.source else { return Err(StageError::Invalid("lua-database".into())) };
+        let Source::Database(database) = &mut base.source;
         let card = database.character.as_mut().ok_or_else(|| StageError::Invalid("lua-character".into()))?;
         card.chat.messages.push(prepare::ir_value(&slot, 2, budget)?);
         Some(slot)

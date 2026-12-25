@@ -1008,6 +1008,32 @@
       ]
     },
     {
+      "id": "vox-query-lone-surrogate",
+      "character": {
+        "ttsMode": "VOICEVOX",
+        "ttsSpeech": "3"
+      },
+      "text": "Half a pair",
+      "replies": [
+        {
+          "json": [
+            [
+              [
+                "half \ud800 pair",
+                "source",
+                null,
+                null,
+                10
+              ]
+            ],
+            null,
+            "en"
+          ]
+        }
+      ],
+      "engine": "TTS Error: "
+    },
+    {
       "id": "vox-query-not-json",
       "character": {
         "ttsMode": "VOICEVOX",

@@ -359,13 +359,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
         loop {
             if let Some(history) = &mut self.history {
                 if let Some(access) = history.access(budget)? {
-                    let mut call = CallArgs { history_access: Some(access), ..CallArgs::default() };
-                    if let Some(time) = self.captured_time {
-                        call.projected_chat_id = Some(if history.row().is_some() { 0 } else { -1 });
-                        call.history_offset = history.row().map(|row| row as i64);
-                        call.current_time = Some(time);
-                    }
-                    self.processor.set_call(call);
+                    self.processor.set_call(CallArgs { history_access: Some(access), current_time: self.captured_time, ..CallArgs::default() });
                 }
             }
             match run(&mut self.processor) {
@@ -386,16 +380,9 @@ impl<R: Rng + Send> DisplayCbs<R> {
     // One `risuChatParser` call with the row's arguments; the style pass passes no `role`.
     fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, pass: DisplayCall, budget: &Budget)
         -> Result<TextOutput, StageError> {
-        let (chat_index, projected_chat_id, history_offset) = match row.index {
-            Some(index) => {
-                let index = i64::try_from(index).map_err(|_| StageError::Invalid(Cow::Borrowed("chat-index")))?;
-                (index, 0, Some(index))
-            }
-            None => (-1, -1, None),
-        };
+        let chat_index = row.index.map_or(Ok(-1), i64::try_from).map_err(|_| StageError::Invalid(Cow::Borrowed("chat-index")))?;
         if let Some(current_time) = self.captured_time.filter(|_| self.history.is_none()) {
-            self.processor.set_call(CallArgs { projected_chat_id: Some(projected_chat_id), history_offset, history_access: history,
-                current_time: Some(current_time), trigger_id: None });
+            self.processor.set_call(CallArgs { history_access: history, current_time: Some(current_time), trigger_id: None });
         }
         let chat_role = row.role.map(|role| Text::from_str(role, budget)).transpose()?;
         let role = if !matches!(pass, DisplayCall::Style) && self.captured_time.is_some() {
@@ -460,7 +447,7 @@ impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
 }
 
 impl<R: Rng + Send> Calculator for &mut DisplayCbs<R> {
-    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.processor.calc_string(expression, budget)
     }
 }

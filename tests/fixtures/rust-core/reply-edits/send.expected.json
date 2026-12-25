@@ -3,12 +3,12 @@
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
   "fixtureSha256": "b30ee9604f44ed7062db3aeafd356d8f37916875212ee6d60540b4e73699de6e",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
+    "src/ts/process/index.svelte.ts": "cd49c761c63af9ce2b9167bee79e801285d4947bd9a81c52532e8f98291a48d7",
+    "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
     "src/ts/process/generationOutputPhase.ts": "473d3dd6ede9ffd23627afb418ef39d714c55ffa53bbcc817fd1b3e3ef46d2ab",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
-    "src/ts/process/scriptings.ts": "87560188967f8ba59cc5956d27be5be449fbe9cd82a51266c7094ecf4b4281a3"
+    "src/ts/process/scriptings.ts": "37fd3bff523e76104267b9e4d5afaa84bcb20961bfb1284c25208f3abb4b7690"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1354,9 +1354,9 @@
             "data": "Unfinished reply"
           },
           {
-            "reply": true,
-            "role": "char",
-            "data": "Begun and its end."
+            "chatId": "new",
+            "data": "Begun and its end.",
+            "role": "char"
           }
         ],
         "note": "Synthetic author note.",
@@ -1735,9 +1735,11 @@
             "time": 300
           },
           {
-            "reply": true,
+            "chatId": "message-d",
+            "data": "Unfinished answer.",
             "role": "char",
-            "data": "Unfinished answer."
+            "saying": "character",
+            "time": 400
           }
         ],
         "note": "Synthetic author note.",
@@ -1794,9 +1796,11 @@
             "time": 300
           },
           {
-            "reply": true,
+            "chatId": "message-d",
+            "data": "Unfinished answer.",
             "role": "char",
-            "data": "Unfinished answer."
+            "saying": "character",
+            "time": 400
           },
           {
             "chatId": "new",
@@ -3527,12 +3531,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
             "role": "developer",
@@ -3610,16 +3614,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -3673,16 +3677,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -4132,9 +4136,11 @@
             "time": 300
           },
           {
-            "reply": true,
+            "chatId": "message-d",
+            "data": "Unfinished answer. Heard.",
             "role": "char",
-            "data": "Unfinished answer. Heard."
+            "saying": "character",
+            "time": 400
           }
         ],
         "note": "Synthetic author note.",
@@ -5570,16 +5576,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -6189,9 +6195,9 @@
             "data": "Unfinished reply"
           },
           {
-            "reply": true,
-            "role": "char",
+            "chatId": "message-d",
             "data": "Begun and its end.",
+            "role": "char",
             "variants": [
               [
                 {
@@ -13896,8 +13902,8 @@
             "content": "Second question."
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nOld note."
+            "content": "Synthetic global note.\n\nOld note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -13998,12 +14004,12 @@
           "persona": "Their persona.",
           "prompt": [
             {
-              "role": "developer",
-              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+              "role": "developer"
             },
             {
-              "role": "assistant",
-              "content": "Synthetic greeting."
+              "content": "Synthetic greeting.",
+              "role": "assistant"
             },
             {
               "role": "user",
@@ -14018,8 +14024,8 @@
               "content": "Second question."
             },
             {
-              "role": "developer",
-              "content": "Synthetic global note.\n\nOld note."
+              "content": "Synthetic global note.\n\nOld note.",
+              "role": "developer"
             }
           ]
         }
@@ -14336,12 +14342,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
             "role": "developer",
@@ -14459,16 +14465,16 @@
               "content": "Synthetic greeting."
             },
             {
-              "role": "user",
-              "content": "First question."
+              "content": "First question.",
+              "role": "user"
             },
             {
-              "role": "assistant",
-              "content": "First answer."
+              "content": "First answer.",
+              "role": "assistant"
             },
             {
-              "role": "user",
-              "content": "Second question."
+              "content": "Second question.",
+              "role": "user"
             },
             {
               "role": "developer",
@@ -14935,16 +14941,16 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
-            "role": "developer",
-            "content": "Synthetic global note.\n\nSynthetic author note."
+            "content": "Synthetic global note.\n\nSynthetic author note.",
+            "role": "developer"
           }
         ],
         "messages": [
@@ -19706,12 +19712,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
             "role": "developer",
@@ -19816,16 +19822,16 @@
               "content": "Synthetic greeting."
             },
             {
-              "role": "user",
-              "content": "First question."
+              "content": "First question.",
+              "role": "user"
             },
             {
-              "role": "assistant",
-              "content": "First answer."
+              "content": "First answer.",
+              "role": "assistant"
             },
             {
-              "role": "user",
-              "content": "Second question."
+              "content": "Second question.",
+              "role": "user"
             },
             {
               "role": "developer",

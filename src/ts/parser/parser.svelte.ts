@@ -396,8 +396,8 @@ export async function postTranslationParse(data:string, settings?: MarkdownRende
 }
 
 /** `renderMarkdown` without a sanitizer: HTML that is not safe to show. */
-export function renderMarkdownText(data:string) {
-    return renderMarkdown(md, data)
+export function renderMarkdownText(data:string, inline = false) {
+    return renderMarkdown(md, data, DBState.db, inline)
 }
 
 export function parseMarkdownSafe(data:string, arg:{

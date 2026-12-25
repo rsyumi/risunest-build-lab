@@ -3,23 +3,23 @@
   "generator": "benchmarks/generation-send/view-plugins.oracle.test.ts",
   "fixtureSha256": "f55d88cfa63341b6563ddc3b97a0d95fef1be0f24899d9eeed48530e109e932f",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "ab0ce3e2ecb3fa265ee366cc15bfd54e898651c907fa71350ebf999739e385b4",
-    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
-    "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
+    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
-    "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
+    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
+    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
-    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
-    "src/ts/process/scriptings.ts": "31d0ad780b4c7f3bdfe3fdeed24e80b9b338e30f0440f8467314c9b779c374f1",
-    "src/ts/plugins/plugins.svelte.ts": "53497209abf7c7547b50f7d5eddce2407708cae0b05e6271c8b974a3d836c997",
-    "src/ts/plugins/apiV3/v3.svelte.ts": "dc39d4c582e146b9acb4a61e654d94268f5b4b99c017c7735aa87c3425eab4ba",
-    "src/ts/process/stableDiff.ts": "5c7c1d41c951f3923d8595ff6bfc2b87bbb1c7d05774f982da324cc6a129eec2",
+    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/effectiveIdentityState.ts": "0200ba56b1771e75c5e3b7ba3d0973d593a34fb7d413809343abbce1caff6006",
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
+    "src/ts/process/scriptings.ts": "87560188967f8ba59cc5956d27be5be449fbe9cd82a51266c7094ecf4b4281a3",
+    "src/ts/plugins/plugins.svelte.ts": "cb5fbbd02a0079394cbc5e9705ab97bb71e8559eacabbd1a2601e0b490839a92",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "55cc612f765ab10a5f514e6a3468604824c3f68c04f9408586e8be8d840f410e",
+    "src/ts/process/stableDiff.ts": "10eeb9d53e66363bb7c662738d34af91bc50cecef88a063c846928bec27ed5d6",
     "src/ts/parser/chatML.ts": "8884951f29b61aff0e773804958b19f326ee9e69f39c46c195fad88fc187260d"
   },
   "node": "v24.12.0",
@@ -215,9 +215,10 @@
             ],
             "globalscript": [],
             "sendWithEnter": true,
-            "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in English only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in English only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
+            "autoSuggestPrompt": "Review past conversations and infer options for responses that include the following:\n\n1. A response that {{user}} would likely say, inferred from {{user}}'s personality and intentions shown through their previous statements.\n2. A response that {{char}} currently might want from {{user}}.\n3. A response that, if said by {{user}} at this point, would add more sensory and vibrant detail to the description or story.\n4. A creative and interesting response that would introduce unexpectedness or a twist, differing from the development so far.\n5. A blunt or impolite response that entirely excludes any moral, hopeful, or bonding elements.\n\nSeparate each option with a newline and print it out in the language of the conversation only and start with -.\nThe output responses should be the user's response only.\nBe sure to each options are respond of user.\nBe sure to print in the language of the conversation only.\nBe sure to print start with -.\nDo not print respond of assistant.\n\nOut Examples:\n- Respond1\n- Respond2\n- Respond3\n- Respond4\n\nLet's read these guidelines step by step three times to be sure we have accurately adhered to the rules.",
             "autoSuggestPrefix": "",
             "OAIPrediction": "",
+            "requestLocation": "",
             "autoSuggestClean": true,
             "imageCompression": true,
             "enableBlockPartialEdit": false,
@@ -270,9 +271,12 @@
             },
             "openrouterKey": "",
             "openrouterRequestModel": "openai/gpt-3.5-turbo",
+            "openrouterRequestModelName": "",
+            "openrouterInputMode": "list",
             "nanogptKey": "",
             "nanogptRequestModel": "",
             "nanogptRequestModelName": "",
+            "nanogptInputMode": "list",
             "nanogptProvider": "",
             "nanogptSubscriptionState": "",
             "nanogptUseSubscriptionEndpoint": false,
@@ -296,6 +300,7 @@
             },
             "assetWidth": -1,
             "animationSpeed": 0.4,
+            "radiusScale": 1,
             "colorScheme": {
               "bgcolor": "#282a36",
               "darkbg": "#21222c",
@@ -442,12 +447,25 @@
             "vertexPrivateKey": "",
             "vertexRegion": "global",
             "seperateParametersEnabled": false,
+            "seperateModels": {
+              "memory": "",
+              "emotion": "",
+              "translate": "",
+              "otherAx": ""
+            },
             "seperateParameters": {
               "memory": {},
               "emotion": {},
               "translate": {},
               "otherAx": {},
               "overrides": {}
+            },
+            "fallbackModels": {
+              "memory": [],
+              "emotion": [],
+              "translate": [],
+              "otherAx": [],
+              "model": []
             },
             "customFlags": [],
             "enableCustomFlags": false,
@@ -647,13 +665,6 @@
                 "action": "loadout"
               }
             ],
-            "fallbackModels": {
-              "memory": [],
-              "emotion": [],
-              "translate": [],
-              "otherAx": [],
-              "model": []
-            },
             "authRefreshes": [],
             "openAIFlexProcessing": false,
             "rememberToolUsage": true,
@@ -726,12 +737,6 @@
             "thinkingTokens": null,
             "outputImageModal": false,
             "seperateModelsForAxModels": false,
-            "seperateModels": {
-              "memory": "",
-              "emotion": "",
-              "translate": "",
-              "otherAx": ""
-            },
             "fallbackWhenBlankResponse": false
           },
           "preset": {
@@ -1318,13 +1323,13 @@
           },
           "rootChanges": {
             "set": {
-              "seperateModelsForAxModels": true,
               "seperateModels": {
                 "emotion": "pluginmodel:::synthetic",
                 "memory": "gpt4om",
                 "translate": "",
                 "otherAx": ""
-              }
+              },
+              "seperateModelsForAxModels": true
             },
             "removed": []
           }
@@ -1660,13 +1665,13 @@
           },
           "rootChanges": {
             "set": {
-              "seperateModelsForAxModels": true,
               "seperateModels": {
                 "emotion": "pluginmodel:::synthetic",
                 "memory": "gpt4om",
                 "translate": "",
                 "otherAx": ""
-              }
+              },
+              "seperateModelsForAxModels": true
             },
             "removed": []
           }
@@ -4232,13 +4237,13 @@
           "rootChanges": {
             "set": {
               "igpPrompt": "<|im_start|>system<|im_sep|>Describe {{char}}.<|im_end|><|im_start|>user\nReply: {{lastmessage}}<|im_end|>",
-              "seperateModelsForAxModels": true,
               "seperateModels": {
                 "emotion": "pluginmodel:::synthetic",
                 "memory": "gpt4om",
                 "translate": "",
                 "otherAx": ""
-              }
+              },
+              "seperateModelsForAxModels": true
             },
             "removed": []
           }
@@ -4550,13 +4555,13 @@
           "rootChanges": {
             "set": {
               "igpPrompt": "<|im_start|>system<|im_sep|>Describe {{char}}.<|im_end|><|im_start|>user\nReply: {{lastmessage}}<|im_end|>",
-              "seperateModelsForAxModels": true,
               "seperateModels": {
                 "emotion": "pluginmodel:::synthetic",
                 "memory": "gpt4om",
                 "translate": "",
                 "otherAx": ""
-              }
+              },
+              "seperateModelsForAxModels": true
             },
             "removed": []
           }
@@ -8193,8 +8198,8 @@
                   "content": "Welcome."
                 },
                 {
-                  "content": "How do you feel?",
-                  "role": "user"
+                  "role": "user",
+                  "content": "How do you feel?"
                 }
               ],
               "max_tokens": 64,
