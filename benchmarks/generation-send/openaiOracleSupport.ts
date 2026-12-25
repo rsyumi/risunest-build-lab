@@ -230,6 +230,8 @@ export function outputObservation(value: unknown, from: number, to: number) {
         generationInfo: info ? {
             keys: Object.keys(info), model: info.model,
             inputTokens: info.inputTokens, outputTokens: info.outputTokens, maxContext: info.maxContext,
+            // Only what the row has: a recording refuses an undefined value.
+            ...Object.fromEntries(['stopReason', 'truncated', 'tokenBreakdown'].filter(key => info[key] !== undefined).map(key => [key, info[key]])),
             stageTimingKeys: Object.keys(timing),
             stageTimingWholeMilliseconds: Object.values(timing).every(stage => Number.isInteger(stage) && (stage as number) >= 0),
         } : null,

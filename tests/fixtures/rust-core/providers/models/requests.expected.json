@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-models.oracle.test.ts",
-  "fixtureSha256": "6a67899d82be3edf5e676354f67fa692ff5d50855078d970f88e8ec541e394e0",
+  "fixtureSha256": "625b40d6cb2e4a86533b79cf29e8eeedfc6ecec241e4552f1c2d68c2c20da2a1",
   "tsSourceSha256": {
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/process/nativeHostCapture.ts": "e3f04c4f32c1edd9311487164a9bc6b9856b19fecc3753de63af5581bfcf4f92",
-    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
-    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
-    "src/ts/process/request/openAI/responses.ts": "5d627c12c6491e6cbfe41249645b974353b73ab810837ed14ddff899838463f3",
+    "src/ts/model/types.ts": "07b89dabeefaa051a7b90b43bbd69c597867d82610867b106f88c251b6a0cfbe",
+    "src/ts/process/nativeHostCapture.ts": "dda6d0393230043671f117cbd65b70c49db54c3e494212e3bb613d1661a621f3",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
+    "src/ts/process/request/openAI/responses.ts": "fd89cc909824b08869d1a750c109966f15e0421507a726524bc435951f69c4a1",
     "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
-    "src/ts/process/request/google.ts": "132e280efb968243c36a548369cda2c0389a02fcd64f80d4b0e8dc75987fc520",
+    "src/ts/process/request/google.ts": "6c400c6f721ac659d95a1b08354222851586ffdb0071df420eb03c0ccb327c2f",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311"
   },
   "node": "v24.12.0",
@@ -216,6 +216,86 @@
         "host": "[{\"id\":\"gpt-9-synthetic\",\"live\":{\"name\":\"gpt-9-synthetic\",\"shortName\":\"gpt-9-synthetic\",\"internalID\":\"gpt-9-synthetic\",\"provider\":0,\"format\":0,\"flags\":[8,13,6,0,14],\"parameters\":[\"temperature\",\"top_p\",\"frequency_penalty\",\"presence_penalty\",\"reasoning_effort\",\"verbosity\",\"reasoning_effort_none\",\"reasoning_effort_xhigh\"],\"tokenizer\":2}}]",
         "label": "gpt4o",
         "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"system\",\"content\":\"Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6",
+        "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-5.6\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"developer\",\"content\":\"Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"stream\":false,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"reasoning_effort\":\"max\",\"verbosity\":\"medium\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-responses",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-response-api",
+        "preview": "{\"url\":\"https://api.openai.com/v1/responses\",\"body\":{\"model\":\"gpt-5.6\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"You are a narrator.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Open the door.\"}],\"role\":\"user\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"The door creaks open.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Stay brief.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Walk in.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"reasoning\":{\"effort\":\"max\",\"summary\":\"auto\"},\"text\":{\"verbosity\":\"medium\"},\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-sol",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-sol",
+        "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-5.6-sol\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"developer\",\"content\":\"Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"stream\":false,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"reasoning_effort\":\"max\",\"verbosity\":\"medium\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-sol-responses",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-sol-response-api",
+        "preview": "{\"url\":\"https://api.openai.com/v1/responses\",\"body\":{\"model\":\"gpt-5.6-sol\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"You are a narrator.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Open the door.\"}],\"role\":\"user\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"The door creaks open.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Stay brief.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Walk in.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"reasoning\":{\"effort\":\"max\",\"summary\":\"auto\"},\"text\":{\"verbosity\":\"medium\"},\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-terra",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-terra",
+        "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-5.6-terra\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"developer\",\"content\":\"Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"stream\":false,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"reasoning_effort\":\"max\",\"verbosity\":\"medium\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-terra-responses",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-terra-response-api",
+        "preview": "{\"url\":\"https://api.openai.com/v1/responses\",\"body\":{\"model\":\"gpt-5.6-terra\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"You are a narrator.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Open the door.\"}],\"role\":\"user\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"The door creaks open.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Stay brief.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Walk in.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"reasoning\":{\"effort\":\"max\",\"summary\":\"auto\"},\"text\":{\"verbosity\":\"medium\"},\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-luna",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-luna",
+        "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-5.6-luna\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"developer\",\"content\":\"Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"stream\":false,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"reasoning_effort\":\"max\",\"verbosity\":\"medium\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-luna-responses",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6-luna-response-api",
+        "preview": "{\"url\":\"https://api.openai.com/v1/responses\",\"body\":{\"model\":\"gpt-5.6-luna\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"You are a narrator.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Open the door.\"}],\"role\":\"user\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"The door creaks open.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Stay brief.\"}],\"role\":\"developer\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Walk in.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"reasoning\":{\"effort\":\"max\",\"summary\":\"auto\"},\"text\":{\"verbosity\":\"medium\"},\"stream\":false},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "stored-custom-kimi-k3",
+      "result": {
+        "host": "[]",
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/v1/chat/completions\",\"body\":{\"model\":\"my-model\",\"messages\":[{\"role\":\"user\",\"content\":\"system: You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"user\",\"content\":\"system: Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking_tokens\":1024},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-custom\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-custom-flag-kimi-k3",
+      "result": {
+        "host": "[]",
+        "label": "gpt-5.6",
+        "preview": "{\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":{\"model\":\"gpt-5.6\",\"messages\":[{\"role\":\"user\",\"content\":\"system: You are a narrator.\"},{\"role\":\"user\",\"content\":\"Open the door.\"},{\"role\":\"assistant\",\"content\":\"The door creaks open.\"},{\"role\":\"user\",\"content\":\"system: Stay brief.\"},{\"role\":\"user\",\"content\":\"Walk in.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"reasoning_effort\":\"medium\",\"verbosity\":\"medium\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-openai\",\"Content-Type\":\"application/json\"}}"
       }
     }
   ]

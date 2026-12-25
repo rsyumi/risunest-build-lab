@@ -86,8 +86,7 @@ pub(super) fn processor(input: &PromptInput, budget: &Budget, draws: &Draws, hos
 pub(super) fn unselected_processor(input: &PromptInput, budget: &Budget, draws: &Draws, host: Option<&HostCapture>)
     -> Result<Box<dyn TextProcessor + Send>, StageError> {
     let mut snapshot = snapshot(input, budget, host)?;
-    let Source::Database(database) = &mut snapshot.source;
-    database.character = None;
+    if let Source::Database(database) = &mut snapshot.source { database.character = None; }
     let runtime = super::rng::RunEntropy::new(draws);
     Ok(Box::new(RouteText { text: Box::new(Processor::with_clock(snapshot, runtime.rng, runtime.clock)) }))
 }
@@ -134,7 +133,7 @@ impl LuaSeed {
     }
 
     pub(crate) fn new<R: Rng + Send + Sync + Clone + 'static>(snapshot: Snapshot, modules: &SelectedModules, rng: R, clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<Self, StageError> {
-        let Source::Database(database) = &snapshot.source;
+        let Source::Database(database) = &snapshot.source else { return Err(StageError::Invalid("lua-database".into())) };
         let records = modules.records().iter().collect::<Vec<_>>();
         let entries = module_lorebooks(&records, budget)?;
         let units = snapshot.user.len().saturating_add(database.persona_prompt.len()).saturating_add(database.template_default_variables.len());
@@ -182,7 +181,7 @@ impl TextProcessor for ScopedText {
 }
 
 impl Calculator for ScopedText {
-    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.text.calc_string(expression, budget).map_err(refusal)
     }
 }
@@ -260,13 +259,13 @@ mod tests {
         let map = |values: &HashMap<Units, Units>| {
             format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
         };
-        let Snapshot { user, source, consistant_char, tokenize_accurate, declined } = snapshot;
-        let Source::Database(database) = source;
+        let Snapshot { user, source, consistant_char, tokenize_accurate, arg, declined } = snapshot;
+        let Source::Database(database) = source else { panic!("a send snapshot without a database") };
         let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
             global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
             model_info, language, platform, local_time } = *database;
         let mut out = String::new();
-        writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate}", text(&user)).unwrap();
+        writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate} arg={arg:?}", text(&user)).unwrap();
         writeln!(out, "declined={declined:?}").unwrap();
         writeln!(out, "persona_prompt={:?} main_prompt={} jailbreak={} global_note={}", text(&persona_prompt), opt(&main_prompt),
             opt(&jailbreak), opt(&global_note)).unwrap();
@@ -359,7 +358,9 @@ mod tests {
         ] {
             let preset = format!(r#"{{"name":"P","aiModel":{model}{extra}}}"#);
             let arm = input(r#"{}"#, Some(&preset), r#"{"chaId":"c"}"#, r#"{"message":[]}"#, None);
-            let Snapshot { source: Source::Database(database), declined, .. } = snapshot(&arm, &budget, None).unwrap();
+            let Snapshot { source: Source::Database(database), declined, .. } = snapshot(&arm, &budget, None).unwrap() else {
+                panic!("a send snapshot without a database")
+            };
             let info = database.model_info.as_ref().map_or("<none>".to_owned(), |value| {
                 String::from_utf16_lossy(&risunest_ir::json::stringify(value, &budget).unwrap().unwrap().units().collect::<Vec<_>>())
             });
@@ -408,7 +409,9 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let captured = store.generation_preparation_snapshot(&intent).unwrap();
         let budget = Budget::new(PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
         let input = prompt_input(&captured, &budget).unwrap();
-        let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source;
+        let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source else {
+            panic!("CBS database missing");
+        };
         let model = database.model_info.unwrap_or_else(|| panic!("{id}: CBS model info missing"));
         let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
         assert_eq!(name.as_unicode(), Some(expected_name));

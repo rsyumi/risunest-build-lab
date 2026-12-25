@@ -98,7 +98,7 @@ const requiredSemantics = [
   [sources.parser, "if (/^[a-z0-9]+$/.test(name)) directMatcherMap.set(name, callback)"],
   [sources.parser, "directMatcherMap.get(name) ?? matcherMap.get(name.toLocaleLowerCase().replace(/[\\s_-]/g, ''))"],
   [sources.parser, "if(dat.startsWith('#') || dat.startsWith(':')){"],
-  // Texts and limits the native template engine hardcodes.
+  // Numeric constants the stream engine (crates/cbs-experimental/src/cbs/parser.rs) hardcodes.
   [sources.parser, 'let stackType = new Uint8Array(512)'],
   [sources.parser, 'arg.callStack = (arg.callStack ?? 0) + 1'],
   [sources.parser, 'if(arg.callStack > 20){'],

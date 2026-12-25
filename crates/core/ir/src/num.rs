@@ -7,7 +7,10 @@ use crate::value::Value;
 /// `Number(text)` for a string operand.
 pub fn to_number(text: &Text, budget: &Budget) -> Result<f64, Error> {
     budget.work(text.len_units())?;
-    if let Some(value) = text.as_unicode() { return Ok(str_to_number(value)); }
+    if let Some(value) = text.as_unicode() {
+        let literal = value.trim_matches(|character: char| (character as u32) <= 0xffff && is_whitespace(character as u16));
+        return Ok(literal_value(literal.as_bytes()));
+    }
     // StringNumericLiteral is ASCII between whitespace, so any other unit, an isolated surrogate included, is NaN.
     let mut literal = OwnedVec::new(budget)?;
     let mut trailing = false;
@@ -22,13 +25,6 @@ pub fn to_number(text: &Text, budget: &Budget) -> Result<f64, Error> {
     }
     Ok(literal_value(literal.as_slice()))
 }
-
-fn str_to_number(value: &str) -> f64 {
-    literal_value(value.trim_matches(|character: char| (character as u32) <= 0xffff && is_whitespace(character as u16)).as_bytes())
-}
-
-/// `Number(text)` for UTF-16 units. A numeric literal holds no isolated surrogate.
-pub fn units_to_number(text: &[u16]) -> f64 { String::from_utf16(text).map_or(f64::NAN, |text| str_to_number(&text)) }
 
 // StrNumericLiteral (ECMA-262 StringToNumber) without the surrounding whitespace.
 fn literal_value(literal: &[u8]) -> f64 {

@@ -38,7 +38,6 @@ test('experimental CBS, regex and Lua tests run only through the explicit harnes
     'benchmarks/rust-regex-compat/native/Cargo.toml',
     'crates/native-lua-experimental/Cargo.toml',
     'crates/regress/Cargo.toml',
-    'crates/pka-rapidcbs/Cargo.toml',
   ]
   assert.deepEqual(harnessManifests, manifests)
   assert.deepEqual(mluaHarnessTests, {
@@ -62,9 +61,7 @@ test('experimental CBS, regex and Lua tests run only through the explicit harnes
             ['cargo', 'test', '--manifest-path', manifest, '--locked'],
             ['cargo', 'test', '--manifest-path', manifest, '--locked', '--features', 'utf16'],
           ]
-          : manifest === 'crates/pka-rapidcbs/Cargo.toml'
-            ? [['cargo', 'test', '--manifest-path', manifest, '--locked']]
-            : [['cargo', 'test', '--manifest-path', manifest, '--release', '--locked']]
+          : [['cargo', 'test', '--manifest-path', manifest, '--release', '--locked']]
       assert.deepEqual(commands.filter(command => command.includes(manifest)), expected)
     }
     assert.deepEqual(commands.filter(command => command.includes(mluaHarnessTests.runnerManifest)), [[

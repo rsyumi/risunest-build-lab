@@ -325,7 +325,7 @@ impl ScopedTextProcessor for Logged {
 }
 
 impl Calculator for Logged {
-    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> { self.inner.calc_string(expression, budget) }
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> { self.inner.calc_string(expression, budget) }
 }
 
 pub type Run = TriggerRun<Logged, Counter, JsPatternEngine, SharedTape, CountingIds>;
