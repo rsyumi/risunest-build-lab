@@ -30,15 +30,24 @@ test('the core workspace runs once more for the tokenizer with its Hugging Face 
   }
 })
 
-test('experimental CBS, regex and Lua tests run only through the explicit harness lane', () => {
+test('the CBS engine and its adapter run with the protocol tests', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    for (const [manifest, profile] of [['crates/cbs-experimental/Cargo.toml', ['--release']], ['crates/pka-rapidcbs/Cargo.toml', []]]) {
+      assert.deepEqual(nativeCommands('protocol', platform).filter(command => command.includes(manifest)), [
+        ['cargo', 'test', '--manifest-path', manifest, ...profile, '--locked'],
+      ])
+      for (const group of ['host', 'harness']) assert(!nativeCommands(group, platform).some(command => command.includes(manifest)))
+    }
+  }
+})
+
+test('the CBS benchmark and the experimental regex and Lua tests run only through the explicit harness lane', () => {
   const manifests = [
-    'crates/cbs-experimental/Cargo.toml',
     'benchmarks/rust-cbs/native/Cargo.toml',
     'crates/regex-compat-experimental/Cargo.toml',
     'benchmarks/rust-regex-compat/native/Cargo.toml',
     'crates/native-lua-experimental/Cargo.toml',
     'crates/regress/Cargo.toml',
-    'crates/pka-rapidcbs/Cargo.toml',
   ]
   assert.deepEqual(harnessManifests, manifests)
   assert.deepEqual(mluaHarnessTests, {
@@ -62,9 +71,7 @@ test('experimental CBS, regex and Lua tests run only through the explicit harnes
             ['cargo', 'test', '--manifest-path', manifest, '--locked'],
             ['cargo', 'test', '--manifest-path', manifest, '--locked', '--features', 'utf16'],
           ]
-          : manifest === 'crates/pka-rapidcbs/Cargo.toml'
-            ? [['cargo', 'test', '--manifest-path', manifest, '--locked']]
-            : [['cargo', 'test', '--manifest-path', manifest, '--release', '--locked']]
+          : [['cargo', 'test', '--manifest-path', manifest, '--release', '--locked']]
       assert.deepEqual(commands.filter(command => command.includes(manifest)), expected)
     }
     assert.deepEqual(commands.filter(command => command.includes(mluaHarnessTests.runnerManifest)), [[
