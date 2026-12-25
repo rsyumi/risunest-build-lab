@@ -496,7 +496,7 @@ impl Speech {
 
     fn vox_query(&mut self, budget: &Budget) -> Result<Flow, Fault> {
         let speaker = stored(&self.settings.speech, budget)?;
-        let url = joined(&[&self.vox_url("/audio_query?text=", budget)?, &self.text, &utf16("&speaker="), &speaker]);
+        let url = joined(&[&self.vox_url("/audio_query?text=", budget)?, &utf16(&encode_uri_component(&self.text)?), &utf16("&speaker="), &speaker]);
         budget.work(url.len() + 1)?;
         let need = fetch(&url, HttpMethod::Post, &[("Content-Type", utf16("application/json"))], Vec::new(), MAX_JSON_BYTES)?;
         self.waiting = Waiting::VoxQuery;
@@ -631,7 +631,7 @@ impl Speech {
 
     fn hf_inference(&mut self, budget: &Budget) -> Result<Flow, Fault> {
         let model = stored_js(read(Js::Value(&self.settings.huggingface), "model", budget)?, budget)?;
-        let url = joined(&[&utf16("https://api-inference.huggingface.co/models/"), &model]);
+        let url = joined(&[&utf16("https://router.huggingface.co/hf-inference/models/"), &model]);
         let authorization = joined(&[&utf16("Bearer "), &stored(&self.settings.huggingface_key, budget)?]);
         let body = json_object(&[("inputs", Member::Text(&self.text))], budget)?;
         let need = fetch(&url, HttpMethod::Post, &[("Authorization", authorization), ("Content-Type", utf16("application/json"))], body, MAX_AUDIO_BYTES)?;

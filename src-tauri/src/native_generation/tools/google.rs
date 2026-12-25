@@ -38,13 +38,13 @@ impl GoogleExecutor {
         Ok((id, answer.await.map_err(|_| GONE)?))
     }
 
-    // One page read supplies both settings. Stage the first write until the machine gives the second, so neither
-    // cancellation nor a page restart can save half a credential pair.
+    // One page read supplies the three settings. Stage the writes until the machine gives the last, so neither
+    // cancellation nor a page restart can save a part of them.
     async fn connect(&self, client: &GoogleClient, server: &mut Server, budget: &Budget) -> Result<Option<Text>, ToolsError> {
         let mut run = Run::new(Call::Connect);
         let mut step = run.start(server, budget).map_err(service_error)?;
         let mut loaded = None;
-        let mut pending_key = None;
+        let (mut key_write, mut engine_write) = (None, None);
         loop {
             let need = match step {
                 Step::Done(Outcome::Returned(_)) => return Ok(None),
@@ -54,28 +54,32 @@ impl GoogleExecutor {
             let reply = match need {
                 Need::ReadSetting(Setting::GoogleSearchApiKey) => {
                     let (id, answer) = self.ask(client, PageRequest::LoadGoogleSearch).await?;
-                    let pair = json::parse_json(&answer.ok_or(SETTINGS)?, budget)?;
-                    let [key, engine] = pair.array().ok_or(SETTINGS)? else { return Err(SETTINGS) };
-                    loaded = Some((id, copy_value(engine, 0, budget)?));
+                    let settings = json::parse_json(&answer.ok_or(SETTINGS)?, budget)?;
+                    let [key, engine, base] = settings.array().ok_or(SETTINGS)? else { return Err(SETTINGS) };
+                    loaded = Some((id, copy_value(engine, 0, budget)?, copy_value(base, 0, budget)?));
                     Reply::Setting(copy_value(key, 0, budget)?)
                 }
-                Need::ReadSetting(Setting::GoogleSearchEngineId) => {
-                    let (_, engine) = loaded.as_mut().ok_or(SETTINGS)?;
-                    Reply::Setting(std::mem::replace(engine, Value::Undefined))
+                Need::ReadSetting(setting @ (Setting::GoogleSearchEngineId | Setting::GoogleSearchBaseUrl)) => {
+                    let (_, engine, base) = loaded.as_mut().ok_or(SETTINGS)?;
+                    Reply::Setting(std::mem::replace(if setting == Setting::GoogleSearchEngineId { engine } else { base }, Value::Undefined))
                 }
-                Need::Prompt { message } => {
-                    let (_, answer) = self.ask(client, PageRequest::Prompt { message }).await?;
+                Need::Prompt { message, default } => {
+                    let (_, answer) = self.ask(client, PageRequest::Prompt { message, default }).await?;
                     let Value::Text(text) = json::parse_json(answer.as_deref().unwrap_or("\"\""), budget)? else { return Err(SETTINGS) };
                     Reply::Answer(text)
                 }
                 Need::WriteSetting { setting: Setting::GoogleSearchApiKey, value } => {
-                    pending_key = Some(quoted(value, budget)?);
+                    key_write = Some(quoted(value, budget)?);
                     Reply::Written
                 }
                 Need::WriteSetting { setting: Setting::GoogleSearchEngineId, value } => {
-                    let (load_id, _) = loaded.take().ok_or(SETTINGS)?;
+                    engine_write = Some(quoted(value, budget)?);
+                    Reply::Written
+                }
+                Need::WriteSetting { setting: Setting::GoogleSearchBaseUrl, value } => {
+                    let (load_id, ..) = loaded.take().ok_or(SETTINGS)?;
                     let request = PageRequest::StoreGoogleSearch {
-                        load_id, key: pending_key.take().ok_or(SETTINGS)?, engine: quoted(value, budget)?,
+                        load_id, key: key_write.take().ok_or(SETTINGS)?, engine: engine_write.take().ok_or(SETTINGS)?, base: quoted(value, budget)?,
                     };
                     let (_, answer) = self.ask(client, request).await?;
                     // The page keeps malformed originals intact (false). A stale snapshot has no answer.
@@ -100,14 +104,21 @@ impl GoogleExecutor {
                 Step::Done(Outcome::Returned(value)) => return Ok(Ok(value)),
                 Step::Done(Outcome::Threw(text)) => return Ok(Err(text)),
                 Step::Need(Need::Http(http)) if http.transport == Transport::Native => {
-                    let url = reqwest::Url::parse(&http.request.url).map_err(|_| ToolsError::Protocol("google-search-url"))?;
                     check_cancel(&self.cancel)?;
-                    let (mut reply, _held) = self.owner.google_http.send_private(http, budget).await?;
-                    if let Reply::Http(response) = &mut reply {
-                        if !(200..=299).contains(&response.status) {
-                            mask_credentials(&url, &mut response.body, budget)?;
+                    let (reply, _held) = match refused(&http.request.url) {
+                        Some(error) => (Reply::Failed { error: Text::from_str(error, budget)? }, None),
+                        None => {
+                            // The parameters follow the last `?`, whatever the address holds.
+                            let query = http.request.url.rsplit_once('?').map(|(_, query)| query.to_owned()).unwrap_or_default();
+                            let (mut reply, held) = self.owner.google_http.send_private(http, budget).await?;
+                            if let Reply::Http(response) = &mut reply {
+                                if !(200..=299).contains(&response.status) {
+                                    mask_credentials(&query, &mut response.body, budget)?;
+                                }
+                            }
+                            (reply, held)
                         }
-                    }
+                    };
                     step = run.resume(self.lock(client).await?.as_mut().ok_or(GONE)?, reply, budget).map_err(service_error)?;
                 }
                 Step::Need(_) => return Err(ToolsError::Protocol("google-search-need")),
@@ -116,11 +127,20 @@ impl GoogleExecutor {
     }
 }
 
+// What `new Request(url)` throws for an address it does not take. The error is sent to the model, so it leaves the URL,
+// which carries the key, out.
+fn refused(url: &str) -> Option<&'static str> {
+    match reqwest::Url::parse(url) {
+        Err(_) => Some("TypeError: Failed to parse URL"),
+        Ok(url) if !url.username().is_empty() || url.password().is_some() => Some("TypeError: Request cannot be constructed from a URL that includes credentials"),
+        Ok(_) => None,
+    }
+}
+
 // An HTTP error body is sent to the model and saved in the tool record. Mask both decoded and form-encoded
 // credentials in place so even a repeated echo cannot inflate the response beyond the service limit.
-fn mask_credentials(url: &reqwest::Url, body: &mut [u8], budget: &Budget) -> Result<(), ToolsError> {
-    let raw = url.query().unwrap_or_default().split('&');
-    for ((name, value), field) in url.query_pairs().zip(raw) {
+fn mask_credentials(query: &str, body: &mut [u8], budget: &Budget) -> Result<(), ToolsError> {
+    for ((name, value), field) in url::form_urlencoded::parse(query.as_bytes()).zip(query.split('&')) {
         if !matches!(name.as_ref(), "key" | "cx") { continue; }
         let Some((_, encoded)) = field.split_once('=') else { continue };
         for needle in [encoded, value.as_ref(), value.trim()] {
@@ -175,5 +195,81 @@ impl Executor for GoogleExecutor {
             let call = Call::CallTool { name: name.copy(budget)?, arguments: Some(copy_value(arguments, 0, budget)?) };
             self.run(call, budget).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_generation::prepare::PREPARATION_LIMITS;
+    use crate::native_mcp::tests::{google_settings_page, SearchServer};
+    use serde_json::{json, Value as Json};
+    use std::time::Duration;
+
+    fn string(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
+
+    /// One search of a send whose page has `settings` and gives `answers`: the text of the tool, or the handshake's
+    /// error, and what the page stored.
+    async fn search(settings: Json, answers: &[&str]) -> (Result<String, String>, Vec<[Json; 3]>) {
+        let owner = McpOwner::default();
+        let budget = Budget::new(PREPARATION_LIMITS, Default::default()).unwrap();
+        let mut executor = GoogleExecutor::new(owner.clone(), Cancellation::new());
+        let mut stored = Vec::new();
+        let result = {
+            let sending = async {
+                match executor.initialize(&budget).await {
+                    Ok(true) => {}
+                    Err(ToolsError::Handshake(error)) => return Err(string(&error)),
+                    _ => panic!("the handshake did not finish"),
+                }
+                let name = Text::from_str("google_search", &budget).unwrap();
+                let arguments = json::parse_json(r#"{"query":"moon"}"#, &budget).unwrap();
+                let content = executor.call(&name, &arguments, &budget).await.ok().expect("a tool result").unwrap();
+                let content: Json = serde_json::from_str(&string(&json::stringify(&content, &budget).unwrap().unwrap())).unwrap();
+                Ok(content[0]["text"].as_str().unwrap().to_owned())
+            };
+            tokio::select! {
+                result = tokio::time::timeout(Duration::from_secs(60), sending) => result.expect("the search ends"),
+                () = google_settings_page(&owner, &settings, answers, |settings| { stored.push(settings); true }) => unreachable!(),
+            }
+        };
+        (result, stored)
+    }
+
+    #[tokio::test]
+    async fn a_typed_address_is_stored_and_searched_and_its_errors_hide_the_key() {
+        let server = SearchServer::start(403, "denied: secret-key").await;
+        let address = format!("{}/v1?tenant=1", server.origin());
+        let (result, stored) = search(json!([null, null, null]), &[" secret-key ", "engine", &format!(" {address} ")]).await;
+        assert_eq!(result.unwrap(), "Search API error (403): denied: **********");
+        assert_eq!(stored, [[json!("secret-key"), json!("engine"), json!(address)]]);
+        assert_eq!(server.paths(), ["/v1?tenant=1?key=secret-key&cx=engine&q=moon&num=10&start=1&safe=active"]);
+    }
+
+    #[tokio::test]
+    async fn a_stored_address_is_searched_and_another_scheme_is_refused() {
+        const REFUSED: &str = "Error: Custom Search API address must start with http:// or https://";
+        let server = SearchServer::start(200, "{}").await;
+        let (result, stored) = search(json!(["key", "engine", format!("{}/v1", server.origin())]), &[]).await;
+        assert_eq!(result.unwrap(), "No search results found for query: \"moon\"");
+        assert!(stored.is_empty());
+        assert_eq!(server.paths(), ["/v1?key=key&cx=engine&q=moon&num=10&start=1&safe=active"]);
+
+        assert_eq!(search(json!(["key", "engine", "ftp://search.synthetic.test"]), &[]).await, (Err(REFUSED.to_owned()), vec![]));
+        assert_eq!(search(json!([null, null, null]), &["key", "engine", "localhost:8080"]).await, (Err(REFUSED.to_owned()), vec![]));
+    }
+
+    #[tokio::test]
+    async fn an_address_no_request_takes_fails_the_search_without_the_key() {
+        let server = SearchServer::start(200, "{}").await;
+        let with_credentials = format!("{}/v1", server.origin()).replace("//", "//user:password@");
+        for (address, error) in [
+            ("http://[", "Search failed: Failed to parse URL"),
+            (with_credentials.as_str(), "Search failed: Request cannot be constructed from a URL that includes credentials"),
+        ] {
+            let (result, _) = search(json!(["secret-key", "engine", address]), &[]).await;
+            assert_eq!(result.unwrap(), error);
+        }
+        assert!(server.paths().is_empty());
     }
 }
