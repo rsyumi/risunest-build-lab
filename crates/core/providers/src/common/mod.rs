@@ -4,12 +4,10 @@
 
 pub mod attempts;
 pub mod built;
-pub(crate) mod event_stream;
 pub mod js;
 pub mod jsprop;
 pub mod owner;
 pub mod params;
-pub(crate) mod prompt_cache;
 pub mod reformat;
 #[cfg(test)]
 pub(crate) mod replay_kit;

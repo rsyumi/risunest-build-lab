@@ -151,7 +151,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
         Ok(config) => config,
         Err(error) => return Outcome::Preparation(error),
     };
-    config.set_chat(&snapshot.history.conversation);
     // The request worker takes the snapshot. Only fallback model IDs borrow its settings.
     let ids: Vec<_> = targets.as_slice().iter().map(|target| target.id.to_owned()).collect();
     let mut remaining = targets.zip(&ids).map(|(target, id)| {
@@ -193,11 +192,10 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
                     }
                 }
                 context.budget.restart_interval().map_err(|error| failed(transport::at(Stage::Request, error)))?;
-                let mut next = match service::preview_fallback(&mut prepared, &snapshot, host, renamed.as_deref(), target) {
+                let next = match service::preview_fallback(&mut prepared, &snapshot, host, renamed.as_deref(), target) {
                     Ok(next) => next,
                     Err(error) => return Ok(Outcome::Preparation(error)),
                 };
-                next.config.set_chat(&snapshot.history.conversation);
                 config.return_tools(&mut offered);
                 prompt.advance_target(&mut prepared, &mut config, &context.budget, next, remaining.len() != 0).map_err(failed)?;
                 config.offer_tools(&mut offered);

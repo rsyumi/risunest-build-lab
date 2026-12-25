@@ -88,7 +88,7 @@ impl Placement {
         for fragment in &self.fragments {
             let before = fragment.position.equals_ascii(b"before_desc");
             if before || [b"after_desc".as_slice(), b"personality", b"scenario"].iter().any(|pos| fragment.position.equals_ascii(pos)) {
-                let index = prompt.add(self.parse(ctx, fragment)?);
+                let index = prompt.add_lore(self.parse(ctx, fragment)?);
                 if before { prompt.groups.description.insert(0, index); } else { prompt.groups.description.push(index); }
             }
         }
@@ -100,7 +100,7 @@ impl Placement {
         for assistant in [false, true] {
             for fragment in &self.fragments {
                 if fragment.position.equals_ascii(b"depth") && fragment.depth == 0.0 && (fragment.role == Role::Assistant) == assistant {
-                    let index = prompt.add(self.parse(ctx, fragment)?);
+                    let index = prompt.add_lore(self.parse(ctx, fragment)?);
                     prompt.groups.post_everything.push(index);
                 }
             }
@@ -131,7 +131,7 @@ impl Placement {
             let start = if fragment.position.equals_ascii(b"depth") { fragment.depth } else { length - fragment.depth };
             let start = if start.is_nan() { 0.0 } else { start.trunc() };
             let at = if start < 0.0 { (length + start).max(0.0) } else { start.min(length) } as usize;
-            let index = prompt.add(chat);
+            let index = prompt.add_lore(chat);
             prompt.groups.chats.insert(at, index);
         }
         Ok(())
