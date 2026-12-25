@@ -1,4 +1,4 @@
-use crate::jsimpl::JsStr;
+use crate::jsimpl::{self, JsStr, JsString};
 
 pub(crate) const STACK_LIMIT_TEXT: &str = "ERROR: Call stack limit reached";
 pub(crate) const RISU_STACK_LIMIT: u8 = 20;
@@ -134,6 +134,19 @@ pub trait Context {
 	/// as no current message.
 	fn get_history_index(&mut self) -> Option<usize> {
 		self.get_curr_index()
+	}
+
+	/// Whether a search back from past the last message starts at that message. If not,
+	/// it throws as Risu's does, and the tag stays.
+	fn clamps_search(&mut self) -> bool {
+		false
+	}
+
+	/// Appends the time of a message as `messageunixtimearray` lists it, for a stored
+	/// time that may not be a number. `None` is a throw.
+	fn push_msg_time(&mut self, at: usize, out: &mut JsString) -> Option<()> {
+		jsimpl::push_number(out, self.get_msg_time(at)?.unwrap_or(0.0));
+		Some(())
 	}
 
 	/// A chat variable whose stored value may not be a string.
