@@ -877,6 +877,115 @@
       }
     },
     {
+      "id": "defaults-fallback-models-partial",
+      "kind": "defaults",
+      "database": {
+        "fallbackModels": {
+          "model": [],
+          "extra": [],
+          "memory": null
+        }
+      }
+    },
+    {
+      "id": "defaults-fallback-models-array",
+      "kind": "defaults",
+      "database": {
+        "fallbackModels": [
+          "a"
+        ]
+      }
+    },
+    {
+      "id": "defaults-seperate-models-partial",
+      "kind": "defaults",
+      "database": {
+        "seperateModels": {
+          "translate": "gpt4o",
+          "memory": null,
+          "model": "kept"
+        }
+      }
+    },
+    {
+      "id": "defaults-seperate-maps-array",
+      "kind": "defaults",
+      "database": {
+        "seperateModels": [],
+        "seperateParameters": [
+          "a"
+        ]
+      }
+    },
+    {
+      "id": "defaults-seperate-maps-odd",
+      "kind": "defaults",
+      "database": {
+        "seperateModels": "gpt4o",
+        "seperateParameters": 5
+      }
+    },
+    {
+      "id": "defaults-suggestion-prompt-old",
+      "kind": "defaults",
+      "database": {
+        "botPresets": [
+          {
+            "name": "old",
+            "autoSuggestPrompt": ""
+          },
+          {
+            "name": "none"
+          },
+          {
+            "name": "null",
+            "autoSuggestPrompt": null
+          }
+        ]
+      },
+      "oldPrompt": "suggestion"
+    },
+    {
+      "id": "defaults-suggestion-prompt-own",
+      "kind": "defaults",
+      "database": {
+        "autoSuggestPrompt": "Suggest.",
+        "botPresets": [
+          {
+            "autoSuggestPrompt": "Suggest too."
+          }
+        ]
+      }
+    },
+    {
+      "id": "defaults-model-input-typed",
+      "kind": "defaults",
+      "database": {
+        "nanogptRequestModel": "typed/model",
+        "openrouterRequestModel": "typed/model"
+      }
+    },
+    {
+      "id": "defaults-model-input-listed",
+      "kind": "defaults",
+      "database": {
+        "nanogptRequestModel": "listed/model",
+        "nanogptRequestModelName": "Listed"
+      }
+    },
+    {
+      "id": "defaults-model-input-kept",
+      "kind": "defaults",
+      "database": {
+        "nanogptRequestModel": "m",
+        "nanogptInputMode": "list",
+        "openrouterInputMode": "manual",
+        "openrouterRequestModelName": "Named",
+        "radiusScale": 0,
+        "requestLocation": "us"
+      }
+    },
+    {
       "id": "defaults-chat-load-pages",
       "kind": "defaults",
       "database": {
@@ -1136,14 +1245,6 @@
       "decline": "customTextTheme"
     },
     {
-      "id": "defaults-seperate-parameters-string",
-      "kind": "defaults",
-      "database": {
-        "seperateParameters": "s"
-      },
-      "decline": "seperateParameters"
-    },
-    {
       "id": "defaults-presets-string",
       "kind": "defaults",
       "database": {
@@ -1216,20 +1317,20 @@
       "decline": "hotkeys"
     },
     {
-      "id": "defaults-fallback-models-partial",
+      "id": "defaults-fallback-models-string",
       "kind": "defaults",
       "database": {
-        "fallbackModels": {
-          "model": []
-        }
+        "fallbackModels": "ab"
       },
       "decline": "fallbackModels"
     },
     {
-      "id": "defaults-fallback-models-array",
+      "id": "defaults-fallback-models-member-string",
       "kind": "defaults",
       "database": {
-        "fallbackModels": []
+        "fallbackModels": {
+          "memory": "ab"
+        }
       },
       "decline": "fallbackModels"
     },

@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/history-window.oracle.test.ts",
   "fixtureSha256": "22bb765988ebfdfe5be967c95f3c8178bc953387fece6f2b2f04415a13dfabb0",
   "tsSourceSha256": {
-    "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d"
+    "src/ts/process/historyWindowSelection.ts": "4d06cd88b394cf4e9185bd52eb3835c59d85ea2e72d7268cea9300492fb42b1d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

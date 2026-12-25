@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/preset-codec.oracle.test.ts",
   "fixtureSha256": "650cd18a3e3b241eec1e6bee9de80a14ff7f7f6a4d7007def19e4c1ea4f942c7",
   "tsSourceSha256": {
-    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
+    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
     "src/ts/bufferCrypto.ts": "6171867216602c86515639d1343aba4863363b4a6b8325f38f8f445e5f575bfb",
     "src/ts/rpack/rpack_js.js": "a01e748bcb4b36b31ebd4d53b7cc4ff14b549a92bba822b7ebc91a9442acd95d",
     "src/ts/storage/presetWorkingSetOperations.ts": "45492db96a40da070a18848075f6babe958690b56967beca010f194999ecb304"

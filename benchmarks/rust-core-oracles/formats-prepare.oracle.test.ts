@@ -20,7 +20,7 @@ vi.mock('../../src/ts/platform', async (original) => {
 
 import { defaultSdDataFunc, normalizeDatabaseDefaults, type Database } from '../../src/ts/storage/database.svelte'
 import { checkNewFormat, prepareDatabaseForPersistence } from '../../src/ts/storage/databasePreparation'
-import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from '../../src/ts/storage/defaultPrompts'
+import { defaultJailbreak, defaultMainPrompt, legacyAutoSuggestPrompt, oldJailbreak, oldMainPrompt } from '../../src/ts/storage/defaultPrompts'
 import { prebuiltNAIpresets } from '../../src/ts/process/templates/templates'
 import { defaultHotkeys } from '../../src/ts/defaulthotkeys'
 import { createHypaV3Preset } from '../../src/ts/process/memory/hypav3'
@@ -38,7 +38,7 @@ alertStore.subscribe((shown) => {
     queueMicrotask(() => alertStore.set({ type: 'none', msg: answer }))
 })
 
-type PrepareCase = OracleCase & { decline?: string; tauri?: boolean; oldPrompt?: 'main' | 'jailbreak'; answers?: string[] } & (
+type PrepareCase = OracleCase & { decline?: string; tauri?: boolean; oldPrompt?: 'main' | 'jailbreak' | 'suggestion'; answers?: string[] } & (
     | { kind: 'defaults-constants' }
     | { kind: 'defaults'; database: unknown }
     | { kind: 'new-format' | 'persistence'; database: unknown; now: number }
@@ -50,6 +50,7 @@ const settle = {
     tsSources: [
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/databasePreparation.ts', 'src/ts/translator/presets.ts',
         'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/storage/characterOrderMutation.ts', 'src/ts/characters.ts',
+        'src/ts/storage/effectiveIdentityState.ts',
     ],
 }
 const set = readOracleCases<PrepareCase>('formats', 'prepare')
@@ -68,14 +69,18 @@ async function constants() {
         chatLoadPages: { initial: DEFAULT_CHAT_LOAD_INITIAL_PAGES, additional: DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES },
         character,
         sdData: defaultSdDataFunc(),
-        prompts: { oldMainPrompt, oldJailbreak, defaultMainPrompt, defaultJailbreak },
+        prompts: { oldMainPrompt, oldJailbreak, defaultMainPrompt, defaultJailbreak, legacyAutoSuggestPrompt },
     }
 }
 
-// The case's database, with `mainPrompt` set to the old default prompt `oldPrompt` names.
+// The case's database with the old default prompt that `oldPrompt` names, which for the suggestions also goes into each
+// preset that has the field.
 function input(entry: PrepareCase & { database: unknown }): Database {
     const database = structuredClone(entry.database) as Database
-    if (entry.oldPrompt) database.mainPrompt = entry.oldPrompt === 'main' ? oldMainPrompt : oldJailbreak
+    if (entry.oldPrompt === 'suggestion') {
+        const presets = (database.botPresets ?? []).filter(preset => typeof preset.autoSuggestPrompt === 'string')
+        for (const record of [database, ...presets]) record.autoSuggestPrompt = legacyAutoSuggestPrompt
+    } else if (entry.oldPrompt) database.mainPrompt = entry.oldPrompt === 'main' ? oldMainPrompt : oldJailbreak
     return database
 }
 
