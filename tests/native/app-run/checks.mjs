@@ -3,7 +3,6 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
-import { isDeepStrictEqual } from 'node:util'
 import { until } from './app.mjs'
 import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
 import { picture } from './provider.mjs'
@@ -1098,29 +1097,33 @@ const display = [
         return after
     }],
     ['3.11 blocks in blocks, blocks without an end and the history of a long chat', async s => {
-        await s.at('second', 'second-c')
-        const wanted = Object.fromEntries(Object.entries(templates).map(([index, { shown }]) => [index, `${token('T', index)} ${shown}`]))
         const shows = async () => {
-            const seen = {}
-            await until(async () => {
-                const rows = await s.rows()
-                for (const { index, text } of rows) if (index in wanted) seen[index] = text.replace(/\s+/g, ' ')
-                if (Object.keys(wanted).some(index => !(index in seen))) await wheel(s, -200)
-                return isDeepStrictEqual(seen, wanted)
-            }, 'the evaluated messages').catch(() => {})
-            assert.deepEqual(seen, wanted)
+            await atRest(s)
+            const wrong = []
+            for (const index of Object.keys(templates).map(Number).reverse()) {
+                const wanted = `${token('T', index)} ${templates[index].shown}`
+                let text
+                await until(async () => {
+                    text = (await s.rows()).find(row => row.index === index)?.text.replace(/\s+/g, ' ')
+                    if (text === undefined) await wheel(s, -200)
+                    return text === wanted
+                }, `message ${index}`, 10_000).catch(() => {})
+                if (text === wanted) continue
+                const at = Math.max(0, [...wanted].findIndex((char, place) => char !== text?.[place]) - 10)
+                wrong.push(`${index} from ${at}: ${text?.slice(at, at + 100)}`)
+            }
+            assert.equal(wrong.length, 0, `${wrong.length} messages show another text: ${wrong.join(' | ')}`)
+            await scrollDown(s)
         }
+        await s.at('second', 'second-c')
         const mark = s.mark()
-        const from = Date.now()
         await s.at('templated', 'templated-long')
         await shows()
-        const ms = Date.now() - from
-        await atRest(s)
         const { counts, display } = await s.evidence(mark)
         await s.at('second', 'second-c')
         await s.at('templated', 'templated-long')
         await shows()
-        return { ms, counts, display, ...await held(s, 'T') }
+        return { counts, display, ...await held(s, 'T') }
     }],
     ['3.9 no message is on the screen before its display scripts ran', async s => {
         await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
