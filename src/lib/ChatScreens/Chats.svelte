@@ -2704,6 +2704,8 @@
             chatScreenState.remove({ characterId: renderedOwnerId, conversationId: renderedConversationId })
             return
         }
+        // The chat is left on the way to its saved place, so that is still its place.
+        if (pendingReturn) return
         const anchor = readingAnchor()
         if (!anchor) return
         chatScreenState.writeAnchor({ characterId: renderedOwnerId, conversationId: renderedConversationId }, {
@@ -2764,20 +2766,24 @@
         const isOpen = () => !destroyed && conversation === currentConversationHandoffIdentity()
         const thisReturn = {}
         pendingReturn = thisReturn
-        for (;;) {
-            const source = activeViewportSource
-            const generation = navigationGeneration
-            const isCurrent = () => isOpen() && pendingReturn === thisReturn && generation === navigationGeneration
-            await domSettled()
-            const index = isCurrent() ? await locate() : null
-            if (isCurrent()) {
-                if (index === null) return null
-                const jumped = jumpTo(index)
-                // The jump ended the return that was pending, which is this one.
-                pendingReturn = thisReturn
-                if (await jumped) return isOpen() ? index : null
+        try {
+            for (;;) {
+                const source = activeViewportSource
+                const generation = navigationGeneration
+                const isCurrent = () => isOpen() && pendingReturn === thisReturn && generation === navigationGeneration
+                await domSettled()
+                const index = isCurrent() ? await locate() : null
+                if (isCurrent()) {
+                    if (index === null) return null
+                    const jumped = jumpTo(index)
+                    // The jump ended the return that was pending, which is this one.
+                    pendingReturn = thisReturn
+                    if (await jumped) return isOpen() ? index : null
+                }
+                if (!isOpen() || pendingReturn !== thisReturn || source === activeViewportSource) return null
             }
-            if (!isOpen() || pendingReturn !== thisReturn || source === activeViewportSource) return null
+        } finally {
+            if (pendingReturn === thisReturn) pendingReturn = null
         }
     }
 
