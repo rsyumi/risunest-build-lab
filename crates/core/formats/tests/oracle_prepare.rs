@@ -67,7 +67,7 @@ fn number(value: &Value) -> f64 {
     }
 }
 
-/// The case's database with the old default prompt that `oldPrompt` names, as the oracle builds it.
+/// The case's database, with `mainPrompt` set to the old default prompt `oldPrompt` names, as the oracle builds it.
 fn input(case: &Value, budget: &Budget) -> Value {
     let database = member(case, "database", budget).expect("database");
     let text = stringify(database, budget).expect("stringify").expect("a database");
@@ -75,23 +75,9 @@ fn input(case: &Value, budget: &Budget) -> Value {
     if let Some(old) = member(case, "oldPrompt", budget).map(string) {
         let constants = constants(budget).expect("constants");
         let prompts = member(&constants, "prompts", budget).expect("prompts");
-        let (field, key) = match old.as_str() {
-            "main" => ("mainPrompt", "oldMainPrompt"),
-            "jailbreak" => ("mainPrompt", "oldJailbreak"),
-            "suggestion" => ("autoSuggestPrompt", "legacyAutoSuggestPrompt"),
-            other => panic!("unknown prompt {other}"),
-        };
+        let key = if old == "main" { "oldMainPrompt" } else { "oldJailbreak" };
         let Value::Text(prompt) = member(prompts, key, budget).expect("prompt") else { panic!("a string prompt") };
-        let put = |record: &mut Value| record.define(Text::from_str(field, budget).unwrap(), Value::Text(prompt.copy(budget).unwrap()), budget).expect("define");
-        put(&mut database);
-        if let (true, Value::Object(fields)) = (old == "suggestion", &mut database) {
-            let presets = fields.as_mut_slice().iter_mut().find(|(name, _)| name.equals_ascii(b"botPresets"));
-            if let Some((_, Value::Array(presets))) = presets {
-                for preset in presets.as_mut_slice() {
-                    if matches!(member(preset, field, budget), Some(Value::Text(_))) { put(preset); }
-                }
-            }
-        }
+        database.define(Text::from_str("mainPrompt", budget).unwrap(), Value::Text(prompt.copy(budget).unwrap()), budget).expect("define");
     }
     database
 }
