@@ -2961,8 +2961,8 @@
     {
       "path": "crates/cbs-experimental/tests/cost.rs",
       "mode": "100644",
-      "bytes": 5480,
-      "sha256": "fb611b5af7a4c0600a90e701e81843c07ce0b400d89e2f7a70e694ae6b523bc7"
+      "bytes": 5494,
+      "sha256": "b2273a4ff90c6a757960ecd077cdf6f3254445ac2ed7210bcb6a1cbf370c5a51"
     },
     {
       "path": "crates/compression-codecs/.cargo_vcs_info.json",

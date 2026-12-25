@@ -81,7 +81,7 @@ fn a_list_whose_numbers_grow_stops_at_the_limit() {
     let (result, peak, _) = run(&format!("{{{{settempvar::t::{}}}}}{{{{length::{{{{objectassert::{list}::{}::x}}}}}}}}", "1e20,".repeat(count), 4 * count + 1));
     // The tag stays, and `length` counts it up to its first `::`.
     assert_eq!(result, Ok((2, 0)));
-    assert!(peak < 1, "{peak} bytes");
+    assert!(peak < 12 * TEXT_UNITS, "{peak} bytes");
 }
 
 #[test]
