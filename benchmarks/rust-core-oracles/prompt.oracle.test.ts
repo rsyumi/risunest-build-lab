@@ -36,8 +36,11 @@ vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('..
 const requests = vi.hoisted(() => ({ biases: null as unknown }))
 vi.mock(import('../../src/ts/process/request/request'), () => {
     type Request = typeof import('../../src/ts/process/request/request')
-    const actual = () => vi.importActual<Request>('../../src/ts/process/request/request')
+    let loaded: Request
+    const actual = async () => loaded = await vi.importActual<Request>('../../src/ts/process/request/request')
     return {
+        // `sendChat` asks it only about an answer, which the loaded module has given.
+        isTruncatedFinishReason: (reason) => loaded.isTruncatedFinishReason(reason),
         requestChatData: async (...args: Parameters<Request['requestChatData']>) => {
             requests.biases = JSON.parse(JSON.stringify(args[0].biasString ?? null))
             return (await actual()).requestChatData(...args)
