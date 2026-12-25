@@ -2,7 +2,10 @@
 // (`response.oracle.test.ts`). Each case overrides the Ollama baseline (`tests/fixtures/native-generation/ollama-text.json`):
 // `root`, `preset`, `character` and `conversation` are merged into it and `messages` replaces its messages. `reply` is
 // what the synthetic provider answers: `{ content }` from Ollama, `{ multiline }` as OpenAI choices of a `gpt` model
-// with `genTime` 2 over plain fetch (an empty one as a NovelList reply without a line), or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
+// with `genTime` 2 over plain fetch (an empty one as a NovelList reply without a line), or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode.
+// `finish` gives the finish reason of an OpenAI reply, one for each choice of `{ multiline }`, whose choices otherwise
+// end with `stop`. With it a `gpt` model also sends `{ content }` and `{ stream }`.
+// `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
 // `chatOutput` listeners, which run after what the Rust stage reproduces.
 // It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for
@@ -226,6 +229,19 @@ add('continue-inject-read', {
     character: { customscript: [script('secret', '@@inject'), script('^(Before.*)END$', '$1[{{lastmessage}}]')] },
     reply: { content: 'secret word. END' },
 })
+
+// Why a reply ended is stored with it, and each choice has its own reason.
+add('finish-length', { reply: { content: 'Cut off in the', finish: 'length' } })
+add('finish-hook-throw', { hooks: 1, replies: [{ throw: 'Synthetic hook failure.' }], reply: { content: ' Cut off in the ', finish: 'max_tokens' } })
+add('continue-finish-stop', { messages: continued('Prefix: '), continue: true, reply: { content: ' more words.', finish: 'stop' } })
+add('multiline-finish-each', { root: { genTime: 3 }, reply: { multiline: ['Cut off in the', 'No reason.', 'Complete.'], finish: ['MAX_TOKENS', null, 'stop'] } })
+add('multiline-finish-first-missing', { reply: { multiline: ['No reason.', 'Cut off in the'], finish: [null, 'length'] } })
+add('stream-finish-length', { reply: { stream: ['Cut off', ' in the'], finish: 'length' } })
+// A stream that continues a message gives it the information of the new reply.
+const informed = continued('Prefix:').map((row, index) => index < 3 ? row : { ...row, promptInfo: { promptName: 'Earlier' },
+    generationInfo: { model: 'earlier-model', generationId: 'earlier', stopReason: 'length', truncated: true } })
+add('stream-continue', { messages: informed, continue: true, reply: { stream: [' more', ' words.'] } })
+add('stream-continue-finish', { messages: informed, continue: true, reply: { stream: [' more', ' words in the'], finish: 'max_output_tokens' } })
 
 // `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the
 // send's text generation id, so a group id from any other value is reachable only here.

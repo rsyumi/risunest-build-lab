@@ -49,9 +49,12 @@ fn failure(error: HostAnswer) -> Failure {
     }
 }
 
-fn rejected(text: &Text) -> Failure {
-    diagnostic("decode", Stage::BufferedJson, Some("plugin-rejected"), None, Some(super::owner::units(text)))
+fn rejected(text: &Text, detail: &'static str) -> Failure {
+    diagnostic("decode", Stage::BufferedJson, Some(detail), None, Some(super::owner::units(text)))
 }
+
+const REJECTED: &str = "plugin-rejected";
+const REJECTED_FOR_GOOD: &str = "plugin-no-retry";
 
 fn request(error: Error) -> Failure { transport::at(Stage::Request, error) }
 
@@ -62,7 +65,7 @@ fn build_failure(error: BuildError, config: &PluginConfig, budget: &Budget) -> F
         BuildError::Unsupported(name) => diagnostic("unsupported", Stage::Request, Some(name), None, None),
         BuildError::Fail(_) => {
             let message = format!("Plugin Error from {}: {{}}", super::preparation_effects::saved_text(&config.projected.current_provider));
-            Text::from_str(&message, budget).map_or_else(request, |text| rejected(&text))
+            Text::from_str(&message, budget).map_or_else(request, |text| rejected(&text, REJECTED))
         }
     }
 }
@@ -81,7 +84,10 @@ async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool
     let text = value.take(b"value", budget).map_err(request)?;
     match (streaming, chunk, kind, text) {
         (false, false, Some("success"), Some(Value::Text(text))) => Ok(Unit::Success(text)),
-        (false, false, Some("fail"), Some(Value::Text(text))) => Err(rejected(&text)),
+        (false, false, Some("fail"), Some(Value::Text(text))) => {
+            let no_retry = matches!(value.take(b"noRetry", budget).map_err(request)?, Some(Value::Bool(true)));
+            Err(rejected(&text, if no_retry { REJECTED_FOR_GOOD } else { REJECTED }))
+        }
         (false, chunked, Some("open"), None) => Ok(Unit::Open { chunked }),
         (true, true, Some("delta"), Some(Value::Text(text))) => Ok(Unit::Delta(text)),
         (true, false, Some("end"), None) => Ok(Unit::End),
@@ -126,7 +132,12 @@ pub(super) async fn first_delta(reply: &mut ProviderReply<'_>, context: &Transpo
 }
 
 pub(super) fn retryable(failure: &Failure) -> bool {
-    matches!(failure, Failure::Provider { detail: Some("plugin-rejected"), .. })
+    matches!(failure, Failure::Provider { detail: Some(REJECTED), .. })
+}
+
+/// The provider answered with a failure that it does not want to be asked about again.
+pub(super) fn refuses_retry(failure: &Failure) -> bool {
+    matches!(failure, Failure::Provider { detail: Some(REJECTED_FOR_GOOD), .. })
 }
 
 async fn publish(latest: &Text, delivery: &mut Delivery<'_>, limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {

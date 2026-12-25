@@ -182,7 +182,12 @@ fn run(invocation: &Invocation, case: &Json, lane: Lane) -> Outcome {
     let once = |source: &[u16], state: u32| -> Result<(Units, usize, u32), String> {
         if let Lane::Processor = lane {
             let budget = stage_budget();
-            let reads = Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() };
+            // This family recording runs arithmetic without a selected character or ambient globals.
+            let reads = if field(case, "hostlessRefusal").is_some() {
+                Reads::default()
+            } else {
+                Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() }
+            };
             let snapshot = Snapshot {
                 user: invocation.user.clone(),
                 source: Source::Reads(reads),

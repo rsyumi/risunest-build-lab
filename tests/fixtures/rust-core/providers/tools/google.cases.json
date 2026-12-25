@@ -4418,6 +4418,228 @@
       ]
     },
     {
+      "id": "stream-follow-up-without-text",
+      "model": "gemini-2.5-pro",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": ": keepalive\n\n"
+            },
+            {
+              "utf8": "\n"
+            },
+            {
+              "utf8": "data: {\"usageMetadata\":{\"totalTokenCount\":5}}\n\n"
+            },
+            {
+              "utf8": "data: [DONE]\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Late.\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-follow-up-broken-events",
+      "model": "gemini-2.5-pro",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[null]},\"finishReason\":\"STOP\"}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Done\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\".\"}]},\"finishReason\":\"STOP\"}]}"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
+      "id": "stream-call-in-an-unfinished-event",
+      "model": "gemini-2.5-pro",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Find the synthetic fact."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "stream": true,
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"},{\"functionCall\":{\"id\":\"call_1\",\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},\"finishReason\":\"STOP\"}]}"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Done.\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+            }
+          ]
+        }
+      ],
+      "toolReplies": [
+        [
+          {
+            "type": "text",
+            "text": "Fact one."
+          }
+        ]
+      ]
+    },
+    {
       "id": "call-name-not-primitive",
       "model": "gemini-2.5-pro",
       "messages": [

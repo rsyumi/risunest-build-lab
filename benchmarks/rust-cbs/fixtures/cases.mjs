@@ -6,7 +6,7 @@
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
 // - refusal names the reason the native engine must refuse with (the case is a host-read control);
 // - native is the text the native engine returns where the product throws or shows a member of a JavaScript prototype;
-// - hostlessRefusal applies only without an arithmetic host;
+// - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
 // - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
 // - steps chains checkpoints: each step replaces a literal in the previous output and parses it
