@@ -169,9 +169,6 @@ function writeResponses() {
     L('http-error-object', [{ status: 500, json: { detail: 'boom' } }])
     L('http-error-not-json', [{ status: 502, text: 'Bad gateway' }])
     L('transport-error', [{ throws: 'fetch failed' }])
-    O('finish-reason-length', [{ json: { choices: [{ text: 'Cut off', finish_reason: 'length' }] } }])
-    O('finish-reason-null', [{ json: { choices: [{ text: 'Cut off', finish_reason: null }] } }])
-    L('finish-reason-ignored', [{ json: { results: [{ text: 'Cut off', finish_reason: 'length' }] } }])
     write('responses', cases)
     return cases.length
 }

@@ -6,8 +6,6 @@ const GPT5: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_p
 const GPT5_NONE: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "reasoning_effort", "verbosity", "reasoning_effort_none"];
 const GPT5_XHIGH: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "reasoning_effort", "verbosity",
     "reasoning_effort_none", "reasoning_effort_xhigh"];
-const GPT5_MAX: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "reasoning_effort", "verbosity",
-    "reasoning_effort_none", "reasoning_effort_xhigh", "reasoning_effort_max"];
 const GPT5_PRO: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "reasoning_effort", "verbosity",
     "reasoning_effort_min_medium", "reasoning_effort_xhigh"];
 
@@ -33,7 +31,6 @@ const EFFORT: ChatModel = ChatModel { parameters: &["reasoning_effort"], ..REASO
 const GPT5_CHAT: ChatModel = ChatModel { parameters: GPT5, ..REASONING_CHAT };
 const GPT5_NONE_CHAT: ChatModel = ChatModel { parameters: GPT5_NONE, ..REASONING_CHAT };
 const GPT5_XHIGH_CHAT: ChatModel = ChatModel { parameters: GPT5_XHIGH, ..REASONING_CHAT };
-const GPT5_MAX_CHAT: ChatModel = ChatModel { parameters: GPT5_MAX, ..REASONING_CHAT };
 const GPT5_PRO_CHAT: ChatModel = ChatModel { flags: REASONING_PRO, parameters: GPT5_PRO, ..MODERN_CHAT };
 const GPT45_CHAT: ChatModel = ChatModel { flags: &[HasImageInput, HasFullSystemPrompt, HasStreaming, OAICompletionTokens], ..MODERN_CHAT };
 const O1_CHAT: ChatModel = ChatModel { flags: &[HasStreaming, OAICompletionTokens], ..MODERN_CHAT };
@@ -43,10 +40,6 @@ const CLASSIC_VISION: ChatModel = ChatModel { flags: &[HasImageInput, HasStreami
 /// Stock `OpenAIModels` rows with the Chat Completions format and a native tokenizer.
 /// The first row wins when `getModelInfo` encounters a duplicate id, including `gpt-5`.
 pub(super) const CHAT: &[Entry] = &[
-    GPT5_MAX_CHAT.same_id("gpt-5.6", "GPT 5.6"),
-    GPT5_MAX_CHAT.same_id("gpt-5.6-sol", "GPT 5.6 Sol"),
-    GPT5_MAX_CHAT.same_id("gpt-5.6-terra", "GPT 5.6 Terra"),
-    GPT5_MAX_CHAT.same_id("gpt-5.6-luna", "GPT 5.6 Luna"),
     GPT5_XHIGH_CHAT.same_id("gpt-5.5", "GPT 5.5"),
     GPT5_XHIGH_CHAT.same_id("gpt-5.5-2026-04-23", "GPT 5.5 (2026-04-23)"),
     GPT5_XHIGH_CHAT.same_id("gpt-5.4", "GPT 5.4"),

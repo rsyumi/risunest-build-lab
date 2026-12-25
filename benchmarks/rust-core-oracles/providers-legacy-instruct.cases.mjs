@@ -103,8 +103,6 @@ function writeResponses() {
     add('http-error-not-json', [{ status: 502, text: 'Bad gateway' }])
     add('ok-not-json', [{ status: 200, text: 'nope' }])
     add('transport-error', [{ throws: 'fetch failed' }])
-    add('finish-reason-length', [{ json: { choices: [{ text: 'Cut off', finish_reason: 'length' }] } }])
-    add('finish-reason-null', [{ json: { choices: [{ text: 'Cut off', finish_reason: null }] } }])
     write('responses', cases)
     return cases.length
 }

@@ -2,7 +2,7 @@
 //! server's error message or the whole body otherwise.
 
 use crate::common::js::{self, J};
-use crate::common::jsprop::{finish_reason, read, read_optional, stringify, to_text, truthy, Failed, Prop};
+use crate::common::jsprop::{read, read_optional, stringify, to_text, truthy, Failed, Prop};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
 use crate::common::BuildError;
 use risunest_ir::provider::{FailureCategory, ProviderFailure};
@@ -21,8 +21,6 @@ pub struct MistralBuffered {
     pub result: MistralOutcome,
     /// Set when the outcome is a failure.
     pub failure: Option<ProviderFailure>,
-    /// `finishReason`.
-    pub finish: Option<Text>,
 }
 
 /// `dat.choices[0].message.content`; every property read on a missing value throws, which the caller turns into a failure.
@@ -79,9 +77,5 @@ pub fn read_buffered(reply: &BufferedReply<'_>, http_error_prefix: &Text, budget
         }
         MistralOutcome::Success(_) => None,
     };
-    let finish = match &result {
-        MistralOutcome::Success(_) => finish_reason(read_optional(Some(&data), "choices").and_then(|choices| read_optional(choices, "0")).unwrap_or(None), budget)?,
-        MistralOutcome::Fail(_) => None,
-    };
-    Ok(MistralBuffered { result, failure, finish })
+    Ok(MistralBuffered { result, failure })
 }

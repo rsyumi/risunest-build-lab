@@ -60,12 +60,6 @@ impl Jv {
     pub(crate) fn text(&self, b: &Budget) -> Text { match self { Jv::Str(units) => Text::from_units(units, b).unwrap(), other => panic!("not a string: {other:?}") } }
 }
 
-/// The `finishReason` of a recorded outcome when it is text, or its `finishReasons`.
-pub(crate) fn finish_reasons(outcome: &Jv) -> Vec<Option<String>> {
-    let text = |reason: &Jv| match reason { Jv::Str(units) => Some(lossy(units)), _ => None };
-    match outcome.get("finishReasons") { Some(list) => list.list().iter().map(text).collect(), None => vec![outcome.get("finishReason").and_then(text)] }
-}
-
 pub(crate) fn t(value: &str, b: &Budget) -> Text { Text::from_str(value, b).unwrap() }
 
 pub(crate) fn same_hash(cases: &[u8], expected: &Jv) {
@@ -102,7 +96,7 @@ pub(crate) fn model_descriptor(model: &Jv, b: &Budget) -> ModelDescriptor {
         "claudeThinking" => LlmFlag::ClaudeThinking, "claudeAdaptiveThinking" => LlmFlag::ClaudeAdaptiveThinking,
         "claudeXHighEffort" => LlmFlag::ClaudeXHighEffort, "deepSeekThinkingToggle" => LlmFlag::DeepSeekThinkingToggle,
         "noStructuredOutput" => LlmFlag::NoStructuredOutput, "geminiThinkingNoMinimal" => LlmFlag::GeminiThinkingNoMinimal,
-        "claudeThinkingOnByDefault" => LlmFlag::ClaudeThinkingOnByDefault, "kimiK3PreservedThinking" => LlmFlag::KimiK3PreservedThinking,
+        "claudeThinkingOnByDefault" => LlmFlag::ClaudeThinkingOnByDefault,
         other => panic!("flag `{other}` is not mapped"),
     };
     const FORMATS: [LlmFormat; 24] = [

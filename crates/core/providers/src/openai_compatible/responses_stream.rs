@@ -5,22 +5,68 @@
 use super::js::{self, J};
 use super::responses_response::{extract_text, function_calls, has_function_calls};
 use super::BuildError;
-use crate::common::event_stream::EventReader;
 use crate::common::jsprop::{read_optional, stringify, to_text, truthy, Failed, Prop};
 use risunest_ir::utf8::Utf8Decoder;
 use risunest_ir::{json, Budget, Error, Text};
+use std::ops::Range;
+
+/// `\s` of a JavaScript regular expression.
+fn is_space(unit: u16) -> bool {
+    matches!(unit, 9..=13 | 32 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
+}
+
+/// `buffer.split(/\r?\n\r?\n/)`, for a buffer without a separator that starts before `from`.
+fn split_events(buffer: &[u16], from: usize) -> Vec<Range<usize>> {
+    let at = |index: usize| buffer.get(index).copied();
+    let mut pieces = Vec::new();
+    let (mut start, mut index) = (0, from);
+    while index < buffer.len() {
+        let mut end = index;
+        if at(end) == Some(13) { end += 1; }
+        if at(end) == Some(10) {
+            end += 1;
+            let mut after = end;
+            if at(after) == Some(13) { after += 1; }
+            if at(after) == Some(10) {
+                pieces.push(start..index);
+                start = after + 1;
+                index = start;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    pieces.push(start..buffer.len());
+    pieces
+}
+
+/// `rawEvent.split(/\r?\n/)`.
+fn split_lines(event: &[u16]) -> Vec<&[u16]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (index, &unit) in event.iter().enumerate() {
+        if unit == 10 {
+            let end = if index > start && event[index - 1] == 13 { index - 1 } else { index };
+            lines.push(&event[start..end]);
+            start = index + 1;
+        }
+    }
+    lines.push(&event[start..]);
+    lines
+}
+
+fn is_blank(units: &[u16], budget: &Budget) -> Result<bool, Error> { Ok(js::from_units(units, budget)?.trim(budget)?.len_units() == 0) }
 
 fn ends_with(text: &[u16], suffix: &[u16]) -> bool { text.ends_with(suffix) }
 
 pub struct StreamSession {
     decoder: Utf8Decoder,
-    reader: EventReader,
+    /// The unfinished event, and where a separator can still start in it.
+    buffer: Vec<u16>,
+    scanned: usize,
     text: Vec<u16>,
     reasoning: Vec<u16>,
     error: Vec<u16>,
-    /// `finishReason`, and the last one that `wrapResponsesToolStream` passed on.
-    finish: Option<Text>,
-    passed_finish: Option<Text>,
     has_calls: bool,
     extract_json: Option<Text>,
     /// The `calls` record of `getResponsesTranStream`.
@@ -60,8 +106,8 @@ impl StreamSession {
     /// arg.schema)` holds.
     pub fn new(extract_json: Option<Text>) -> Self {
         Self {
-            decoder: Utf8Decoder::new(), reader: EventReader::new(), text: Vec::new(), reasoning: Vec::new(), error: Vec::new(),
-            finish: None, passed_finish: None, has_calls: false, extract_json, calls: js::new_object(),
+            decoder: Utf8Decoder::new(), buffer: Vec::new(), scanned: 0, text: Vec::new(), reasoning: Vec::new(), error: Vec::new(), has_calls: false,
+            extract_json, calls: js::new_object(),
         }
     }
 
@@ -170,12 +216,6 @@ impl StreamSession {
         } else if is("response.failed") || is("response.error") || is("error") {
             let shown = match prop("error") { Some(value) if !matches!(value, J::Null | J::Undefined) => value, _ => event };
             self.error = js::units(&stringify(shown, budget)?);
-        } else if is("response.incomplete") {
-            let details = read_optional(prop("response"), "incomplete_details").unwrap_or(None);
-            self.finish = match read_optional(details, "reason").unwrap_or(None) {
-                Some(J::Str(reason)) if reason.len_units() != 0 => Some(reason.copy(budget)?),
-                _ => None,
-            };
         } else if is("response.completed") {
             let response = prop("response");
             let final_text = extract_text(response, self.extract_json.as_ref(), budget)?;
@@ -210,18 +250,38 @@ impl StreamSession {
         Ok(js::from_units(&shown, budget)?)
     }
 
-    /// The last `__finish_reason` the caller was sent. An answer that asks for tools has none.
-    pub fn finish_reason(&self) -> Option<&Text> { self.passed_finish.as_ref() }
-
-    /// Applies the events that the chunk completes, with the snapshot after each one when `every_event` collects them.
-    /// Whether there was an event.
-    fn read(&mut self, chunk: &[u8], last: bool, mut every_event: Option<&mut Vec<Text>>, budget: &Budget) -> Result<bool, BuildError> {
-        let decoded = self.decoder.decode(chunk, last, budget)?;
-        let events = self.reader.read(&decoded, last, budget)?;
-        let emitted = !events.is_empty();
-        for data in events {
-            if !data.equals_ascii(b"[DONE]") {
-                match json::parse_text(&data, budget) {
+    /// Applies the events that the buffer completes, with the snapshot after each one when `every_event` collects them.
+    /// Whether there was a data event.
+    fn process(&mut self, last: bool, mut every_event: Option<&mut Vec<Text>>, budget: &Budget) -> Result<bool, BuildError> {
+        let mut buffer = std::mem::take(&mut self.buffer);
+        budget.work(buffer.len() - self.scanned)?;
+        let mut events = split_events(&buffer, self.scanned);
+        let tail = events.pop().expect("event splitter retains the tail");
+        let mut retained_start = tail.start;
+        let max_units = budget.limits().max_json_bytes;
+        if tail.len() > max_units { return Err(Error::Limit("stream-event-units").into()); }
+        if last && !is_blank(&buffer[tail.clone()], budget)? {
+            events.push(tail);
+            retained_start = buffer.len();
+        }
+        let mut emitted = false;
+        for event in events {
+            if event.len() > max_units { return Err(Error::Limit("stream-event-units").into()); }
+            budget.work(event.len())?;
+            let mut data: Vec<u16> = Vec::new();
+            let mut found = false;
+            for line in split_lines(&buffer[event]) {
+                if !line.starts_with(&js::utf16("data:")) { continue; }
+                let mut rest = &line[5..];
+                if rest.first().is_some_and(|&unit| is_space(unit)) { rest = &rest[1..]; }
+                if found { data.push(10); }
+                data.extend_from_slice(rest);
+                found = true;
+            }
+            if !found { continue; }
+            if data != js::utf16("[DONE]") {
+                let source = String::from_utf16_lossy(&data);
+                match json::parse(&source, budget) {
                     Ok(parsed) => {
                         let event = js::from_value(&parsed, budget)?;
                         match self.apply_event(&event, budget) {
@@ -234,24 +294,32 @@ impl StreamSession {
                     Err(other) => return Err(other.into()),
                 }
             }
-            if let (Some(reason), true) = (&self.finish, matches!(&self.calls, J::Obj(calls) if calls.is_empty())) {
-                self.passed_finish = Some(reason.copy(budget)?);
-            }
             if let Some(snapshots) = every_event.as_deref_mut() { snapshots.push(self.snapshot(budget)?); }
+            emitted = true;
         }
+        buffer.drain(..retained_start);
+        // A separator has at most four units, so one can still start in the last three.
+        self.scanned = buffer.len().saturating_sub(3);
+        self.buffer = buffer;
         Ok(emitted)
     }
 
     /// One chunk of the body; the snapshots TS enqueues for it.
     pub fn feed(&mut self, chunk: &[u8], budget: &Budget) -> Result<Vec<Text>, BuildError> {
         let mut snapshots = Vec::new();
-        self.read(chunk, false, Some(&mut snapshots), budget)?;
+        self.read(chunk, Some(&mut snapshots), budget)?;
         Ok(snapshots)
     }
 
     /// Reads one chunk without building the text, for callers pacing live output: whether TS enqueues something for it,
     /// of which [`Self::snapshot`] is the latest.
-    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> { self.read(chunk, false, None, budget) }
+    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> { self.read(chunk, None, budget) }
+
+    fn read(&mut self, chunk: &[u8], every_event: Option<&mut Vec<Text>>, budget: &Budget) -> Result<bool, BuildError> {
+        let decoded = self.decoder.decode(chunk, false, budget)?;
+        self.buffer.extend(decoded.units());
+        self.process(false, every_event, budget)
+    }
 
     /// At EOF, flush any remaining data event or emit the current state again.
     /// A stream whose last snapshot carried function calls ends with a decline, since TS runs the tools then.
@@ -265,8 +333,10 @@ impl StreamSession {
     }
 
     fn finish_stream(&mut self, every_event: bool, budget: &Budget) -> Result<StreamEnd, BuildError> {
+        let decoded = self.decoder.decode(&[], true, budget)?;
+        self.buffer.extend(decoded.units());
         let mut snapshots = Vec::new();
-        let final_event = self.read(&[], true, every_event.then_some(&mut snapshots), budget)?;
+        let final_event = self.process(true, every_event.then_some(&mut snapshots), budget)?;
         if snapshots.is_empty() { snapshots.push(self.snapshot(budget)?); }
         Ok(StreamEnd { snapshots, final_event, decline: self.has_calls.then_some("tool-round") })
     }

@@ -250,8 +250,7 @@ export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?
 }
 
 export type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
-export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'delta' | 'error'; value: string }
-    | { kind: 'fail'; value: string; noRetry?: true }
+export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
 
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
@@ -299,7 +298,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         if (!result.success) {
             const value = content instanceof ReadableStream
                 ? await readPluginError(content, signal) : content
-            yield result.noRetry === true ? { kind: 'fail', value, noRetry: true } : { kind: 'fail', value }
+            yield { kind: 'fail', value }
             return
         }
         if (!(content instanceof ReadableStream)) {

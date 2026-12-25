@@ -4,18 +4,21 @@
 use super::*;
 use crate::common::js::{self, J};
 use crate::common::owner::MALFORMED_ARGUMENTS;
-use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_loops, compare_loop, drive, expected, history_entry, record_of, Pin, HTTP_ERROR};
+use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_fresh_call, assert_loops, compare_loop, drive, expected, history_entry, record_of, with_follow_up, Event, Pin, HTTP_ERROR};
 use crate::openai_compatible::tool_loop::{ChatLoopOptions, ChatToolLoop};
 
 const TOOL_CASES: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/openai.cases.json");
 const TOOL_EXPECTED: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/openai.expected.json");
 
-/// V8 words this `JSON.parse` failure in its own way; the machine feeds back the fixed message.
-const PINS: &[Pin] = &[Pin::Message {
-    id: "arguments-second-call-single-quoted",
-    ts: "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
-    rust: MALFORMED_ARGUMENTS,
-}];
+const PINS: &[Pin] = &[
+    // V8 words this `JSON.parse` failure in its own way; the machine feeds back the fixed message.
+    Pin::Message {
+        id: "arguments-second-call-single-quoted",
+        ts: "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        rust: MALFORMED_ARGUMENTS,
+    },
+    Pin::EmptyFollowUp,
+];
 
 /// The case's machine, built the way the request path builds it after `alter` changes the request body.
 fn machine(fixture: &Jv, entry: &Jv, result: &Jv, alter: &dyn Fn(&mut J), b: &Budget) -> ChatToolLoop {
@@ -56,7 +59,7 @@ fn tool_loops_match_the_typescript_loops() {
     let cases = fixture.need("cases").list();
     let records = recorded.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    assert_eq!(cases.len(), 63);
+    assert_eq!(cases.len(), 53);
     let mut failures = Vec::new();
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
@@ -67,6 +70,51 @@ fn tool_loops_match_the_typescript_loops() {
         if let Err(failure) = compare_loop(&id, observed, expected(result, &b), PINS, &b) { failures.push(failure); }
     }
     assert_loops(&failures);
+}
+
+#[test]
+fn empty_follow_up_controls_keep_the_published_prefix() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let id = "stream-empty-follow-up";
+    let (entry, result) = record_of(&fixture, &recorded, id);
+    let run = |reply| drive(&mut machine(&fixture, entry, result, &|_| {}, &b), &with_follow_up(entry, reply), &b);
+    let controls = parse(br#"{"chunks":[{"utf8":"\n\n"},{"utf8":": keepalive\n\ndata: [DO"},{"utf8":"NE]\n\n"}]}"#, &b);
+    let empty = parse(br#"{"chunks":[
+        {"utf8":"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}"},
+        {"utf8":"\n\ndata: [DONE]\n\n"}
+    ]}"#, &b);
+    let observed = run(controls.clone());
+    let Some(Event::Show(prefix)) = observed.trace.last() else { panic!("expected a tool prefix") };
+    let mut blank = run(empty.clone());
+    assert_eq!(blank.trace.pop(), Some(Event::Show(format!("{prefix}\n\n"))));
+    assert_eq!(blank, observed);
+    compare_loop(id, observed, expected(result, &b), PINS, &b).unwrap();
+
+    // No assistant text and no remembered call, so the published prefix itself is empty.
+    let (entry, result) = record_of(&fixture, &recorded, "stream-call-split-across-deltas");
+    let mut fields = entry.entries().to_vec();
+    fields.retain(|(key, _)| key != "rememberToolUsage");
+    let entry = Jv::Obj(fields);
+    let run = |reply| drive(&mut machine(&fixture, &entry, result, &|_| {}, &b), &with_follow_up(&entry, reply), &b);
+    let silent = run(parse(br#"{"chunks":[]}"#, &b));
+    assert_eq!(silent.trace.last(), Some(&Event::Show(String::new())));
+    assert_eq!(run(controls), silent);
+    assert_eq!(run(parse(br#"{"chunks":[{"utf8":"data: [DONE]\n\n"}]}"#, &b)), silent);
+    let mut blank = run(empty);
+    assert_eq!(blank.trace.pop(), Some(Event::Show(String::new())));
+    assert_eq!(blank, silent);
+}
+
+#[test]
+fn fresh_identical_call_runs_again() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "stream-empty-follow-up");
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    assert_fresh_call(&mut machine, entry, result, &b);
 }
 
 /// A body whose `messages` is not a list declines the round before its first tool runs.

@@ -44,11 +44,6 @@ pub(crate) fn read_optional<'a>(value: Prop<'a>, key: &str) -> Result<Prop<'a>, 
     if nullish(value) { Ok(None) } else { read(value, key) }
 }
 
-/// `choice?.finish_reason`. A reason that is not text is left out.
-pub(crate) fn finish_reason(choice: Prop<'_>, budget: &Budget) -> Result<Option<Text>, Error> {
-    match read_optional(choice, "finish_reason") { Ok(Some(J::Str(reason))) => Ok(Some(reason.copy(budget)?)), _ => Ok(None) }
-}
-
 pub(crate) fn truthy(value: Prop<'_>) -> bool { value.is_some_and(js::truthy) }
 
 /// `String(value)` for the JSON-shaped values a response can hold.
