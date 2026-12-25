@@ -1058,9 +1058,15 @@ async fn replay_continue(first: &Value, case: &Value, streamed: bool, stop: bool
         if output {
             let expected = if stop { &round["partialScriptstate"] } else { &case["stored"]["scriptstate"] };
             assert_eq!(&stored["scriptstate"], expected, "{id} stop={stop}");
-            let mut original = before.last().unwrap().clone();
+            let (mut original, mut continued) = (before.last().unwrap().clone(), row.clone());
             original["data"] = if stop { round["visible"].clone() } else { round["data"].clone() };
-            assert_eq!(row, &original, "{id} stop={stop}");
+            // The reply that extends the message brings its own information.
+            assert_eq!(row["generationInfo"]["generationId"], status.message_id, "{id} stop={stop}");
+            assert!(row["promptInfo"].is_object(), "{id} stop={stop}");
+            for message in [&mut original, &mut continued] {
+                for field in ["generationInfo", "promptInfo"] { message.as_object_mut().unwrap().shift_remove(field); }
+            }
+            assert_eq!(continued, original, "{id} stop={stop}");
             if stop { assert!(spoken.lock().unwrap().is_empty(), "{id}"); }
         }
         if stop {
@@ -1127,7 +1133,7 @@ fn assert_buffered_output(harness: &Harness, execution: &OwnerExecution, expecte
         let row = rows.last().unwrap();
         assert_eq!(row["data"], text, "{id}");
         for field in ["role", "saying", "promptInfo"] { assert_eq!(row[field], expected[field], "{id}: {field}"); }
-        for field in ["model", "inputTokens", "outputTokens", "maxContext"] {
+        for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated"] {
             assert_eq!(row["generationInfo"][field], expected["generationInfo"][field], "{id}: {field}");
         }
         let receipt = execution.output.as_ref().expect("buffered reply receipt");
@@ -5466,9 +5472,9 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    let reason = "limit:text-units";
-    // A text of 256 MB is past what a parse may build.
-    let failing = format!("{{{{replace::{0}::a::{0}}}}}", "a".repeat(16_000));
+    let reason = "limit:work";
+    // An array this deep is past what CBS reads.
+    let failing = format!("{{{{sum::{}{}}}}}", "[".repeat(65), "]".repeat(65));
     let server = serve(Vec::new()).await;
     let text = "a".repeat(40);
     let mut harness = output_harness(&server.origin, &json!({
@@ -7004,7 +7010,8 @@ fn response_updates_the_shared_cbs_history_once() {
         let mut stage = ResponseStage::new(ResponseInput {
             character: evaluation.input.character, conversation: evaluation.input.conversation, history_start: 0, module_triggers: Vec::new(),
             reply, continue_generation: false, generation_id: input("synthetic-reply"),
-            saying: input("character"), generation_info: Ir::Undefined, prompt_info: Ir::Undefined, settings: ResponseSettings::default(),
+            saying: input("character"), generation_info: Ir::Undefined, prompt_info: Ir::Undefined, finish_reasons: Vec::new(),
+            settings: ResponseSettings::default(),
         }, ResponseStages { pass: PassPolicy::Defer, text: Box::new(text.clone()), scripts: Box::new(scripts),
             triggers: None, clock: Box::new(Fixed(0.0)) });
         let result = stage.start(&budget).unwrap();

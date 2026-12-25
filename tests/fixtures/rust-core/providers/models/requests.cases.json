@@ -320,6 +320,95 @@
       "id": "live-main-model",
       "model": "gpt4o",
       "mainModel": "gpt-9-synthetic"
+    },
+    {
+      "id": "listed-gpt-5.6",
+      "model": "gpt-5.6",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-responses",
+      "model": "gpt-5.6-response-api",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-sol",
+      "model": "gpt-5.6-sol",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-sol-responses",
+      "model": "gpt-5.6-sol-response-api",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-terra",
+      "model": "gpt-5.6-terra",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-terra-responses",
+      "model": "gpt-5.6-terra-response-api",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-luna",
+      "model": "gpt-5.6-luna",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "listed-gpt-5.6-luna-responses",
+      "model": "gpt-5.6-luna-response-api",
+      "db": {
+        "reasoningEffort": 4
+      }
+    },
+    {
+      "id": "stored-custom-kimi-k3",
+      "model": "xcustom:::one",
+      "db": {
+        "customModels": [
+          {
+            "id": "xcustom:::one",
+            "name": "One",
+            "internalId": "my-model",
+            "url": "https://custom.example.test/v1/chat/completions",
+            "key": "sk-synthetic-custom",
+            "params": "",
+            "format": 0,
+            "tokenizer": 0,
+            "flags": [
+              8,
+              28
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "listed-custom-flag-kimi-k3",
+      "model": "gpt-5.6",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          8,
+          28
+        ]
+      }
     }
   ]
 }

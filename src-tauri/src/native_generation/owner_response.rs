@@ -95,6 +95,8 @@ pub(super) struct StorageText {
     pub text: Option<String>,
     pub effects: PreparedVariablePlan,
     pub failure: Option<FailureDescriptor>,
+    /// `text` is the received reply, which its scripts did not process.
+    pub raw: bool,
     pub igp: bool,
     pub resend_chat: bool,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
@@ -731,6 +733,7 @@ impl Response {
             saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
             generation_info: Value::Undefined,
             prompt_info: Value::Undefined,
+            finish_reasons: Vec::new(),
             settings: ResponseSettings {
                 remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
             },
@@ -1119,7 +1122,7 @@ impl Response {
                                 before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) });
                         }
                     }
-                    return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,
+                    return Ok(StorageText { text: None, effects, failure: None, raw: false, igp: false, resend_chat: applied.resend_chat, message: None,
                         emotions: Vec::new(), emotion_view, count: None, variants: Vec::new() });
                 }
                 // For a stream, result is the final cumulative suffix before the prefix and output scripts.
@@ -1158,7 +1161,7 @@ impl Response {
                 let Some(edits) = &mut effects.reply_edits else { return Err(missing_output()) };
                 edits.reply = None;
                 let (text, variants) = stored.map_or((None, Vec::new()), |(text, variants)| (Some(text), variants));
-                return Ok(StorageText { text, effects, failure: None, igp: false, resend_chat: false, message: None,
+                return Ok(StorageText { text, effects, failure: None, raw: false, igp: false, resend_chat: false, message: None,
                     emotions, emotion_view: None, count: None, variants });
             }
             // A failed stream edit keeps the last preview. A trigger can fail before its first wait.
@@ -1213,7 +1216,7 @@ impl Response {
                         .map(ResponseEffect::Conversation));
                     if empty_choices && (!effects.is_empty() || trigger_checkpointed) {
                         return Ok(StorageText { text: None, effects: writes.finish(snapshot, &effects)?, failure: Some(failure),
-                            igp: false, resend_chat: false, message, emotions: Vec::new(), emotion_view: None,
+                            raw: false, igp: false, resend_chat: false, message, emotions: Vec::new(), emotion_view: None,
                             count: None, variants: Vec::new() });
                     }
                     (stage.output_index().unwrap_or(output_at), effects, Some(failure), false, None)
@@ -1237,7 +1240,7 @@ impl Response {
                 if !pass.latest.publish_pass(text.clone(), Vec::new(), &inlays.borrow()) { return Err(Refusal::Cancelled); }
             }
         }
-        Ok(StorageText { text: Some(text), effects, failure, resend_chat, igp: super::igp::enabled(&snapshot.root), message, emotions, emotion_view, count, variants })
+        Ok(StorageText { text: Some(text), effects, failure, raw: false, resend_chat, igp: super::igp::enabled(&snapshot.root), message, emotions, emotion_view, count, variants })
     }
 }
 
@@ -1675,7 +1678,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
     let message = lost_message(&failure);
-    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, resend_chat: false, message,
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), raw: true, igp: false, resend_chat: false, message,
         emotions: Vec::new(), emotion_view: None, count: None, variants: Vec::new() })
 }
 

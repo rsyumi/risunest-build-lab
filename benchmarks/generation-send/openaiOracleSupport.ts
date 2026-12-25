@@ -230,6 +230,7 @@ export function outputObservation(value: unknown, from: number, to: number) {
         generationInfo: info ? {
             keys: Object.keys(info), model: info.model,
             inputTokens: info.inputTokens, outputTokens: info.outputTokens, maxContext: info.maxContext,
+            stopReason: info.stopReason, truncated: info.truncated, tokenBreakdown: info.tokenBreakdown,
             stageTimingKeys: Object.keys(timing),
             stageTimingWholeMilliseconds: Object.values(timing).every(stage => Number.isInteger(stage) && (stage as number) >= 0),
         } : null,

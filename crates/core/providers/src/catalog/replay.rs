@@ -123,7 +123,7 @@ fn every_kind_of_model_sends_the_typescript_request() {
                 let messages = openai_compatible::reformat::reformat(messages(), &projected.model.flags, &projected.settings, &b).unwrap();
                 let call = call(projected.model_copy(&b).unwrap(), messages, projected.sampling_copy(&b).unwrap());
                 if projected.model.format == LlmFormat::OpenAIResponseAPI {
-                    projected.build_responses_request(&call, &mut |_| Ok(None), &b)
+                    projected.build_responses_request(&call, None, &mut |_| Ok(None), &b)
                 } else {
                     let multi_gen = projected.multi_gen(false, false);
                     openai_compatible::request::build_request(&call, projected.inputs(&[], multi_gen), &mut |_| Ok(None), &b)
