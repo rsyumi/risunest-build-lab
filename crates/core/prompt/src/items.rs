@@ -1,5 +1,6 @@
 //! `formatingOrder` and `promptTemplate` item assembly.
 
+use crate::breakdown::{Parts, PromptSource};
 use crate::placement::Placement;
 use crate::machine::{clone_message, invalid, js, message, role_name, Ctx, Model, Prompt};
 use risunest_ir::chat::{PromptMessage, Role};
@@ -305,15 +306,20 @@ pub(crate) async fn count_items(ctx: &mut Ctx, prompt: &Prompt, lore: &Placement
 }
 
 /// `pushPrompts(cha)`: blank entries are skipped, and for the models that merge them a system entry joins the previous
-/// system entry with the same `memo` and `name`.
-pub(crate) fn push_prompts(prompt: &mut Prompt, formated: &mut Vec<usize>, entries: &[usize], model: Model, budget: &Budget)
-    -> Result<(), StageError> {
+/// system entry with the same `memo` and `name`. `source` is the part of the prompt the entries belong to, except for
+/// lore and memory, which stay their own part wherever they are placed.
+pub(crate) fn push_prompts(prompt: &mut Prompt, formated: &mut Vec<usize>, entries: &[usize], source: PromptSource, model: Model,
+    budget: &Budget) -> Result<(), StageError> {
     for &index in entries {
         budget.work(1)?;
         let entry = &prompt.arena[index];
         if !crate::machine::sendable(entry) { continue; }
+        let memory = entry.memo.as_ref().is_some_and(|memo| memo.equals_ascii(b"supaMemory") || memo.equals_ascii(b"hypaMemory"));
+        let source = if prompt.lore.contains(&index) { PromptSource::Lorebook } else if memory { PromptSource::Memory } else { source };
+        let part = Parts::part(entry, source, model.merges_system, budget)?;
         if !model.merges_system || entry.role != Role::System {
             formated.push(index);
+            prompt.parts.push(index, part);
             continue;
         }
         let merge = formated.last().copied().filter(|last| {
@@ -326,8 +332,12 @@ pub(crate) fn push_prompts(prompt: &mut Prompt, formated: &mut Vec<usize>, entri
                 let joined = js::concat(&[&js::units(&prompt.arena[last].content, budget)?, &js::s("\n\n"),
                     &js::units(&prompt.arena[index].content, budget)?]);
                 prompt.arena[last].content = js::text(&joined, budget)?;
+                prompt.parts.merge(last, index, part, budget)?;
             }
-            None => formated.push(index),
+            None => {
+                formated.push(index);
+                prompt.parts.push(index, part);
+            }
         }
     }
     Ok(())
@@ -402,12 +412,12 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
         let order = db.get("formatingOrder", &budget)?.map(Value::stored_list).unwrap_or_default();
         for key in order {
             let key = js::stored_units(Some(key), &budget)?;
-            if let Some(entries) = prompt.groups.by_key(&key).cloned() {
-                push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+            if let Some((entries, source)) = prompt.groups.by_key(&key).map(|(entries, source)| (entries.clone(), source)) {
+                push_prompts(prompt, &mut formated, &entries, source, model, &budget)?;
             }
         }
         let entries = prompt.groups.post_everything.clone();
-        push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+        push_prompts(prompt, &mut formated, &entries, PromptSource::PostEverything, model, &budget)?;
         return Ok(formated);
     };
     let send_chat_as_system = template.using && prompt_settings.truthy("sendChatAsSystem", &budget)?;
@@ -421,12 +431,12 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
             Kind::Memory => block(ctx, lore, copies(prompt, memories, &budget)?, card, prompt_text.as_deref_mut())?,
             Kind::Lorebook => {
                 let entries = prompt.groups.lorebook.clone();
-                push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+                push_prompts(prompt, &mut formated, &entries, PromptSource::Lorebook, model, &budget)?;
                 continue;
             }
             Kind::PostEverything => {
                 let entries = prompt.groups.post_everything.clone();
-                push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+                push_prompts(prompt, &mut formated, &entries, PromptSource::PostEverything, model, &budget)?;
                 post_end(template.using, prompt_settings, &budget)?.into_iter().collect()
             }
             Kind::Plain | Kind::Jailbreak | Kind::Cot => plain(ctx, lore, card, db, character, prompt_text.as_deref_mut())?.into_iter().collect(),
@@ -435,7 +445,7 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
                 let Some((start, end)) = chat_range(card, prompt.groups.chats.len()) else { continue };
                 let entries = prompt.groups.chats[start..end].to_vec();
                 if send_chat_as_system && !card.original_on_system { systemize(prompt, &entries, &budget)?; }
-                push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+                push_prompts(prompt, &mut formated, &entries, PromptSource::Chat, model, &budget)?;
                 if automatic_cache && !state.has_cache_point { mark_cache(prompt, &formated, 3.0, |role| role == Role::User); }
                 continue;
             }
@@ -449,7 +459,21 @@ pub(crate) async fn assemble(ctx: &mut Ctx, prompt: &mut Prompt, lore: &Placemen
             Kind::Other => continue,
         };
         let entries: Vec<usize> = added.into_iter().map(|entry| prompt.add(entry)).collect();
-        push_prompts(prompt, &mut formated, &entries, model, &budget)?;
+        let source = match card.kind {
+            Kind::Persona => PromptSource::Persona,
+            Kind::Description => {
+                // The card's entries are copies of the group's, in its order.
+                for (at, &entry) in entries.iter().enumerate() {
+                    if prompt.lore.contains(&prompt.groups.description[at]) { prompt.lore.insert(entry); }
+                }
+                PromptSource::Description
+            }
+            Kind::AuthorNote => PromptSource::AuthorNote,
+            Kind::Memory => PromptSource::Memory,
+            Kind::PostEverything => PromptSource::PostEverything,
+            _ => PromptSource::Prompt,
+        };
+        push_prompts(prompt, &mut formated, &entries, source, model, &budget)?;
     }
     Ok(formated)
 }
