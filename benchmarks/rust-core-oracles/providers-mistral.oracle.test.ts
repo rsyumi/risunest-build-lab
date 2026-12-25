@@ -175,10 +175,16 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+// Why the provider ended the answer, when the reply says so.
+function reasons(response: requestDataResponse) {
+    const { finishReason, finishReasons } = response as { finishReason?: unknown; finishReasons?: unknown[] }
+    return { ...(finishReason !== undefined && { finishReason }), ...(finishReasons !== undefined && { finishReasons }) }
+}
+
 async function drain(response: requestDataResponse) {
     if (response.type !== 'streaming') {
         const failByServerError = (response as { failByServerError?: boolean }).failByServerError
-        return failByServerError === undefined ? { type: response.type, result: response.result as unknown } : { type: response.type, result: response.result as unknown, failByServerError }
+        return { type: response.type, result: response.result as unknown, ...(failByServerError !== undefined && { failByServerError }), ...reasons(response) }
     }
     const reader = response.result.getReader()
     const snapshots: Record<string, string>[] = []

@@ -49,6 +49,7 @@ struct Prepared {
     custom_url: Option<Text>,
     key_identifier: Option<Text>,
     max_tokens: f64,
+    chat_session_id: Option<Text>,
     settings: ResponsesSettings,
     sampling: SamplingSettings,
     decodings: Vec<(String, Jv)>,
@@ -105,7 +106,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Prepared {
         .filter(|_| db.flag("jsonSchemaEnabled") || entry.has("schema"));
     let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();
     let call = ProviderCall { model: descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools, schema, stream, mode: t(&mode, b) };
-    Prepared { ai_model, call, key: target.key, custom_url: target.custom_url, key_identifier, max_tokens, settings, sampling: sampling_settings(&db, b), decodings, extract_json }
+    Prepared { ai_model, call, key: target.key, custom_url: target.custom_url, key_identifier, max_tokens, chat_session_id: entry.get("chatSessionId").map(|value| value.text(b)), settings, sampling: sampling_settings(&db, b), decodings, extract_json }
 }
 
 fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
@@ -133,7 +134,7 @@ fn build(prepared: &Prepared, b: &Budget) -> Result<BuiltRequest, BuildError> {
 fn build_with(prepared: &Prepared, decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, b: &Budget) -> Result<BuiltRequest, BuildError> {
     let inputs = ResponsesInputs {
         ai_model: &prepared.ai_model, key: prepared.key.as_ref(), custom_url: prepared.custom_url.as_ref(), key_identifier: prepared.key_identifier.as_ref(),
-        max_tokens: prepared.max_tokens, sampling: &prepared.sampling, settings: &prepared.settings,
+        max_tokens: prepared.max_tokens, chat_session_id: prepared.chat_session_id.as_ref(), sampling: &prepared.sampling, settings: &prepared.settings,
     };
     build_request(&prepared.call, &inputs, decode, b)
 }
@@ -148,7 +149,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 151;
+const REQUEST_CASES: usize = 173;
 const REQUEST_DECLINED: [&str; 2] = ["nanogpt-declines", "other-format-declines"];
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 7] = [
@@ -360,7 +361,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
 }
 
-const STREAM_CASES: usize = 75;
+const STREAM_CASES: usize = 88;
 const STREAM_DECLINED: [&str; 7] = [
     "function-call-item-declines", "function-call-arguments-delta-declines", "function-call-in-completed-declines", "delta-number-declines",
     "done-text-number-declines", "reasoning-delta-number-declines", "completed-output-string-declines",
@@ -432,9 +433,11 @@ fn streams_match_the_typescript_snapshots() {
             }
         }
         let want: Vec<String> = outcome.need("snapshots").list().iter().map(|snapshot| {
-            assert_eq!(snapshot.entries().len(), 1, "{id}: a stream snapshot carries only the displayed text");
+            assert!(snapshot.entries().iter().all(|(key, _)| key == "0" || key == "__finish_reason"), "{id}: a stream snapshot carries the displayed text and its reason");
             snapshot.need("0").string()
         }).collect();
+        let finish = outcome.need("snapshots").list().iter().rev().find_map(|snapshot| snapshot.get("__finish_reason")).map(Jv::string);
+        assert_eq!(session.finish_reason().map(s), finish, "{id}: finish reason");
         if let Some(name) = entry.get("declines").map(Jv::string) {
             let error = stopped.or(decline).unwrap_or_else(|| panic!("{id}: expected the decline `{name}`"));
             assert!(matches!(&error, BuildError::Unsupported(found) if *found == name), "{id}: expected the decline `{name}`, got {error:?}");

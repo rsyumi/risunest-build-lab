@@ -464,6 +464,17 @@ impl ReadyOllama {
     pub(in crate::native_generation) fn attach_tools_with(&mut self, registry: McpOwner, rng: Box<dyn ir::rng::Rng + Send>) {
         self.tools = Some(SendTools { registry, rng, alerts: None });
     }
+    /// The finish reasons of the active target's first reply, without the rest of the send.
+    #[cfg(test)]
+    pub(in crate::native_generation) async fn first_finish_reasons(&mut self) -> Vec<Option<String>> {
+        let ReadyConfig::Compatible { provider, messages, .. } = &mut self.config else { panic!("expected a compatible provider") };
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let mut sink = openai_transport::tests::Sink::default();
+        let (outcome, _, _) = provider.generate_with_tools(std::mem::take(messages), None, None, limits.transport, &context, &mut sink).await;
+        assert!(matches!(outcome.settlement, transport::Settlement::Normal), "{outcome:?}");
+        outcome.last_accepted.expect("a reply").finish.to_vec()
+    }
     #[cfg(test)]
     pub(in crate::native_generation) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
     #[cfg(test)]

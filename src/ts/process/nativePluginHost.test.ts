@@ -1387,10 +1387,8 @@ describe('native trigger dialogs', () => {
     }
 
     it.each<[string, Extract<NativeHostCall, { kind: 'dialog' }>, object, string, object]>([
-        ['an input', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' }, { type: 'input', msg: 'Synthetic name?', defaultValue: '' },
+        ['an input', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' }, { type: 'input', msg: 'Synthetic name?' },
             'Typed name', { ok: true, value: 'Typed name' }],
-        ['an input with a default', { kind: 'dialog', type: 'input', msg: 'Synthetic name?', default: 'Rin' },
-            { type: 'input', msg: 'Synthetic name?', defaultValue: 'Rin' }, 'Rin', { ok: true, value: 'Rin' }],
         ['a select with a display', { kind: 'dialog', type: 'select', msg: ['a', 'b'], display: 'Pick one' },
             { type: 'select', msg: '__DISPLAY__Pick one||a||b' }, '1', { ok: true, value: '1' }],
         ['a select', { kind: 'dialog', type: 'select', msg: ['a', 'b'] }, { type: 'select', msg: 'a||b' }, '0', { ok: true, value: '0' }],

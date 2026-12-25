@@ -3,13 +3,13 @@
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
   "fixtureSha256": "76cd1ce76402efbc62e244b11d2d7c99a9cc6a245fb54e49b60dbb615717ad36",
   "tsSourceSha256": {
-    "src/ts/process/stableDiff.ts": "10eeb9d53e66363bb7c662738d34af91bc50cecef88a063c846928bec27ed5d6",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
+    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
-    "src/ts/stores.svelte.ts": "5b4394fa059d9e8622af4d52311b249442b859829c2be75ad5f43fad535aff6b",
+    "src/ts/stores.svelte.ts": "a3b867be748eff7deaa99fbe64c07227698ce584640701a00a47ebb2ff064bc5",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
     "src/ts/kei/kei.ts": "b9fd8ef6b5ce42de9ce1ead85cfed6c64c558133a1c2a972aad327bc6461d867",
-    "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45"
+    "src/ts/characterCards.ts": "91255f058f052fb755770b06c994f27e3de89970a7dbcc99761815af1858be95"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

@@ -82,6 +82,8 @@ pub struct ResponsesToolLoop {
     /// `lastValue["0"]` of the stream wrapper.
     last_shown: Text,
     pending: VecDeque<Text>,
+    /// The last `__finish_reason` of the answers before this one.
+    finish: Option<Text>,
     /// The prefix and attempt count of each round whose follow-up is in flight, innermost last.
     waiting: Vec<(Text, u32)>,
     aborted: bool,
@@ -107,7 +109,7 @@ impl ResponsesToolLoop {
     /// [`Reply::Response`].
     pub fn new(request: BuiltRequest, options: ResponsesLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
         let session = StreamSession::new(options.extract_json.as_ref().map(|text| text.copy(budget)).transpose()?);
-        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, paced: false, session, prefix: s("", budget)?, last_shown: s("", budget)?, pending: VecDeque::new(), waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, paced: false, session, prefix: s("", budget)?, last_shown: s("", budget)?, pending: VecDeque::new(), finish: None, waiting: Vec::new(), aborted: false, state: State::Idle })
     }
 
     /// Filters provider echoes before sharing a tool round with the host or follow-up request.
@@ -284,6 +286,7 @@ impl ResponsesToolLoop {
             return Ok(Step::Alert(s(FOLLOW_UP_FAILED, budget)?));
         }
         self.waiting.pop();
+        if let Some(reason) = self.session.finish_reason() { self.finish = Some(reason.copy(budget)?); }
         self.session = StreamSession::new(self.options.extract_json.as_ref().map(|text| text.copy(budget)).transpose()?);
         self.last_shown = s("", budget)?;
         self.state = State::Reading;
@@ -397,6 +400,11 @@ impl ToolLoop for ResponsesToolLoop {
     }
 
     fn stream_text(&self, budget: &Budget) -> Result<Text, BuildError> { Ok(self.prefixed(&self.session.snapshot(budget)?, budget)?) }
+
+    fn finish_reasons(&self) -> Vec<Option<&Text>> {
+        // Only a stream says why an answer ended.
+        if self.stream { vec![self.session.finish_reason().or(self.finish.as_ref())] } else { Vec::new() }
+    }
 
     fn spec(&self) -> &HttpRequestSpec { &self.request.spec }
 
