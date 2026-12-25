@@ -3,8 +3,9 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { until } from './app.mjs'
-import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
+import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -171,6 +172,16 @@ const scrollDown = s => until(async () => {
     return s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -1)
 }, 'the end of the chat', 120_000)
 
+/** The messages on the screen with their distance from the upper edge of the chat, the nearest first. */
+const places = s => s.app.evaluate(() => {
+    const edge = document.querySelector('.default-chat-screen').getBoundingClientRect().top
+    return __appRun.all('[data-chat-index]').filter(element => element.querySelector('.chattext') && !element.querySelector('[data-chat-index]'))
+        .map(element => ({ index: Number(element.dataset.chatIndex), top: Math.round(element.getBoundingClientRect().top - edge) }))
+        .sort((a, b) => Math.abs(a.top) - Math.abs(b.top))
+})
+const atEnd = s => s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -2)
+const jump = (s, end) => s.app.evaluate(child => document.querySelector(`[data-chat-scroll-nav] button:${child}-child`).click(), end)
+
 const start = [
     ['1.1 the app starts on the seeded library', async s => ({
         characters: await s.app.evaluate(() => __appRun.all('[data-char-id]').map(element => element.dataset.charId)),
@@ -201,6 +212,35 @@ const start = [
         const back = await s.openChat('Two thousand', token('A', 1999))
         assert.equal(await s.do('count', token('B', 39)), 0)
         return { there, back }
+    }],
+    ['1.7 a chat opens again where it was left', async s => {
+        await s.at('long', 'long-a')
+        await scrollUp(s, 1950)
+        await atRest(s)
+        const [left] = await places(s)
+        assert.ok(left.index > 0 && left.index < 1975, `message ${left.index} is at the upper edge`)
+        await s.openChat('Forty', token('B', 39))
+        await s.openChat('Two thousand', token('A', left.index))
+        const there = async () => (await places(s)).find(({ index }) => index === left.index)
+        const back = await until(async () => { const now = await there(); return now && Math.abs(now.top - left.top) <= 2 && now }, 'the message at its former place')
+        await atRest(s)
+        assert.ok(Math.abs((await there()).top - left.top) <= 2, 'the message stays there')
+        await scrollDown(s)
+        return { left, back }
+    }],
+    ['1.8 the buttons of the chat lead to its first and its last message', async s => {
+        await s.at('long', 'long-a')
+        await jump(s, 'first')
+        await s.shown(token('A', 0))
+        await atRest(s)
+        const first = await places(s)
+        assert.ok(first.some(({ index, top }) => index === 0 && top >= 0), `the first messages: ${JSON.stringify(first.slice(0, 4))}`)
+        await jump(s, 'last')
+        await s.shown(token('A', 1999))
+        await until(() => atEnd(s), 'the end of the chat')
+        await atRest(s)
+        assert.ok(await atEnd(s), 'the chat stays at its end')
+        return { first: first.slice(0, 3), ...await held(s, 'A') }
     }],
     ['1.5 switching characters', async s => {
         const there = await s.openCharacter('second', token('C', 29))
@@ -301,14 +341,58 @@ function noWholeRead(s, mark) {
     assert.equal(s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length, 0, 'whole chats read')
 }
 
+/** The messages that say that their reply was cut. */
+const cutNotes = s => s.app.evaluate(() => __appRun.all('[title="This response was cut off by the token limit. The message may be incomplete."]')
+    .map(note => ({ index: Number(note.closest('[data-chat-index]').dataset.chatIndex), text: __appRun.text(note) })))
+
 const sends = [
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
+    ['2.27 a streamed reply that the token limit cut', async s => {
+        const { request } = await exchange(s, { question: 'Question twenty-seven.', label: 'CUTATLIMIT', plan: { parts: words('CUTATLIMIT', 6), delayMs: 40, finish: 'length' } })
+        const { message } = await s.conversation('long', 'long-a')
+        const note = [{ index: message.length - 1, text: 'Truncated' }]
+        assert.deepEqual(await cutNotes(s), note)
+        await exchange(s, { question: 'Go on.', label: 'WHOLEREPLY' })
+        assert.deepEqual(await cutNotes(s), note, 'a whole reply has no such note')
+        await s.openChat('Forty', token('B', 39))
+        await s.openChat('Two thousand', 'WHOLEREPLY')
+        await s.shown('CUTATLIMIT')
+        assert.deepEqual(await cutNotes(s), note, 'the note is there when the chat opens again')
+        const ends = (await s.conversation('long', 'long-a')).message.filter(({ data }) => /CUTATLIMIT|WHOLEREPLY/.test(data))
+            .map(({ generationInfo: { stopReason, truncated } }) => ({ stopReason, truncated }))
+        assert.deepEqual(ends, [{ stopReason: 'length', truncated: true }, { stopReason: 'stop', truncated: false }])
+        return { request }
+    }],
     ['2.2 buffered reply', async s => {
         await s.at('long', 'long-a')
         await setStreaming(s, false)
         const result = await exchange(s, { question: 'Question two.', label: 'BUFFERED', plan: { parts: words('BUFFERED', 20), delayMs: 500 } })
         assert.equal(result.request.streamed, false)
         return result
+    }],
+    ['2.28 the request information of a buffered reply that the token limit cut', async s => {
+        const { request } = await exchange(s, { question: 'Question twenty-eight.', label: 'INFORMED', plan: { parts: words('INFORMED', 6), delayMs: 300, finish: 'length' } })
+        const { message } = await s.conversation('long', 'long-a')
+        const index = message.length - 1
+        assert.deepEqual((await cutNotes(s)).filter(note => note.index === index), [{ index, text: 'Truncated' }])
+        const { inputTokens, outputTokens, maxContext, tokenBreakdown, stopReason, truncated } = last(message).generationInfo
+        assert.deepEqual({ stopReason, truncated }, { stopReason: 'length', truncated: true })
+        assert.deepEqual(Object.keys(tokenBreakdown).sort(), ['chat', 'description', 'persona', 'prompt'])
+        assert.equal(Object.values(tokenBreakdown).reduce((sum, tokens) => sum + tokens, 0), inputTokens, 'the parts make up the input')
+        const done = s.expect()
+        await s.press(index, 'button:has(> svg.lucide-bot)')
+        await s.dialog('Input Tokens')
+        const table = () => s.app.evaluate(() => __appRun.modals().flatMap(modal => __appRun.all('.grid > *', modal)).map(__appRun.text))
+        const totals = [['Output Tokens', outputTokens], ['Max Context Size', maxContext]]
+        const lines = rows => rows.flatMap(([label, tokens]) => [label, `${tokens} Tokens`])
+        assert.deepEqual(await table(), lines([['Input Tokens', inputTokens], ...totals]))
+        await s.do('click', 'button[aria-expanded="false"]:has(> svg.lucide-chevron-right)')
+        const parts = [['Prompt', 'prompt'], ['Character Description', 'description'], ['Persona Prompt', 'persona'], ['Chat', 'chat']]
+        assert.deepEqual(await table(), lines([['Input Tokens', inputTokens], ...parts.map(([label, part]) => [label, tokenBreakdown[part]]), ...totals]))
+        await s.choose('✖')
+        await s.noDialog()
+        await done()
+        return { request, inputTokens, outputTokens, maxContext, tokenBreakdown }
     }],
     ['2.3 stop before a buffered reply', async s => {
         await s.at('long', 'long-a')
@@ -387,6 +471,20 @@ const sends = [
         return { dialogs, added: message.slice(before.length).map(({ role, data }) => ({ role, data })), counts }
     }],
     ['2.7 a send after the failures', s => exchange(s, { question: 'Question seven.', label: 'AFTERWARDS', plan: { parts: words('AFTERWARDS', 10), delayMs: 30 } })],
+    ['2.29 a jump to the last message while its reply is written', async s => {
+        const before = await heldReply(s, 'Question twenty-nine.', 'JUMPEDTO')
+        await scrollUp(s, before.length - 40)
+        assert.ok(!await atEnd(s))
+        s.provider.release()
+        await jump(s, 'last')
+        await s.shown('JUMPEDTO word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 end.')
+        await s.idle()
+        await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
+        await atRest(s)
+        const rows = await places(s)
+        assert.ok(await atEnd(s) && rows.some(({ index }) => index === before.length + 1), `the chat is at its last message: ${JSON.stringify(rows.slice(0, 4))}`)
+        return { shown: rows.length }
+    }],
     ['2.8 continue', async s => {
         await s.at('long', 'long-a')
         const before = (await s.conversation('long', 'long-a')).message
@@ -998,6 +1096,31 @@ const display = [
         const after = await held(s, 'A')
         holdsLittle(s, after, 'after the edit in the bookmark')
         return after
+    }],
+    ['3.11 blocks in blocks, blocks without an end and the history of a long chat', async s => {
+        await s.at('second', 'second-c')
+        const wanted = Object.fromEntries(Object.entries(templates).map(([index, { shown }]) => [index, `${token('T', index)} ${shown}`]))
+        const shows = async () => {
+            const seen = {}
+            await until(async () => {
+                const rows = await s.rows()
+                for (const { index, text } of rows) if (index in wanted) seen[index] = text.replace(/\s+/g, ' ')
+                if (Object.keys(wanted).some(index => !(index in seen))) await wheel(s, -200)
+                return isDeepStrictEqual(seen, wanted)
+            }, 'the evaluated messages').catch(() => {})
+            assert.deepEqual(seen, wanted)
+        }
+        const mark = s.mark()
+        const from = Date.now()
+        await s.at('templated', 'templated-long')
+        await shows()
+        const ms = Date.now() - from
+        await atRest(s)
+        const { counts, display } = await s.evidence(mark)
+        await s.at('second', 'second-c')
+        await s.at('templated', 'templated-long')
+        await shows()
+        return { ms, counts, display, ...await held(s, 'T') }
     }],
     ['3.9 no message is on the screen before its display scripts ran', async s => {
         await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
@@ -1683,9 +1806,9 @@ const presetRegex = [{ comment: 'preset', type: 'editdisplay', in: '\\[\\[preset
 
 /** Each group runs on a library of its own. `short` marks what also runs with the native routes off. */
 export const groups = [
-    { id: 'send', short: true, checks: [...start, ...sends] },
+    { id: 'send', short: true, options: () => ({ root: { requestInfoInsideChat: true } }), checks: [...start, ...sends] },
     { id: 'ollama', short: true, options: () => ({ preset: { aiModel: 'ollama-hosted' } }), checks: ollama },
-    { id: 'display', options: () => ({ root: { translator: 'ko', plugins: [notePlugin], presetRegex }, preset: { regex: presetRegex } }), checks: display },
+    { id: 'display', options: () => ({ root: { translator: 'ko', plugins: [notePlugin], presetRegex }, preset: { regex: presetRegex }, more: [templated()] }), checks: display },
     { id: 'translations', options: origin => ({ root: { useStreaming: false, translator: 'ko', autoTranslate: true }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
         customProxyRequestModel: 'gemini-app-run' }, more: [translatedChats()] }), checks: translations },
     { id: 'edits', checks: edits },
