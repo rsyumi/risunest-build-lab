@@ -156,8 +156,7 @@ type PipelineCase = OracleCase & {
 const set = readOracleCases<PipelineCase>('render', 'pipeline')
 const settle = {
     generator: import.meta.url,
-    tsSources: ['src/ts/parser/parser.svelte.ts', 'src/ts/parser/displayMarkdown.svelte.ts', 'src/ts/parser/displayAssets.svelte.ts',
-        'src/ts/parser/thoughts.ts', 'src/ts/parser/assetLookup.ts', 'src/ts/process/scripts.ts', 'src/ts/process/files/inlayRenderSource.ts',
+    tsSources: ['src/ts/parser/parser.svelte.ts', 'src/ts/parser/assetLookup.ts', 'src/ts/process/scripts.ts', 'src/ts/process/files/inlayRenderSource.ts',
         'src/ts/parser/cbsSyntax.ts'],
 }
 

@@ -4,7 +4,7 @@ import { CbsHistoryAccessError } from '../cbsHistoryAccess'
 import { beginDisplayWork, displayRecoveryTarget } from '../displayRecovery.svelte'
 import { getFileImageSource } from '../globalApi.svelte'
 import { supportsImageReservation } from '../process/files/imageGeometryRender'
-import { DeferredInlayMarkerRegistry } from '../process/files/inlayRenderSource'
+import { DeferredInlayMarkerRegistry, getInlayRenderSources } from '../process/files/inlayRenderSource'
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts'
 import { hasDisplayScripts } from '../process/nativeDisplayScripts'
 import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts'
@@ -15,7 +15,7 @@ import { DBState } from '../stores.svelte'
 import { findCharacterbyId, getUserIcon } from '../util'
 import { getAssetDistance, resolveAdditionalAsset, resolveEmotionAsset, type AssetLookupIndex } from './assetLookup'
 import { hasCbsSyntax } from './cbsSyntax'
-import { assetLookupFor, assetRegex, getFileSrcCached, imageCBS, nativeInlaySources, parseAdditionalAssets, parseInlayAssets } from './displayAssets.svelte'
+import { assetLookupFor, assetRegex, getFileSrcCached, imageCBS, parseAdditionalAssets, parseInlayAssets } from './displayAssets.svelte'
 import { displayContextFor, displayPluginModel } from './displayContext'
 import { encodeStyle, type PreparedDisplayStyles, type TrimMarkdownRenderContext } from './displaySink'
 import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest,
@@ -222,7 +222,7 @@ function nativeDisplayHost(
             return source?.url ?? await getFileSrcCached(path)
         },
         scripts,
-        inlays: (ids) => nativeInlaySources(ids, renderContext.hideAllImages === true),
+        inlays: (ids) => getInlayRenderSources(ids, true),
         registry,
         signal: renderContext.signal,
     }

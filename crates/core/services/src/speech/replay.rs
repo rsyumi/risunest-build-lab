@@ -342,7 +342,7 @@ fn oracle_say() {
     digest_matches(SAY.0, &expected, &b);
     let entries = list(need(&fixture, "cases", &b));
     let results = list(need(&expected, "cases", &b));
-    assert_eq!((entries.len(), results.len()), (137, 137), "say case count");
+    assert_eq!((entries.len(), results.len()), (136, 136), "say case count");
     let mut applied = 0;
     for (entry, result) in entries.iter().zip(results) {
         let id = lossy(&string(need(entry, "id", &b)));

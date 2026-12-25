@@ -1,12 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/render-display.oracle.test.ts",
-  "fixtureSha256": "493f54b9fbc0d24ed96a6ad475707cec8ff835bed56c3de34df6bbd37ccddb19",
+  "fixtureSha256": "d366d9cf4c1641c63bd4ade682d0afdaa13af73e899e35513651057408657e27",
   "tsSourceSha256": {
-    "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
-    "src/ts/parser/displayMarkdown.svelte.ts": "b2ac5fed6d66a13e439edb9fb340f1823f6cdf593d86f94de90f65fa06bd93ad",
-    "src/ts/parser/displayAssets.svelte.ts": "269fd8a3d8da3bc7713718ecf1eb2d1434d1f85c572f1c786bc79cf972f83eae",
-    "src/ts/parser/thoughts.ts": "ccca529377cf720e872206599ef0020da9bc81008b214c1cd36b2a89c2e5c421",
+    "src/ts/parser/parser.svelte.ts": "d9b302ecc8a15525bc13a8a59443c3029c1d63673ad620b8ef3d4aff5f5815b7",
     "src/ts/parser/streamingThoughtPreview.ts": "235725b4bb0d1b6d8cb4db4e9cbcc28e53b84fb07815a47a640d7114de27d768",
     "src/ts/process/caseUnicode.ts": "510e4e2c3ec8603240cd3ae33569d572a276e840afbf67ccb48bec574e3b2ca7",
     "src/ts/process/files/inlayRenderSource.ts": "698af8a928379230b46ad4a0aa1bffe97c15fead22f3679cc9044bf8b153d847",
@@ -650,78 +647,6 @@
       }
     },
     {
-      "id": "thought-stray-open",
-      "result": {
-        "html": "<details data-risu-thought><summary>Chain of Thoughts</summary>a <Thoughts> b</details>c",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-stray-open-then-block",
-      "result": {
-        "html": "<details data-risu-thought><summary>Chain of Thoughts</summary>say <Thoughts> once</details>mid <details data-risu-thought><summary>Chain of Thoughts</summary>two</details>end",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-nested-siblings",
-      "result": {
-        "html": "<details data-risu-thought><summary>Chain of Thoughts</summary>a<Thoughts>b</Thoughts><Thoughts>c</Thoughts>d</details>e <details data-risu-thought><summary>Chain of Thoughts</summary>f</details>g",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-unclosed-after-block",
-      "result": {
-        "html": "<details data-risu-thought><summary>Chain of Thoughts</summary>a</details>b <Thoughts>c",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-collapsed-two-levels",
-      "result": {
-        "html": "<p>x <details data-risu-thought data-risu-streaming-thought><summary>Chain of Thoughts</summary>a <Thoughts>b</Thoughts></details></p>\n",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-collapsed-stray-open",
-      "result": {
-        "html": "<details data-risu-thought data-risu-streaming-thought><summary>Chain of Thoughts</summary>a <Thoughts>b</Thoughts>c</details>",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-collapsed-close-first",
-      "result": {
-        "html": "<p>a</Thoughts></Thoughts>b <details data-risu-thought data-risu-streaming-thought><summary>Chain of Thoughts</summary>c</details></p>\n",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
-      "id": "thought-recent-stray-open",
-      "result": {
-        "html": "<p>before</p>\n<div class=\"x-risu-streaming-thought-preview\" role=\"note\" data-streaming-thought-preview><div class=\"x-risu-streaming-thought-label\">Chain of Thoughts</div><div class=\"x-risu-streaming-thought-window\" data-truncated=\"false\"><div class=\"x-risu-streaming-thought-text\">a bafter</div></div></div>\n",
-        "math": [],
-        "highlights": [],
-        "registrations": []
-      }
-    },
-    {
       "id": "thought-recent-short",
       "result": {
         "html": "<p>before</p>\n<div class=\"x-risu-streaming-thought-preview\" role=\"note\" data-streaming-thought-preview><div class=\"x-risu-streaming-thought-label\">Chain of Thoughts</div><div class=\"x-risu-streaming-thought-window\" data-truncated=\"false\"><div class=\"x-risu-streaming-thought-text\">line one&#10;line two</div></div></div>\n<p>after</p>\n",
@@ -1188,7 +1113,7 @@
     {
       "id": "inlay-hide-images",
       "result": {
-        "html": "<p><img src=\"/hidden-image.svg\" alt=\"\"/> <div class=\"risu-inlay-image\"><video controls><source data-risu-inlay-id=\"v\" data-risu-inlay-slot=\"0\" type=\"video/webm\"></video></div></p>\n <img src=\"/hidden-image.svg\" alt=\"\"/>",
+        "html": " <div class=\"risu-inlay-image\"><video controls><source data-risu-inlay-id=\"v\" data-risu-inlay-slot=\"0\" type=\"video/webm\"></video></div>\n",
         "math": [],
         "highlights": [],
         "registrations": [
@@ -1197,15 +1122,6 @@
             "v"
           ]
         ]
-      }
-    },
-    {
-      "id": "inlay-hide-images-wrapped",
-      "result": {
-        "html": "<div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\"/></div>\n<p>text <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\"/></div></p>\n<p>{{inlay::gone}}</p>\n",
-        "math": [],
-        "highlights": [],
-        "registrations": []
       }
     },
     {
@@ -1283,7 +1199,7 @@
     {
       "id": "inlay-join",
       "result": {
-        "html": "<p>{{inl<img src=\"/hidden-image.svg\" alt=\"\"/>ay::k}}X<img src=\"/hidden-image.svg\" alt=\"\"/></p>\n",
+        "html": "<p>X{{inlay::k}}</p>\n",
         "math": [],
         "highlights": [],
         "registrations": []

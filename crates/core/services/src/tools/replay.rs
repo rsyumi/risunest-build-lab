@@ -249,14 +249,13 @@ fn setting_index(setting: Setting) -> usize {
     match setting {
         Setting::GoogleSearchApiKey => 0,
         Setting::GoogleSearchEngineId => 1,
-        Setting::GoogleSearchBaseUrl => 2,
     }
 }
 
 fn google_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
     let mut server = Server::new(Builtin::GoogleSearch, Box::new(Tape::new(Vec::new())));
     let db = get(entry, "db", b);
-    let mut stored: [Option<Value>; 3] = [Setting::GoogleSearchApiKey, Setting::GoogleSearchEngineId, Setting::GoogleSearchBaseUrl]
+    let mut stored: [Option<Value>; 2] = [Setting::GoogleSearchApiKey, Setting::GoogleSearchEngineId]
         .map(|setting| db.and_then(|db| get(db, setting.key(), b)).map(|value| copy(value, b)));
     let mut replies = get(entry, "replies", b).map_or(&[][..], list).iter();
     let ops = list(need(entry, "ops", b));
@@ -271,11 +270,10 @@ fn google_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
                     stored[setting_index(setting)] = Some(Value::Text(value));
                     Ok(Reply::Written)
                 }
-                Need::Prompt { message, default } => {
-                    let event = events.next().and_then(|event| get(event, "prompt", b).map(|prompt| (prompt, need(event, "answer", b), get(event, "default", b).map(string))));
-                    let Some((prompt, answer, filled)) = event else { return Err(format!("op {index}: a prompt TypeScript did not show: {message}")) };
+                Need::Prompt { message } => {
+                    let event = events.next().and_then(|event| get(event, "prompt", b).map(|prompt| (prompt, need(event, "answer", b))));
+                    let Some((prompt, answer)) = event else { return Err(format!("op {index}: a prompt TypeScript did not show: {message}")) };
                     ensure!(string(prompt) == message, "op {index}: prompt {message:?} where TypeScript showed {}", string(prompt));
-                    ensure!(filled.as_deref() == default, "op {index}: prompt filled with {default:?} where TypeScript filled it with {filled:?}");
                     Ok(Reply::Answer(text(answer, b)))
                 }
                 Need::Http(http) => {
@@ -303,7 +301,7 @@ fn google_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
     Ok(())
 }
 
-const GOOGLE_CASES: usize = 127;
+const GOOGLE_CASES: usize = 107;
 
 #[test]
 fn oracle_googlesearch() {
@@ -312,14 +310,14 @@ fn oracle_googlesearch() {
     replay_set(&fixture, &expected, &b, |entry, result| google_case(entry, result, &b));
 }
 
-/// Plays the host's part of one connect: no stored settings, `answer` at the prompts, a filled one kept as it is.
+/// Plays the host's part of one connect: no stored settings, `answer` at both prompts.
 fn prompted_connect(server: &mut Server, answer: &str, b: &Budget) {
     let mut run = Run::new(Call::Connect);
     let mut step = run.start(server, b).unwrap();
     while let Step::Need(asked) = step {
         let reply = match asked {
             Need::ReadSetting(_) => Reply::Setting(Value::Undefined),
-            Need::Prompt { default, .. } => Reply::Answer(Text::from_str(default.unwrap_or(answer), b).unwrap()),
+            Need::Prompt { .. } => Reply::Answer(Text::from_str(answer, b).unwrap()),
             Need::WriteSetting { .. } => Reply::Written,
             other => panic!("{other:?}"),
         };

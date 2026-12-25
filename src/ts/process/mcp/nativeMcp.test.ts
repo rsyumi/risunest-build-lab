@@ -111,63 +111,43 @@ describe('native MCP Google Search', () => {
         return page.close
     }, 30_000) // The first page imports the full app store graph through Vite.
 
-    it('reads and stores only the Google Search settings', async () => {
+    it('reads and stores only the Google Search pair', async () => {
         const { db, request } = page
         db.risunestGoogleSearchApiKey = ' old '
         db.risunestGoogleSearchEngineId = 'engine'
-        db.risunestGoogleSearchBaseUrl = 'http://127.0.0.1:8080/v1'
         db.username = 'unchanged'
-        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([' old ', 'engine', 'http://127.0.0.1:8080/v1']))
+        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([' old ', 'engine']))
         expect(await request(2, 'storeGoogleSearch', {
-            loadId: 1, key: 'next-key', engine: 'next-engine', base: 'https://search.synthetic.test/v1', username: 'ignored',
+            loadId: 1, key: 'next-key', engine: 'next-engine', username: 'ignored',
         })).toBe('true')
         expect(db.risunestGoogleSearchApiKey).toBe('next-key')
         expect(db.risunestGoogleSearchEngineId).toBe('next-engine')
-        expect(db.risunestGoogleSearchBaseUrl).toBe('https://search.synthetic.test/v1')
         expect(db.username).toBe('unchanged')
-    })
-
-    it('fills a prompt with its default', async () => {
-        const { request, alertStore } = page
-        const message = 'Custom Search API address (keep the default to use Google):'
-        const input = request(1, 'prompt', { message, default: 'https://customsearch.googleapis.com/customsearch/v1' })
-        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({
-            type: 'input', msg: message, defaultValue: 'https://customsearch.googleapis.com/customsearch/v1',
-        }))
-        alertStore.set({ type: 'none', msg: 'https://search.synthetic.test/v1' })
-        expect(await input).toBe('"https://search.synthetic.test/v1"')
     })
 
     it('preserves Google Search edits during a prompt', async () => {
         const { db, request, alertStore } = page
-        expect(await request(1, 'loadGoogleSearch')).toBe('[null,null,null]')
+        expect(await request(1, 'loadGoogleSearch')).toBe('[null,null]')
         const message = 'Please enter your Google Custom Search API Key:'
         const input = request(2, 'prompt', { message })
         await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: message }))
         db.risunestGoogleSearchApiKey = 'edited'
         alertStore.set({ type: 'none', msg: 'prompt-key' })
         expect(await input).toBe('"prompt-key"')
-        expect(await request(3, 'storeGoogleSearch', { loadId: 1, key: 'prompt-key', engine: 'engine', base: 'https://a.test' })).toBeNull()
+        expect(await request(3, 'storeGoogleSearch', { loadId: 1, key: 'prompt-key', engine: 'engine' })).toBeNull()
         expect(db.risunestGoogleSearchApiKey).toBe('edited')
         expect(db.risunestGoogleSearchEngineId).toBeUndefined()
-
-        expect(await request(4, 'loadGoogleSearch')).toBe('["edited",null,null]')
-        db.risunestGoogleSearchBaseUrl = 'https://edited.test'
-        expect(await request(5, 'storeGoogleSearch', { loadId: 4, key: 'prompt-key', engine: 'engine', base: 'https://a.test' })).toBeNull()
-        expect(db.risunestGoogleSearchApiKey).toBe('edited')
-        expect(db.risunestGoogleSearchBaseUrl).toBe('https://edited.test')
     })
 
     it('protects malformed Google Search settings', async () => {
         const { db, request } = page
         Object.assign(db, { risunestGoogleSearchApiKey: { nested: 'unused' }, risunestGoogleSearchEngineId: 7 })
-        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([{}, '7', null]))
+        expect(await request(1, 'loadGoogleSearch')).toBe(JSON.stringify([{}, '7']))
         db.risunestGoogleSearchEngineId = ''
-        expect(await request(2, 'loadGoogleSearch')).toBe('[{},"",null]')
-        expect(await request(3, 'storeGoogleSearch', { loadId: 2, key: 'fresh', engine: 'engine', base: 'https://a.test' })).toBe('false')
+        expect(await request(2, 'loadGoogleSearch')).toBe('[{},""]')
+        expect(await request(3, 'storeGoogleSearch', { loadId: 2, key: 'fresh', engine: 'engine' })).toBe('false')
         expect(db.risunestGoogleSearchApiKey).toEqual({ nested: 'unused' })
         expect(db.risunestGoogleSearchEngineId).toBe('')
-        expect(db.risunestGoogleSearchBaseUrl).toBeUndefined()
     })
 })
 
