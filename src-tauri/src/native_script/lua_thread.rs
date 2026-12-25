@@ -488,7 +488,7 @@ mod tests {
     fn a_listener_result_that_is_not_json_raises_an_error_and_stays_for_the_next_card() {
         let thread = LuaThread::spawn(config()).unwrap();
         let budget = budget();
-        let code = "callListenMain = function() return 'not json' end";
+        let code = "listenEdit('editRequest', function(id, value) return value end) callListenMain = function() return 'not json' end";
         let (sender, notices) = mpsc::channel();
         let mut job = job(code, LuaDeadline::Listener, &budget);
         job.request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest,

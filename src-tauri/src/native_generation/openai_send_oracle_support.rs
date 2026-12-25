@@ -48,7 +48,7 @@ pub(super) fn assert_reopened_send(harness: &Harness, ticket: &Ticket, execution
     for field in ["role", "saying", "promptInfo"] {
         assert_eq!(row[field], expected_output[field], "{id}: {field}");
     }
-    for field in ["model", "inputTokens", "outputTokens", "maxContext", "stopReason", "truncated"] {
+    for field in ["model", "inputTokens", "outputTokens", "maxContext"] {
         assert_eq!(row["generationInfo"][field], expected_output["generationInfo"][field], "{id}: {field}");
     }
     assert_eq!(row["chatId"], status.message_id, "{id}");

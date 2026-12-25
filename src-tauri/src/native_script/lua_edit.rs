@@ -110,6 +110,9 @@ fn shown_error(prefix: &str, message: &str) -> String {
 /// The text TypeScript shows for a handler's error.
 pub(crate) fn handler_error(name: &str, message: &str) -> String { format!("Lua ({name})\n{message}") }
 
+/// The modes `listenEdit` takes.
+const LISTENER_MODES: [&str; 4] = ["editRequest", "editDisplay", "editInput", "editOutput"];
+
 /// The listener modes of `callListenMain`; `editprocess` runs no Lua.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EditMode { Input, Output, Display, Request }
@@ -743,7 +746,10 @@ impl Bridge {
         let call = match name {
             "alertNormal" => HostCall::Page(PageCall::Normal(message()?)),
             "alertError" => HostCall::Page(PageCall::Error(message()?)),
-            "alertInput" => HostCall::Page(PageCall::Input { message: message()?, default: None }),
+            "alertInput" => HostCall::Page(PageCall::Input { message: message()?, default: match &args[2] {
+                GateArgument::Nil | GateArgument::Other => None,
+                value => Some(Value::Text(text(value)?)),
+            } }),
             "alertConfirm" => HostCall::Page(PageCall::Confirm(message()?)),
             "alertSelect" => {
                 // An empty table reaches TypeScript as an object, which has no `join`. A dialog without choices could not be answered.
@@ -929,25 +935,77 @@ fn load_lore(current: &Binding, reserve: &GateArgument, bridge: &Rc<RefCell<Opti
         })
 }
 
-fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Result<AsyncText, IrError> {
+type ImageOptions = (Option<Text>, Option<Value>);
+
+/// The orientation and the other options of `generateImage` as the page takes them, or the text the script gets back for
+/// options TS refuses.
+fn image_options(options: &VariableValue, budget: &Budget) -> Result<Result<ImageOptions, Vec<u16>>, String> {
+    let ir = |error: IrError| format!("ir: {error:?}");
+    let name = |name: &str| Text::from_str(name, budget).map_err(ir);
+    let orientation = match options.property("orientation")? {
+        None => None,
+        Some(value) => match ["landscape", "portrait"].into_iter().find(|name| value.text_units() == Some(utf16(name).as_slice())) {
+            Some(orientation) => Some(name(orientation)?),
+            None => {
+                let given = storage_key(&value, budget)?;
+                return Ok(Err(utf16("Error: Image orientation must be landscape or portrait, received ").into_iter().chain(given.units()).collect()));
+            }
+        },
+    };
+    let characters = options.property("characters")?;
+    let items = characters.as_ref().and_then(VariableValue::items);
+    if characters.is_some_and(|characters| items.is_none() && !characters.is_empty_object()) {
+        return Ok(Err(utf16("Error: Image characters must be a list with no gaps or named keys")));
+    }
+    let tree = |value: VariableValue| -> Result<Value, String> {
+        Assigned::variable(Some(value), LIMITS.values, budget)?.0.value(budget).map_err(ir)
+    };
+    let mut given = Value::Object(OwnedVec::new(budget).map_err(ir)?);
+    let mut any = false;
+    let mut give = |field: &str, value: Value| -> Result<(), String> {
+        any = true;
+        given.define(name(field)?, value, budget).map_err(ir)
+    };
+    if let Some(items) = items.filter(|items| !items.is_empty()) {
+        let mut list = OwnedVec::new(budget).map_err(ir)?;
+        for item in items {
+            let mut character = Value::Object(OwnedVec::new(budget).map_err(ir)?);
+            for field in ["prompt", "negative", "x", "y"] {
+                if let Some(value) = item.property(field)? { character.define(name(field)?, tree(value)?, budget).map_err(ir)?; }
+            }
+            list.push(character).map_err(ir)?;
+        }
+        give("characters", Value::Array(list))?;
+    }
+    if let Some(Scalar::Boolean(coords)) = options.property("use_coords")?.and_then(|value| value.as_scalar()) {
+        give("use_coords", Value::Bool(coords))?;
+    }
+    if let Some(value) = options.property("name")?.filter(|value| value.text_units().is_some_and(|name| !name.is_empty())) {
+        give("name", tree(value)?)?;
+    }
+    Ok(Ok((orientation, any.then_some(given))))
+}
+
+fn image_call(args: &[GateArgument], options: &VariableValue, bridge: &Rc<RefCell<Option<Bridge>>>) -> Result<AsyncText, IrError> {
     let Some(budget) = bridge.borrow().as_ref().filter(|current| current.interactions).map(|current| current.budget.clone())
         else { return Ok(AsyncText::Rejected(utf16(&unavailable("generateImage")))); };
     let text = |arg: &GateArgument| host_text(arg, &budget);
-    let orientation = match &args[3] {
-        GateArgument::Nil => None,
-        value => {
-            let orientation = text(value)?;
-            if !orientation.equals_ascii(b"landscape") && !orientation.equals_ascii(b"portrait") {
-                let error = "Error: Image orientation must be landscape or portrait, received ";
-                return Ok(AsyncText::Resolved(error.encode_utf16().chain(orientation.units()).collect()));
-            }
-            Some(orientation)
+    let (orientation, options) = match image_options(options, &budget) {
+        Ok(Ok(options)) => options,
+        Ok(Err(message)) => return Ok(AsyncText::Resolved(message)),
+        Err(_) => {
+            budget.check()?;
+            return Ok(AsyncText::Rejected(utf16("generateImage: the options cannot be read")));
         }
     };
-    let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, options: None, v2: false };
+    let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, options, v2: false };
     Ok(match ask_owner(bridge, HostCall::Page(call)).filter(|_| reread(bridge)) {
         Some(HostAnswer::Page(HostReply::Value(Value::Text(value)))) => AsyncText::Resolved(value.units().collect()),
-        Some(HostAnswer::Page(HostReply::Failed { message })) => AsyncText::Rejected(message.units().collect()),
+        // The script goes on with the text TS gives it for a failed image.
+        Some(HostAnswer::Page(HostReply::Failed { .. })) => {
+            crate::native_log::log_global("warn", "lua", "lua-image-error".to_owned());
+            AsyncText::Resolved(utf16("Error: Image generation failed"))
+        }
         _ => AsyncText::Cancelled,
     })
 }
@@ -1204,6 +1262,32 @@ fn character_text(source: &dyn Conversation, field: &str, budget: &Budget) -> Re
     })
 }
 
+/// `char.alternateGreetings?.[index] ?? ''`, with the index as a property key.
+fn greeting(source: &dyn Conversation, index: &Text, budget: &Budget) -> Result<Value, String> {
+    let ir = |error: IrError| format!("ir: {error:?}");
+    let at = index.as_unicode().and_then(|index| index.parse::<usize>().ok().filter(|at| at.to_string() == index));
+    let greetings = match at { Some(_) => record_value(source, "character", "alternateGreetings", budget)?, None => None };
+    match greetings.as_ref().and_then(Value::array).and_then(|greetings| greetings.get(at?)) {
+        None | Some(Value::Null | Value::Undefined) => Ok(Value::Text(Text::from_str("", budget).map_err(ir)?)),
+        Some(greeting) => copy_value(greeting, budget).map_err(ir),
+    }
+}
+
+/// The greeting `fmIndex` selects. Opening a chat without one selects the card's.
+fn shown_greeting(source: &dyn Conversation, budget: &Budget) -> Result<Value, String> {
+    let index = with_records(source, budget, |records| {
+        let selected = |value: &Value| !matches!(value, Value::Null | Value::Undefined);
+        Ok(match records.field("conversation", "fmIndex")?.filter(selected) {
+            None => records.field("character", "firstMsgIndex")?.filter(selected),
+            index => index,
+        })
+    })?;
+    match index {
+        None | Some(Value::Number(-1.0)) => character_text(source, "firstMessage", budget),
+        Some(index) => greeting(source, &index.to_text(budget).map_err(|error| format!("ir: {error:?}"))?, budget),
+    }
+}
+
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
     if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
@@ -1219,7 +1303,12 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
             "getName" => record_value(&**source, "character", "name", &budget)?,
             "getDescription" => Some(character_text(&**source, "desc", &budget)?),
             "getBackgroundEmbedding" => Some(character_text(&**source, "backgroundHTML", &budget)?),
-            "getCharacterFirstMessage" => Some(character_text(&**source, "firstMessage", &budget)?),
+            "getCharacterFirstMessage" => Some(match args.get(1).map(|index| (index, index.as_scalar())) {
+                None | Some((_, Some(Scalar::Nil))) => character_text(&**source, "firstMessage", &budget)?,
+                Some((_, Some(Scalar::Number(-1.0)))) => character_text(&**source, "firstMessage", &budget)?,
+                Some((index, _)) if index.is_undefined() => character_text(&**source, "firstMessage", &budget)?,
+                Some((index, _)) => greeting(&**source, &property_key(Some(index), &budget)?, &budget)?,
+            }),
             "getPersonaName" => persona_field(&**source, "name", "User", &budget)?,
             "cbs" => {
                 let units = args.first().and_then(VariableValue::text_units).ok_or("lua-script-error:cbs expects text")?;
@@ -1264,7 +1353,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                             .map(|value| variable_input(&value, limits, &budget)).transpose();
                     }
                 }
-                if role == "char" { Some(character_text(&**source, "firstMessage", &budget)?) }
+                if role == "char" { Some(shown_greeting(&**source, &budget)?) }
                 else { Some(Value::Text(Text::from_str("", &budget).map_err(|error| format!("ir: {error:?}"))?)) }
             }
             _ => return Err("unsupported record API".into()),
@@ -1415,10 +1504,11 @@ fn numeric(value: Option<&Scalar>) -> f64 {
     }
 }
 
-/// `JSON.parse(value)` as `setFullChatMain` maps it: an array of objects with `role` and `data`.
+/// `JSON.parse(value)` as `setFullChatMain` maps it: any role but `user` is `char`, and a row without data holds ''.
 struct FullChat { messages: Vec<FullMessage>, _held: Charge }
 
-/// None when the value is no list of messages with a text each. Storing that would lose what the chat holds now.
+/// None when the value is no list, or a row is null or has a table for its text. Storing that would lose what the chat
+/// holds now.
 fn full_chat(value: Option<&Scalar>, budget: &Budget) -> Result<Option<FullChat>, IrError> {
     let Some(Scalar::String(text)) = value else { return Ok(None); };
     let value = json::parse_json(text, budget)?;
@@ -1431,15 +1521,17 @@ fn full_chat(value: Option<&Scalar>, budget: &Budget) -> Result<Option<FullChat>
                 budget.work(text.len())?;
                 Some(text)
             }
+            None | Some(Value::Null | Value::Undefined) => Some(String::new()),
             _ => None,
         })
     };
     let mut bytes = rows.as_slice().len().saturating_mul(4 * std::mem::size_of::<FullMessage>());
     let mut messages = Vec::with_capacity(rows.as_slice().len());
     for row in rows.as_slice() {
-        if !matches!(row, Value::Object(_)) { return Ok(None); }
+        if matches!(row, Value::Null) { return Ok(None); }
         let Some(data) = text(row.get(b"data", budget)?)? else { return Ok(None); };
-        let role = text(row.get(b"role", budget)?)?.unwrap_or_else(|| "char".into());
+        let user = matches!(row.get(b"role", budget)?, Some(Value::Text(role)) if role.equals_ascii(b"user"));
+        let role = if user { "user" } else { "char" }.to_owned();
         let chat_id = match row.get(b"chatId", budget)? { Some(Value::Text(text)) => text.as_unicode().map(str::to_owned), _ => None };
         bytes = bytes.saturating_add(role.len() + data.len() + chat_id.as_ref().map_or(0, String::len));
         messages.push(FullMessage { role, data, chat_id });
@@ -1460,7 +1552,7 @@ fn restructure(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Ed
         let budget = journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
         let full = match full_chat(args.get(1), &budget) {
             Ok(Some(full)) => full,
-            Ok(None) => return Err(format!("lua-script-error:{name}: every message needs a text in data")),
+            Ok(None) => return Err(format!("lua-script-error:{name}: the text of a message cannot be a table")),
             Err(IrError::Syntax { .. }) => return Err("lua-script-error:invalid full-chat JSON".into()),
             Err(IrError::Limit(_) | IrError::Cancelled) => return Ok(ScalarReturn::Unsupported("lua-host-limit".into())),
             Err(_) => return failed("ir: full chat".into()),
@@ -1547,6 +1639,8 @@ struct Engine {
     journal: ActiveJournal,
     /// `ScriptingEngineState.stopSending`, reset for each call.
     stop: Rc<Cell<bool>>,
+    /// The [`LISTENER_MODES`] the script in this engine has a listener for.
+    listened: Rc<Cell<[bool; LISTENER_MODES.len()]>>,
     dropped: Dropped,
     /// The current run's channel to its owner.
     bridge: Rc<RefCell<Option<Bridge>>>,
@@ -1610,8 +1704,17 @@ impl Engine {
             }).map_err(failure)?;
         }
         runtime.register_gated("logMain", false, log_gate).map_err(failure)?;
-        // `listenEdit` tells the page which edits a script listens to, so the page can skip a call. Every batch runs here.
-        runtime.register_gated("__registerEditListener", false, |_| Gated::Refused).map_err(failure)?;
+        let listened = Rc::new(Cell::new([false; LISTENER_MODES.len()]));
+        let registered = listened.clone();
+        runtime.register_gated("__registerEditListener", false, move |arguments| {
+            let Some(GateArgument::String(mode)) = arguments.first() else { return Gated::Refused };
+            if let Some(at) = LISTENER_MODES.iter().position(|name| name.as_bytes() == mode.as_slice()) {
+                let mut modes = registered.get();
+                modes[at] = true;
+                registered.set(modes);
+            }
+            Gated::Refused
+        }).map_err(failure)?;
         let (stop_binding, stopped) = (binding.clone(), stop.clone());
         runtime.register_gated("stopChat", false, move |arguments| {
             if holds_key(&stop_binding, arguments, false) { stopped.set(true); }
@@ -1647,7 +1750,7 @@ impl Engine {
                 continue;
             }
             let list = matches!(name, "alertSelect" | "similarity");
-            let positional = if gate == Gate::Always || name == "alertSelect" { 1 } else { 2 };
+            let positional = match name { "alertSelect" => 1, "alertInput" => 3, _ if gate == Gate::Always => 1, _ => 2 };
             runtime.register_interaction(name, asynchronous, positional, list,
                 move |args| gate == Gate::Always || holds_key(&key, args, gate == Gate::LowLevel),
                 move |args, values| {
@@ -1679,7 +1782,8 @@ impl Engine {
             Interaction::Resolved(utf16(&hex::encode(Sha256::digest(value.as_bytes()))))
         }).map_err(failure)?;
         let (lore_binding, lore_bridge, lore_journal, lore_edits) = (binding.clone(), bridge.clone(), journal.clone(), edits.clone());
-        runtime.register_async_text("loadLoreBooksMain", 2, "", move |arguments| {
+        let reserve = quota.clone();
+        runtime.register_async_text("loadLoreBooksMain", 2, move |arguments, _| {
             if !holds_key(&lore_binding, arguments, true) { return AsyncText::Refused; }
             let binding = lore_binding.borrow();
             let Some(current) = binding.as_ref() else { return AsyncText::Refused; };
@@ -1698,15 +1802,15 @@ impl Engine {
                     None => AsyncText::Rejected(utf16(&format!("loadLoreBooks: the lorebook cannot be read ({error})"))),
                 },
             }
-        }).map_err(failure)?;
-        let (image_binding, image_bridge) = (binding.clone(), bridge.clone());
-        runtime.register_async_text("generateImage", 3, "orientation", move |arguments| {
+        }, move |bytes| reserve(bytes)).map_err(failure)?;
+        let (image_binding, image_bridge, reserve) = (binding.clone(), bridge.clone(), quota.clone());
+        runtime.register_async_text("generateImage", 3, move |arguments, options| {
             if !holds_key(&image_binding, arguments, true) { return AsyncText::Refused; }
-            image_call(arguments, &image_bridge).unwrap_or_else(|error| match error {
+            image_call(arguments, options, &image_bridge).unwrap_or_else(|error| match error {
                 IrError::Cancelled => AsyncText::Cancelled,
                 _ => AsyncText::Rejected(utf16("generateImage: the text is too large")),
             })
-        }).map_err(failure)?;
+        }, move |bytes| reserve(bytes)).map_err(failure)?;
         #[cfg(test)]
         runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })
             .map_err(failure)?;
@@ -1748,7 +1852,11 @@ impl Engine {
             }
             Ok(ScalarReturn::NoValues)
         }).map_err(failure)?;
-        Ok(Self { runtime, binding, edits, journal, stop, dropped, bridge, #[cfg(test)] unwind, #[cfg(test)] held_budget })
+        Ok(Self { runtime, binding, edits, journal, stop, listened, dropped, bridge, #[cfg(test)] unwind, #[cfg(test)] held_budget })
+    }
+
+    fn listens(&self, mode: &str) -> bool {
+        LISTENER_MODES.iter().zip(self.listened.get()).any(|(name, listened)| listened && *name == mode)
     }
 
     /// One invocation under its own access key; `start` receives the key. Every runtime call is contained: a host panic
@@ -2084,6 +2192,8 @@ impl LuaHost {
                     Init::Panicked => return Err(PANICKED.into()),
                     Init::Unexpected => return Err(UNEXPECTED.into()),
                 }
+                // A script without a listener for this mode is not called, and the value goes on as it is.
+                if !self.engine(&key)?.listens(name) { continue; }
                 let value = match (&*data, display) {
                     (Value::Text(text), true) => units(text),
                     (_, true) => return Err("lua-edit-display-data".into()),
@@ -2179,6 +2289,13 @@ impl LuaHost {
                 Init::Unexpected => return Err(UNEXPECTED.into()),
             }
             let entry = entry(call.entry);
+            if let Entry::Listener { mode, .. } = &entry {
+                if !self.engine(&key)?.listens(mode) {
+                    self.evict_idle();
+                    // The data a trigger passes.
+                    return Ok((Value::Text(Text::from_str("", budget).map_err(ir)?), CallStatus::Returned));
+                }
+            }
             let display = matches!(entry, Entry::Listener { display: true, .. });
             let permissions = if display { Permissions::EditDisplay } else if call.low_level { Permissions::LowLevel } else { Permissions::Safe };
             let (duration, cancellation) = (self.deadlines.of(call.deadline), call.cancellation.clone());

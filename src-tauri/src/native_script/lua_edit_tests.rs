@@ -252,6 +252,13 @@ fn content(case: &Json, budget: &Budget) -> Value {
     if case["mode"] == "editRequest" { json::parse_json(&case["data"].to_string(), budget).unwrap() }
     else { Value::Text(Text::from_units(&units(&case["data"]), budget).unwrap()) }
 }
+// The character and conversation fields a case with greetings sets.
+fn greeting_fields(case: &Json) -> (serde_json::Map<String, Json>, serde_json::Map<String, Json>) {
+    let mut character = case["greetings"].as_object().cloned().unwrap_or_default();
+    let chat = character.remove("fmIndex").map(|index| ("fmIndex".to_owned(), index)).into_iter().collect();
+    if case.get("greetings").is_some() { character.insert("firstMsgIndex".into(), Json::Null); }
+    (character, chat)
+}
 fn codes(case: &Json) -> Vec<String> {
     case["triggers"].as_array().unwrap().iter().chain(case["modules"].as_array().unwrap()).map(|code| code.as_str().unwrap().to_owned()).collect()
 }
@@ -278,7 +285,11 @@ fn edit_batches_match_main_thread_wasmoon() {
     check("edit", &oracle_set!("edit"), |case, expected| {
         if case.get("owner").is_some() { return owned_oracle_case(case, expected); }
         let budget = budget();
-        let (_directory, store) = fixture_records(&case["rows"], &case["scriptstate"],case.get("globals"),case.get("authorNote"));
+        let (_directory, store) = fixture_records_with(&case["rows"], &case["scriptstate"],case.get("globals"),case.get("authorNote"), |database| {
+            let (character, chat) = greeting_fields(case);
+            for (name, value) in character { database["characters"][0][name] = value; }
+            for (name, value) in chat { database["characters"][0]["chats"][0][name] = value; }
+        });
         let pool = AccessPool::new(settings()).unwrap();
         let mut host = host();
         let triggers = codes(case);
@@ -849,7 +860,7 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
         upsertLocalLoreBook(id, 9, 'again', { key = 1 })
         addChat(id, 'user', 25)
         setChat(id, 0, 2.5)
-        return tostring(pcall(setFullChat, id, { { role = 'user' } }))
+        return tostring(pcall(setFullChat, id, { { role = 'user', data = { a = 1 } } }))
     end";
     let reply = answer(&mut host(), trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget),
         Context { owner: "char-b", triggers: &[], records: Records::Preparation(&one_row(), None), cancellation: &Cancellation::default(), budget: &budget });
@@ -905,6 +916,9 @@ fn edit_batches_replayed_over_the_view_match_main_thread_wasmoon() {
             }
             if let Some(value) = note.get("presets") { records.root["authorNotePresets"] = value.clone(); }
         }
+        let (character, chat) = greeting_fields(case);
+        for (name, value) in character { records.character[name] = value; }
+        for (name, value) in chat { records.conversation[name] = value; }
         let records=Arc::new(records);
         let mut host = host();
         let triggers = codes(case);
@@ -991,6 +1005,27 @@ fn text_of(value: &Value) -> Option<&str> { if let Value::Text(text) = value { t
 
 fn variable<'a>(effect: &'a Effect) -> Option<(&'a str, &'a Value)> {
     if let Effect::ChatVariable { name, value } = effect { Some((name.as_unicode()?, value)) } else { None }
+}
+
+// Each engine keeps the modes its own script registered, and a script that starts again registers from nothing.
+#[test]
+fn a_script_that_starts_again_registers_its_listeners_again() {
+    let code = "if getGlobalVar('listening') == 'yes' then listenEdit('editOutput', function(id, value) return value .. '+heard' end) end";
+    for (capacity, kept) in [(16, "x+heard"), (0, "x")] {
+        let mut host = host_with(capacity);
+        let mut hear = |listening: &str| {
+            let budget = budget();
+            let mut records = Arc::try_unwrap(one_row()).unwrap();
+            records.root["globalChatVariables"] = json!({ "listening": listening });
+            let request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::Script(ScriptMode::EditOutput),
+                payload: Value::Text(Text::from_str("x", &budget).unwrap()), view: LuaView::default() };
+            let reply = answer(&mut host, request, Context { owner: "char-b", triggers: &[code.to_owned()], records: Records::Snapshot(&Arc::new(records)),
+                cancellation: &Cancellation::default(), budget: &budget });
+            let Ok(HostReply::Lua(LuaReply { value, .. })) = reply else { panic!("{reply:?}") };
+            text_of(&value).map(str::to_owned)
+        };
+        assert_eq!([hear("yes"), hear("no")], [Some("x+heard".to_owned()), Some(kept.to_owned())], "{capacity}");
+    }
 }
 
 // `runScripted` returns `res`; `stopChat()` or `res === false` sets the stop, which an error after `stopChat` keeps.

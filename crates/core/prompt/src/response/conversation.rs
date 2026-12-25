@@ -81,7 +81,6 @@ pub(super) struct Commit<'a> {
     pub saying: &'a Text,
     pub time: f64,
     pub generation_info: &'a Value,
-    pub finish_reason: Option<&'a Text>,
     pub prompt_info: &'a Value,
     pub chat_id: &'a Text,
 }
@@ -90,13 +89,9 @@ impl Commit<'_> {
     fn define_rest(&self, message: &mut Value, budget: &Budget) -> Result<(), StageError> {
         define(message, "saying", Value::Text(self.saying.copy(budget)?), budget)?;
         define(message, "time", Value::Number(self.time), budget)?;
-        self.define_info(message, budget)?;
+        define(message, "generationInfo", copy(self.generation_info, budget)?, budget)?;
+        define(message, "promptInfo", copy(self.prompt_info, budget)?, budget)?;
         define(message, "chatId", Value::Text(self.chat_id.copy(budget)?), budget)
-    }
-
-    fn define_info(&self, message: &mut Value, budget: &Budget) -> Result<(), StageError> {
-        define(message, "generationInfo", with_finish_reason(self.generation_info, self.finish_reason, budget)?, budget)?;
-        define(message, "promptInfo", copy(self.prompt_info, budget)?, budget)
     }
 
     /// `{ role, data, saying, time, generationInfo, promptInfo, chatId }`, the appended output.
@@ -117,24 +112,6 @@ impl Commit<'_> {
         self.define_rest(&mut message, budget)?;
         Ok(message)
     }
-
-    /// `{ ...snapshot, data, generationInfo, promptInfo }`, the message a stream continues.
-    pub fn extended(&self, snapshot: &Value, data: &Text, budget: &Budget) -> Result<Value, StageError> {
-        let mut message = with_data(snapshot, data, budget)?;
-        if !matches!(self.generation_info, Value::Undefined) { self.define_info(&mut message, budget)?; }
-        Ok(message)
-    }
-}
-
-/// `withFinishReason(info, reason)`.
-fn with_finish_reason(info: &Value, reason: Option<&Text>, budget: &Budget) -> Result<Value, StageError> {
-    let mut info = copy(info, budget)?;
-    if let Some(reason) = reason.filter(|reason| reason.len_units() > 0) {
-        let truncated = ["length", "max_output_tokens", "max_tokens", "MAX_TOKENS"].iter().any(|cut| reason.equals_ascii(cut.as_bytes()));
-        define(&mut info, "stopReason", Value::Text(reason.copy(budget)?), budget)?;
-        define(&mut info, "truncated", Value::Bool(truncated), budget)?;
-    }
-    Ok(info)
 }
 
 /// `{ ...snapshot, data }` (`commitData`).
@@ -184,19 +161,6 @@ pub(super) fn with_variants(message: &Value, values: &[Text], budget: &Budget) -
     let mut result = copy(message, budget)?;
     define(&mut result, "responseVariants", variants, budget)?;
     Ok(result)
-}
-
-/// Gives each candidate of [`with_variants`] the information of its own result.
-pub(super) fn inform_variants(message: &mut Value, info: &Value, reasons: &[Option<Text>], budget: &Budget) -> Result<(), StageError> {
-    let missing = || invalid("responseVariants");
-    let variants = property_mut(message, "responseVariants", budget)?.ok_or_else(missing)?;
-    let Some(Value::Array(candidates)) = property_mut(variants, "candidates", budget)? else { return Err(missing()) };
-    for (index, candidate) in candidates.as_mut_slice().iter_mut().enumerate() {
-        let Some(Value::Array(messages)) = property_mut(candidate, "messages", budget)? else { return Err(missing()) };
-        let reply = messages.as_mut_slice().first_mut().ok_or_else(missing)?;
-        define(reply, "generationInfo", with_finish_reason(info, reasons.get(index).and_then(Option::as_ref), budget)?, budget)?;
-    }
-    Ok(())
 }
 
 pub struct RerollPlacement {

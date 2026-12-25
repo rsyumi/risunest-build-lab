@@ -570,6 +570,18 @@ fn a_row_that_uses_no_lorebook_has_room_whatever_their_size() {
 }
 
 #[test]
+fn a_listener_reads_the_greetings_the_conversation_does_not_show() {
+    on_stack(|| {
+        let reader = listen("return value .. getCharacterFirstMessage(id, 1)");
+        for lists in [json!({"lua":[reader]}), json!({"lua":[], "moduleLua":[reader]})] {
+            let case = merge(&json!({"index":0, "text":"Hi. ", "character":{"alternateGreetings":["Shown.", "Hidden."]},
+                "conversation":{"fmIndex":0}}), &lists);
+            assert_eq!(Page::open(&case).show(0, &case["text"]).value["text"], "Hi. Hidden.", "{lists}");
+        }
+    });
+}
+
+#[test]
 fn a_lorebook_too_long_to_print_is_reported() {
     on_stack(|| {
         let lorebook = json!([lore_entry("entry", &"x".repeat(3 << 20))]);
