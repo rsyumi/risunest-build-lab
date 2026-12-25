@@ -423,7 +423,7 @@ describe('production persistent working-set publication', () => {
         expect(commit).not.toHaveBeenCalled()
         if (scope === 'metadata') await runtime.mutatePersistentCharacterDetail('sparse-owner', 'first-targeted-edit', ({character}) => { character.desc = 'Real targeted edit' })
         if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.currentPluginProvider = 'Explicit root edit' })
-        if (scope === 'delete') await runtime.deletePersistentCharacter('sparse-owner', 'first-targeted-delete')
+        if (scope === 'delete') await runtime.deletePersistentCharacters(['sparse-owner'], 'first-targeted-delete')
         if (scope === 'upsert') await runtime.upsertPersistentCompleteCharacter('new-owner', 'first-targeted-upsert', () => ({type: 'character', chaId: 'new-owner', name: 'New', chatPage: 0, chatFolders: [], chats: []}) as Database['characters'][number])
         if (scope === 'module') await runtime.appendPersistentRootModule('first-targeted-module', {module: {id: 'new-module', name: 'New module', description: ''}, assetAliases: [], ownerHead: {present: false, manifestHash: null, entryCount: 0}})
         await runtime.flushPendingDataLocally('after-targeted-edit')
@@ -2019,7 +2019,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     const pluginAccess = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>) => createPluginDatabaseAccess({
-        owner: { name: 'synthetic', source: 'plugin' } as never, store,
+        owner: { name: 'synthetic', source: 'plugin' } as never, store, getLiveRuntime: () => runtime,
         flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
         getCompatibilityDatabase: getDatabase,
         getSelectedCharacterId: () => 'new',
@@ -2043,6 +2043,25 @@ describe('received changes around the selected character or conversation', () =>
         getActiveConversationSession: () => runtime.getActiveConversationSession(), getSelectedConversation: () => null,
         isConversationGenerating: () => false, isGenerationRequestPhaseOpen: () => false, trackConversationPatch: () => () => undefined,
         commitPreparedUnitIntent: (reason, prepare) => runtime.commitPreparedUnitIntent(reason, prepare),
+    })
+
+    it.each([
+        ['a field', ['chats', 0, 'note'], 'patched', { note: 'patched' }],
+        ['a message list', ['chats', 0, 'message'], [{ role: 'user', data: 'patched', chatId: 'row' }], { message: [{ data: 'patched' }] }],
+        ['the folders of the chats', ['chatFolders'], [{ id: 'folder', name: 'patched', folded: false }], {}],
+    ])('stores the first chat of an open character when a plugin patches %s', async (_name, path, value, chat) => {
+        const { runtime, store, live, save, stored, storedChats, saveFailures } = await openHalfReceived(false, [])
+        const access = pluginAccess({ runtime, store })
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new'), id = live().chats[0].id!
+        await access.patchDatabase([{ op: 'replace', path: ['characters', index, ...path], value }],
+            { allowedKeys: ['characters'], readOnlyPaths: [] }, { pluginName: 'synthetic', signal: new AbortController().signal })
+        expect(await storedChats()).toEqual([id])
+        expect(live().chats).toMatchObject([{ id, ...chat }])
+        live().name = 'Edited after the patch'
+        await save()
+        expect((await stored()).name).toBe('Edited after the patch')
+        expect((await store.readConversation('new', id))!.value).toMatchObject(chat)
+        expect(saveFailures).toEqual([])
     })
 
     it.each([true, false])('gives a plugin the first chat of an open character without storing it (windowed=%s)', async (windowed) => {
@@ -2405,7 +2424,7 @@ describe('received changes around the selected character or conversation', () =>
     it('gives a plugin no chat of a character that was deleted before its first chat was stored', async () => {
         const { runtime, store, save } = await openHalfReceived(false, [])
         await save()
-        await runtime.deletePersistentCharacter('new', 'delete')
+        await runtime.deletePersistentCharacters(['new'], 'delete')
         expect((await pluginAccess({ runtime, store }).queryConversations({ characterId: 'new' })).items).toEqual([])
     })
 

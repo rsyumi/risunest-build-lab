@@ -48,6 +48,7 @@ import type { GenerationDiagnostics, StoreOperation, StoreOperationTrace } from 
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
+import { selectRemainingPersona } from './personaRemoval'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
@@ -2569,14 +2570,6 @@ export class SaveCoordinator {
         })
     }
 
-    deletePersistentCharacter(
-        characterId: string,
-        reason: string,
-    ): Promise<boolean> {
-        return this.deletePersistentCharacters([characterId], reason)
-            .then((count) => count > 0)
-    }
-
     async expirePersistentTrash(now = Date.now()): Promise<number> {
         const cutoff = now - 3 * 24 * 60 * 60 * 1000
         const expired: string[] = []
@@ -2601,6 +2594,7 @@ export class SaveCoordinator {
         return removed
     }
 
+    /** Deletes at most 128 characters in one commit and resolves how many of them were stored. */
     deletePersistentCharacters(
         characterIds: readonly string[],
         reason: string,
@@ -6155,12 +6149,13 @@ export class SaveCoordinator {
         const ranges = canonicalClone([...conversations])
         let messages = canonicalClone([...wholeMessages])
         return this.enqueue(async () => {
-            storeWrittenFirstChats(mutations)
-            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
+            storeWrittenFirstChats(mutations, [...ranges, ...messages])
             await this.flushForWrite(reason, check?.saveFailed)
             ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
+            let units: readonly PersistentUnitMutation[] = mutations
             return (await this.commitUnitIntentAttempts(async (revision) => {
+                units = await selectRemainingPersona({ revision, readRootSelection: (selection) => this.dependencies.store.readRootSelection(selection) }, mutations)
                 const replacements: ConversationMutation[] = []
                 for (const target of messages) {
                     const metadata = this.windowedCharacterBaseline?.authority.overlay
@@ -6172,8 +6167,8 @@ export class SaveCoordinator {
                     replacements.push({ type: 'replace-range', characterId: target.characterId, conversationId: target.conversationId,
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
-                return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
+                return { unitMutations: units, conversations: [...ranges, ...replacements] }
+            }, onCommitted && ((revision) => onCommitted(revision, units)), check))!
         })
     }
 
@@ -6181,10 +6176,10 @@ export class SaveCoordinator {
      * Builds the commit at each attempt's revision after pending data is flushed, so
      * checks made while preparing hold for the commit that lands. `null` commits nothing.
      */
-    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null> {
+    commitPreparedUnitIntent(reason: string, prepare: (revision: DataRevision) => Promise<PreparedUnitIntent | null>, onCommitted?: (revision: DataRevision) => Promise<void>, flushAfterCommit = false, lifecycle?: PreparedUnitPublicationLifecycle, check?: PluginStorageWriteCheck): Promise<DataRevision | null> {
         this.assertPersistentMutationAllowed()
         return this.enqueue(async () => {
-            const flush = () => this.flushForWrite(reason, lifecycle?.saveFailed)
+            const flush = () => this.flushForWrite(reason, check?.saveFailed ?? lifecycle?.saveFailed)
             await flush()
             let accepted: PreparedUnitIntent | null = null
             const result = await this.commitUnitIntentAttempts(async (revision) => {
@@ -6194,7 +6189,7 @@ export class SaveCoordinator {
             }, async revision => {
                 await onCommitted?.(revision)
                 if (flushAfterCommit && accepted) this.acknowledgeCompleteGenerationPatch(accepted, revision)
-            }, undefined, flushAfterCommit ? flush : undefined, lifecycle)
+            }, check, flushAfterCommit ? flush : undefined, lifecycle)
             if (flushAfterCommit && result !== null) await flush()
             return result
         })

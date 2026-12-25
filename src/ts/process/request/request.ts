@@ -939,6 +939,24 @@ async function requestOoba(arg:RequestDataArgumentExtended):Promise<requestDataR
     
 }
 
+/** The error a plugin streams as text or bytes, up to where the stream broke if it did. Only an abort rejects. */
+async function readPluginError(content: ReadableStream<string | Uint8Array>, signal?: AbortSignal): Promise<string> {
+    const reader = (signal ? content.pipeThrough(new TransformStream(), { signal }) : content).getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) return text + decoder.decode()
+            text += typeof value === 'string' ? value : decoder.decode(value, { stream: true })
+        }
+    } catch (error) {
+        if (signal?.aborted) throw error
+        console.error(error)
+        return text || String(error)
+    }
+}
+
 async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () => Promise<void>):Promise<requestDataResponse> {
     const db = getDatabase()
     const isV3Model = arg.aiModel.startsWith('pluginmodel:::')
@@ -991,9 +1009,8 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
         else if(!d.success){
             return {
                 type: 'fail',
-                result: d.content instanceof ReadableStream ? await new Response(beforePlugin
-                    ? d.content.pipeThrough(new TransformStream(), { signal: arg.abortSignal })
-                    : d.content).text() : d.content,
+                result: d.content instanceof ReadableStream
+                    ? await readPluginError(d.content, arg.abortSignal) : d.content,
                 noRetry: d.noRetry === true,
                 model: responseModel
             }

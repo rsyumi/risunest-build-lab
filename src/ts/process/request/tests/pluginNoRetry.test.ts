@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
@@ -81,12 +82,12 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
 
 import { requestChatData } from '../request'
 
-function request() {
+function request(signal?: AbortSignal) {
     return requestChatData({
         formated: [{ role: 'user', content: 'hello' }],
         bias: {},
         tools: [],
-    }, 'model')
+    }, 'model', signal)
 }
 
 describe('plugin provider failures', () => {
@@ -101,6 +102,52 @@ describe('plugin provider failures', () => {
 
         expect(mocks.provider).toHaveBeenCalledTimes(1)
         expect(res).toMatchObject({ type: 'fail', result: 'invalid request' })
+    })
+
+    // Both halves of the emoji and of its bytes arrive in different chunks.
+    const text = ['invalid \ud83d', '\ude00 request'], bytes = new TextEncoder().encode(text.join(''))
+    it.each([
+        ['text', text, false, 'invalid 😀 request'],
+        ['bytes', [bytes.slice(0, 10), bytes.slice(10)], false, 'invalid 😀 request'],
+        ['text that breaks off', ['invalid '], true, 'invalid '],
+        ['nothing before it breaks off', [], true, 'Error: connection lost'],
+    ])('is called once and shows the error streamed as %s', async (_name, chunks, breaks, shown) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        mocks.provider.mockImplementation(async () => {
+            const left = [...chunks]
+            return {
+                success: false,
+                content: new ReadableStream({
+                    pull(control) {
+                        if (left.length) control.enqueue(left.shift())
+                        else if (breaks) control.error(new Error('connection lost'))
+                        else control.close()
+                    },
+                }),
+                noRetry: true,
+            }
+        })
+
+        const res = await request()
+
+        expect(mocks.provider).toHaveBeenCalledTimes(1)
+        expect(res).toMatchObject({ type: 'fail', result: shown })
+    })
+
+    it('stops reading an error that is still streamed when the user cancels', async () => {
+        const abort = new AbortController(), cancel = vi.fn()
+        mocks.provider.mockImplementation(async () => ({
+            success: false,
+            content: new ReadableStream({ start: (control) => control.enqueue('invalid '), cancel }),
+        }))
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        const res = request(abort.signal)
+        await vi.waitFor(() => expect(mocks.provider).toHaveBeenCalled())
+        abort.abort()
+
+        expect(await res).toEqual({ type: 'fail', result: 'Aborted' })
+        expect(cancel).toHaveBeenCalled()
     })
 
     it('is retried up to requestRetrys when a failed result does not set noRetry', async () => {

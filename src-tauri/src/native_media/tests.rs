@@ -1183,6 +1183,13 @@ fn jpeg_stores_opaque_images_at_the_chosen_quality_and_size() {
     assert_eq!((high.metadata.width, high.metadata.height), (Some(32), Some(16)));
     assert_eq!(image::load_from_memory(&high.data).unwrap().width(), 32);
     assert!(low.data.len() < high.data.len());
+
+    let strip = encoded_fixture(ImageFormat::Png, 65_501, 1);
+    let stored = encode_inlay_image("strip", &strip, "strip.png", Some(InlayEncodeOptions {
+        format: InlayEncodeFormat::Jpeg, ..Default::default()
+    })).unwrap();
+    assert_eq!(image::guess_format(&stored.data).unwrap(), ImageFormat::Jpeg);
+    assert_eq!(stored.metadata.width, Some(65_501));
 }
 
 #[test]
@@ -1284,14 +1291,30 @@ fn metadata_survives_encoding_a_stored_webp_or_jpeg_again() {
 #[test]
 fn text_hidden_in_the_alpha_channel_is_kept_without_the_channel() {
     let source = stealth_fixture(r#"{"Software":"NovelAI","Comment":{"steps":28}}"#);
-    for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
-        let stored = stored_with_metadata(&source, format, 0);
-        assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
-        let exif = stored_exif(&stored.data).unwrap();
-        assert!(holds(&exif, br#"{"Software":"NovelAI","Comment":"{\"steps\":28}"}"#));
+    for (max_dimension, side) in [(0, 128), (64, 64)] {
+        for format in [InlayEncodeFormat::Webp, InlayEncodeFormat::Jpeg] {
+            let stored = stored_with_metadata(&source, format, max_dimension);
+            assert_eq!(stored.metadata.width, Some(side));
+            assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
+            let exif = stored_exif(&stored.data).unwrap();
+            assert!(holds(&exif, br#"{"Software":"NovelAI","Comment":"{\"steps\":28}"}"#));
+        }
+        let png = stored_with_metadata(&source, InlayEncodeFormat::Png, max_dimension);
+        assert!(holds(&png.data, b"Comment\0{\"steps\":28}"));
     }
-    let png = stored_with_metadata(&source, InlayEncodeFormat::Png, 0);
-    assert!(holds(&png.data, b"Comment\0{\"steps\":28}"));
+}
+
+#[test]
+fn scaling_does_not_make_an_image_that_hid_text_transparent() {
+    // Long text fills the channel, and scaling its bits by little leaves some pixels below them.
+    let noise: String = (0..2400u32).map(|index| char::from(b'a' + (index * index * 7 >> 5) as u8 % 26)).collect();
+    let source = stealth_fixture(&format!(r#"{{"Software":"NovelAI","Comment":"{noise}"}}"#));
+    for (format, stored_as) in [(InlayEncodeFormat::Webp, ImageFormat::WebP), (InlayEncodeFormat::Jpeg, ImageFormat::Jpeg)] {
+        let stored = stored_with_metadata(&source, format, 124);
+        assert_eq!(image::guess_format(&stored.data).unwrap(), stored_as);
+        assert!(!image::load_from_memory(&stored.data).unwrap().color().has_alpha());
+        assert!(holds(&stored_exif(&stored.data).unwrap(), noise.as_bytes()));
+    }
 }
 
 #[test]

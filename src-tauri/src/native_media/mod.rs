@@ -755,9 +755,16 @@ fn encode_inlay_image<'a>(
     let Ok(mut decoded) = DynamicImage::from_decoder(decoder) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
-    if options.preserve_metadata && generation.is_empty() && !needs_resize {
+    // Scaling would lose the hidden text.
+    if options.preserve_metadata && generation.is_empty() {
         generation.read_stealth(&decoded);
     }
+    // Scaling can lower the alpha of an opaque image that hid text below the limit.
+    let keeps_alpha = match options.format {
+        InlayEncodeFormat::Jpeg => is_transparent(&decoded),
+        InlayEncodeFormat::Webp => generation.is_empty() || is_transparent(&decoded),
+        _ => true,
+    };
     decoded.apply_orientation(orientation);
     if needs_resize {
         let scale = options.max_dimension as f64 / width.max(height) as f64;
@@ -771,16 +778,28 @@ fn encode_inlay_image<'a>(
     // Encoding the decoded pixels directly avoids holding a converted copy beside them.
     let (mut encoded, format) = match options.format {
         InlayEncodeFormat::Original => unreachable!(),
-        InlayEncodeFormat::Jpeg if !is_transparent(&decoded) => {
+        InlayEncodeFormat::Jpeg if !keeps_alpha => {
             let image = match decoded.color() {
                 ColorType::L8 | ColorType::Rgb8 => decoded,
                 _ => DynamicImage::ImageRgb8(decoded.into_rgb8()),
             };
-            let mut value = Vec::new();
-            // JPEG holds no side over 65535 pixels.
-            if image.write_with_encoder(JpegEncoder::new_with_quality(&mut value, options.quality)).is_err() {
+            let value = if output_width.max(output_height) > jpegli_encoder::MAX_DIMENSION {
+                // Keep the previous encoder's wider u16 range for very long strips.
+                let mut value = Vec::new();
+                image.write_with_encoder(JpegEncoder::new_with_quality(&mut value, options.quality))
+                    .ok().map(|()| value)
+            } else {
+                let pixels = if image.color() == ColorType::L8 {
+                    jpegli_encoder::PixelFormat::Gray8
+                } else {
+                    jpegli_encoder::PixelFormat::Rgb8
+                };
+                jpegli_encoder::encode(image.as_bytes(), output_width, output_height, pixels,
+                    jpegli_encoder::EncodeOptions::new(options.quality)).ok()
+            };
+            let Some(value) = value else {
                 return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
-            }
+            };
             (value, ImageFormat::Jpeg)
         }
         // JPEG has no transparency, so a transparent image is stored as PNG.
@@ -797,8 +816,7 @@ fn encode_inlay_image<'a>(
         }
         InlayEncodeFormat::Webp => {
             // An alpha channel that only hid the text is not needed beside the copied text.
-            let has_alpha = decoded.color().has_alpha()
-                && (generation.is_empty() || is_transparent(&decoded));
+            let has_alpha = decoded.color().has_alpha() && keeps_alpha;
             let encoded = if has_alpha {
                 let rgba = decoded.into_rgba8();
                 webp::Encoder::from_rgba(rgba.as_raw(), output_width, output_height)
