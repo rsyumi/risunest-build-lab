@@ -14295,8 +14295,8 @@
     {
       "path": "src-tauri/src/native_file_jobs/mod.rs",
       "mode": "100644",
-      "bytes": 521269,
-      "sha256": "05c1daef7d83b7121e91e4a1f7ca7b6d6da00b47171d9604e19cab5bfc4ac430"
+      "bytes": 521631,
+      "sha256": "f49ba96891bf1cac711ae69620bea271b6b4a9875d798c0f7779b07313b41346"
     },
     {
       "path": "src-tauri/src/native_file_jobs/official_assets.rs",

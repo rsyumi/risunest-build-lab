@@ -7433,7 +7433,7 @@ mod tests {
 
     #[test]
     fn single_chat_json_exports_the_clicked_conversation_without_switching_selection() {
-        use crate::persistent_store::PersistentStore;
+        use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit};
 
         let mut fixture: Value = serde_json::from_str(include_str!(
             "../../../src/ts/storage/tests/fixtures/allChatsExportGolden.json"
@@ -7462,6 +7462,12 @@ mod tests {
         store.replace_put_root(&stage, &fixture["database"]).unwrap();
         store.replace_add_characters(&stage, &characters).unwrap();
         let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
+        // The store moves on before the job starts.
+        let revision = store.commit(&WorkingSetCommit {
+            expected_revision: revision,
+            root_mutations: Some(vec![RootMutation::Set { key: "username".to_owned(), value: json!("Renamed") }]),
+            ..Default::default()
+        }).unwrap().revision;
         let destination_file = directory.path().join("clicked-chat.json");
         let missing_id = serde_json::from_value::<NativeFileJobStartRequest>(json!({
             "kind": "export-chat", "characterId": characters[0]["chaId"],
