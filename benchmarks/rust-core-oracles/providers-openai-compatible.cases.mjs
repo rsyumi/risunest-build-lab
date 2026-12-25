@@ -13,7 +13,7 @@ mkdirSync(out, { recursive: true })
 
 function writeRequests() {
 
-  const F = { hasImageInput: 0, hasPrefill: 4, hasFullSystemPrompt: 6, hasFirstSystemPrompt: 7, hasStreaming: 8, requiresAlternateRole: 9, mustStartWithUserInput: 10, OAICompletionTokens: 13, DeveloperRole: 14, deepSeekPrefix: 17, deepSeekThinkingInput: 18, deepSeekThinkingOutput: 19, deepSeekThinkingToggle: 24, noStructuredOutput: 25 }
+  const F = { hasImageInput: 0, hasPrefill: 4, hasFullSystemPrompt: 6, hasFirstSystemPrompt: 7, hasStreaming: 8, requiresAlternateRole: 9, mustStartWithUserInput: 10, OAICompletionTokens: 13, DeveloperRole: 14, deepSeekPrefix: 17, deepSeekThinkingInput: 18, deepSeekThinkingOutput: 19, deepSeekThinkingToggle: 24, noStructuredOutput: 25, kimiK3PreservedThinking: 28 }
   const flags = (...names) => ({ enableCustomFlags: true, customFlags: names.map(name => F[name]) })
 
   const sys = text => ({ role: 'system', content: text })
@@ -309,6 +309,62 @@ function writeRequests() {
   params('proxy-params-list-length', [['stop', 'json::["a","b","c"]'], ['stop.length', '1'], ['groups', 'json::[1]'], ['groups.length', '3']])
 
   for (const [id, messages] of Object.entries(foreignMessages)) add(id, { model: 'gpt4o', messages })
+
+  // The prompt cache of GPT-5.6: a breakpoint on the last block of a marked message, and a key when one is set.
+  const marked = message => ({ ...message, cachePoint: true })
+  const session = 'chat-synthetic-1'
+  const cached = (id, entry) => add(id, { model: 'gpt-5.6', chatSessionId: session, messages: [marked(sys('Stable rules.')), user('Hello')], ...entry })
+  cached('gpt56-cache-point', {})
+  cached('gpt56-cache-point-stream', { stream: true })
+  cached('gpt56-cache-point-variant', { model: 'gpt-5.6-terra' })
+  cached('gpt56-cache-points-two', { messages: [marked(sys('Stable rules.')), user('One'), marked(bot('Two')), user('Three')] })
+  cached('gpt56-without-cache-point', { messages: chat })
+  cached('gpt56-cache-point-without-chat', { chatSessionId: undefined })
+  cached('gpt56-cache-point-blank-chat', { chatSessionId: ' \n\t ' })
+  cached('gpt56-cache-key-trimmed', { chatSessionId: `  ${session}\u00a0\n` })
+  cached('gpt56-cache-key-cut', { chatSessionId: `${'k'.repeat(63)}\u{1F600}rest` })
+  cached('gpt56-cache-point-image', { messages: [sys('Look.'), marked({ ...user('What is this?'), multimodals: [image('data:image/png;base64,AAAA')] })] })
+  cached('gpt56-cache-point-empty-text', { db: { newOAIHandle: false }, messages: [marked(sys('')), user('Hello')] })
+  cached('gpt56-cache-point-empty-text-dropped', { messages: [marked(sys('')), user('Hello')] })
+  cached('gpt56-cache-point-merged-messages', { db: flags('hasFullSystemPrompt', 'requiresAlternateRole'), messages: [sys('Rules.'), user('One'), marked(user('Two')), bot('Three')] })
+  cached('gpt56-cache-key-order', { db: { generationSeed: 5, OAIPrediction: 'Guess' }, schema: '{"type":"object","properties":{"answer":{"type":"string"}}}', tools: [{ name: 'ping', description: 'No arguments', inputSchema: { type: 'object' } }] })
+  cached('gpt56-cache-key-additional-parameter', { db: { applyAdditionalParamsToAll: true, additionalParams: [['prompt_cache_key', 'custom-cache-key']] } })
+  cached('gpt56-cache-point-function-role', { messages: [sys('Be brief.'), marked({ role: 'function', content: 'result', name: 'lookup' }), user('Hello')] })
+  cached('gpt55-cache-point-ignored', { model: 'gpt-5.5' })
+  cached('proxy-gpt56-cache-point', { model: 'reverse_proxy', db: { ...proxy, customProxyRequestModel: 'gpt-5.6-custom' } })
+  cached('proxy-gpt56-prefix-without-dash', { model: 'reverse_proxy', db: { ...proxy, customProxyRequestModel: 'gpt-5.60' } })
+  cached('openrouter-gpt56-cache-point-ignored', { model: 'openrouter', db: { openrouterRequestModel: 'openai/gpt-5.6' } })
+
+  // A cache point stays on the last message an answer with tool calls splits into.
+  const oneCall = { c1: { call: { id: 'call_1', name: 'lookup', arg: '{"query":"x"}' }, response: [{ type: 'text', text: 'found' }] } }
+  const asked = (content, extra = {}) => [sys('Be brief.'), user('Find it.'), marked({ ...bot(content), ...extra }), user('Thanks')]
+  cached('gpt56-cache-point-tool-markers-text-last', { messages: asked('Let me check.<tool_call>c1</tool_call>Done.'), decodings: oneCall })
+  cached('gpt56-cache-point-tool-markers-result-last', { messages: asked('Let me check.<tool_call>c1</tool_call>'), decodings: oneCall })
+  cached('gpt56-cache-point-tool-markers-undecoded', { messages: asked('<tool_call>zzz</tool_call> ') })
+  add('gpt4o-cache-point-tool-markers', { model: 'gpt4o', messages: asked('Let me check.<tool_call>c1</tool_call>Done.'), decodings: oneCall })
+
+  // Kimi K3 gets the reasoning of every earlier answer, DeepSeek only that of a final one.
+  const thought = (content, ...thoughts) => ({ ...bot(content), thoughts })
+  const reasoned = [sys('A'), user('One'), thought('First.', 'a', 'b'), user('Two'), thought('Second.', 'c'), user('Three')]
+  add('flag-kimi-k3-thinking', { model: 'gpt4o', db: flags('hasFullSystemPrompt', 'kimiK3PreservedThinking'), messages: reasoned })
+  add('flag-kimi-k3-thinking-answer-last', { model: 'gpt4o', db: flags('hasFullSystemPrompt', 'kimiK3PreservedThinking'), messages: reasoned.slice(0, -1) })
+  add('flag-kimi-k3-thinking-odd-messages', { model: 'gpt4o', db: flags('hasFullSystemPrompt', 'kimiK3PreservedThinking'), messages: [{ ...user('One'), thoughts: ['u'] }, thought('Empty list.'), thought('Empty text.', ''), thought('', 'only'), user('Two')] })
+  add('flag-kimi-k3-thinking-tool-markers', { model: 'gpt4o', db: flags('hasFullSystemPrompt', 'kimiK3PreservedThinking'), messages: [user('Find it.'), thought('Look.<tool_call>c1</tool_call>Done.', 'why'), user('Thanks')], decodings: oneCall })
+  add('flag-deepseek-thinking-input-earlier-answers', { model: 'gpt4o', db: flags('hasFullSystemPrompt', 'deepSeekThinkingInput'), messages: reasoned.slice(0, -1) })
+  add('xcustom-kimi-k3-thinking', { model: 'xcustom:::one', customModels: [customModel({ flags: [6, 28] })], messages: reasoned })
+
+  // DeepSeek's thinking switch.
+  for (const effort of ['low', 'medium', 'high']) add(`deepseek-v4-thinking-effort-${effort}`, { model: 'deepseek-v4-pro', db: { deepseekThinkingType: 'enabled', deepseekReasoningEffort: effort }, messages: [sys('A'), user('hi')] })
+  add('flag-deepseek-toggle-with-effort-parameter', { model: 'gpt-5', db: { ...flags('hasFullSystemPrompt', 'deepSeekThinkingToggle'), deepseekThinkingType: 'enabled', deepseekReasoningEffort: 'low' }, messages: chat })
+
+  // Reasoning efforts: `max` falls back to the highest value the model takes.
+  for (const [name, model] of [['max', 'gpt-5.6'], ['xhigh', 'gpt-5.5'], ['none', 'gpt-5.1'], ['base', 'gpt-5'], ['pro', 'gpt-5.4-pro']]) {
+      for (const effort of [-1, 0, 2, 3, 4, 5]) add(`effort-${name}-${effort}`, { model, db: { reasoningEffort: effort }, messages: chat })
+  }
+  add('effort-max-separate-parameters', {
+      model: 'gpt-5.6', mode: 'memory', messages: chat,
+      db: { ...separate, seperateParameters: { ...separate.seperateParameters, memory: { ...separate.seperateParameters.memory, reasoning_effort: 4 } } },
+  })
   const file = { schema: 1, baseDb, cases }
   writeFileSync(`${out}/requests.cases.json`, JSON.stringify(file, (k, v) => (v === undefined ? undefined : v), 2) + '\n')
     return baseDb
@@ -506,6 +562,31 @@ function writeResponses(baseDb) {
       tools: [lookup], replies: [one(calls(fn('call_1', 'lookup', '{"query":"x"}'))), one(msg('Again.', { tool_calls: 'oops' }))], toolReplies: [text('r')],
       declines: 'tool-calls-not-array', terminal: true,
   })
+  // The reason an answer gives for its end.
+  const ending = (finish_reason, content = 'Answer') => ({ choices: [{ index: 0, message: msg(content), ...(finish_reason === undefined ? {} : { finish_reason }) }] })
+  add('finish-reason-length', { reply: ok(ending('length')) })
+  add('finish-reason-missing', { reply: ok(ending(undefined)) })
+  add('finish-reason-null', { reply: ok(ending(null)) })
+  add('finish-reason-empty', { reply: ok(ending('')) })
+  add('finish-reason-legacy-text', { reply: ok({ choices: [{ text: 'completion text', finish_reason: 'length' }] }) })
+  add('finish-reason-extract-json', { extractJson: 'answer', schema, reply: ok(ending('length', '{"answer":"yes"}')) })
+  add('finish-reason-http-error', { reply: { status: 500, json: { error: { message: 'down' }, ...ending('length') } } })
+  add('finish-reasons-of-choices', { db: { genTime: 2 }, reply: ok({ choices: [{ message: msg('one'), finish_reason: 'stop' }, { message: msg('two') }, { message: msg('three'), finish_reason: 'length' }] }) })
+  add('finish-reasons-extract-json', { db: { genTime: 2 }, extractJson: 'answer', schema, reply: ok({ choices: [{ message: msg('{"answer":"one"}'), finish_reason: 'length' }, { message: msg('{"answer":"two"}'), finish_reason: 'stop' }] }) })
+  add('finish-reason-tool-round-missing-in-the-last', { tools: [lookup], replies: [one(calls(fn('call_1', 'lookup', '{"query":"x"}'))), ok(ending(undefined))], toolReplies: [text('r')] })
+  add('finish-reason-tool-round-length', { tools: [lookup], replies: [one(calls(fn('call_1', 'lookup', '{"query":"x"}'))), ok(ending('length'))], toolReplies: [text('r')] })
+
+  // Reasoning blocks beside JSON, and reasoning that a tool round sends back.
+  extract('extract-thoughts-after-json', 'answer', '{"answer":"a"}\n<Thoughts>\nx\n</Thoughts>')
+  extract('extract-thoughts-nested-after-json', 'answer', '{"answer":"a"}<Thoughts>x<Thoughts>y</Thoughts>z</Thoughts>')
+  extract('extract-thoughts-empty-after-json', 'answer', '{"answer":"a"}<Thoughts></Thoughts>')
+  extract('extract-thoughts-several', 'answer', '{<Thoughts>one</Thoughts>"answer":<Thoughts>two</Thoughts>"a"}')
+  extract('extract-thoughts-unbalanced', 'answer', '{"answer":"a"}<Thoughts>a <Thoughts> mention</Thoughts>')
+  extract('extract-thoughts-unclosed', 'answer', '{"answer":"a"}<Thoughts>x}')
+  add('tool-deepseek-toggle-follow-up-body', {
+      model: 'deepseek-v4-pro', db: { deepseekThinkingType: 'enabled' }, tools: [lookup],
+      replies: [one(msg('x', { reasoning_content: 'why', tool_calls: [fn('call_1', 'lookup', '{"query":"x"}')] })), one(msg('Fine.'))], toolReplies: [text('r')],
+  })
   add('tool-calls-string-declines-before-tools', { tools: [lookup], replies: [one(msg('Hm.', { tool_calls: 'oops' }))], declines: 'tool-calls-not-array' })
 
   writeFileSync(`${out}/responses.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
@@ -513,7 +594,7 @@ function writeResponses(baseDb) {
 
 function writeStreams(baseDb) {
 
-  const F = { hasFullSystemPrompt: 6, deepSeekThinkingOutput: 19, deepSeekThinkingInput: 18 }
+  const F = { hasFullSystemPrompt: 6, deepSeekThinkingOutput: 19, deepSeekThinkingInput: 18, deepSeekThinkingToggle: 24, kimiK3PreservedThinking: 28 }
   const flags = (...names) => ({ enableCustomFlags: true, customFlags: names.map(name => F[name]) })
   const chat = [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: 'Hello' }]
   const think = flags('hasFullSystemPrompt', 'deepSeekThinkingOutput')
@@ -797,6 +878,61 @@ function writeStreams(baseDb) {
       db: flags('hasFullSystemPrompt', 'deepSeekThinkingInput'), tools: [lookup],
       replies: [stream(delta('<Thoughts>\nfirst\n</Thoughts>\nmid <Thoughts>\nsecond\n</Thoughts>\nend'), callEvent, done), stream(delta('Fine.'), done)], toolReplies: [text('r')],
   })
+
+  // Line ends, and events that the body leaves unfinished.
+  const cr = value => value.replace(/\n/g, '\r')
+  add('event-cr-line-endings', { reply: stream(cr(delta('Hi')), cr(delta('!')), cr(done)) })
+  add('event-crlf-split-between-chunks', { reply: stream(`${delta('Hi').trimEnd()}\r`, '\n\r', `\n${delta('!')}`, done) })
+  add('event-crlf-data-over-two-lines', { reply: stream('data: {"choices":[{"index":0,\r\ndata: "delta":{"content":"Hi"}}]}\r\n\r\n', done) })
+  add('event-one-newline-between-events', { reply: stream(`${delta('Hel').trimEnd()}\n${delta('lo').trimEnd()}\n${done.trimEnd()}\n`) })
+  add('event-one-newline-in-every-chunk', { reply: stream(`${delta('Hel').trimEnd()}\n`, `${delta('lo').trimEnd()}\n`, `${done.trimEnd()}\n`) })
+  add('event-unfinished-at-the-end', { reply: stream(delta('A'), delta('B').trimEnd()) })
+  add('event-cut-off-at-the-end', { reply: stream(delta('A'), 'data: {"choices":[{"index":0,"delta":{"content":"B') })
+  add('event-character-cut-off-at-the-end', { reply: stream(delta('A'), { hex: Buffer.from('data: [DONE]').toString('hex') + 'e2' }) })
+  add('event-done-without-newline', { reply: stream(delta('A'), 'data: [DONE]') })
+  add('event-done-with-spaces', { reply: stream(delta('A'), 'data:  [DONE] \n\n', delta('B')) })
+  add('event-after-done-in-one-chunk', { reply: whole(delta('A'), done, delta('B')) })
+  add('event-data-without-space', { reply: stream(delta('A').replace('data: ', 'data:'), done.replace('data: ', 'data:')) })
+  // An event that throws keeps what it had already added, which the next text shows.
+  const broken = content => ev({ choices: [{ index: 0, delta: { content }, finish_reason: 'length' }, null] })
+  add('event-throws-after-its-first-choice', { reply: stream(delta('A'), broken('B'), delta('C'), done) })
+  add('event-throws-last', { reply: stream(delta('A'), broken('B')) })
+  add('event-throws-before-done', { reply: stream(delta('A'), broken('B'), done) })
+  add('event-throws-with-tool-call-last', { tools: [lookup], reply: stream(delta('A'), ev({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{}' } }, null] } }] })) })
+
+  // The reason an answer gives for its end.
+  const end = (finish_reason, index = 0) => ({ index, delta: {}, finish_reason })
+  const ends = (...choices) => ev({ choices })
+  add('finish-reason', { reply: stream(delta('A'), ends(end('stop')), done) })
+  add('finish-reason-with-text', { reply: stream(delta('A'), delta('B', { finish_reason: 'length' })) })
+  add('finish-reason-null-keeps-the-earlier-one', { reply: stream(delta('A', { finish_reason: null }), ends(end('length')), ends(end(null)), ends(end('')), done) })
+  add('finish-reason-last-one-wins', { reply: stream(delta('A'), ends(end('length')), ends(end('stop')), done) })
+  add('finish-reason-with-reasoning', { reply: stream(reasoning('Think'), delta('A'), ends(end('length')), done) })
+  add('finish-reason-extract-json', { extractJson: 'answer', schema, reply: stream(delta('{"answer":"yes"}'), ends(end('length')), done) })
+  add('finish-reason-without-text', { reply: stream(ends(end('length')), done) })
+  add('finish-reason-multigen-first-answer', { db: { genTime: 2 }, reply: stream(ends({ index: 0, delta: { content: 'A' } }, { index: 1, delta: { content: 'B' } }), ends(end('stop')), ends(end('length', 1)), done) })
+  add('finish-reason-multigen-second-answer', { db: { genTime: 2 }, reply: stream(ends({ index: 0, delta: { content: 'A' } }), ends(end('length', 1)), ends({ delta: {}, finish_reason: 'length' }), done) })
+  const looked = call(0, { id: 'call_1', function: { name: 'lookup', arguments: '{"query":"x"}' } })
+  add('finish-reason-tool-round', { tools: [lookup], replies: [stream(looked, ends(end('tool_calls')), done), stream(delta('Cut'), ends(end('length')), done)], toolReplies: [text('r')] })
+  add('finish-reason-tool-round-missing-in-the-last', { tools: [lookup], replies: [stream(looked, ends(end('tool_calls')), done), stream(delta('Fine.'), done)], toolReplies: [text('r')] })
+  add('finish-reason-tool-round-fails', { tools: [lookup], replies: [stream(looked, ends(end('tool_calls')), done), { status: 500, contentType: 'application/json', chunks: [{ utf8: '{}' }] }], toolReplies: [text('r')] })
+
+  // Reasoning that a tool round sends back.
+  const roundWith = (id, content, db) => add(id, { db, tools: [lookup], replies: [stream(delta(content), looked, done), stream(delta('Fine.'), done)], toolReplies: [text('r')] })
+  const kimi = flags('hasFullSystemPrompt', 'kimiK3PreservedThinking')
+  add('tool-reasoning-kimi-k3', { db: kimi, tools: [lookup], replies: [stream(reasoning('why'), delta('Visible. '), looked, done), stream(delta('Fine.'), done)], toolReplies: [text('r')] })
+  add('tool-reasoning-deepseek-toggle', { model: 'deepseek-v4-pro', db: { deepseekThinkingType: 'enabled' }, tools: [lookup], replies: [stream(reasoning('why'), delta('Visible. '), looked, done), stream(delta('Fine.'), done)], toolReplies: [text('r')] })
+  roundWith('tool-thoughts-nested-blocks', '<Thoughts>\na <Thoughts>b</Thoughts> c\n</Thoughts>\n\n\nVisible.', kimi)
+  roundWith('tool-thoughts-unbalanced-mention', '<Thoughts>a <Thoughts> b</Thoughts>\nVisible.', kimi)
+  roundWith('tool-thoughts-unclosed', 'Lead <Thoughts>a</Thoughts>mid <Thoughts>open', kimi)
+  roundWith('tool-thoughts-empty-blocks', '<Thoughts></Thoughts><Thoughts> \n </Thoughts>\nVisible.', kimi)
+
+  // Structured output beside tool calls, whose tools run.
+  add('extract-json-tool-round', {
+      extractJson: 'answer', schema, tools: [lookup],
+      replies: [stream(delta('{"answer":"look"}'), looked, ends(end('tool_calls')), done), stream(delta('{"answer":"found"}'), ends(end('stop')), done)], toolReplies: [text('r')],
+  })
+  add('extract-json-tool-round-thoughts', { extractJson: 'answer', schema, db: kimi, tools: [lookup], replies: [stream(reasoning('why'), delta('{"answer":"look"}'), looked, done), stream(delta('{"answer":"found"}'), done)], toolReplies: [text('r')] })
 
   writeFileSync(`${out}/streams.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }

@@ -5,7 +5,7 @@ import { read, resumeWithAnswer, wire, type ServiceResponse, type WireText } fro
 import { nativeTurns } from '../nativeTurns'
 import type { character, Database } from '../storage/database.svelte'
 import { CharEmotion } from '../stores.svelte'
-import type { ImageGenerationOptions } from './stableDiff'
+import type { ImageOrientation } from './stableDiff'
 
 // Checked against the image machine's DATABASE_KEYS in the command tests.
 const databaseKeys = [
@@ -55,15 +55,12 @@ function failed(): false {
 /** A provider may have been paid once the app core has the request, so nothing here sends it again. */
 export async function nativeGenerateImage(
     db: Database, prompt: string, currentChar: Pick<character, 'chaId' | 'image'>, negative: string, returnSdData: string,
-    options: ImageGenerationOptions | undefined, fallbackToken: string | null, signal?: AbortSignal,
+    orientation: ImageOrientation | undefined, fallbackToken: string | null, signal?: AbortSignal,
     ownsReply?: () => Promise<boolean>,
 ): Promise<string | false> {
-    const characters = options?.characters
     const request = {
         settings: imageSettings(db),
-        prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation: options?.orientation,
-        characters: Array.isArray(characters) && characters.length > 0 ? JSON.stringify(characters) : undefined,
-        useCoords: typeof options?.use_coords === 'boolean' ? options.use_coords : undefined,
+        prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
         characterImage: currentChar.image == null ? null : wire(currentChar.image),
         hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
     }

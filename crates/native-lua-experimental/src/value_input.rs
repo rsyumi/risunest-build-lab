@@ -258,44 +258,21 @@ impl VariableValue {
         self.has_nonnull_property_checked(name,||Ok(()))
     }
 
-    pub fn has_nonnull_property_checked(&self,name:&str,checkpoint:impl FnMut()->Result<(),String>)->Result<bool,String>{
-        Ok(self.lookup(name,checkpoint)?.is_some_and(|value|!matches!(value,Js::Null|Js::Undefined)))
-    }
-
-    fn lookup(&self,name:&str,mut checkpoint:impl FnMut()->Result<(),String>)->Result<Option<&Js>,String>{
-        let Js::Reference(mut id)=self.root else{return Ok(None)};
+    pub fn has_nonnull_property_checked(&self,name:&str,mut checkpoint:impl FnMut()->Result<(),String>)->Result<bool,String>{
+        let Js::Reference(mut id)=self.root else{return Ok(false)};
         for _ in 0..=self.graph.len(){
             checkpoint()?;
-            let Node::Object {own,prototype}=&self.graph[id] else{return Ok(None)};
+            let Node::Object {own,prototype}=&self.graph[id] else{return Ok(false)};
             for (key,value) in own{
                 checkpoint()?;
-                if key_is(key,name){return Ok(Some(value));}
+                if key_is(key,name){return Ok(!matches!(value,Js::Null|Js::Undefined));}
             }
             match prototype{
                 Prototype::Value(Js::Reference(next))=>id=*next,
-                _=>return Ok(None),
+                _=>return Ok(false),
             }
         }
         Err("variable prototype bound exceeded".into())
-    }
-
-    fn shared(&self,root:&Js)->Self {Self {root:root.clone(),graph:self.graph.clone(),limits:self.limits,lease:self.lease.clone()}}
-
-    /// `value?.[name]` of an object. None is `undefined`, which any other value gives too.
-    pub fn property(&self,name:&str)->Result<Option<Self>,String>{
-        Ok(self.lookup(name,||Ok(()))?.filter(|value|!matches!(value,Js::Undefined)).map(|value|self.shared(value)))
-    }
-
-    /// The items of an array, and None of any other value.
-    pub fn items(&self)->Option<Vec<Self>>{
-        let Js::Reference(id)=self.root else{return None};
-        let Node::Array(items)=&self.graph[id] else{return None};
-        Some(items.iter().map(|item|self.shared(item)).collect())
-    }
-
-    /// Whether this is an object without a property of its own, which an empty table arrives as.
-    pub fn is_empty_object(&self)->bool{
-        matches!(self.root,Js::Reference(id) if matches!(&self.graph[id],Node::Object {own,..} if own.is_empty()))
     }
 
     pub fn owned_bytes(&self) -> usize {

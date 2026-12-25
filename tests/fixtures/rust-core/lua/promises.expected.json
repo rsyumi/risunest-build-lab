@@ -3,9 +3,9 @@
   "generator": "benchmarks/rust-core-oracles/lua-promises.oracle.test.ts",
   "fixtureSha256": "3edc2276e9f260beafbd3cfd877d05db520cf7b2b2b2196e4fba005056010dab",
   "tsSourceSha256": {
-    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
-    "src/ts/process/luaAsyncifyRuntime.ts": "3c3c18f851c8604868ada786255334fc07cea85963228f0936c2b158d3ed70bf",
+    "src/ts/process/luaAsyncifyRuntime.ts": "2fe4384839aade3cbd50019b2603557b680c66c6653b8f220c3c96a29b628454",
     "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29"
   },
   "node": "v24.12.0",
@@ -927,7 +927,7 @@
       "result": {
         "both": {
           "seen": [
-            "error raised '[string \"...\"]:260: plain'",
+            "error raised '[string \"...\"]:256: plain'",
             "reject raised 'plain'",
             "catch ''plain''"
           ],
@@ -1137,7 +1137,7 @@
         "both": {
           "seen": [
             "nil1",
-            "false'[string \"...\"]:267: attempt to call a nil value (method 'name')'"
+            "false'[string \"...\"]:263: attempt to call a nil value (method 'name')'"
           ],
           "value": null
         }
@@ -1176,7 +1176,7 @@
       "result": {
         "page": {
           "seen": [],
-          "failed": "[string \"...\"]:266: attempt to index a number value"
+          "failed": "[string \"...\"]:262: attempt to index a number value"
         },
         "worker": {
           "seen": [
@@ -1203,7 +1203,7 @@
       "result": {
         "both": {
           "seen": [
-            "falseerror([string \"...\"]:264: inside)"
+            "falseerror([string \"...\"]:260: inside)"
           ],
           "value": null
         }
@@ -1337,7 +1337,7 @@
           "seen": [
             "before"
           ],
-          "failed": "[string \"...\"]:264: inside"
+          "failed": "[string \"...\"]:260: inside"
         }
       }
     },
@@ -1553,7 +1553,7 @@
       "result": {
         "page": {
           "seen": [
-            "falseerror([string \"...\"]:266: broken)"
+            "falseerror([string \"...\"]:262: broken)"
           ],
           "value": null
         },
@@ -1574,7 +1574,7 @@
         },
         "worker": {
           "seen": [],
-          "failed": "[string \"...\"]:266: attempt to call a nil value (local 'open')"
+          "failed": "[string \"...\"]:262: attempt to call a nil value (local 'open')"
         }
       }
     },
