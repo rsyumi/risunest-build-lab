@@ -3694,26 +3694,6 @@
       "character": {
         "supaMemory": true
       }
-    },
-    {
-      "id": "thoughts-nested-blocks",
-      "messages": [
-        {
-          "role": "char",
-          "data": "Before.\n<Thoughts>Outer <Thoughts>inner</Thoughts> rest</Thoughts>\n\nBetween.\n<Thoughts>Second\nblock</Thoughts>\n\n\nAfter.",
-          "chatId": "tn-a"
-        },
-        {
-          "role": "user",
-          "data": "<Thoughts>One</Thoughts>\n<Thoughts>Two</Thoughts>\nQuestion.",
-          "chatId": "tn-b"
-        },
-        {
-          "role": "char",
-          "data": "Mentions <Thoughts>a <Thoughts> tag</Thoughts>\n\nOpen answer.",
-          "chatId": "tn-c"
-        }
-      ]
     }
   ]
 }

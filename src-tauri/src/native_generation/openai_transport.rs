@@ -608,12 +608,14 @@ impl OpenAiStream<'_> {
         let failed = |error| stream_failure(error, Stage::StreamJson, "stream-reply", status);
         let tools = || http::diagnostic("decode", Stage::StreamJson, Some("unsupported-reply"), Some(status), None);
         match self {
-            Self::Chat(session) => match session.finish(budget).map_err(failed)? {
-                StreamEnd::Complete => Ok(RoundEnd::Complete(None)),
-                StreamEnd::Errored(message) => Err(http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"),
-                    Some(status), Some(secrets.shown(&message, budget)?))),
-                StreamEnd::ToolRound(_) => Err(tools()),
-            },
+            Self::Chat(session) => {
+                // The end of the body can complete one more event.
+                let latest = session.end(budget).map_err(failed)?.then(|| session.snapshot(budget)).transpose().map_err(failed)?;
+                match session.finish(budget).map_err(failed)? {
+                    StreamEnd::Complete => Ok(RoundEnd::Complete(latest)),
+                    StreamEnd::ToolRound(_) => Err(tools()),
+                }
+            }
             Self::Responses(session) => {
                 let end = session.finish_latest(budget).map_err(failed)?;
                 if end.decline.is_some() { return Err(tools()); }

@@ -36,11 +36,8 @@ vi.mock('../../src/ts/process/luaRuntime', async (original) => (await import('..
 const requests = vi.hoisted(() => ({ biases: null as unknown }))
 vi.mock(import('../../src/ts/process/request/request'), () => {
     type Request = typeof import('../../src/ts/process/request/request')
-    let loaded: Request
-    const actual = async () => loaded = await vi.importActual<Request>('../../src/ts/process/request/request')
+    const actual = () => vi.importActual<Request>('../../src/ts/process/request/request')
     return {
-        // `sendChat` asks it only about an answer, which the loaded module has given.
-        isTruncatedFinishReason: (reason) => loaded.isTruncatedFinishReason(reason),
         requestChatData: async (...args: Parameters<Request['requestChatData']>) => {
             requests.biases = JSON.parse(JSON.stringify(args[0].biasString ?? null))
             return (await actual()).requestChatData(...args)
@@ -126,9 +123,6 @@ if (writeOllamaOnly && process.env[writeVariable] === '1') throw new Error('Olla
 if (writeSettingsOnly && (writeOllamaOnly || process.env[writeVariable] === '1')) {
     throw new Error('Settings-only capture requires the other prompt oracle write modes unset')
 }
-// Existing send cases whose recorded result a capture may replace, for a reviewed change of TS behavior.
-const rerecordSend = new Set((process.env.RISUNEST_PROMPT_ORACLE_RERECORD ?? '').split(',').filter(Boolean))
-if (rerecordSend.size && process.env[writeVariable] !== '1') throw new Error(`RISUNEST_PROMPT_ORACLE_RERECORD requires ${writeVariable}=1`)
 // Existing Ollama cases whose recorded result the Ollama-only capture may replace, for a reviewed change of TS behavior.
 const rerecordOllama = new Set((process.env.RISUNEST_OLLAMA_PROMPT_ORACLE_RERECORD ?? '').split(',').filter(Boolean))
 if (rerecordOllama.size && !writeOllamaOnly) throw new Error('RISUNEST_OLLAMA_PROMPT_ORACLE_RERECORD requires RISUNEST_OLLAMA_PROMPT_ORACLE_WRITE=1')
@@ -145,7 +139,7 @@ const ollamaSet: OracleSet<SendCase> = {
 const tsSources = [
     'src/ts/process/index.svelte.ts', 'src/ts/process/promptHistory.ts', 'src/ts/process/currentChatParserPass.ts',
     'src/ts/process/exampleMessages.ts', 'src/ts/process/scripts.ts', 'src/ts/process/moduleSelection.ts', 'src/ts/process/triggers.ts',
-    'src/ts/parser/chatML.ts', 'src/ts/parser/thoughts.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
+    'src/ts/parser/chatML.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
     'src/ts/model/modellist.ts', 'src/ts/process/request/request.ts', 'src/ts/storage/database.svelte.ts', 'src/ts/characters.ts',
     'src/ts/storage/effectiveIdentityState.ts', 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/regexExecutionPlan.ts',
     'src/ts/process/lorebook.svelte.ts',
@@ -532,7 +526,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
     for (const [index, entry] of sendSet.cases.entries()) {
         const recorded = previous.cases.find(value => value.id === entry.id)
         // A case the file does not hold yet has nothing to stay unchanged against.
-        if (!entry.lorePlacement && recorded && !rerecordSend.delete(entry.id)) {
+        if (!entry.lorePlacement && recorded) {
             const expected = recorded.result as RecordValue
             // Session metadata persists before the final recheck, including when the send fails.
             const stored = entry.id === 'recheck-failure' || entry.id === 'failure-trigger-setvar-recheck'
@@ -540,7 +534,6 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
             expect(compact[index], `No-lore oracle ${entry.id}`).toEqual(stored)
         }
     }
-    expect([...rerecordSend], 'Re-recorded send cases the file does not hold').toEqual([])
     expect(settleOracle(sendSet, compact, { generator: import.meta.url, tsSources: [...tsSources,
         'src/ts/process/files/inlays.ts', 'src/ts/process/files/inlayProviderImage.ts', 'src/ts/globalApi.svelte.ts',
         'src/ts/process/memory/supaMemory.ts'], write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)

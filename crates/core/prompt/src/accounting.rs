@@ -33,21 +33,18 @@ pub(crate) async fn trim(ctx: &mut Ctx, prompt: &Prompt, chats: &mut Vec<usize>,
     Ok(Ok(tokens))
 }
 
-/// The final token recheck: the array's total and the count of each entry it was given, emptying removable entries from
-/// the front while the total exceeds the context. `Err` carries the required tokens when no removable entry is left.
+/// The final token recheck: the array's total, emptying removable entries from the front while it exceeds the
+/// context. `Err` carries the required tokens when no removable entry is left.
 pub(crate) async fn recheck(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut Vec<usize>, max_context: f64)
-    -> Result<Result<(f64, Vec<f64>), f64>, StageError> {
-    let mut counts = Vec::with_capacity(formated.len());
-    for index in formated.iter() { counts.push(ctx.count(&prompt.arena[*index]).await?); }
-    let mut tokens = counts.iter().fold(0.0, |total, count| total + count);
-    if tokens <= max_context { return Ok(Ok((tokens, counts))); }
+    -> Result<Result<f64, f64>, StageError> {
+    let mut tokens = 0.0;
+    for index in formated.iter() { tokens += ctx.count(&prompt.arena[*index]).await?; }
+    if tokens <= max_context { return Ok(Ok(tokens)); }
     let mut pointer = 0;
     while tokens > max_context {
         let Some(&index) = formated.get(pointer) else { return Ok(Err(tokens)) };
         if prompt.arena[index].removable == Some(true) {
-            let removed = ctx.count(&prompt.arena[index]).await?;
-            tokens -= removed;
-            counts[pointer] -= removed;
+            tokens -= ctx.count(&prompt.arena[index]).await?;
             let budget = ctx.budget();
             prompt.arena[index].content = risunest_ir::Text::from_str("", &budget)?;
         }
@@ -57,5 +54,5 @@ pub(crate) async fn recheck(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut V
         let entry = &prompt.arena[*index];
         entry.content.len_units() != 0 || entry.multimodals.as_ref().is_some_and(|values| !values.is_empty())
     });
-    Ok(Ok((tokens, counts)))
+    Ok(Ok(tokens))
 }

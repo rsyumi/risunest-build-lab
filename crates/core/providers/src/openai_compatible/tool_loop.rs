@@ -1,4 +1,4 @@
-//! The tool loop of `requestHTTPOpenAI` (`requests.ts:725-843`) and `wrapToolStream` (`requests.ts:1132-1313`) as a
+//! The tool loop of `requestHTTPOpenAI` and `wrapToolStream` (`openAI/requests.ts`) as a
 //! [`crate::common::tool_loop`] machine. Every round runs the model's calls in order, appends the assistant message
 //! and one `tool` message per answered call to the same body, and sends it again. A failed follow-up is sent again
 //! while `attempt <= db.requestRetrys`, counted per round; nothing else bounds the number of rounds.
@@ -118,6 +118,8 @@ enum State {
     Body { status: u16 },
     Reading,
     Showing,
+    /// The text that the end of the body completed is shown.
+    Ending,
     Closing,
     Done,
 }
@@ -252,6 +254,14 @@ impl ChatToolLoop {
         self.state = State::Showing;
         Ok(Step::Show(shown))
     }
+
+    /// The body is over and its last text is shown: the stream closes or its tools run.
+    fn ended(&mut self, budget: &Budget) -> Result<Step, BuildError> {
+        match self.session.as_mut().ok_or_else(out_of_order)?.finish(budget)? {
+            StreamEnd::Complete => Ok(Step::Done(Outcome::Closed)),
+            StreamEnd::ToolRound(round) => self.begin(Round::Stream(round), budget),
+        }
+    }
 }
 
 impl ToolLoop for ChatToolLoop {
@@ -306,13 +316,11 @@ impl ToolLoop for ChatToolLoop {
                 Ok(Step::Show(self.stream_text(budget)?))
             }
             (State::Reading, Reply::Ended) => {
-                let session = self.session.as_mut().ok_or_else(out_of_order)?;
-                match session.finish(budget)? {
-                    StreamEnd::Complete => Ok(Step::Done(Outcome::Closed)),
-                    StreamEnd::Errored(error) => Ok(Step::Done(Outcome::Errored(error))),
-                    StreamEnd::ToolRound(round) => self.begin(Round::Stream(round), budget),
-                }
+                if !self.session.as_mut().ok_or_else(out_of_order)?.end(budget)? { return self.ended(budget); }
+                self.state = State::Ending;
+                Ok(Step::Show(self.stream_text(budget)?))
             }
+            (State::Ending, Reply::Ack) => self.ended(budget),
             (State::Reading, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Errored(error.copy(budget)?))),
             (State::Showing, Reply::Ack) => { self.state = State::Reading; Ok(Step::Read) }
             (State::Closing, Reply::Ack) => Ok(Step::Done(Outcome::Closed)),

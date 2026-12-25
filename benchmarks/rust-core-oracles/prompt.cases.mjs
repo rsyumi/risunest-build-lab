@@ -423,12 +423,6 @@ function writeSend() {
             ['user', 'Next.'],
         ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
     )
-    // Every reasoning block of a message is its own thought, and the line breaks behind it go with it. An opening tag
-    // without an end of its own is text of the block around it.
-    cases.push({ id: 'thoughts-nested-blocks', messages: [
-        msg('char', 'Before.\n<Thoughts>Outer <Thoughts>inner</Thoughts> rest</Thoughts>\n\nBetween.\n<Thoughts>Second\nblock</Thoughts>\n\n\nAfter.', 'tn-a'),
-        msg('user', '<Thoughts>One</Thoughts>\n<Thoughts>Two</Thoughts>\nQuestion.', 'tn-b'),
-        msg('char', 'Mentions <Thoughts>a <Thoughts> tag</Thoughts>\n\nOpen answer.', 'tn-c')] })
     write('send', { schema: 1, base, cases })
     return cases.length
 }

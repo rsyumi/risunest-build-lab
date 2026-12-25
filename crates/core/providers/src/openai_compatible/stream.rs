@@ -1,17 +1,15 @@
-//! The SSE decoder of `getTranStream` and the display projection of `wrapToolStream`
-//! (`requests.ts:961-1307`).
+//! The SSE decoder of `getTranStream` and the display projection of `wrapToolStream` (`openAI/requests.ts`).
 //!
-//! TS re-decodes the whole received buffer on every chunk and rebuilds its state from scratch, so each emitted value
-//! is a cumulative snapshot and a failing line is dropped silently. [`SseDecoder`] keeps the state of the complete
-//! lines, adds the unfinished last line to it and takes that back when the next chunk arrives, which yields the same
-//! snapshots without re-reading old lines. A snapshot is built only when the caller asks for it.
+//! Every value TS enqueues is cumulative. [`StreamSession`] keeps the state the events have built and what of it was
+//! enqueued last, so a value is built only when the caller asks for it.
 
 use super::js::{self, J};
-use super::response::{nullish, read, read_optional, remove_think_open, split_think, thoughts_block, to_text, truthy, Failed, ToolCallEntry, AssistantMessage};
+use super::response::{nullish, read, read_optional, remove_think_open, split_think, thoughts_block, to_text, Failed, ToolCallEntry, AssistantMessage};
 use super::schema::extract_json;
 use super::BuildError;
+use crate::common::event_stream::EventReader;
 use risunest_ir::provider::LlmFlag;
-use risunest_ir::{json, Budget, Error, OwnedVec, Text};
+use risunest_ir::{json, text::is_whitespace, Budget, Error, OwnedVec, Text, Utf8Decoder};
 
 /// What the decoder reads from the request.
 #[derive(Debug)]
@@ -33,41 +31,27 @@ impl StreamContext {
 /// One tool call accumulated from `delta.tool_calls`. `id` and `name` hold the JSON value a delta carried (`null` until
 /// one does), which can be any truthy JSON value.
 #[derive(Debug)]
-pub struct StreamToolCall {
-    pub(crate) id: J,
-    pub(crate) name: J,
-    pub arguments: Text,
-}
-
-/// One value `getTranStream` enqueues: the texts by output index (`"0"` is the displayed text) and the tool calls.
-#[derive(Debug)]
-pub struct StreamValue {
-    pub texts: Vec<(Text, Text)>,
-    pub tool_calls: Vec<StreamToolCall>,
-    /// Whether `__tool_calls` was present, which can be true with an empty list.
-    pub has_tool_calls: bool,
-    /// With `extractJson` set, `__tool_calls` went through `extractJSON` and `wrapToolStream` parses the result: this is
-    /// the text `JSON.parse` receives when it is not empty (and therefore throws).
-    pub unparsable_tool_calls: Option<Text>,
-}
-
-#[derive(Debug)]
 struct ToolAcc { id: J, name: J, arguments: OwnedVec<u16> }
 
 #[derive(Debug)]
 struct State {
+    /// The texts of `readed` by output index.
     readed: Vec<(Text, OwnedVec<u16>)>,
-    tools: Option<Vec<(Text, ToolAcc)>>,
+    tools: Vec<(Text, ToolAcc)>,
     reasoning: OwnedVec<u16>,
+    /// `reasoningFromStructured`.
+    structured: bool,
+    /// `readed.__finish_reason`.
+    finish: Option<Text>,
 }
 
-/// One change a line made, with what it replaced.
+/// One change an event made, with what it replaced.
 #[derive(Debug)]
 enum Change {
     Entry(usize),
     Text { at: usize, length: usize },
-    Reasoning { length: usize },
-    Tools,
+    Finish(Option<Text>),
+    Reasoning { length: usize, structured: bool },
     Tool(usize),
     ToolId(usize, J),
     ToolName(usize, J),
@@ -75,22 +59,25 @@ enum Change {
 }
 
 impl State {
-    fn new(budget: &Budget) -> Result<Self, Error> { Ok(Self { readed: Vec::new(), tools: None, reasoning: OwnedVec::new(budget)? }) }
-
-    fn tool(&mut self, at: usize) -> &mut ToolAcc { &mut self.tools.as_mut().expect("tools")[at].1 }
+    fn new(budget: &Budget) -> Result<Self, Error> {
+        Ok(Self { readed: Vec::new(), tools: Vec::new(), reasoning: OwnedVec::new(budget)?, structured: false, finish: None })
+    }
 
     fn undo(&mut self, change: Change) {
         match change {
             Change::Entry(at) => { self.readed.remove(at); }
             Change::Text { at, length } => self.readed[at].1.truncate(length),
-            Change::Reasoning { length } => self.reasoning.truncate(length),
-            Change::Tools => self.tools = None,
-            Change::Tool(at) => { self.tools.as_mut().expect("tools").remove(at); }
-            Change::ToolId(at, id) => self.tool(at).id = id,
-            Change::ToolName(at, name) => self.tool(at).name = name,
-            Change::Arguments { at, length } => self.tool(at).arguments.truncate(length),
+            Change::Finish(finish) => self.finish = finish,
+            Change::Reasoning { length, structured } => { self.reasoning.truncate(length); self.structured = structured; }
+            Change::Tool(at) => { self.tools.remove(at); }
+            Change::ToolId(at, id) => self.tools[at].1.id = id,
+            Change::ToolName(at, name) => self.tools[at].1.name = name,
+            Change::Arguments { at, length } => self.tools[at].1.arguments.truncate(length),
         }
     }
+
+    /// `readed["0"]`, the displayed text.
+    fn displayed(&self) -> Option<&[u16]> { self.readed.iter().find(|(name, _)| name.equals_ascii(b"0")).map(|(_, text)| text.as_slice()) }
 }
 
 /// `appendStreamingFragment(current, incoming)` for an `incoming` value that is already known truthy. An incoming text
@@ -117,103 +104,58 @@ fn key_position<'a>(names: impl ExactSizeIterator<Item = &'a Text>, key: &Text) 
     names.enumerate().find(|(_, name)| js::array_index(name).is_none_or(|old| old > index)).map_or(count, |(at, _)| at)
 }
 
+/// How much of the growing texts the value enqueued last has.
+#[derive(Debug, Clone, Copy)]
+struct Shown { text: Option<usize>, reasoning: usize, structured: bool }
+
+/// `getTranStream`.
 #[derive(Debug)]
-pub struct SseDecoder {
+struct SseDecoder {
     context: StreamContext,
-    /// The received bytes from the unfinished line on, and how many came before them.
-    buffer: Vec<u8>,
-    dropped: usize,
-    /// The part of `buffer` known to have no line end.
-    scanned: usize,
+    reader: EventReader,
     state: State,
-    /// What the unfinished line changed, newest last.
-    preview: Vec<Change>,
-    structured: bool,
-    // A provisional final line and its later newline describe the same empty fragment.
-    empty_text_at: Option<usize>,
+    /// What the events after the value enqueued last changed, newest last. An event that throws keeps the changes it made,
+    /// which only the next value shows.
+    changes: Vec<Change>,
+    /// The value enqueued last.
+    shown: Option<Shown>,
     done: bool,
-    /// The last enqueued value, when a later chunk enqueued nothing and took back what it was made of.
-    held: Option<StreamValue>,
 }
 
 impl SseDecoder {
-    pub fn new(context: StreamContext, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { context, buffer: Vec::new(), dropped: 0, scanned: 0, state: State::new(budget)?, preview: Vec::new(), structured: false,
-            empty_text_at: None, done: false, held: None })
+    fn new(context: StreamContext, budget: &Budget) -> Result<Self, Error> {
+        Ok(Self { context, reader: EventReader::new(), state: State::new(budget)?, changes: Vec::new(), shown: None, done: false })
     }
 
-    /// `transform(chunk, control)`: whether TS enqueues a value for this chunk, which [`Self::value`] builds. It does not
-    /// when the chunk threw.
-    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> {
-        budget.work(chunk.len())?;
-        if self.done { return Ok(true); }
-        self.buffer.extend_from_slice(chunk);
-        if self.splits_thoughts() && self.preview.iter().any(|change| matches!(change, Change::Entry(_))) {
-            self.held = match self.value(budget) { Ok(value) => Some(value), Err(Failed::Thrown) => None, Err(other) => return Err(other.into()) };
+    /// `processEvents(control, text, last)`: whether TS enqueues a value, one for all the events of the text.
+    fn read(&mut self, text: &Text, last: bool, budget: &Budget) -> Result<bool, BuildError> {
+        let mut updated = false;
+        let mut events = self.reader.read(text, last, budget)?.into_iter();
+        let result = loop {
+            let Some(data) = events.next() else { break Ok(()) };
+            if data.units().find(|&unit| !is_whitespace(unit)) == Some(0x5b) && data.trim(budget)?.equals_ascii(b"[DONE]") {
+                self.done = true;
+                updated = true;
+                break Ok(());
+            }
+            match self.apply(&data, budget) {
+                Ok(()) => updated = true,
+                Err(Failed::Thrown) => {}
+                Err(Failed::Decline(name)) => break Err(BuildError::Unsupported(name)),
+                Err(Failed::Budget(error)) => break Err(error.into()),
+            }
+        };
+        if updated {
+            self.changes.clear();
+            self.shown = Some(Shown { text: self.state.displayed().map(<[u16]>::len), reasoning: self.state.reasoning.as_slice().len(),
+                structured: self.state.structured });
         }
-        self.take_back(0);
-        let enqueued = self.read_lines(budget)?;
-        if enqueued { self.held = None; }
-        Ok(enqueued)
+        result.map(|()| updated)
     }
 
-    fn read_lines(&mut self, budget: &Budget) -> Result<bool, BuildError> {
-        let mut buffer = std::mem::take(&mut self.buffer);
-        let mut start = 0;
-        // Complete lines change the state for good.
-        while let Some(at) = buffer[self.scanned..].iter().position(|&byte| byte == 10) {
-            let end = self.scanned + at;
-            let line = String::from_utf8_lossy(&buffer[start..end]);
-            self.done = self.line(&line, self.dropped + start, budget)?;
-            self.preview.clear();
-            if self.done { return Ok(true); }
-            start = end + 1;
-            self.scanned = start;
-        }
-        buffer.drain(..start);
-        self.dropped += start;
-        self.scanned = buffer.len();
-        if buffer.len() > budget.limits().max_json_bytes { return Err(Error::Limit("stream-line-bytes").into()); }
-        // The unfinished last line is taken back when TS re-reads it on the next chunk. It cannot be an object before it
-        // closes, and nothing else changes the state.
-        let closed = buffer.iter().rev().find(|byte| !matches!(byte, b' ' | b'\t' | b'\r')) == Some(&b'}');
-        if closed && buffer.starts_with(b"data: ") { self.line(&String::from_utf8_lossy(&buffer), self.dropped, budget)?; }
-        self.buffer = buffer;
-        Ok(self.enqueues())
-    }
-
-    /// Reads the line that starts at `offset` of the stream. Whether it ends the stream.
-    fn line(&mut self, line: &str, offset: usize, budget: &Budget) -> Result<bool, BuildError> {
-        let Some(raw) = line.strip_prefix("data: ") else { return Ok(false) };
-        budget.work(raw.len())?;
-        if raw == "[DONE]" { return Ok(self.enqueues()); }
-        match self.apply(raw, offset, budget) {
-            Ok(()) | Err(Failed::Thrown) => Ok(false),
-            Err(Failed::Decline(name)) => Err(BuildError::Unsupported(name)),
-            Err(Failed::Budget(error)) => Err(error.into()),
-        }
-    }
-
-    /// Whether the thinking of this stream is a part of the displayed text.
-    fn splits_thoughts(&self) -> bool { self.context.flags.contains(&LlmFlag::DeepSeekThinkingOutput) && !self.structured }
-
-    fn displayed(&self) -> Option<&OwnedVec<u16>> { self.state.readed.iter().find(|(name, _)| name.equals_ascii(b"0")).map(|(_, text)| text) }
-
-    /// The split reads the displayed text, which throws before there is one.
-    fn enqueues(&self) -> bool { !self.splits_thoughts() || self.displayed().is_some() }
-
-    /// Whether the current value has neither texts nor tool calls.
-    fn is_empty(&self) -> bool {
-        self.state.readed.is_empty() && self.state.tools.is_none()
-            && (self.context.extract_json.is_some() || self.state.reasoning.as_slice().is_empty())
-    }
-
-    fn take_back(&mut self, mark: usize) {
-        while self.preview.len() > mark { self.state.undo(self.preview.pop().expect("a change after the mark")); }
-    }
-
-    fn apply(&mut self, raw: &str, offset: usize, budget: &Budget) -> Result<(), Failed> {
-        let parsed = match json::parse(raw, budget) {
+    /// `applyStreamData(data)` for data other than `[DONE]`.
+    fn apply(&mut self, data: &Text, budget: &Budget) -> Result<(), Failed> {
+        let parsed = match json::parse_text(data, budget) {
             Ok(value) => js::from_value(&value, budget)?,
             Err(Error::Syntax { .. }) => return Err(Failed::Thrown),
             Err(other) => return Err(other.into()),
@@ -221,45 +163,24 @@ impl SseDecoder {
         let choices = read(Some(&parsed), "choices")?;
         let list: &[J] = match choices {
             Some(J::Arr(items)) => items,
-            Some(J::Str(text)) if text.len_units() == 0 => &[],
+            // The characters of a string have none of the fields.
+            Some(J::Str(_)) => &[],
             _ => return Err(Failed::Thrown),
         };
         for choice in list {
-            let delta = read(Some(choice), "delta")?;
-            let content = read(delta, "content")?;
-            let chunk = if nullish(content) { read(Some(choice), "text")? } else { content };
-            if truthy(chunk) {
-                let chunk = chunk.expect("truthy");
-                let key = if self.context.multi_gen {
-                    let index = read(Some(choice), "index")?;
-                    if nullish(index) { return Err(Failed::Thrown); }
-                    let key = to_text(index.expect("present"), budget)?;
-                    if js::reserved_object_key(&key) { return Err(Failed::Decline("stream-inherited-key")); }
-                    key
-                } else { js::text("0", budget)? };
-                let readed = &mut self.state.readed;
-                let at = match readed.iter().position(|(name, _)| name.equals(&key)) {
-                    Some(at) => at,
-                    None => {
-                        let at = key_position(readed.iter().map(|(name, _)| name), &key);
-                        readed.insert(at, (key, OwnedVec::new(budget)?));
-                        self.preview.push(Change::Entry(at));
-                        at
-                    }
-                };
-                let text = &mut readed[at].1;
-                self.preview.push(Change::Text { at, length: text.as_slice().len() });
-                append_fragment(text, chunk, budget)?;
-            } else if matches!(chunk, Some(J::Str(text)) if text.len_units() == 0) {
-                self.empty_text_at = Some(offset);
-            }
-            let calls = read_optional(read_optional(Some(choice), "delta")?, "tool_calls")?;
-            if truthy(calls) {
-                let calls = calls.expect("truthy");
-                if self.state.tools.is_none() {
-                    self.state.tools = Some(Vec::new());
-                    self.preview.push(Change::Tools);
+            let choice = Some(choice);
+            let delta = read(choice, "delta")?;
+            let content = read_optional(delta, "content")?;
+            let chunk = if nullish(content) { read(choice, "text")? } else { content };
+            if let Some(chunk) = chunk.filter(|chunk| js::truthy(chunk)) { self.add_text(choice, chunk, budget)?; }
+            // Only the first of several answers is shown.
+            if let Some(J::Str(reason)) = read(choice, "finish_reason")?.filter(|reason| js::truthy(reason)) {
+                if !self.context.multi_gen || matches!(read(choice, "index")?, Some(J::Num(index)) if *index == 0.0) {
+                    let reason = reason.copy(budget)?;
+                    self.changes.push(Change::Finish(self.state.finish.replace(reason)));
                 }
+            }
+            if let Some(calls) = read_optional(delta, "tool_calls")?.filter(|calls| js::truthy(calls)) {
                 // A string is iterated by character: each character reads `index`, `id` and `function` as `undefined`.
                 let character = J::Str(js::text("", budget)?);
                 let items: &[J] = match calls {
@@ -267,27 +188,40 @@ impl SseDecoder {
                     J::Str(_) => std::slice::from_ref(&character),
                     _ => return Err(Failed::Thrown),
                 };
-                // The delta list counts only when every entry went through.
-                let mark = self.preview.len();
-                for call in items {
-                    if let Err(error) = self.add_tool_delta(call, budget) {
-                        self.take_back(mark);
-                        return Err(error);
-                    }
-                }
+                for call in items { self.add_tool_delta(call, budget)?; }
             }
-            let message_delta = read_optional(Some(choice), "delta")?;
-            let reasoning = {
-                let primary = read_optional(message_delta, "reasoning_content")?;
-                if nullish(primary) { read_optional(message_delta, "reasoning")? } else { primary }
-            };
-            if truthy(reasoning) {
-                self.structured = true;
-                self.preview.push(Change::Reasoning { length: self.state.reasoning.as_slice().len() });
-                append_fragment(&mut self.state.reasoning, reasoning.expect("truthy"), budget)?;
+            let primary = read_optional(delta, "reasoning_content")?;
+            let reasoning = if nullish(primary) { read_optional(delta, "reasoning")? } else { primary };
+            if let Some(reasoning) = reasoning.filter(|reasoning| js::truthy(reasoning)) {
+                self.changes.push(Change::Reasoning { length: self.state.reasoning.as_slice().len(), structured: self.state.structured });
+                self.state.structured = true;
+                append_fragment(&mut self.state.reasoning, reasoning, budget)?;
             }
         }
         Ok(())
+    }
+
+    fn add_text(&mut self, choice: Option<&J>, chunk: &J, budget: &Budget) -> Result<(), Failed> {
+        let key = if self.context.multi_gen {
+            let index = read(choice, "index")?;
+            if nullish(index) { return Err(Failed::Thrown); }
+            let key = to_text(index.expect("present"), budget)?;
+            if js::reserved_object_key(&key) { return Err(Failed::Decline("stream-inherited-key")); }
+            key
+        } else { js::text("0", budget)? };
+        let readed = &mut self.state.readed;
+        let at = match readed.iter().position(|(name, _)| name.equals(&key)) {
+            Some(at) => at,
+            None => {
+                let at = key_position(readed.iter().map(|(name, _)| name), &key);
+                readed.insert(at, (key, OwnedVec::new(budget)?));
+                self.changes.push(Change::Entry(at));
+                at
+            }
+        };
+        let text = &mut readed[at].1;
+        self.changes.push(Change::Text { at, length: text.as_slice().len() });
+        append_fragment(text, chunk, budget)
     }
 
     fn add_tool_delta(&mut self, call: &J, budget: &Budget) -> Result<(), Failed> {
@@ -296,124 +230,54 @@ impl SseDecoder {
         if js::reserved_object_key(&key) { return Err(Failed::Decline("stream-inherited-key")); }
         let stored = |value: &J| Ok::<_, Error>(js::json_round_trip(js::clone_j(value, budget)?));
         let id = read(Some(call), "id")?.filter(|id| js::truthy(id));
-        let tools = self.state.tools.as_mut().expect("tools");
+        let tools = &mut self.state.tools;
         let at = match tools.iter().position(|(name, _)| name.equals(&key)) {
             Some(at) => at,
             None => {
                 let at = key_position(tools.iter().map(|(name, _)| name), &key);
                 tools.insert(at, (key, ToolAcc { id: J::Null, name: J::Null, arguments: OwnedVec::new(budget)? }));
-                self.preview.push(Change::Tool(at));
+                self.changes.push(Change::Tool(at));
                 at
             }
         };
         let tool = &mut tools[at].1;
-        if let Some(id) = id { self.preview.push(Change::ToolId(at, std::mem::replace(&mut tool.id, stored(id)?))); }
+        if let Some(id) = id { self.changes.push(Change::ToolId(at, std::mem::replace(&mut tool.id, stored(id)?))); }
         let function = read_optional(Some(call), "function")?;
         if let Some(name) = read_optional(function, "name")?.filter(|name| js::truthy(name)) {
-            self.preview.push(Change::ToolName(at, std::mem::replace(&mut tool.name, stored(name)?)));
+            self.changes.push(Change::ToolName(at, std::mem::replace(&mut tool.name, stored(name)?)));
         }
         if let Some(arguments) = read_optional(function, "arguments")?.filter(|arguments| js::truthy(arguments)) {
-            self.preview.push(Change::Arguments { at, length: tool.arguments.as_slice().len() });
+            self.changes.push(Change::Arguments { at, length: tool.arguments.as_slice().len() });
             append_fragment(&mut tool.arguments, arguments, budget)?;
         }
         Ok(())
     }
 
-    /// The code after the line loop of `transform`, and the `[DONE]` branch that duplicates it: the texts of the value TS
-    /// enqueues. It leaves the state alone: TS rebuilds `readed` on every chunk, so the think-tag split is local to one
-    /// emission.
-    fn texts(&self, budget: &Budget) -> Result<Vec<(Text, Text)>, Failed> {
-        let text = |units: &OwnedVec<u16>| js::from_units(units.as_slice(), budget);
-        let mut reasoning = text(&self.state.reasoning)?;
-        let mut zero: Option<Text> = None;
-        if self.splits_thoughts() {
-            let current = text(self.displayed().ok_or(Failed::Thrown)?)?;
-            if let Some((split, rest)) = split_think(&current, budget)? {
-                zero = Some(rest);
-                reasoning = split;
+    /// The state as of the value enqueued last.
+    fn last_value(&mut self) -> &State {
+        while let Some(change) = self.changes.pop() { self.state.undo(change); }
+        &self.state
+    }
+
+    /// `emit`: the displayed text of the value enqueued last, empty before one.
+    fn display(&self, budget: &Budget) -> Result<Text, BuildError> {
+        let Some(shown) = self.shown else { return Ok(js::text("", budget)?) };
+        let answer = self.state.displayed().zip(shown.text).map_or(&[][..], |(text, length)| &text[..length]);
+        let mut answer = js::from_units(answer, budget)?;
+        let mut reasoning = js::from_units(&self.state.reasoning.as_slice()[..shown.reasoning], budget)?;
+        if self.context.flags.contains(&LlmFlag::DeepSeekThinkingOutput) && !shown.structured {
+            if let Some((split, rest)) = split_think(&answer, budget)? {
+                answer = rest;
+                reasoning = remove_think_open(&split, budget)?;
             }
-            if reasoning.len_units() != 0 { reasoning = remove_think_open(&reasoning, budget)?; }
         }
-        let shown = |key: &Text, value: &OwnedVec<u16>| match &zero {
-            Some(rest) if key.equals_ascii(b"0") => rest.copy(budget),
-            _ => text(value),
-        };
-        if self.context.extract_json.is_none() && reasoning.len_units() != 0 {
-            let answer = match self.state.readed.iter().find(|(name, _)| name.equals_ascii(b"0")) {
-                Some((key, value)) => shown(key, value)?,
-                None => js::text("", budget)?,
-            };
-            return Ok(vec![(js::text("0", budget)?, thoughts_block(&reasoning, &answer, budget)?)]);
-        }
-        self.state.readed.iter().map(|(key, value)| {
-            let value = shown(key, value)?;
-            Ok((key.copy(budget)?, match &self.context.extract_json { Some(format) => extract_json(&value, format, budget)?, None => value }))
-        }).collect()
-    }
-
-    /// The last value TS enqueued.
-    fn value(&self, budget: &Budget) -> Result<StreamValue, Failed> {
-        if let Some(held) = &self.held { return Ok(copy_value(held, budget)?); }
-        let texts = self.texts(budget)?;
-        let has_tool_calls = self.state.tools.is_some();
-        let tools = self.state.tools.as_deref().unwrap_or(&[]);
-        let mut value = StreamValue { texts, tool_calls: Vec::new(), has_tool_calls, unparsable_tool_calls: None };
-        if let Some(format) = &self.context.extract_json {
-            // `__tool_calls` goes through `extractJSON` like every other key, and `wrapToolStream` then parses what comes
-            // back: an empty result drops the calls, anything else is not JSON.
-            if has_tool_calls {
-                let extracted = extract_json(&tool_calls_json(tools, budget)?, format, budget)?;
-                if extracted.len_units() != 0 { value.unparsable_tool_calls = Some(extracted); }
-            }
-            return Ok(value);
-        }
-        value.tool_calls = tools.iter().map(|(_, tool)| Ok(StreamToolCall {
-            id: js::clone_j(&tool.id, budget)?,
-            name: js::clone_j(&tool.name, budget)?,
-            arguments: js::from_units(tool.arguments.as_slice(), budget)?,
-        })).collect::<Result<_, Error>>()?;
-        Ok(value)
-    }
-
-    /// The displayed text of the last value TS enqueued.
-    fn display(&self, budget: &Budget) -> Result<Text, Failed> {
-        let texts;
-        let texts = match &self.held { Some(held) => &held.texts, None => { texts = self.texts(budget)?; &texts } };
-        Ok(display(texts, budget)?)
+        if let Some(format) = &self.context.extract_json { return extract_json(&answer, format, budget); }
+        if reasoning.len_units() == 0 { return Ok(answer); }
+        Ok(thoughts_block(&reasoning, &answer, budget)?)
     }
 }
 
-/// `JSON.stringify(toolCallsData)`: the tool calls keyed by index, in the shape `wrapToolStream` reads back.
-fn tool_calls_json(list: &[(Text, ToolAcc)], budget: &Budget) -> Result<Text, Failed> {
-    let mut object = js::new_object();
-    for (key, tool) in list {
-        let mut function = js::new_object();
-        js::set_str(&mut function, "name", js::clone_j(&tool.name, budget)?, budget)?;
-        js::set_str(&mut function, "arguments", J::Str(js::from_units(tool.arguments.as_slice(), budget)?), budget)?;
-        let mut entry = js::new_object();
-        js::set_str(&mut entry, "id", js::clone_j(&tool.id, budget)?, budget)?;
-        js::set_str(&mut entry, "type", js::str_value("function", budget)?, budget)?;
-        js::set_str(&mut entry, "function", function, budget)?;
-        js::set(&mut object, key.copy(budget)?, entry, budget)?;
-    }
-    let bytes = super::wire::stringify(&object, budget)?.ok_or(Error::Invariant("tool-calls-json"))?;
-    Ok(js::text(std::str::from_utf8(&bytes).map_err(|_| Error::Invariant("tool-calls-utf8"))?, budget)?)
-}
-
-fn copy_value(value: &StreamValue, budget: &Budget) -> Result<StreamValue, Error> {
-    Ok(StreamValue {
-        texts: value.texts.iter().map(|(key, text)| Ok((key.copy(budget)?, text.copy(budget)?))).collect::<Result<_, Error>>()?,
-        tool_calls: value.tool_calls.iter().map(|call| Ok(StreamToolCall {
-            id: js::clone_j(&call.id, budget)?,
-            name: js::clone_j(&call.name, budget)?,
-            arguments: call.arguments.copy(budget)?,
-        })).collect::<Result<_, Error>>()?,
-        has_tool_calls: value.has_tool_calls,
-        unparsable_tool_calls: value.unparsable_tool_calls.as_ref().map(|text| text.copy(budget)).transpose()?,
-    })
-}
-
-/// The tool round a finished stream asks for (`wrapToolStream`, `requests.ts:1163-1296`).
+/// The tool round a finished stream asks for (`wrapToolStream`).
 #[derive(Debug)]
 pub struct StreamToolRound {
     /// The text shown so far (`value['0']`), which the follow-up prefixes.
@@ -429,8 +293,6 @@ pub enum StreamEnd {
     /// `controller.close()`.
     Complete,
     ToolRound(StreamToolRound),
-    /// `wrapToolStream` threw while reading the tool calls, so the stream errors with `String(error)`.
-    Errored(Text),
 }
 
 /// Options `wrapToolStream` reads from the database.
@@ -442,31 +304,15 @@ pub struct SessionOptions {
     pub deepseek_thinking_enabled: bool,
 }
 
-/// What the caller last read since the stream started or a tool round ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
-    Nothing,
-    /// A value without texts or tool calls after a tool round.
-    Blank,
-    Value,
-}
-
 /// The stream the caller reads: decoder output projected to `{"0": prefix + text}` and the tool-round bookkeeping of
 /// `wrapToolStream`.
-#[derive(Debug)]
 pub struct StreamSession {
+    bytes: Utf8Decoder,
     decoder: SseDecoder,
     options: SessionOptions,
     prefix: Text,
-    follow_up: bool,
-    shown: Shown,
-}
-
-fn display(texts: &[(Text, Text)], budget: &Budget) -> Result<Text, Error> {
-    match texts.iter().find(|(key, _)| key.equals_ascii(b"0")) {
-        Some((_, text)) => text.copy(budget),
-        None => js::text("", budget),
-    }
+    /// The reason of an earlier response of the tool loop.
+    finish: Option<Text>,
 }
 
 /// `extractThoughts(text)`: removes every `<Thoughts>...</Thoughts>` block and joins the reasoning with a newline.
@@ -502,7 +348,7 @@ fn extract_thoughts(content: &Text, budget: &Budget) -> Result<(Text, Text), Err
 
 impl StreamSession {
     pub fn new(context: StreamContext, options: SessionOptions, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { decoder: SseDecoder::new(context, budget)?, options, prefix: js::text("", budget)?, follow_up: false, shown: Shown::Nothing })
+        Ok(Self { bytes: Utf8Decoder::new(), decoder: SseDecoder::new(context, budget)?, options, prefix: js::text("", budget)?, finish: None })
     }
 
     /// One transport chunk. The result is the `{"0": text}` to enqueue for the caller, if any.
@@ -511,39 +357,37 @@ impl StreamSession {
     }
 
     /// Reads one transport chunk without building the text: whether it enqueues one for the caller.
-    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> {
-        let previous_empty = self.decoder.empty_text_at;
-        if !self.decoder.push(chunk, budget)? { return Ok(false); }
-        // A call-only round can publish an empty prefix. Only a fresh empty fragment counts as a blank update.
-        let blank = self.follow_up && self.shown != Shown::Value && self.decoder.is_empty();
-        if blank && self.decoder.empty_text_at == previous_empty { return Ok(false); }
-        self.shown = if blank { Shown::Blank } else { Shown::Value };
-        Ok(true)
+    pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<bool, BuildError> { self.read(chunk, false, budget) }
+
+    /// The body ended, which completes an unfinished event: whether that enqueues one more text. [`Self::finish`] follows.
+    pub fn end(&mut self, budget: &Budget) -> Result<bool, BuildError> { self.read(&[], true, budget) }
+
+    fn read(&mut self, chunk: &[u8], last: bool, budget: &Budget) -> Result<bool, BuildError> {
+        if self.decoder.done { return Ok(false); }
+        let text = self.bytes.decode(chunk, last, budget)?;
+        self.decoder.read(&text, last, budget)
     }
 
     /// The text enqueued last.
     pub fn snapshot(&self, budget: &Budget) -> Result<Text, BuildError> {
-        let content = match self.shown {
-            Shown::Nothing => return Ok(self.prefix.copy(budget)?),
-            Shown::Blank => js::text("", budget)?,
-            Shown::Value => self.decoder.display(budget)?,
-        };
+        if self.decoder.shown.is_none() { return Ok(self.prefix.copy(budget)?); }
+        let content = self.decoder.display(budget)?;
         if self.prefix.len_units() == 0 { return Ok(content); }
         Ok(js::join(&[&self.prefix, &content], "\n\n", budget)?)
     }
 
+    /// The last `__finish_reason` the caller was sent, once [`Self::finish`] has run. A response without one leaves that of
+    /// the response before it.
+    pub fn finish_reason(&self) -> Option<&Text> { self.decoder.state.finish.as_ref().or(self.finish.as_ref()) }
+
     /// The reader reached its end: either the stream closes or a tool round follows.
     pub fn finish(&mut self, budget: &Budget) -> Result<StreamEnd, BuildError> {
-        if self.shown != Shown::Value { return Ok(StreamEnd::Complete); }
-        let value = self.decoder.value(budget)?;
-        if let Some(unparsable) = &value.unparsable_tool_calls {
-            return Ok(StreamEnd::Errored(super::owner::json_parse_error(unparsable, budget)?));
-        }
-        let content = display(&value.texts, budget)?;
-        if value.tool_calls.is_empty() { return Ok(StreamEnd::Complete); }
         let flags = &self.decoder.context.flags;
         let pass_reasoning = flags.contains(&LlmFlag::DeepSeekThinkingInput)
             || (flags.contains(&LlmFlag::DeepSeekThinkingToggle) && self.options.deepseek_thinking_enabled);
+        if self.decoder.last_value().tools.is_empty() { return Ok(StreamEnd::Complete); }
+        let content = self.decoder.display(budget)?;
+        let tools = &self.decoder.state.tools;
         let (assistant_content, reasoning) = if pass_reasoning {
             let (kept, reasoning) = extract_thoughts(&content, budget)?;
             (kept, Some(reasoning))
@@ -552,36 +396,35 @@ impl StreamSession {
         js::set_str(&mut message, "role", js::str_value("assistant", budget)?, budget)?;
         let shown = if self.options.simplified_tool_use { js::text("", budget)? } else { assistant_content };
         js::set_str(&mut message, "content", J::Str(shown), budget)?;
+        let mut entries = Vec::new();
         let mut calls = Vec::new();
-        for call in &value.tool_calls {
+        for (_, call) in tools {
+            let arguments = js::from_units(call.arguments.as_slice(), budget)?;
             let mut function = js::new_object();
             js::set_str(&mut function, "name", js::clone_j(&call.name, budget)?, budget)?;
-            js::set_str(&mut function, "arguments", J::Str(call.arguments.copy(budget)?), budget)?;
+            js::set_str(&mut function, "arguments", J::Str(arguments.copy(budget)?), budget)?;
             let mut entry = js::new_object();
             js::set_str(&mut entry, "id", js::clone_j(&call.id, budget)?, budget)?;
             js::set_str(&mut entry, "type", js::str_value("function", budget)?, budget)?;
             js::set_str(&mut entry, "function", function, budget)?;
-            calls.push(entry);
+            entries.push(entry);
+            if !js::truthy(&call.name) || arguments.len_units() == 0 { continue; }
+            calls.push(ToolCallEntry { id: js::clone_j(&call.id, budget)?, name: js::clone_j(&call.name, budget)?, arguments });
         }
-        js::set_str(&mut message, "tool_calls", J::Arr(calls), budget)?;
+        js::set_str(&mut message, "tool_calls", J::Arr(entries), budget)?;
         if let Some(reasoning) = reasoning.filter(|reasoning| reasoning.len_units() != 0) {
             js::set_str(&mut message, "reasoning_content", J::Str(reasoning), budget)?;
         }
-        let mut entries = Vec::new();
-        for call in &value.tool_calls {
-            if !js::truthy(&call.name) || call.arguments.len_units() == 0 { continue; }
-            entries.push(ToolCallEntry { id: js::clone_j(&call.id, budget)?, name: js::clone_j(&call.name, budget)?, arguments: call.arguments.copy(budget)? });
-        }
-        Ok(StreamEnd::ToolRound(StreamToolRound { content, assistant: AssistantMessage(message), calls: entries }))
+        Ok(StreamEnd::ToolRound(StreamToolRound { content, assistant: AssistantMessage(message), calls }))
     }
 
     /// A fresh decoder for the follow-up response and the `{"0": prefix}` value TS enqueues before reading it.
     /// `call_codes` are the encoded tool calls of `rememberToolUsage`, in call order.
     pub fn continue_after_tools(&mut self, round: &StreamToolRound, call_codes: &[Text], budget: &Budget) -> Result<Text, Error> {
         let context = self.decoder.context.copy(budget)?;
-        self.decoder = SseDecoder::new(context, budget)?;
-        self.follow_up = true;
-        self.shown = Shown::Nothing;
+        let answered = std::mem::replace(&mut self.decoder, SseDecoder::new(context, budget)?);
+        if let Some(reason) = answered.state.finish { self.finish = Some(reason); }
+        self.bytes = Utf8Decoder::new();
         let mut addition = js::text("", budget)?;
         if round.content.len_units() != 0 && !self.options.simplified_tool_use {
             addition.append(&round.content)?;
@@ -594,7 +437,7 @@ impl StreamSession {
     }
 }
 
-/// What the first response of a streaming request decides (`requests.ts:1010-1029`).
+/// What the first response of a streaming request decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamStart {
     /// A 200 response whose content type contains `text/event-stream`.
