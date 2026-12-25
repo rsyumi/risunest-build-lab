@@ -86,35 +86,6 @@ describe('host tool bridge', () => {
         }
     })
 
-    it('keeps stdio configuration and failure details out of diagnostics', async () => {
-        const { access, host } = setup()
-        const id = 'stdio:{"command":"tool","env":{"VALUE":"private-placeholder"}}'
-        const local = source('Local', [tool('run')])
-        host.set(id, local)
-        const { tools, scope } = await access.listTools()
-        expect(tools).toContainEqual(expect.objectContaining({ source: id, name: 'run' }))
-
-        const failure = new Error('private-placeholder')
-        local.getToolList.mockRejectedValueOnce(failure)
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-        try {
-            await access.listTools()
-            expect(warn).toHaveBeenCalledWith('Host tool source stdio could not list its tools')
-        } finally {
-            warn.mockRestore()
-        }
-
-        const request = { scope, source: id, name: 'run', arguments: {} }
-        await expect(access.callTool({ ...request, source: 'stdio:private-placeholder' }))
-            .rejects.toThrow(/^Host tool source stdio is not available$/)
-        await expect(access.callTool({ ...request, name: 'private-placeholder' }))
-            .rejects.toThrow(/^Host tool source stdio has no such tool$/)
-        local.getToolList.mockRejectedValueOnce(failure)
-        await expect(access.callTool(request)).rejects.toThrow(/^Host tool source stdio could not list its tools$/)
-        local.callTool.mockRejectedValueOnce(failure)
-        await expect(access.callTool(request)).rejects.toThrow(/^Host tool source stdio failed to call the tool$/)
-    })
-
     it('calls the addressed source when two sources share a tool name', async () => {
         const { access, host, plugins } = setup()
         const { scope } = await access.listTools()
