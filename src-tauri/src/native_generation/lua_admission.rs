@@ -717,7 +717,7 @@ fn page_host(call: &PageCall) -> &'static str {
     match call {
         PageCall::Normal(_) => "alertNormal",
         PageCall::Error(_) => "alertError",
-        PageCall::Input(_) => "alertInput",
+        PageCall::Input { .. } => "alertInput",
         PageCall::Select { .. } => "alertSelect",
         PageCall::Confirm(_) => "alertConfirm",
         PageCall::GetMainImage { persona: false } => "getCharacterImageMain",
@@ -842,7 +842,7 @@ impl<'a> Services<'a> {
         };
         if output_trigger.is_some_and(OutputLua::stop_requested) { return Served::Failed(StageError::Cancelled); }
         let Some(port) = self.page else { return Served::Failed(StageError::Unsupported(format!("lua-host:{}", page_host(&page)).into())); };
-        let reply = if matches!(page, PageCall::Input(_) | PageCall::Select { .. } | PageCall::Confirm(_)) {
+        let reply = if matches!(page, PageCall::Input { .. } | PageCall::Select { .. } | PageCall::Confirm(_)) {
             match block_on(port.open_dialog(page, self.cancel, self.budget)) {
                 Ok(dialog) => return Served::Dialog(dialog, output_trigger),
                 Err(error) => error,

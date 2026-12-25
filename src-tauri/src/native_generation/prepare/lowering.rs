@@ -209,6 +209,6 @@ pub(super) fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePl
         chat_bias: Vec::new(), deferred_chat_bias_error: None, deferred_novelai_bias_error: None, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, stop_strings: None, schema: None,
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, token_breakdown: None, stop_strings: None, schema: None,
         lua_edit_output: names.lua_edit_output, request_triggers: names.request_triggers, tools: names.tools, banned: names.banned.into() })
 }

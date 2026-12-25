@@ -3,6 +3,7 @@
 use crate::budget::{Budget, Error};
 use crate::chat::Role;
 use crate::text::Text;
+use crate::thoughts::take_thoughts;
 
 /// One `parseChatML` entry before `risuChatParser` runs on its content.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,18 +25,6 @@ fn trim(units: &[u16], budget: &Budget) -> Result<Vec<u16>, Error> {
     let text = Text::from_units(units, budget)?.trim(budget)?;
     budget.work(text.len_units())?;
     Ok(text.units().collect())
-}
-
-/// `text.replace(/<Thoughts>(.+)<\/Thoughts>/gms, ...)`: the greedy group runs from the first opening tag to the last
-/// closing tag, so there is at most one match. Returns the text without it and the thought.
-pub fn take_thoughts(text: &[u16]) -> (Vec<u16>, Option<Vec<u16>>) {
-    let open = units("<Thoughts>");
-    let close = units("</Thoughts>");
-    let Some(at) = find(text, &open, 0) else { return (text.to_vec(), None) };
-    let start = at + open.len();
-    let end = (start + 1..=text.len().saturating_sub(close.len())).rev().find(|index| text[*index..].starts_with(&close));
-    let Some(end) = end else { return (text.to_vec(), None) };
-    ([&text[..at], &text[end + close.len()..]].concat(), Some(text[start..end].to_vec()))
 }
 
 /// `parseChatML(data)` up to its CBS pass: `None` when the trimmed text does not start with `<|im_start|>`.
@@ -68,8 +57,8 @@ pub fn parse_chat_ml(data: &[u16], budget: &Budget) -> Result<Option<Vec<ChatMlP
         }
         let mut value = trim(value, budget)?;
         if value.ends_with(&ender) { value.truncate(value.len() - ender.len()); }
-        let (content, thought) = take_thoughts(&value);
-        output.push(ChatMlPart { role, content, thoughts: thought.into_iter().collect() });
+        let (content, thoughts) = take_thoughts(&value, false, budget)?;
+        output.push(ChatMlPart { role, content, thoughts });
     }
     Ok(Some(output))
 }

@@ -339,15 +339,16 @@ pub enum PageCall {
     Normal(Value),
     /// `alertError(msg)`.
     Error(Value),
-    /// `alertInput(msg)`: the reply is the entered text, `''` when dismissed.
-    Input(Value),
+    /// `alertInput(msg, undefined, default)`: the reply is the entered text, `''` when dismissed.
+    Input { message: Value, default: Option<Value> },
     /// `alertSelect(options, display)`, with `display` `Value::Undefined` when TS passes none: the reply is the chosen
     /// index as a string.
     Select { options: Vec<Value>, display: Value },
     /// `alertConfirm(msg)`: the reply is a boolean.
     Confirm(Value),
-    /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
-    Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
+    /// Generate an inlay for the captured character. Only v2 stores "null" on a false result. `options` holds the
+    /// `characters`, `use_coords` and `name` a script passes.
+    Image { prompt: Text, negative: Text, orientation: Option<Text>, options: Option<Value>, v2: bool },
     /// `sayTTS(character, text)` of the selected character, answered once the speech started.
     Speak(Text),
     /// Copy the invocation character's or live persona's avatar to an inlay.

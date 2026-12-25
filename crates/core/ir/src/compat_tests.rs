@@ -1,7 +1,8 @@
 use crate::chat::Role;
-use crate::chat_ml::{parse_chat_ml, take_thoughts};
+use crate::chat_ml::parse_chat_ml;
 use crate::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use crate::stage::HostRequest;
+use crate::thoughts::{replace_thought_blocks, take_thoughts};
 use crate::{parse_json, parse_json_text, Budget, Error, Limits, Text, TextBuilder, Utf8Decoder, Value};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
@@ -282,12 +283,38 @@ fn json_text_counts_an_isolated_unit_as_three_bytes_like_a_bmp_character() {
     assert_eq!(budget.owned_bytes(), before);
 }
 
+// The cases of `src/ts/parser/tests/thoughts.test.ts`, and unbalanced tags before and after a balanced block.
 #[test]
-fn thoughts_run_from_the_first_opening_to_the_last_closing_tag() {
-    let (rest, thought) = take_thoughts(&utf16("a<Thoughts>x</Thoughts>b<Thoughts>y</Thoughts>c"));
-    assert_eq!((lossy(&rest), thought.map(|value| lossy(&value))), ("ac".into(), Some("x</Thoughts>b<Thoughts>y".into())));
-    let (rest, thought) = take_thoughts(&utf16("<Thoughts></Thoughts>"));
-    assert_eq!((lossy(&rest), thought), ("<Thoughts></Thoughts>".into(), None));
+fn thought_blocks_are_replaced_one_by_one_and_an_unclosed_one_stays() {
+    let budget = budget();
+    let replaced = |text: &str, strip: bool| {
+        let output = replace_thought_blocks(&utf16(text), strip, |content, output| {
+            output.extend(utf16("["));
+            output.extend_from_slice(content);
+            output.extend(utf16("]"));
+            Ok::<_, Error>(())
+        }, &budget).unwrap();
+        lossy(&output)
+    };
+    for (text, expected) in [
+        ("pre <Thoughts>a</Thoughts> post", "pre [a] post"),
+        ("<Thoughts>a</Thoughts><Thoughts>b</Thoughts>", "[a][b]"),
+        ("<Thoughts>outer<Thoughts>inner</Thoughts>tail</Thoughts>", "[outer<Thoughts>inner</Thoughts>tail]"),
+        ("<Thoughts>use <Thoughts> tag as told</Thoughts>", "[use <Thoughts> tag as told]"),
+        ("<Thoughts>a <Thoughts>b</Thoughts> c <Thoughts>d</Thoughts>\ne", "[a <Thoughts>b] c [d]\ne"),
+        ("</Thoughts>a<Thoughts>b</Thoughts></Thoughts>c", "</Thoughts>a[b]</Thoughts>c"),
+        ("a <Thoughts>no close", "a <Thoughts>no close"),
+        ("<Thoughts>a</Thoughts> <Thoughts>no close", "[a] <Thoughts>no close"),
+        ("<Thoughts>use <tool_call>x</tool_call></Thoughts>", "[use <tool_call>x</tool_call>]"),
+        ("a <Thoughts></Thoughts> b", "a [] b"),
+        ("<Thoughts>a</Thoughts>\n\nB", "[a]\n\nB"),
+    ] { assert_eq!(replaced(text, false), expected, "{text}"); }
+    for (text, expected) in [
+        ("A <Thoughts>a</Thoughts>\n<Thoughts>b</Thoughts>\n\nC", "A [a][b]C"),
+        ("<Thoughts>a</Thoughts>  \n\nB", "[a]  \n\nB"),
+    ] { assert_eq!(replaced(text, true), expected, "{text}"); }
+    let (rest, thoughts) = take_thoughts(&utf16("a<Thoughts>x</Thoughts>b<Thoughts></Thoughts>c<Thoughts>y</Thoughts>d"), false, &budget).unwrap();
+    assert_eq!((lossy(&rest), thoughts.iter().map(|thought| lossy(thought)).collect::<Vec<_>>()), ("abcd".into(), vec!["x".into(), "y".into()]));
 }
 
 #[test]
@@ -298,6 +325,9 @@ fn chat_ml_reads_roles_separators_and_enders() {
     let view: Vec<_> = parts.iter().map(|part| (part.role, lossy(&part.content))).collect();
     assert_eq!(view, vec![(Role::System, "A".into()), (Role::Assistant, "B ".into()), (Role::User, "x".into())]);
     assert!(parse_chat_ml(&utf16("plain"), &budget).unwrap().is_none());
+    let parts = parse_chat_ml(&utf16("<|im_start|>assistant\n<Thoughts>x</Thoughts>A<Thoughts>y</Thoughts>\nB"), &budget).unwrap().unwrap();
+    assert_eq!((lossy(&parts[0].content), parts[0].thoughts.iter().map(|thought| lossy(thought)).collect::<Vec<_>>()),
+        ("A\nB".into(), vec!["x".into(), "y".into()]));
 }
 
 #[test]

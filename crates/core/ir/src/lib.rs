@@ -12,6 +12,7 @@ pub mod provider;
 pub mod rng;
 pub mod stage;
 pub mod text;
+pub mod thoughts;
 pub mod utf8;
 pub mod value;
 pub mod writes;

@@ -225,7 +225,10 @@ pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: 
     /// EOF after a delivered preview, without another provider update.
     pub(super) terminal_repeat: bool,
     /// For a `multiline` result, `value` is the array of texts and the first speaker owns the row.
-    pub(super) multiline_role: Option<MessageRole> }
+    pub(super) multiline_role: Option<MessageRole>,
+    /// Why each result ended, in the order of the results. Only a terminal snapshot carries it, and it is empty when the
+    /// provider reports no reason.
+    pub(super) finish: Arc<[Option<String>]> }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
 }
@@ -391,7 +394,7 @@ impl<'a> Delivery<'a> {
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
         let terminal_repeat = terminal && !buffered && matches!(self.progress, StreamProgress::Previewed);
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role, finish: Arc::default() });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -1345,7 +1348,7 @@ mod tests {
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { lua_edit_output: false, request_triggers: false, messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
             chat_bias: Vec::new(), deferred_chat_bias_error: None, deferred_novelai_bias_error: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, stop_strings: None, schema: None, tools: Default::default(), banned: Default::default() }
+            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, token_breakdown: None, stop_strings: None, schema: None, tools: Default::default(), banned: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
     fn string(value: &Value) -> Option<&str> { match value { Value::Text(value) => value.as_unicode(), _ => None } }

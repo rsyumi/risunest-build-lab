@@ -573,6 +573,12 @@ pub(crate) struct OutputInfo {
     // The first listener or output write stores these ordered records in the chat's `toolCalls`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_calls: Vec<(String, serde_json::Value)>,
+    // Why each result ended, in the order of the results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) finish: Vec<Option<String>>,
+    // `generationInfo.tokenBreakdown`: the input tokens of each part of the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) token_breakdown: Option<serde_json::Value>,
 }
 
 #[derive(Clone)]

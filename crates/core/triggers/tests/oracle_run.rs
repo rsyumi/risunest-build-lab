@@ -252,7 +252,7 @@ fn host_call(host: &HostRequest, reads: &mut std::vec::IntoIter<serde_json::Valu
             serde_json::json!(["image", string(prompt), string(negative), orientation.as_ref().map(string)]),
         HostRequest::Page(PageCall::Normal(value)) => serde_json::json!(["alert", recorded(value, budget)]),
         HostRequest::Page(PageCall::Error(value)) => serde_json::json!(["alertError", recorded(value, budget)]),
-        HostRequest::Page(PageCall::Input(value)) => serde_json::json!(["alertInput", recorded(value, budget)]),
+        HostRequest::Page(PageCall::Input { message, .. }) => serde_json::json!(["alertInput", recorded(message, budget)]),
         HostRequest::Page(PageCall::Select { options, display }) => {
             let options: Vec<_> = options.iter().map(|option| recorded(option, budget)).collect();
             match display {
@@ -507,7 +507,7 @@ fn replays_the_typescript_trigger_oracle() {
                 };
                 HostReply::Value(Value::Text(Text::from_str(&answer, &budget).unwrap()))
             }
-            HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. }) => match dialogs.next() {
+            HostRequest::Page(PageCall::Input { .. } | PageCall::Select { .. }) => match dialogs.next() {
                 Some(Value::Text(answer)) => HostReply::Value(Value::Text(answer.copy(&budget).unwrap())),
                 Some(other) => panic!("{id}: a dialog answer is text, not {other:?}"),
                 None => HostReply::Failed { message: Text::from_str("dialog-script exhausted", &budget).unwrap() },

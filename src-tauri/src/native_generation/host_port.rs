@@ -482,6 +482,7 @@ impl HostPort {
         let mut variables = None;
         let mut finish_on_stop = false;
         let mut display = None;
+        let mut default = None;
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         let (kind, label, selection, name, value) = match call {
             HostCall::PreviewBody { body, process_emotions } => {
@@ -555,16 +556,18 @@ impl HostPort {
                 let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
                 ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))
             }
-            HostCall::Image { prompt, negative, orientation, v2, character } => {
+            HostCall::Image { prompt, negative, orientation, options, v2, character } => {
                 payload.define(Text::from_str("character", budget)?, character, budget)?;
                 payload.define(Text::from_str("v2", budget)?, Value::Bool(v2), budget)?;
                 if let Some(value) = orientation { payload.define(Text::from_str("orientation", budget)?, Value::Text(value), budget)?; }
+                if let Some(value) = options { payload.define(Text::from_str("options", budget)?, value, budget)?; }
                 ("image", "prompt", prompt, "negative", Value::Text(negative))
             }
             HostCall::Dialog(call) => {
                 let alert = Text::from_str(dialog_type(&call).ok_or(HostAnswer::Invalid)?, budget)?;
                 let message = match call {
-                    PageCall::Normal(message) | PageCall::Error(message) | PageCall::Input(message) | PageCall::Confirm(message) => message,
+                    PageCall::Normal(message) | PageCall::Error(message) | PageCall::Confirm(message) => message,
+                    PageCall::Input { message, default: shown } => { default = shown; message }
                     PageCall::Select { options, display: shown } => {
                         let mut items = OwnedVec::new(budget)?;
                         for option in options { items.push(option)?; }
@@ -581,6 +584,7 @@ impl HostPort {
         if !label.is_empty() { payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?; }
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
+        if let Some(default) = default { payload.define(Text::from_str("default", budget)?, default, budget)?; }
         if self.preparing && kind != "dialog" { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
         if self.follow_up { payload.define(Text::from_str("followUp", budget)?, Value::Bool(true), budget)?; }
         if main_request { payload.define(Text::from_str("mainRequest", budget)?, Value::Bool(true), budget)?; }
@@ -885,7 +889,7 @@ mod tests {
             step(&port, DOCUMENT, true, Some(id), Some(unit)).await;
             assert!(matches!(provider.next_chunk().await, Ok((_, true))));
 
-            let opening = port.open_dialog(PageCall::Input(Value::Null), &cancel, &budget);
+            let opening = port.open_dialog(PageCall::Input { message: Value::Null, default: None }, &cancel, &budget);
             tokio::pin!(opening);
             started(opening.as_mut());
             let HostExchange::Call { id: question, .. } = step(&port, DOCUMENT, false, Some(id), None).await else {
@@ -1491,7 +1495,9 @@ mod tests {
         let text = |text: &str| Value::Text(Text::from_str(text, &budget).unwrap());
         let calls = [
             (PageCall::Normal(Value::Number(5.0)), json!({ "kind": "dialog", "type": "normal", "msg": 5 })),
-            (PageCall::Input(text("name?")), json!({ "kind": "dialog", "type": "input", "msg": "name?" })),
+            (PageCall::Input { message: text("name?"), default: None }, json!({ "kind": "dialog", "type": "input", "msg": "name?" })),
+            (PageCall::Input { message: text("name?"), default: Some(text("Ann")) },
+                json!({ "kind": "dialog", "type": "input", "msg": "name?", "default": "Ann" })),
             (PageCall::Select { options: vec![text("a"), text("")], display: Value::Undefined },
                 json!({ "kind": "dialog", "type": "select", "msg": ["a", ""] })),
             (PageCall::Select { options: vec![text("a")], display: text("Pick") },
@@ -1515,7 +1521,7 @@ mod tests {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
         let open = || async {
-            let question = port.open_dialog(PageCall::Input(Value::Null), &cancel, &budget);
+            let question = port.open_dialog(PageCall::Input { message: Value::Null, default: None }, &cancel, &budget);
             tokio::pin!(question);
             started(question.as_mut());
             let (id, payload) = take(&port, DOCUMENT).await;
@@ -1553,7 +1559,7 @@ mod tests {
         let budget = budget(&cancel);
         assert!(matches!(step(&port, DOCUMENT, false, None, None).await, HostExchange::Idle));
         let message = Value::Text(Text::from_str("name?", &budget).unwrap());
-        let owner = port.call(HostCall::Dialog(PageCall::Input(message)), &cancel, &budget);
+        let owner = port.call(HostCall::Dialog(PageCall::Input { message, default: None }), &cancel, &budget);
         tokio::pin!(owner);
         started(owner.as_mut());
         assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));

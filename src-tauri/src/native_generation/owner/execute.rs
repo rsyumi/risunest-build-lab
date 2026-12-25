@@ -401,7 +401,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
         output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
-        prompt_info: data.prepared.prompt_info.take(), tool_calls: Vec::new() };
+        prompt_info: data.prepared.prompt_info.take(), tool_calls: Vec::new(), finish: Vec::new(),
+        token_breakdown: data.prepared.token_breakdown.take() };
     let records = Arc::new(ToolCallRecords::default());
     let selected = !data.prepared.tools.entries.is_empty();
     if selected { lifecycle.retain_tool_calls(Some(records.clone())); }

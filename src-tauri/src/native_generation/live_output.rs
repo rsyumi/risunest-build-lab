@@ -431,7 +431,7 @@ mod tests {
 
     fn live_output() -> LiveOutput {
         LiveOutput::new(OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() }, None, None)
+            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None }, None, None)
     }
 
     #[test]

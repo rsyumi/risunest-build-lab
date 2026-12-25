@@ -420,6 +420,7 @@ impl PersistentStore {
                     message["generationInfo"] = json!({ "model": info.model, "generationId": previous.message_id,
                         "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
                         "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
+                    if let Some(tokens) = &info.token_breakdown { message["generationInfo"]["tokenBreakdown"] = tokens.clone(); }
                     message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
                 }
                 if !variants.is_empty() {

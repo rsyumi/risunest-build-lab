@@ -359,7 +359,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Ok(Step::NeedsHost(request)) => {
                 let searching = matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Similarity { .. }));
                 let flush_variables = searching || !self.pauses_loop() && matches!(&request, HostRequest::Wait { .. } | HostRequest::Llm(_)
-                    | HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. } | PageCall::Image { .. }));
+                    | HostRequest::Page(PageCall::Input { .. } | PageCall::Select { .. } | PageCall::Image { .. }));
                 self.phase = Phase::Host { flush_variables };
                 // What such a wait stores is read back as the conversation holds it.
                 if let Some(state) = self.running.as_mut().and_then(|running| running.state.as_mut()).filter(|_| flush_variables) {
@@ -1683,7 +1683,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             let (waiting, call) = match kind {
                 CommandKind::Notice => (Waiting::Page, PageCall::Normal(Value::Text(arg))),
                 CommandKind::Speak => (Waiting::Page, PageCall::Speak(arg)),
-                CommandKind::Input => (Waiting::Pipe, PageCall::Input(Value::Text(arg))),
+                CommandKind::Input => (Waiting::Pipe, PageCall::Input { message: Value::Text(arg), default: None }),
                 CommandKind::Buttons => match labels.map(|labels| parse(&labels, budget)).transpose()?.flatten() {
                     Some(labels @ Value::Array(_)) => (Waiting::Pipe, PageCall::Select { options: into_elements(labels), display: Value::Undefined }),
                     _ => continue,
@@ -2959,7 +2959,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let (waiting, call) = match alert {
                     Some(Alert::Normal) => (Waiting::Page, PageCall::Normal(Value::Text(value))),
                     Some(Alert::Error) => (Waiting::Page, PageCall::Error(Value::Text(value))),
-                    Some(Alert::Input) => (Waiting::Dialog { output: input, parse: false }, PageCall::Input(Value::Text(value))),
+                    Some(Alert::Input) => (Waiting::Dialog { output: input, parse: false }, PageCall::Input { message: Value::Text(value), default: None }),
                     Some(Alert::Select) => {
                         let options = split(&units(&value), &[0xA7], budget)?.into_iter().map(Value::Text).collect();
                         (Waiting::Dialog { output: input, parse: false }, PageCall::Select { options, display: Value::Undefined })
@@ -2971,7 +2971,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::Image { prompt, negative, output, v2 } => {
                 let prompt = self.src_string(frame, prompt)?;
                 let negative = self.src_string(frame, negative)?;
-                let call = PageCall::Image { prompt, negative, orientation: None, v2: *v2 };
+                let call = PageCall::Image { prompt, negative, orientation: None, options: None, v2: *v2 };
                 self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: *v2 }, HostRequest::Page(call)));
             }
             Op::Notice { value } => {
@@ -2980,7 +2980,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             Op::AlertInput { display, output } => {
                 let display = self.src(frame, display)?;
-                self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: true }, HostRequest::Page(PageCall::Input(display.value))));
+                self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: true }, HostRequest::Page(PageCall::Input { message: display.value, default: None })));
             }
             Op::AlertSelect { display, value, output } => {
                 let display = self.src(frame, display)?;

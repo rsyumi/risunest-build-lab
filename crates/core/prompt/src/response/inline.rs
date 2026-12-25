@@ -152,5 +152,5 @@ fn image(character: &Value, keyword: &[u16], budget: &Budget) -> Result<PageCall
         from = at + slot.len();
     }
     for &unit in &template[from..] { prompt.unit(unit)?; }
-    Ok(PageCall::Image { prompt: prompt.finish()?, negative, orientation: None, v2: true })
+    Ok(PageCall::Image { prompt: prompt.finish()?, negative, orientation: None, options: None, v2: true })
 }

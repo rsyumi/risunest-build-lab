@@ -21,6 +21,7 @@ pub enum LlmFlag {
     OAICompletionTokens, DeveloperRole, GeminiThinking, GeminiBlockOff, DeepSeekPrefix, DeepSeekThinkingInput,
     DeepSeekThinkingOutput, NoCivilIntegrity, ClaudeThinking, ClaudeAdaptiveThinking, ClaudeXHighEffort,
     DeepSeekThinkingToggle, NoStructuredOutput, GeminiThinkingNoMinimal, ClaudeThinkingOnByDefault,
+    KimiK3PreservedThinking,
 }
 
 /// The `LLMModel` fields request formatting reads.

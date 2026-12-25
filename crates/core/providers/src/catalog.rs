@@ -150,7 +150,7 @@ const ENTRIES: &[Entry] = &[Entry {
 }];
 
 /// `LLMFlags` in TS number order.
-const FLAGS: [LlmFlag; 28] = [
+const FLAGS: [LlmFlag; 29] = [
     LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::HasAudioInput, LlmFlag::HasAudioOutput, LlmFlag::HasPrefill,
     LlmFlag::HasCache, LlmFlag::HasFullSystemPrompt, LlmFlag::HasFirstSystemPrompt, LlmFlag::HasStreaming,
     LlmFlag::RequiresAlternateRole, LlmFlag::MustStartWithUserInput, LlmFlag::PoolSupported, LlmFlag::HasVideoInput,
@@ -158,6 +158,7 @@ const FLAGS: [LlmFlag; 28] = [
     LlmFlag::DeepSeekPrefix, LlmFlag::DeepSeekThinkingInput, LlmFlag::DeepSeekThinkingOutput, LlmFlag::NoCivilIntegrity,
     LlmFlag::ClaudeThinking, LlmFlag::ClaudeAdaptiveThinking, LlmFlag::ClaudeXHighEffort, LlmFlag::DeepSeekThinkingToggle,
     LlmFlag::NoStructuredOutput, LlmFlag::GeminiThinkingNoMinimal, LlmFlag::ClaudeThinkingOnByDefault,
+    LlmFlag::KimiK3PreservedThinking,
 ];
 
 /// A numeric flag from a stored override or a registered plugin model.

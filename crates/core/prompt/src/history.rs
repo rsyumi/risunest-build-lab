@@ -3,7 +3,7 @@
 use crate::items::{closing, Template};
 use crate::machine::{js, message, Ctx, Prompt};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
-use risunest_ir::chat_ml::take_thoughts;
+use risunest_ir::thoughts::take_thoughts;
 use risunest_ir::rng::{uuid_v4, OsEntropy};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, InlayAnswer, InlayMedia, InlayRead,
     MessageEdit, ScriptMode, ScriptRequest, StageError, TextContext};
@@ -336,10 +336,10 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
             entry_role = [("user", Role::User), ("assistant", Role::Assistant), ("system", Role::System)].into_iter()
                 .find(|(name, _)| is_text(named, name)).map_or(Role::Assistant, |(_, role)| role);
         }
-        let (rest, thought) = take_thoughts(&content);
+        let (rest, thoughts) = take_thoughts(&content, true, &budget)?;
         content = rest;
         let keep = max_thought_depth == -1.0 || max_thought_depth - (covered + selection.message_count) as f64 <= index as f64;
-        let thoughts = match thought { Some(thought) if keep => vec![js::text(&thought, &budget)?], _ => Vec::new() };
+        let thoughts = if keep { thoughts.iter().map(|thought| js::text(thought, &budget)).collect::<Result<Vec<_>, _>>()? } else { Vec::new() };
         content = resolve_assets(ctx, content, character, assets, modules, &mut media).await?;
         let budget = ctx.budget();
         let mut entry = message(entry_role, &content, &budget)?;

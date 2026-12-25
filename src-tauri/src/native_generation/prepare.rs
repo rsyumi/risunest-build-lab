@@ -107,6 +107,9 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
+    /// The response row's `generationInfo.tokenBreakdown`.
+    #[serde(skip)]
+    pub(super) token_breakdown: Option<Value>,
     /// The evaluated `db.localStopStrings` an Ooba or Mancer request sends; `None` sends `getStopStrings`.
     #[serde(skip)]
     pub(super) stop_strings: Option<Vec<Text>>,

@@ -346,7 +346,7 @@ fn image_character(base: &str) -> String {
 }
 
 fn image_reply(request: &HostRequest, keyword: &str, result: &str, budget: &Budget) -> HostReply {
-    let HostRequest::Page(PageCall::Image { prompt, negative, orientation: None, v2: true }) = request
+    let HostRequest::Page(PageCall::Image { prompt, negative, orientation: None, options: None, v2: true }) = request
         else { panic!("expected image for {keyword}, got {request:?}") };
     assert_eq!(string(prompt), format!("paint {keyword} and {keyword}"));
     assert_eq!(string(negative), "blur {{slot}}");

@@ -743,7 +743,7 @@ impl Bridge {
         let call = match name {
             "alertNormal" => HostCall::Page(PageCall::Normal(message()?)),
             "alertError" => HostCall::Page(PageCall::Error(message()?)),
-            "alertInput" => HostCall::Page(PageCall::Input(message()?)),
+            "alertInput" => HostCall::Page(PageCall::Input { message: message()?, default: None }),
             "alertConfirm" => HostCall::Page(PageCall::Confirm(message()?)),
             "alertSelect" => {
                 // An empty table reaches TypeScript as an object, which has no `join`. A dialog without choices could not be answered.
@@ -944,7 +944,7 @@ fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Re
             Some(orientation)
         }
     };
-    let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, v2: false };
+    let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, options: None, v2: false };
     Ok(match ask_owner(bridge, HostCall::Page(call)).filter(|_| reread(bridge)) {
         Some(HostAnswer::Page(HostReply::Value(Value::Text(value)))) => AsyncText::Resolved(value.units().collect()),
         Some(HostAnswer::Page(HostReply::Failed { message })) => AsyncText::Rejected(message.units().collect()),

@@ -78,7 +78,8 @@ impl PersistentStore {
             info: Cow::Owned(OutputInfo { model: info["model"].as_str().unwrap_or_default().into(), input_tokens: count("inputTokens"),
                 output_tokens: count("outputTokens"), max_context: count("maxContext"),
                 stage3: info["stageTiming"]["stage3"].as_u64().unwrap_or(0), stage4_started: None,
-                prompt_info: Some(row["promptInfo"].clone()).filter(Value::is_object), tool_calls }),
+                prompt_info: Some(row["promptInfo"].clone()).filter(Value::is_object), tool_calls, finish: Vec::new(),
+                token_breakdown: Some(info["tokenBreakdown"].clone()).filter(Value::is_object) }),
             choices: if streams { None } else {
                 let role = serde_json::from_value(row["role"].clone()).unwrap_or(MessageRole::Char);
                 Some(SavedChoices { role, variants: Cow::Owned(offered_variants(record, row)) })

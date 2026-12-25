@@ -65,7 +65,7 @@ pub(crate) enum HostCall {
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
     LuaAvatar { persona: bool, character_id: Text },
-    Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
+    Image { prompt: Text, negative: Text, orientation: Option<Text>, options: Option<Value>, v2: bool, character: Value },
     /// Stores the base64 `data` of an image a model answered with, as the inlay `key`.
     StoreInlay { key: Text, data: Text },
 }
@@ -84,7 +84,7 @@ impl HostCall {
             let id = character.and_then(|record| record["chaId"].as_str()).unwrap_or_default();
             return Ok(Self::LuaAvatar { persona, character_id: Text::from_str(id, budget)? });
         }
-        let PageCall::Image { prompt, negative, orientation, v2 } = call else { return Ok(Self::Dialog(call)); };
+        let PageCall::Image { prompt, negative, orientation, options, v2 } = call else { return Ok(Self::Dialog(call)); };
         let mut owner = Value::Object(OwnedVec::new(budget)?);
         for key in ["chaId", "image"] {
             if let Some(value) = character.and_then(|record| record.get(key)) {
@@ -93,7 +93,7 @@ impl HostCall {
                 }
             }
         }
-        Ok(Self::Image { prompt, negative, orientation, v2, character: owner })
+        Ok(Self::Image { prompt, negative, orientation, options, v2, character: owner })
     }
 }
 
@@ -101,7 +101,7 @@ pub(super) fn dialog_type(call: &PageCall) -> Option<&'static str> {
     match call {
         PageCall::Normal(_) => Some("normal"),
         PageCall::Error(_) => Some("error"),
-        PageCall::Input(_) => Some("input"),
+        PageCall::Input { .. } => Some("input"),
         PageCall::Select { .. } => Some("select"),
         PageCall::Confirm(_) => Some("confirm"),
         PageCall::Speak(_) => Some("speak"),
