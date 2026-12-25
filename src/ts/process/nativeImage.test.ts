@@ -543,6 +543,8 @@ describe('script image page calls', () => {
         const store = getBlobStore()
         const gate = createStorageMutationGate()
         const writes: [string, number[], unknown][] = []
+        const names: string[] = []
+        const characters = [{ prompt: 'girl', negative: 'hat', x: 0.25, y: 0.75 }]
         let open = 'asked'
         const selection = vi.spyOn(getPersistentDataRuntime(), 'captureSelectedConversationTarget')
             .mockImplementation(() => ({ characterId: char.chaId, conversationId: open }) as never)
@@ -550,6 +552,7 @@ describe('script image page calls', () => {
             ...store,
             async putNewInlayImage(key, data, input) {
                 writes.push([key, [...data], input.metadata])
+                names.push(input.name)
                 return { key, kind: 'inlay', inlayType: 'image', size: data.length, mime: 'image/png', name: key, ext: 'png' }
             },
         })
@@ -568,7 +571,8 @@ describe('script image page calls', () => {
             }
             if (command !== 'native_generation_host_exchange') throw new Error(command)
             if (!args.serve) return observer.promise
-            if (!args.answer) return { state: 'call', id: '7', call: { ...call, preparing: true } }
+            if (!args.answer) return { state: 'call', id: '7', call: { ...call, preparing: true,
+                options: { characters, use_coords: false, name: 'Harbor' } } }
             answers.push(JSON.parse(args.answer.text))
             return { state: 'closed' }
         })
@@ -576,7 +580,8 @@ describe('script image page calls', () => {
         try {
             await host.finished
             expect(inputs).toEqual([expect.objectContaining({ prompt: 'sky', negative: 'fog', orientation: 'landscape',
-                returnSdData: 'inlay', characterImage: char.image })])
+                returnSdData: 'inlay', characterImage: char.image, characters: JSON.stringify(characters), useCoords: false })])
+            expect(names).toEqual(['Harbor'])
             expect(writes).toEqual([[expect.any(String), [0, 255], { createdAt: expect.any(Number), charId: char.chaId, chatId: 'asked' }]])
             expect(answers).toEqual([{ ok: true, value: `{{inlay::${writes[0][0]}}}` }])
         } finally {

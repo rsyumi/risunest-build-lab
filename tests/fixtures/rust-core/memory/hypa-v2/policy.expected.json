@@ -4,13 +4,13 @@
   "fixtureSha256": "fdf3fe5342fbd21f50a160ba395ba993299cd4384f6de4beb83651701d99adab",
   "tsSourceSha256": {
     "src/ts/process/memory/hypav2.ts": "0801e27085eaeda40dd73d16bb3c04de5db5571a4fe9a7923021bcbcfcbf490b",
-    "src/ts/process/memory/hypamemory.ts": "d57402e49605655f28f77b3b0acfd9ce0936b72f01436c56794d5482bfa58443",
+    "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
     "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
-    "src/ts/plugins/plugins.svelte.ts": "cb5fbbd02a0079394cbc5e9705ab97bb71e8559eacabbd1a2601e0b490839a92",
+    "src/ts/plugins/plugins.svelte.ts": "f78cac610190b1f5700154c208d2bcc7b961aac80123b93e483867801a6bac36",
     "src/ts/runtimePerformanceProfile.ts": "c78f4d0c12dcd0c0feddf54dcb689f56804885d3325b7ee56da684d515a50f50",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
     "benchmarks/rust-core-oracles/memory-hypa-v2.oracle.test.ts": "7ef050f1794928fcdfabd833966c75e8fcd5b3ea5abd7cdc1ac72bd69ee8eedc"
   },
   "node": "v24.12.0",

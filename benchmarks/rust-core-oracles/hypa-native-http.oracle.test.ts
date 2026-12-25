@@ -193,10 +193,8 @@ it('observes real Hypa globalFetch and installed plugin JS using Node fetch cons
         }
         if (Object.hasOwn(settings, 'hypaModel')) db.hypaModel = settings.hypaModel!
     }
-    // The stored values the processer kept when it was made. Later settings do not reach its requests.
-    let kept: { model?: string; key?: string } | undefined
     const capture = (processor: InstanceType<typeof HypaProcesser>) => pack({ model: processor.model, effectiveUrl: processor.customEmbeddingUrl,
-        customModel: kept?.model, customKey: kept?.key,
+        customModel: database.getDatabase().hypaCustomSettings?.model, customKey: database.getDatabase().hypaCustomSettings?.key,
         supaKey: database.getDatabase().supaMemoryKey, oaikey: processor.oaikey })
 
     const actualGlobal = globalApi.globalFetch
@@ -214,7 +212,6 @@ it('observes real Hypa globalFetch and installed plugin JS using Node fetch cons
         database.setDatabase(database.normalizeDatabaseDefaults({ usePlainFetch: false, hypaCustomSettings: { url: '', model: '', key: '' } } as unknown as Database))
         apply(entry.input.construct.settings)
         const processor = new HypaProcesser(entry.input.construct.model, optional(entry.input.construct.customUrl))
-        kept = { ...database.getDatabase().hypaCustomSettings }
         const snapshot = { captured: capture(processor), cacheIdentity: pack(hypaEmbeddingIdentity(processor.model, processor.customEmbeddingUrl, database.getDatabase().hypaCustomSettings?.model)) }
         const calls: unknown[] = []
         for (const call of entry.input.calls) {

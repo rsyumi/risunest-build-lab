@@ -260,7 +260,7 @@ async fn image_view_uses_the_committed_window_once_and_discards_stale_work() {
         let held = matches!(case, "edit-during" | "stop" | "stale-retry" | "ui-during" | "credential-retry");
         let retry = matches!(case, "retry" | "stale-retry" | "credential-retry");
         let primary = serve("200 OK", &(reply(json!("I smile at dawn.")) + "\n"), hold_primary).await;
-        let answer = choices(&json!("  <Thoughts>first\nline</Thoughts>  blue<Thoughts>second</Thoughts> sky  "));
+        let answer = choices(&json!("  <Thoughts>first\n<Thoughts>nested</Thoughts>line</Thoughts>  blue<Thoughts>second</Thoughts> sky  "));
         let auxiliary = if retry { serve("503 Unavailable", r#"{"error":{"message":"Scene unavailable."}}"#, held).await }
             else { serve("200 OK", &answer.to_string(), held).await };
         // The custom chat model accepts a system message (HasFullSystemPrompt).

@@ -5,7 +5,6 @@ import type { NativeHostExchange } from 'src/ts/storage/nativeGeneration'
 import { deferred } from 'src/ts/storage/saveCoordinator.testSupport'
 import * as engine from './hypamemory'
 import { HypaProcesser } from './hypamemory.native'
-import { EmbeddingIndex } from 'src/ts/plugins/apiV3/embeddingIndex'
 
 const boundary = vi.hoisted(() => ({ invoke: vi.fn(), runEmbedding: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({
@@ -71,31 +70,17 @@ afterEach(() => {
 })
 
 it('searches the added texts with the settings the web build reads', async () => {
-    native = ({ input }) => 'query' in JSON.parse(input) ? { scored: [['b\ud800', 6], ['a', 2], [null, null]] } : 'prepared'
+    native = () => ({ scored: [['b\ud800', 6], ['a', 2], [null, null]] })
     const processer = new HypaProcesser()
-    await processer.addText(['a'])
-    await processer.addText(['b\ud800'])
-    await processer.addText([])
+    // The file attachment does not wait for its texts.
+    void processer.addText(['a', 'b\ud800'])
     expect(await processer.similaritySearch('q')).toEqual(['b\ud800', 'a', undefined])
     expect(await processer.similaritySearchScored('q')).toEqual([['b\ud800', 6], ['a', 2], [undefined, NaN]])
     expect(requests[0].settings).toEqual({
         hypaModel: 'custom', supaMemoryKey: 'synthetic-memory-key', voyageApiKey: 'synthetic-voyage-key',
         hypaCustomSettings: { url: 'https://stored.invalid/v1', model: 'synthetic-model', key: 'synthetic-custom-key' },
     })
-    expect(requests.map(({ input }) => JSON.parse(input))).toEqual([
-        { documents: ['a'] }, { documents: ['b\ud800'] }, ...Array(2).fill({ documents: ['a', 'b\ud800'], query: 'q' }),
-    ])
-})
-
-it('adds no text whose embedding failed', async () => {
-    const processer = new HypaProcesser()
-    const index = new EmbeddingIndex(processer, async () => true)
-    native = () => ({ failed: { message: '{"error":"refused"}', thrownText: true } })
-    await expect(index.addText(['a', 'b'])).rejects.toBe('{"error":"refused"}')
-    native = ({ input }) => 'query' in JSON.parse(input) ? { scored: [] } : 'prepared'
-    await index.addText(['b'])
-    await index.similaritySearchScored('q')
-    expect(JSON.parse(requests.at(-1).input)).toEqual({ documents: ['b'], query: 'q' })
+    expect(requests.map(({ input }) => JSON.parse(input))).toEqual(Array(2).fill({ documents: ['a', 'b\ud800'], query: 'q' }))
 })
 
 it.each<[engine.HypaModel | 'auto', string | undefined, string | undefined]>([
@@ -114,14 +99,13 @@ it.each<[engine.HypaModel | 'auto', string | undefined, string | undefined]>([
     })
 })
 
-it('runs a local model for the added texts in the page', async () => {
+it('runs a local model for the search in the page', async () => {
     DBState.db.hypaModel = 'MiniLMGPU'
     boundary.runEmbedding.mockResolvedValue([Float32Array.of(0.5, 1)])
-    native = async ({ input }, page) => {
-        if ('query' in JSON.parse(input)) return { scored: [['a', 1]] }
+    native = async (_request, page) => {
         const { value } = JSON.parse(await page({ kind: 'embed', model: 'MiniLMGPU', texts: ['a'] }))
         expect(value).toEqual({ dimensions: 2, data: btoa(String.fromCharCode(...new Uint8Array(Float32Array.of(0.5, 1).buffer))) })
-        return 'prepared'
+        return { scored: [['a', 1]] }
     }
     const processer = new HypaProcesser()
     await processer.addText(['a'])
