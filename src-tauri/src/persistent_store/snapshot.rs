@@ -472,11 +472,9 @@ pub(super) fn sweep_temporary_generations(
     Ok(())
 }
 
-/// Pins the current revision, or fails when it is not the `expected` one. Both happen in one read
-/// transaction, so a commit of another connection cannot come between them.
 pub(super) fn acquire_revision(
     database_path: &Path,
-    expected: Option<i64>,
+    revision: i64,
     active_readers: Arc<ActiveReaderRegistry>,
 ) -> StoreResult<(String, RevisionReadLease)> {
     let repository_root = repository_root_from_database_path(database_path)?;
@@ -485,7 +483,6 @@ pub(super) fn acquire_revision(
     let acquired_at = Instant::now();
     let target = (|| -> StoreResult<ReadTarget> {
         let actual = current_revision(&connection)?;
-        let revision = expected.unwrap_or(actual);
         if actual != revision {
             return Err(StoreError::RevisionConflict {
                 expected: revision,
@@ -519,7 +516,7 @@ pub(super) fn acquire_revision(
             return Err(error);
         }
     };
-    let lease = format!("snapshot-{}-{}", target.revision, Uuid::new_v4());
+    let lease = format!("snapshot-{revision}-{}", Uuid::new_v4());
     active_readers.register();
     Ok((
         lease.clone(),

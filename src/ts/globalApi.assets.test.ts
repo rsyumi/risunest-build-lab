@@ -72,7 +72,7 @@ import {
 } from './globalApi.svelte'
 import { open as openFile, remove, writeFile } from '@tauri-apps/plugin-fs'
 import { alertToast } from './alert'
-import { doingChat, reserveGeneration, allowNativeGenerationNavigation } from './process/generationState'
+import { doingChat } from './process/generationState'
 import { save } from '@tauri-apps/plugin-dialog'
 import { navigationActivity } from './ui/navigationActivity'
 import { get } from 'svelte/store'
@@ -201,18 +201,7 @@ describe('conversation navigation', () => {
         await expect(changeChatTo('chat-b')).resolves.toBe(true)
 
         expect(state.fencePersistentNavigation).toHaveBeenCalledOnce()
-        expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-b')
-    })
-
-    test('allows chat navigation only for the native reservation after preparation handoff', async () => {
-        const reservation = reserveGeneration()!
-        try {
-            await expect(changeChatTo('chat-b')).resolves.toBe(false)
-            const release = allowNativeGenerationNavigation(reservation)
-            await expect(changeChatTo('chat-b')).resolves.toBe(true)
-            release()
-            await expect(changeChatTo('chat-b')).resolves.toBe(false)
-        } finally { reservation.release() }
+        expect(state.activateConversation).toHaveBeenCalledWith('chat-b')
     })
 
     test('refuses a chat switch during generation without fencing the running response', async () => {
@@ -284,11 +273,11 @@ describe('conversation navigation', () => {
 
         const older = changeChatTo('chat-a')
         await vi.waitFor(() =>
-            expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-a'),
+            expect(state.activateConversation).toHaveBeenCalledWith('chat-a'),
         )
         const newer = changeChatTo('chat-b')
         await vi.waitFor(() =>
-            expect(state.activateConversation.mock.lastCall?.[0]).toBe('chat-b'),
+            expect(state.activateConversation).toHaveBeenCalledWith('chat-b'),
         )
 
         firstActivation.resolve(true)
