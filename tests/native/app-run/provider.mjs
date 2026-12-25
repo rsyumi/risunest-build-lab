@@ -13,6 +13,7 @@ import { pixel } from './fixture.mjs'
  * @property {boolean} [picture] A buffered Google reply that starts with a picture.
  * @property {number} [cutAfter] Destroys the connection once this many parts are out.
  * @property {string[]} [images] PNG files in base64 behind the text of a buffered Gemini reply.
+ * @property {string} [finish] The reason that ends a chat completion. Default `stop`.
  */
 
 const ENDPOINTS = {
@@ -20,10 +21,10 @@ const ENDPOINTS = {
         type: 'text/event-stream',
         event: text => `data: ${JSON.stringify({ id: 'chatcmpl-app-run', object: 'chat.completion.chunk', created: 0, model: 'app-run',
             choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`,
-        end: () => `data: ${JSON.stringify({ id: 'chatcmpl-app-run', object: 'chat.completion.chunk', created: 0, model: 'app-run',
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
-        whole: text => ({ id: 'chatcmpl-app-run', object: 'chat.completion', created: 0, model: 'app-run',
-            choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }] }),
+        end: ({ finish = 'stop' }) => `data: ${JSON.stringify({ id: 'chatcmpl-app-run', object: 'chat.completion.chunk', created: 0, model: 'app-run',
+            choices: [{ index: 0, delta: {}, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`,
+        whole: (text, { finish = 'stop' }) => ({ id: 'chatcmpl-app-run', object: 'chat.completion', created: 0, model: 'app-run',
+            choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: finish }] }),
         error: message => ({ error: { message, type: 'invalid_request_error', param: null, code: null } }),
     },
     '/api/chat': {
@@ -34,7 +35,7 @@ const ENDPOINTS = {
         error: message => ({ error: message }),
     },
     '/gemini/models/gemini-app-run:generateContent': {
-        whole: (text, images = []) => ({ candidates: [{ content: { role: 'model', parts: [{ text },
+        whole: (text, { images = [] }) => ({ candidates: [{ content: { role: 'model', parts: [{ text },
             ...images.map(data => ({ inlineData: { mimeType: 'image/png', data } }))] }, finishReason: 'STOP' }] }),
         error: message => ({ error: { code: 400, message, status: 'INVALID_ARGUMENT' } }),
     },
@@ -118,7 +119,7 @@ export async function startProvider(answer) {
             await delay(reply.delayMs ?? 0)
             await held()
             if (reply.cutAfter !== undefined) { response.destroy(); return }
-            if (!response.destroyed) json(200, endpoint.whole(parts.join(''), reply.images))
+            if (!response.destroyed) json(200, endpoint.whole(parts.join(''), reply))
             return
         }
         response.writeHead(200, { 'content-type': endpoint.type, 'cache-control': 'no-store', ...cors(request) })
@@ -140,7 +141,7 @@ export async function startProvider(answer) {
             response.write(endpoint.event(parts[index]))
             record.sent = index + 1
         }
-        response.end(endpoint.end())
+        response.end(endpoint.end(reply))
     })
     await new Promise((resolve, reject) => {
         server.once('error', reject)
