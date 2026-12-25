@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/formats-risum-export.oracle.test.ts",
   "fixtureSha256": "d93f7fddb14f6fad56bab0de9aaab07287370cb414ad02a2f0621b4f3cd85f88",
   "tsSourceSha256": {
-    "src/ts/process/modules.ts": "1159d4b7659e3ae4e83fd2c8997fb7021ea33d448b78793712027bed2db2671e",
+    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
     "src/ts/rpack/rpack_js.js": "a01e748bcb4b36b31ebd4d53b7cc4ff14b549a92bba822b7ebc91a9442acd95d"
   },
   "node": "v24.12.0",

@@ -15,7 +15,7 @@ pub struct HistoryWindowMemos {
 pub struct HistoryWindowPlan {
     pub effective_memos: Vec<String>,
     pub greeting: bool,
-    /// The absolute row to include, or no extension when a preserved boundary is missing.
+    /// The absolute row to include, or no extension when no summarized message exists any more.
     pub extend_to: Option<usize>,
 }
 
@@ -64,6 +64,7 @@ impl HistoryWindowMemos {
         Ok(last.checked_add(1).map(|start| (start, self.memos[position].as_str())))
     }
 
+    /// The latest summarized message that still exists, or `fallback` when no summary names a message.
     fn boundary(&self, summaries: &[Value], preserve_orphaned: bool, fallback: Option<usize>, budget: &Budget)
         -> Result<Option<usize>, StageError>
     {
@@ -72,7 +73,8 @@ impl HistoryWindowMemos {
         for (memo, &index) in self.memos.iter().zip(&self.indices) {
             positions.first(Key::from_str(memo, budget)?, index, budget)?;
         }
-        let mut boundary = fallback;
+        let mut boundary = None;
+        let mut named = false;
         for (index, summary) in summaries.iter().enumerate() {
             let Some(memos) = summary.get(b"chatMemos", budget)?.and_then(Value::array) else { return Ok(fallback) };
             // The greeting's undefined memo serializes as null. It survives cleanup where the
@@ -85,26 +87,30 @@ impl HistoryWindowMemos {
                 return Ok(None);
             }
             let mut survives = true;
-            let mut last = fallback;
+            let mut last = boundary;
             let mut seen = KeyIndex::new();
             for memo in memos {
                 if matches!(memo, Value::Null) && fallback.is_some() {
                     survives &= self.greeting();
-                    last = fallback;
+                    last = if self.greeting() { fallback } else { last.or(fallback) };
                     continue;
                 }
                 let Value::Text(text) = memo else { return Ok(fallback) };
                 let key = Key::text(text, budget)?;
-                last = positions.get(&key, budget)?;
+                let position = positions.get(&key, budget)?;
                 // The memory stage deduplicates each set and can also match prelude memos during cleanup.
                 if fallback.is_none() && (text.len_units() == 0 || seen.first(key, 0, budget)?.is_some()
                     || text.equals_ascii(b"NewChat") || text.equals_ascii(b"NewChatExample")) {
                     return Ok(None);
                 }
-                survives &= last.is_some();
+                survives &= position.is_some();
+                last = position.or(last);
             }
-            if preserve_orphaned || survives { boundary = last; }
+            if preserve_orphaned || survives {
+                boundary = last;
+                named |= !memos.is_empty();
+            }
         }
-        Ok(boundary)
+        Ok(if named { boundary } else { fallback })
     }
 }

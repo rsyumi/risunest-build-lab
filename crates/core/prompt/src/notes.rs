@@ -3,7 +3,6 @@
 //! Also the other prepared items of `sendChatInternal` that are not chat history: the main and jailbreak prompts, the
 //! description, the persona prompt, the inlay instructions and the biases, and the inputs the machine declines.
 
-use crate::breakdown::{Parts, PromptSource};
 use crate::machine::{invalid, js, message, Ctx, Prompt};
 use risunest_ir::chat::Role;
 use risunest_ir::stage::{Effect, MessageEdit, StageError, Step};
@@ -555,10 +554,7 @@ pub(crate) fn depth_prompt(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut Ve
     let start = if start.is_nan() { 0.0 } else { start.trunc() };
     let at = if start < 0.0 { (length + start).max(0.0) } else { start.min(length) } as usize;
     let content = ctx.parse_plain(&text)?;
-    let entry = message(Role::System, &content, &budget)?;
-    let part = Parts::part(&entry, PromptSource::Description, false, &budget)?;
-    let index = prompt.add(entry);
-    prompt.parts.push(index, part);
+    let index = prompt.add(message(Role::System, &content, &budget)?);
     formated.insert(at, index);
     Ok(())
 }
