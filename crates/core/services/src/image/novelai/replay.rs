@@ -4,7 +4,7 @@
 //! requests, the bytes handed to each need, the draws, the result, the alert and the emotion. Where TypeScript never
 //! settles (a reference image that does not load), the machine goes on to its request, and the replay stops there.
 
-use super::super::{copy, Alert, Call, Generated, Generation, Orientation, Outcome, Returned, Session, Settings};
+use super::super::{Alert, Call, Generated, Generation, Orientation, Outcome, Returned, Session, Settings};
 use crate::exchange::{letterbox, HttpNeed, HttpResponse, Machine, Need, Placement, Reply, ServiceError, Step, Transport};
 use crate::js::{lossy, units, utf16, Units};
 use risunest_ir::chat::AssetRef;
@@ -227,9 +227,6 @@ fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &mut Budget) {
         "portrait" => Orientation::Portrait,
         other => panic!("{id}: orientation {other}"),
     });
-    let options = get(entry, "options", b);
-    let characters = options.and_then(|options| get(options, "characters", b)).map_or(Value::Undefined, |characters| copy(characters, b).unwrap());
-    let use_coords = match options.and_then(|options| get(options, "use_coords", b)) { Some(Value::Bool(coords)) => Some(*coords), _ => None };
     let character_image = match get(entry, "character", b) {
         None => Some(Text::from_str("", b).unwrap()),
         Some(character) => get(character, "image", b).map(|image| text(image, b)),
@@ -239,8 +236,6 @@ fn replay_case(fixture: &Value, entry: &Value, result: &Value, b: &mut Budget) {
         negative: text(need(call, "neg", b), b),
         return_sd_data: text(need(call, "returnSdData", b), b),
         orientation,
-        characters,
-        use_coords,
         character_image,
     };
     let draws = Arc::new(AtomicUsize::new(0));
@@ -340,8 +335,6 @@ fn novelai_call(b: &Budget) -> Call {
         negative: Text::from_str("", b).unwrap(),
         return_sd_data: Text::from_str("inlay", b).unwrap(),
         orientation: None,
-        characters: Value::Undefined,
-        use_coords: None,
         character_image: Some(Text::from_str("assets/a.png", b).unwrap()),
     }
 }

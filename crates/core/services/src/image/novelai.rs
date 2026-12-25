@@ -49,8 +49,7 @@ pub(super) struct Draft {
     /// The JSON of the vibe encoding and strength pushed onto the reference arrays.
     vibe: Option<(Units, Units)>,
     reference: Option<Image>,
-    characters: Characters,
-    /// The owned bytes of `prompt`, `vibe` and `characters`, charged once the draft waits on a need.
+    /// The owned bytes of `prompt` and `vibe`, charged once the draft waits on a need.
     kept: Option<Charge>,
 }
 
@@ -58,68 +57,12 @@ impl Draft {
     /// Charges the copies the draft keeps while the branch waits on a need; a draft charged before keeps its charge.
     fn keep(&mut self, budget: &Budget) -> Result<(), Error> {
         if self.kept.is_none() {
-            let characters = [&self.characters.positive, &self.characters.negative, &self.characters.prompts];
-            let units = self.prompt.len() + self.vibe.as_ref().map_or(0, |(encoding, strength)| encoding.len() + strength.len())
-                + characters.into_iter().flatten().map(Vec::len).sum::<usize>();
+            let units = self.prompt.len() + self.vibe.as_ref().map_or(0, |(encoding, strength)| encoding.len() + strength.len());
             budget.work(units + 1)?;
             self.kept = Some(budget.reserve_owned(units.saturating_mul(2))?);
         }
         Ok(())
     }
-}
-
-/// `buildNAICharacterPrompts`: the JSON of each character in the three lists that hold it.
-struct Characters { use_coords: bool, positive: Vec<Units>, negative: Vec<Units>, prompts: Vec<Units> }
-
-/// A coordinate as NovelAI takes it. Anything but a finite number is `0`, where both at `0` leave the placement to it.
-fn position(value: Js<'_>) -> f64 {
-    match value { Js::Value(Value::Number(number)) if number.is_finite() => number.clamp(0.0, 0.9), _ => 0.0 }
-}
-
-fn characters(given: &Value, use_coords: Option<bool>, budget: &Budget) -> Result<Characters, Fault> {
-    let given = given.array().unwrap_or_default();
-    let mut built = Characters { use_coords: false, positive: Vec::new(), negative: Vec::new(), prompts: Vec::new() };
-    let mut placed = false;
-    for character in given {
-        // `c?.key`, where `null` reads as nothing given.
-        let field = |key: &str| -> Result<Js<'_>, Fault> {
-            if matches!(character, Value::Null | Value::Undefined) { return Ok(Js::Undefined); }
-            read(Js::Value(character), key, budget)
-        };
-        let (x, y) = (position(field("x")?), position(field("y")?));
-        placed |= x != 0.0 || y != 0.0;
-        let prompt = match field("prompt")? {
-            Js::Undefined | Js::Value(Value::Null | Value::Undefined) => Vec::new(),
-            prompt => weighted(&prompt.string().ok_or_else(|| thrown("TypeError: s.replaceAll is not a function"))?, budget)?,
-        };
-        let negative = match field("negative")? { Js::Undefined | Js::Value(Value::Null | Value::Undefined) => None, negative => Some(negative) };
-        let uc = |body: &mut Body, key: &str| match negative {
-            Some(negative) => body.value(key, negative, budget),
-            None => body.text(key, &[], budget),
-        };
-        let center = || -> Result<Body, Fault> {
-            let mut center = Body::new();
-            center.value("x", Js::Number(x), budget)?;
-            center.value("y", Js::Number(y), budget)?;
-            Ok(center)
-        };
-        let mut positive = Body::new();
-        positive.text("char_caption", &prompt, budget)?;
-        positive.single("centers", center()?);
-        built.positive.push(positive.finish());
-        let mut caption = Body::new();
-        uc(&mut caption, "char_caption")?;
-        caption.single("centers", center()?);
-        built.negative.push(caption.finish());
-        let mut entry = Body::new();
-        entry.text("prompt", &prompt, budget)?;
-        uc(&mut entry, "uc")?;
-        entry.object("center", center()?);
-        entry.raw("enabled", "true");
-        built.prompts.push(entry.finish());
-    }
-    built.use_coords = use_coords.unwrap_or(placed);
-    Ok(built)
 }
 
 enum Action {
@@ -402,7 +345,6 @@ impl Generation {
             }
         };
         let prompt = weighted(&self.prompt, budget)?;
-        let characters = characters(&self.characters, self.use_coords, budget)?;
         let family = family(self.settings.get("NAIImgModel", budget)?, budget)?;
         let seed = lodash_random(session, 4_294_967_295.0)?;
         let extra_noise_seed = lodash_random(session, 4_294_967_295.0)?;
@@ -416,7 +358,7 @@ impl Generation {
         let vibe = self.vibe(family, budget)?;
         let reference = is(read(config, "reference_mode", budget)?, "character") && (family.v45_full || family.v45_curated);
         let character_image = read(config, "character_image", budget)?.truthy();
-        let draft = Draft { prompt, width, height, family, seed, extra_noise_seed, skip_cfg, vibe, reference: None, characters, kept: None };
+        let draft = Draft { prompt, width, height, family, seed, extra_noise_seed, skip_cfg, vibe, reference: None, kept: None };
         if !reference { return self.novelai_source(session, draft, budget); }
         if !character_image { return self.read_character(Progress::ReferenceAsset(draft), budget); }
         self.letterbox(session, draft, Image::Stored("character_base64image"), budget)
@@ -607,28 +549,20 @@ impl Generation {
         parameters.raw("normalize_reference_strength_multiple", "true");
         parameters.raw("ucPreset", "3");
         parameters.raw("uncond_scale", "1");
-        for key in ["qualityToggle", "legacy_v3_extend", "legacy", "autoSmea"] { parameters.raw(key, "false"); }
-        let characters = &draft.characters;
-        let entries = |list_of: &[Units]| -> Result<String, Error> {
-            budget.work(list_of.iter().map(Vec::len).sum::<usize>() + 1)?;
-            Ok(list(&list_of.iter().collect::<Vec<_>>()))
-        };
-        let use_coords = if characters.use_coords { "true" } else { "false" };
-        parameters.raw("use_coords", use_coords);
-        if !characters.prompts.is_empty() { parameters.raw("characterPrompts", &entries(&characters.prompts)?); }
+        for key in ["qualityToggle", "legacy_v3_extend", "legacy", "autoSmea", "use_coords"] { parameters.raw(key, "false"); }
         let legacy_uc = field("legacy_uc")?;
         parameters.value("legacy_uc", legacy_uc, budget)?;
         let mut caption = Body::new();
         caption.text("base_caption", &draft.prompt, budget)?;
-        caption.raw("char_captions", &entries(&characters.positive)?);
+        caption.raw("char_captions", "[]");
         let mut prompt = Body::new();
         prompt.object("caption", caption);
-        prompt.raw("use_coords", use_coords);
+        prompt.raw("use_coords", "false");
         prompt.raw("use_order", "true");
         parameters.object("v4_prompt", prompt);
         let mut caption = Body::new();
         caption.text("base_caption", &self.negative, budget)?;
-        caption.raw("char_captions", &entries(&characters.negative)?);
+        caption.raw("char_captions", "[]");
         let mut negative = Body::new();
         negative.object("caption", caption);
         negative.value("legacy_uc", legacy_uc, budget)?;
