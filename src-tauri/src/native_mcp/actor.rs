@@ -300,7 +300,7 @@ impl Actor {
                     // A client closed while it waited for its turn asks nothing.
                     if !closed.load(Ordering::Acquire) {
                         if let Some(url) = url { page.post(PageRequest::OpenUrl { url }); }
-                        let Ok(answer) = page.ask(PageRequest::Prompt { message, default: None }).await else { return };
+                        let Ok(answer) = page.ask(PageRequest::Prompt { message }).await else { return };
                         text = answer;
                     }
                     let _ = out.send(Msg::Answer { prompt, text }).await;

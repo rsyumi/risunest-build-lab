@@ -1,17 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-speech.oracle.test.ts",
-  "fixtureSha256": "030e9cae547eb72aabf7c26e31c6822de0fde0457f022aea08b8832885608072",
+  "fixtureSha256": "ab23b9cac7253a960eb72b6ae054ad85f1bb90454b886a8548c5db64a26727fb",
   "tsSourceSha256": {
-    "src/ts/process/tts.ts": "61d04033aa846aa5b8a9b8c96aa9f5b0d7872b9e157f3301f3b7e56c9065b9c8",
-    "src/ts/process/ttsShared.ts": "b671b1d346f4aee77ee0707d58ea163c8170656491f4d7e752c7dabc6f462e61",
+    "src/ts/process/tts.ts": "c246889f9c8f015d427340a0e5c1ce38e3b4391f68389f8446106543067b6ea4",
     "src/ts/process/ttsHooks.ts": "a2336e06faddacb10bdc67851c596428269983d9d82ae7edf0e9271add464a70",
-    "src/ts/translator/translator.ts": "e51d10e2aeb8ca54beb10e38be98ac918409b755cc4a6f42482028d2cde0a403",
-    "src/ts/translator/webTranslator.ts": "1c13fa5087b73648335e9799fc12873f671149439a9c5633b88f2b558278a229",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/translator/translator.ts": "7e71f724d5a615f60aeb800a24ff944590cfcecab1bf70a6df8df8feb70a6231",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
     "src/ts/util/byteBudgetLru.ts": "d1177bf0916409d518f46e243fe677be61b60602c985f1ec43cdbdc57aae24e3",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/storage/accountAssetAccess.ts": "3528a522e2cb2702601c8f59a18d6e60e6205ab07415d2d9683dbe8b0df53bc0",
     "src/ts/storage/platformBlobStore.ts": "0536b923c56356e0377844032da9f8e3ba23e6938327dc20aebe44465e21fec5"
   },
@@ -857,7 +855,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E3%81%93%E3%82%93%E3%81%AB%E3%81%A1%E3%81%AF&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=こんにちは&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -933,7 +931,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E5%A4%B1%E6%95%97&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=失敗&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -991,7 +989,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E5%A4%B1%E6%95%97&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=失敗&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1061,7 +1059,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E5%9E%8B&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=型&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1131,7 +1129,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E5%9E%8B&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=型&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1201,7 +1199,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "/audio_query?text=%E6%97%A2%E5%AE%9A&speaker=3",
+            "url": "/audio_query?text=既定&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1277,7 +1275,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E8%A8%AD%E5%AE%9A&speaker=8",
+            "url": "http://localhost:50021/audio_query?text=設定&speaker=8",
             "headers": [
               [
                 "Content-Type",
@@ -1353,7 +1351,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=a%20b%26c%3Dd%23e%2Ff%3Fg%20%22h%22%20%ED%95%9C%20%F0%9F%98%80&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=a b&c=d#e/f?g \"h\" 한 😀&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1410,54 +1408,6 @@
       }
     },
     {
-      "id": "vox-query-lone-surrogate",
-      "result": {
-        "hookText": "Half a pair",
-        "requests": [
-          {
-            "transport": "webview",
-            "method": "POST",
-            "url": "https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&dt=t&sl=auto&tl=ja",
-            "headers": [
-              [
-                "Content-Type",
-                "application/x-www-form-urlencoded;charset=UTF-8"
-              ]
-            ],
-            "body": "q=Half%20a%20pair"
-          }
-        ],
-        "sleeps": [],
-        "assets": [],
-        "cache": [
-          [
-            "get",
-            "[false,\"google\",\"auto\",\"en\",\"ja\",null,false]half \ud800 pair",
-            null
-          ],
-          [
-            "set",
-            "[false,\"google\",\"auto\",\"en\",\"ja\",null,false]half \ud800 pair",
-            "Half a pair"
-          ],
-          [
-            "get",
-            "[true,\"google\",\"auto\",\"en\",\"ja\",null,false]Half a pair",
-            null
-          ],
-          [
-            "set",
-            "[true,\"google\",\"auto\",\"en\",\"ja\",null,false]Half a pair",
-            "half \ud800 pair"
-          ]
-        ],
-        "alerts": [
-          "TTS Error: URIError: URI malformed"
-        ],
-        "playbacks": []
-      }
-    },
-    {
       "id": "vox-query-not-json",
       "result": {
         "hookText": "Garbage",
@@ -1477,7 +1427,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E3%81%94%E3%81%BF&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=ごみ&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1537,7 +1487,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E3%83%8C%E3%83%AB&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=ヌル&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1741,7 +1691,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E3%82%AA%E3%83%95%E3%83%A9%E3%82%A4%E3%83%B3&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=オフライン&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -1801,7 +1751,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E3%81%AA%E3%81%97&speaker=1",
+            "url": "http://localhost:50021/audio_query?text=なし&speaker=1",
             "headers": [
               [
                 "Content-Type",
@@ -1873,7 +1823,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "http://localhost:50021/audio_query?text=%E4%B8%80%E8%A1%8C%E7%9B%AE%0A%0A%E4%BA%8C%E8%A1%8C%E7%9B%AE&speaker=3",
+            "url": "http://localhost:50021/audio_query?text=一行目\n\n二行目&speaker=3",
             "headers": [
               [
                 "Content-Type",
@@ -2889,7 +2839,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -2924,7 +2874,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -2971,7 +2921,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3027,7 +2977,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3043,7 +2993,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3092,7 +3042,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3120,7 +3070,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3198,7 +3148,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3214,7 +3164,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3251,7 +3201,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3280,7 +3230,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3311,7 +3261,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3342,7 +3292,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3373,7 +3323,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3404,7 +3354,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3435,7 +3385,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3480,7 +3430,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3527,7 +3477,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",
@@ -3564,7 +3514,7 @@
           {
             "transport": "webview",
             "method": "POST",
-            "url": "https://router.huggingface.co/hf-inference/models/synthetic/tts-model",
+            "url": "https://api-inference.huggingface.co/models/synthetic/tts-model",
             "headers": [
               [
                 "Authorization",

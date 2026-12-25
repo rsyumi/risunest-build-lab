@@ -149,7 +149,6 @@ function writeSay() {
         replies: [google('設定'), json({ accent_phrases: [], kana: null, outputStereo: true, extra: 1 }), audio('vox', 'audio/wav')],
     })
     add('vox-query-text-characters', 'VOICEVOX', { ...vox, text: 'Characters', replies: [google('a b&c=d#e/f?g "h" 한 😀'), json(voxQuery), audio('vox', 'audio/wav')] })
-    add('vox-query-lone-surrogate', 'VOICEVOX', { ...vox, text: 'Half a pair', replies: [google('half \ud800 pair')], engine: 'TTS Error: ' })
     add('vox-query-not-json', 'VOICEVOX', { ...vox, text: 'Garbage', replies: [google('ごみ'), text('not json'), ], engine: 'TTS Error: ' })
     add('vox-query-null', 'VOICEVOX', { ...vox, text: 'Null', replies: [google('ヌル'), json(null)] })
     add('vox-translation-alert', 'VOICEVOX', { ...vox, text: 'Untranslated', replies: [text('Server Error', 500), json(voxQuery), audio('vox', 'audio/wav')] })

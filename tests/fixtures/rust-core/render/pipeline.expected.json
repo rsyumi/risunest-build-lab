@@ -1,16 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/render-pipeline.oracle.test.ts",
-  "fixtureSha256": "fde8ac242972ba3ecbce73f4866d1bf6c414ef1fbc13367e106963c83780718c",
+  "fixtureSha256": "ab62fbbc2c41861f54bfcc7c5d548b06665fd05dcbc0118bdd49573e4417240d",
   "tsSourceSha256": {
-    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
-    "src/ts/parser/displayMarkdown.svelte.ts": "b2ac5fed6d66a13e439edb9fb340f1823f6cdf593d86f94de90f65fa06bd93ad",
-    "src/ts/parser/displayAssets.svelte.ts": "269fd8a3d8da3bc7713718ecf1eb2d1434d1f85c572f1c786bc79cf972f83eae",
-    "src/ts/parser/thoughts.ts": "ccca529377cf720e872206599ef0020da9bc81008b214c1cd36b2a89c2e5c421",
+    "src/ts/parser/parser.svelte.ts": "d9b302ecc8a15525bc13a8a59443c3029c1d63673ad620b8ef3d4aff5f5815b7",
     "src/ts/parser/assetLookup.ts": "2848d50670545c9fa52848f7fac030ab9410dc066110bbe39800680d2aa8a614",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
+    "src/ts/process/scripts.ts": "8458d894b759bc46a72ed8f3c38ee2cede142e962d03e22f95db6d3877192f6c",
     "src/ts/process/files/inlayRenderSource.ts": "698af8a928379230b46ad4a0aa1bffe97c15fead22f3679cc9044bf8b153d847",
-    "src/ts/parser/cbsSyntax.ts": "b5c085a0d4fe83b3e00b8c35d8db33903d1804ce151c6188afc3a2e2d059ae34"
+    "src/ts/parser/cbsSyntax.ts": "5604d0a0006b4687920ed2b738d81691640841e51dd2b3988eab672ccf4227c9"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1303,7 +1300,7 @@
     {
       "id": "assets-hide-images",
       "result": {
-        "output": "<p><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video><br>\n<img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div><br>\n/hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem;\"/></div><br>\n/hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\"/></p>\n",
+        "output": "<p><video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video></p>\n  <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div>\n    risu://assets/char.png ",
         "host": {
           "assetWidth": 2,
           "hideAllImages": true,
@@ -1348,6 +1345,11 @@
         "files": [
           [
             0,
+            "assets/char.png",
+            "risu://assets/char.png"
+          ],
+          [
+            0,
             "assets/clip.mp4",
             "risu://assets/clip.mp4"
           ],
@@ -1355,110 +1357,23 @@
             0,
             "assets/music.mp3",
             "risu://assets/music.mp3"
+          ],
+          [
+            0,
+            "assets/user.png",
+            "risu://assets/user.png"
           ]
         ],
         "images": [],
         "scripts": [
           [
-            "<img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div>\n /hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem;\"/></div>\n /hidden-image.svg {{inlay::i1}}",
-            "<img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div>\n /hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem;\"/></div>\n /hidden-image.svg {{inlay::i1}}"
+            " <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n  <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div>\n    risu://assets/char.png {{inlay::i1}}",
+            " <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n  <div risu-ctrl=\"bgm___auto___risu://assets/music.mp3\" style=\"display:none;\"></div>\n    risu://assets/char.png {{inlay::i1}}"
           ]
         ],
         "inlayCalls": [
           "i1"
         ],
-        "math": [],
-        "highlights": [],
-        "firstSlot": 0,
-        "registrations": []
-      }
-    },
-    {
-      "id": "assets-hide-images-every-tag",
-      "result": {
-        "output": "<p>/hidden-image.svg /hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> |</p>\n<p>/hidden-image.svg /hidden-image.svg <video autoplay muted loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video></p>\n",
-        "host": {
-          "assetWidth": -1,
-          "hideAllImages": true,
-          "characterImage": "assets/char.png",
-          "userImage": "assets/user.png",
-          "quotes": {
-            "customQuotes": false,
-            "customQuotesData": [
-              "“",
-              "”",
-              "‘",
-              "’"
-            ],
-            "unformatQuotes": false,
-            "blockquoteStyling": null
-          }
-        },
-        "lookups": [
-          [
-            0,
-            "additional",
-            "clip",
-            {
-              "srcPaths": [
-                "assets/clip.mp4"
-              ],
-              "ext": "mp4"
-            }
-          ]
-        ],
-        "files": [
-          [
-            0,
-            "assets/clip.mp4",
-            "risu://assets/clip.mp4"
-          ]
-        ],
-        "images": [],
-        "scripts": [
-          [
-            "/hidden-image.svg /hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> |\n\n/hidden-image.svg /hidden-image.svg <video autoplay muted loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n",
-            "/hidden-image.svg /hidden-image.svg <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> <img src=\"/hidden-image.svg\" alt=\"\" style=\" \"/> |\n\n/hidden-image.svg /hidden-image.svg <video autoplay muted loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n"
-          ]
-        ],
-        "inlayCalls": [],
-        "math": [],
-        "highlights": [],
-        "firstSlot": 0,
-        "registrations": []
-      }
-    },
-    {
-      "id": "assets-hide-images-back",
-      "result": {
-        "output": "x  y <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem;\"/></div>\n <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem; \"/>",
-        "host": {
-          "assetWidth": 2.5,
-          "hideAllImages": true,
-          "characterImage": "assets/db-char.png",
-          "userImage": "assets/db-user.png",
-          "quotes": {
-            "customQuotes": false,
-            "customQuotesData": [
-              "“",
-              "”",
-              "‘",
-              "’"
-            ],
-            "unformatQuotes": false,
-            "blockquoteStyling": null
-          }
-        },
-        "lookups": [],
-        "files": [],
-        "images": [],
-        "scripts": [
-          [
-            "x  y <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem;\"/></div>\n <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem; \"/>",
-            "x  y <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem;\"/></div>\n <img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2.5rem; \"/>"
-          ]
-        ],
-        "inlayCalls": [],
         "math": [],
         "highlights": [],
         "firstSlot": 0,
@@ -2712,64 +2627,6 @@
           ]
         ],
         "inlayCalls": [],
-        "math": [],
-        "highlights": [],
-        "firstSlot": 0,
-        "registrations": []
-      }
-    },
-    {
-      "id": "assets-tauri-hide-images",
-      "result": {
-        "output": "<p><img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> /hidden-image.svg /hidden-image.svg <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video><br>\n<img src=\"/hidden-image.svg\" alt=\"\"/> <div class=\"risu-inlay-image\"><img src=\"/hidden-image.svg\" alt=\"\"/></div></p>\n",
-        "host": {
-          "assetWidth": 2,
-          "hideAllImages": true,
-          "characterImage": "assets/char.png",
-          "userImage": "assets/user.png",
-          "quotes": {
-            "customQuotes": false,
-            "customQuotesData": [
-              "“",
-              "”",
-              "‘",
-              "’"
-            ],
-            "unformatQuotes": false,
-            "blockquoteStyling": null
-          }
-        },
-        "lookups": [
-          [
-            0,
-            "additional",
-            "clip",
-            {
-              "srcPaths": [
-                "assets/clip.mp4"
-              ],
-              "ext": "mp4"
-            }
-          ]
-        ],
-        "files": [
-          [
-            0,
-            "assets/clip.mp4",
-            "risu://assets/clip.mp4"
-          ]
-        ],
-        "images": [],
-        "scripts": [
-          [
-            "<img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> /hidden-image.svg /hidden-image.svg <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n {{inlay::i1}} {{inlayed::i2}}",
-            "<img src=\"/hidden-image.svg\" alt=\"\" style=\"max-width:2rem; \"/> /hidden-image.svg /hidden-image.svg <video controls autoplay loop><source src=\"risu://assets/clip.mp4\" type=\"video/mp4\"></video>\n {{inlay::i1}} {{inlayed::i2}}"
-          ]
-        ],
-        "inlayCalls": [
-          "i1",
-          "i2"
-        ],
         "math": [],
         "highlights": [],
         "firstSlot": 0,

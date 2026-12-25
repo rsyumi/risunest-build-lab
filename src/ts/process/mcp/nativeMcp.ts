@@ -21,9 +21,9 @@ export type NativeOutage = { entry: string, error: string, retryMs: number }
 type PageRequest =
     | { kind: 'approveStdio', id: number, entry: string }
     | { kind: 'openUrl', id: number, url: string }
-    | { kind: 'prompt', id: number, message: string, default?: string }
+    | { kind: 'prompt', id: number, message: string }
     | { kind: 'loadGoogleSearch', id: number }
-    | { kind: 'storeGoogleSearch', id: number, loadId: number, key: string, engine: string, base: string }
+    | { kind: 'storeGoogleSearch', id: number, loadId: number, key: string, engine: string }
     | { kind: 'loadRefresh', id: number, entry: string }
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
     | { kind: 'outages', id: number, failed: NativeOutage[], working: string[] }
@@ -63,7 +63,7 @@ export function closeNativeStdio(entry: string): void {
 
 type PageSession = {
     closed: boolean
-    googleSearch?: { id: number, db: WeakRef<object>, key: unknown, engine: unknown, base: unknown }
+    googleSearch?: { id: number, db: WeakRef<object>, key: unknown, engine: unknown }
 }
 
 // Preserve truthiness for the handshake without serializing arbitrary malformed objects.
@@ -116,7 +116,7 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
             const { alertInput } = await import('src/ts/alert')
             if (page.closed) return
             let text = ''
-            try { text = await alertInput(request.message, [], request.default) } catch { /* The client reads a failed prompt as no input. */ }
+            try { text = await alertInput(request.message) } catch { /* The client reads a failed prompt as no input. */ }
             return answer(JSON.stringify(text ?? ''))
         }
         case 'loadGoogleSearch': {
@@ -125,9 +125,8 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
             const db = DBState.db
             const key = db.risunestGoogleSearchApiKey
             const engine = db.risunestGoogleSearchEngineId
-            const base = db.risunestGoogleSearchBaseUrl
-            page.googleSearch = { id: request.id, db: new WeakRef(db), key, engine, base }
-            return answer(JSON.stringify([googleSetting(key), googleSetting(engine), googleSetting(base)]))
+            page.googleSearch = { id: request.id, db: new WeakRef(db), key, engine }
+            return answer(JSON.stringify([googleSetting(key), googleSetting(engine)]))
         }
         case 'storeGoogleSearch': {
             const { DBState } = await import('src/ts/stores.svelte')
@@ -137,13 +136,11 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
             if (!loaded || loaded.id !== request.loadId) return answer(null)
             page.googleSearch = undefined
             if (loaded.db.deref() !== db || loaded.key !== db.risunestGoogleSearchApiKey
-                || loaded.engine !== db.risunestGoogleSearchEngineId
-                || loaded.base !== db.risunestGoogleSearchBaseUrl) return answer(null)
-            // Keep malformed originals intact. The native client can use the entered values in memory.
-            if ([loaded.key, loaded.engine, loaded.base].some(value => value != null && typeof value !== 'string')) return answer('false')
+                || loaded.engine !== db.risunestGoogleSearchEngineId) return answer(null)
+            // Keep malformed originals intact. The native client can use the entered pair in memory.
+            if ([loaded.key, loaded.engine].some(value => value != null && typeof value !== 'string')) return answer('false')
             db.risunestGoogleSearchApiKey = request.key
             db.risunestGoogleSearchEngineId = request.engine
-            db.risunestGoogleSearchBaseUrl = request.base
             return answer('true')
         }
         case 'loadRefresh': {

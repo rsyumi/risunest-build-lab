@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
-  "fixtureSha256": "75d11815baf19e0a5385f78e2e7bce333cc7d0713a71e0fc598876bf6513288e",
+  "fixtureSha256": "5422dcc82f4302f72585b6aaf700390aba7259f3adec76c5c1a52f52ed75df9b",
   "tsSourceSha256": {
-    "src/ts/text/textService.ts": "05b02ade90dcf292c8172a9f7856f3e762fb53d91c5fa80a3c3d2ce8e6147b28",
-    "src/ts/text/webEngine.ts": "aeb64e43d19b154512d9311d0b752c4102fd871d83bbc733dd07d41b6b750718",
-    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
+    "src/ts/text/textService.ts": "75e33a733a611fcc08a5e264ecf62442de8a91325e8ac3b666fa20b77b593f40",
+    "src/ts/text/webEngine.ts": "9c3e71fb747c219545eba49657d90e74a77b401bd584a824562f0541b032d05a",
+    "src/ts/parser/parser.svelte.ts": "5298ea3a8dc0fd01aec43ffea04723e119da24b2984e25d4494f7cf47de2fce8",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
-    "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
-    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/storage/databasePreparation.ts": "673d34f412aa30243c220a691581d90d9a9e26a7fc8d128268b062d1f5ea3969"
+    "src/ts/process/scripts.ts": "cfe17a93d449babe00b79605385aa6f77d31cdf374b6f5b6a070606e415b2e02",
+    "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
+    "src/ts/process/modules.ts": "d52c3b15ba4d871555469fc3f3088cf4ac5dc9b8dccd94fb808234315e5e24c3",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/storage/databasePreparation.ts": "d7e56a7bbab000765cab5f21c4b33f56d234897e78d2fe170536ffaff6712ad2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -11802,85 +11802,6 @@
             ]
           ],
           "highlights": [
-            [],
-            []
-          ]
-        },
-        "draws": 0
-      }
-    },
-    {
-      "id": "markdown-inline",
-      "result": {
-        "request": {
-          "texts": [
-            {
-              "text": "plain"
-            },
-            {
-              "text": "**bold** and \"spoken\""
-            },
-            {
-              "text": "one\n\ntwo\n"
-            },
-            {
-              "text": "\n    # Title\n    - a\n"
-            },
-            {
-              "text": "a & b <b>c</b>"
-            },
-            {
-              "text": ""
-            },
-            {
-              "text": "$$x$$ *y*"
-            }
-          ],
-          "inline": true,
-          "error": "Error",
-          "quotes": {
-            "customQuotes": false,
-            "customQuotesData": [
-              "“",
-              "”",
-              "‘",
-              "’"
-            ],
-            "unformatQuotes": false,
-            "blockquoteStyling": false
-          },
-          "js": {
-            "caseUnicode": "unicode16",
-            "segmenter": "unicode16"
-          }
-        },
-        "result": {
-          "html": [
-            "plain",
-            "<strong>bold</strong> and <mark risu-mark=\"quote2\">“spoken”</mark>",
-            "one<br>\n<br>\ntwo<br>\n",
-            "<br>\n# Title<br>\n- a<br>\n",
-            "a &amp; b <b>c</b>",
-            "",
-            "<span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi>x</mi></mrow><annotation encoding=\"application/x-tex\">x</annotation></semantics></math></span> <em>y</em>"
-          ],
-          "math": [
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            [
-              "<span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mi>x</mi></mrow><annotation encoding=\"application/x-tex\">x</annotation></semantics></math></span>"
-            ]
-          ],
-          "highlights": [
-            [],
-            [],
-            [],
-            [],
-            [],
             [],
             []
           ]

@@ -1497,7 +1497,7 @@ fn isolated_units_created_during_preparation_are_replaced_in_the_wire_body() {
     let budget = effect_budget();
     let message = PromptMessage::new(Role::User, Text::from_units(&[0xD800, 0xE9B8, b'x' as u16, 0xE9B9, 0xDC00], &budget).unwrap());
     let outcome = PromptOutcome::Ready(PromptOutput { prompt_text: None, messages: vec![message], input_tokens: 8.0, output_tokens: 64.0, max_tokens: 64.0,
-        max_context: 4096.0, biases: Vec::new(), effects: Vec::new() });
+        max_context: 4096.0, token_breakdown: Vec::new(), biases: Vec::new(), effects: Vec::new() });
     let prepared = preparation_from_outcome(&snapshot, Ok(outcome), Vec::new()).result.unwrap().turn();
     let body: Value = serde_json::from_slice(&service::wire_body(&snapshot, &prepared)).unwrap();
     assert_eq!(body["messages"], json!([{"role":"user","content":"\u{fffd}{x}\u{fffd}"}]));
@@ -2042,9 +2042,11 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 
 // The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
 // `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
-// in the token total and in the final recheck, which empties removable entries or fails the send.
+// in the token total and in the final recheck, which empties removable entries or fails the send. The listener of
+// `tokens-request-edit` moves, rewrites, removes, repeats and adds messages, which decides the part of the prompt each
+// token is counted under.
 #[test]
-fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
+fn lua_edited_requests_count_as_the_recorded_send_counted_them() {
     use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
@@ -2070,7 +2072,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded) {
         assert_eq!(case["id"], recorded["id"]);
         let id = case["id"].as_str().unwrap();
-        if !id.starts_with("multimodal-") { continue; }
+        if !id.starts_with("multimodal-") && id != "tokens-request-edit" { continue; }
         rows += 1;
         let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
         let mut root = view.get("root").cloned().unwrap_or_else(|| {
@@ -2091,7 +2093,8 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
                 let messages: Vec<Value> = turn.buffered_messages().unwrap().iter().map(prepared).collect();
                 media += turn.buffered_messages().unwrap().iter().filter(|message| message.multimodals.as_ref().is_some_and(|entries| !entries.is_empty())).count();
                 let got = json!({"sent": true, "messages": messages,
-                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context}});
+                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context,
+                        "tokenBreakdown": turn.token_breakdown}});
                 let want = json!({"sent": result["sent"], "messages": result["request"]["prompt_chat"].as_array().map(|messages| messages.iter().map(sent).collect::<Vec<_>>()),
                     "generation": result["generation"]});
                 if got != want { failures.push(format!("{id}:\n  want {want}\n  got  {got}")); }
@@ -2102,8 +2105,8 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Every sent row carries its media into the request.
-    assert_eq!((rows, media), (8, 7));
+    // Every sent media row carries its media into the request.
+    assert_eq!((rows, media), (9, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.
@@ -2779,7 +2782,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let budget = effect_budget();
     let ready = |tokens, effects| PromptOutcome::Ready(PromptOutput { prompt_text: None, messages: Vec::new(), input_tokens: tokens,
-        output_tokens: 1.0, max_tokens: 1.0, max_context: 4096.0, biases: Vec::new(), effects });
+        output_tokens: 1.0, max_tokens: 1.0, max_context: 4096.0, token_breakdown: Vec::new(), biases: Vec::new(), effects });
     let effects = || vec![lore_variable("__internal_ka_written", &budget),
         Effect::ChatField { field: Text::from_str("lastMemory", &budget).unwrap(), value: Ir::Text(Text::from_str("memory", &budget).unwrap()) }];
     // The author note is text only.

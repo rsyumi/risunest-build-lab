@@ -180,8 +180,7 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
     params.set("response_type", "code");
     params.set("redirect_uri", REDIRECT);
     params.set("scope", "");
-    let state = ctx.with(State::uuid)?;
-    params.set("state", &lossy(&state));
+    params.set("state", &lossy(&ctx.with(State::uuid)?));
     params.set("code_challenge", &challenge);
     params.set("code_challenge_method", "S256");
     authorization.set_search_params(&params)?;
@@ -204,14 +203,6 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
         return Err(thrown("Error: Failed to get authorization code from helper"));
     }
     let payload = read(Js::Value(&helper), "payload", &budget)?;
-    // `payload?.state !== state`: the code of another login is never exchanged.
-    let returned = match payload {
-        Js::Undefined | Js::Value(Value::Undefined | Value::Null) => Js::Undefined,
-        payload => read(payload, "state", &budget)?,
-    };
-    if !matches!(returned, Js::Value(Value::Text(returned)) if returned.units().eq(state.iter().copied())) {
-        return Err(thrown("Error: OAuth state mismatch"));
-    }
     let token_endpoint = read(Js::Value(&urls), "token_endpoint", &budget)?;
     let token_url = to_string(token_endpoint, &budget)?;
     let code = read(payload, "code", &budget)?;

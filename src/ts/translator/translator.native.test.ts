@@ -34,7 +34,7 @@ const answers: Record<string, (request: Request) => unknown> = {
     text_cbs: ({ texts }) => ({ revision: 1, texts: texts.map(({ text }: Request) => ({ text: cbs(text), writes: [], reads: [], untracked: false })) }),
     text_scripts: ({ text }) => ({ revision: 1, text: text.replace('**cat**', '_dog_'), edits: [], emotions: [], skipped: false }),
     text_display: ({ text }) => ({ session: null, step: { kind: 'done', text: text.replace('**cat**', '_dog_'), edits: [], emotions: [], reads: [], untracked: false } }),
-    text_markdown: ({ texts, inline }) => texts.map(({ text }: Request) => ({ kind: 'html', html: inline ? markdown(text) : `<p>${markdown(text)}</p>\n` })),
+    text_markdown: ({ texts }) => texts.map(({ text }: Request) => ({ kind: 'html', html: markdown(text) })),
 }
 const requests: [string, Request][] = []
 

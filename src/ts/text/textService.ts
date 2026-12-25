@@ -293,13 +293,10 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
     }
 }
 
-/**
- * `renderMarkdown` for each text, with `inline` as the content of an element, without paragraphs. The HTML is not
- * sanitized: a caller that shows it passes it through DOMPurify first.
- */
-export async function renderMarkdownTexts(texts: string[], options: { inline?: boolean } = {}): Promise<string[]> {
-    if (!isTauri) return (await webEngine()).renderMarkdownTexts(texts, options)
-    return renderMarkdownNatively(texts, options)
+/** `renderMarkdown` for each text. The HTML is not sanitized: a caller that shows it passes it through DOMPurify first. */
+export async function renderMarkdownTexts(texts: string[]): Promise<string[]> {
+    if (!isTauri) return (await webEngine()).renderMarkdownTexts(texts)
+    return renderMarkdownNatively(texts, {})
 }
 
 /** `parseMarkdownSafe` for each text: HTML that can be shown. */
@@ -466,7 +463,7 @@ type MarkdownReply = { kind: 'html', html: WireText } | { kind: 'math', tex: Wir
 
 /** The core renders the Markdown and asks for the KaTeX and highlight.js parts of the texts that have any. */
 async function renderMarkdownNatively(
-    texts: string[], options: { highlight?: boolean, postTranslation?: boolean, releaseNotes?: boolean, inline?: boolean }, settings?: MarkdownRenderSettings,
+    texts: string[], options: { highlight?: boolean, postTranslation?: boolean, releaseNotes?: boolean }, settings?: MarkdownRenderSettings,
 ): Promise<string[]> {
     const quotes = untrack(() => {
         const { customQuotes, customQuotesData, unformatQuotes, blockquoteStyling } = settings ?? DBState.db
