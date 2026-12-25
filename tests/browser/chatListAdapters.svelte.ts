@@ -1,5 +1,4 @@
-import { get, writable } from 'svelte/store'
-import { doingChat } from '../../src/ts/process/generationState'
+import { writable } from 'svelte/store'
 import type { character, Database } from '../../src/ts/storage/database.svelte'
 export { languageEnglish as language } from '../../src/lang/en'
 export { sortableOptions } from '../../src/ts/sortableOptions'
@@ -13,9 +12,9 @@ export const DBState = $state({ db: { characters: [{
 export const selectedCharID = writable(0)
 export const bookmarkListOpen = writable(false)
 export const isWorkingSetCharacterStub = () => false
-// The app saves the edited list, which it refuses during a reply; the fixture only has to show it.
+// The app saves the edited list; the fixture only has to show it.
 export const editSelectedChatList = async (_characterId: string, _reason: string, edit: (character: character) => string | null | false) =>
-    !get(doingChat) && edit(DBState.db.characters[0] as character) !== false
+    edit(DBState.db.characters[0] as character) !== false
 // What the user answers in the chat options and input dialogs, in order.
 export const dialogAnswers: unknown[] = []
 export const alertChatOptions = async () => dialogAnswers.shift() as number

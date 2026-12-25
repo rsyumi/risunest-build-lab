@@ -14,7 +14,6 @@
     import LoadingIndicator from '../UI/GUI/LoadingIndicator.svelte'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import { beginDisplayRender } from 'src/ts/process/displayRenderActivity'
-    import { supersededReason } from 'src/ts/abortSignals'
 
     let {
         source,
@@ -51,7 +50,7 @@
             selectionRevision++
             if (preparing && identity === selectionIdentity) return
             historyRevision = revision ?? ''
-            if (identity !== selectionIdentity) activeController?.abort(supersededReason)
+            if (identity !== selectionIdentity) activeController?.abort()
             else if (failed) retry++
             selectionIdentity = identity
         }, () => projection?.context.parserContext.historyAccess?.dependencies),
@@ -101,7 +100,7 @@
                 parseFirst,
                 // Abort first so the stale render is discarded rather than shown as failed.
                 onStale: () => {
-                    controller.abort(supersededReason)
+                    controller.abort()
                     retry++
                 },
             }),
@@ -127,7 +126,7 @@
                 endRender()
             })
         return () => {
-            controller.abort(supersededReason)
+            controller.abort()
             if (activeController === controller) activeController = null
             lease?.release()
             endRender()
@@ -147,7 +146,7 @@
     >
         <span>{language.chatDataLoadFailed}</span>
         <button
-            class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
+            class="risu-btn risu-btn-outlined rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg"
             onclick={() => (retry += 1)}
         >
             {language.hypaV3Modal.retry}

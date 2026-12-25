@@ -5,7 +5,7 @@
     import { selectSingleFile } from "src/ts/util";
     import { selectedCharID } from 'src/ts/stores.svelte';
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
-    import { saveAsset, downloadFile } from "src/ts/globalApi.svelte";
+    import { saveAsset, downloadFile, globalFetch } from "src/ts/globalApi.svelte";
     import { isTauri } from "src/ts/platform"
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -16,62 +16,30 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
-    import { getAbortSignal, onDestroy, untrack } from "svelte";
-    import type { WavespeedModel } from "src/ts/process/wavespeedModels";
-    import { tokenizePreset } from "src/ts/process/prompt";
-    import { countTogether, getCharToken } from "src/ts/tokenizer";
+    import { untrack } from "svelte";
     import { PlusIcon, PencilIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon } from "@lucide/svelte";
     import { alertError, alertInput, alertConfirm, alertNormal } from "src/ts/alert";
-    import { createHypaV3Preset, type HypaV3Preset } from "src/ts/process/memory/hypav3";
-    import type { PreparedNativeHypaV3PresetJsonContent } from "src/ts/storage/nativeFileJobs";
+    import { createHypaV3Preset } from "src/ts/process/memory/hypav3";
+    import HypaV3RatioEstimate from "./HypaV3RatioEstimate.svelte";
 
-    let { active = true }: { active?: boolean } = $props();
     let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0);
 
-    // HypaV3
-    const presetImportKeys = new WeakMap<typeof DBState.db, string>()
-    let mounted = true
-    onDestroy(() => { mounted = false })
-
-    function parseHypaV3Preset(bytes: Uint8Array): HypaV3Preset[] {
-        const imported = JSON.parse(Buffer.from(bytes).toString('utf-8'))
-        if (imported.type !== 'risu' || !imported.data) return []
-        return [createHypaV3Preset(imported.data.name || "Imported Preset", imported.data.settings || {})]
-    }
-
-    async function importHypaV3Preset() {
-        const db = DBState.db
-        const append = async ([preset]: HypaV3Preset[]) => {
-            if (!mounted || db !== DBState.db) return
-            if (!preset) return
-            db.hypaV3Presets.push(preset)
-            db.hypaV3PresetId = db.hypaV3Presets.length - 1
-            alertNormal(language.successImport)
+    async function importComfyWorkflow() {
+        const file = await selectSingleFile(['json'])
+        if (!file) {
+            return
         }
+        const text = new TextDecoder().decode(file.data)
         try {
-            if (isTauri) {
-                const { importNativeEditorJsonFromPicker } = await import("src/ts/storage/nativeEditorJsonImportRoute")
-                const operationKey = presetImportKeys.get(db) ?? `hypa-v3-preset-import:${crypto.randomUUID()}`
-                presetImportKeys.set(db, operationKey)
-                await importNativeEditorJsonFromPicker({
-                    destination: 'hypaV3PresetJson', label: 'HypaV3 preset', extensions: ['json'],
-                    operationKey,
-                    isCurrent: () => mounted && db === DBState.db,
-                    limitCode: 'native-hypa-preset-import-limit',
-                    parseCompatibility: parseHypaV3Preset,
-                    map: content => [(content as PreparedNativeHypaV3PresetJsonContent).nativeMapping.preset],
-                }, append)
-            } else {
-                const bytes = (await selectSingleFile(['json']))?.data
-                if (bytes) await append(parseHypaV3Preset(bytes))
-            }
-        } catch (error) {
-            if (!mounted || db !== DBState.db || (error instanceof DOMException && error.name === 'AbortError')) return
-            if (error && typeof error === 'object' && 'code' in error && error.code === 'invalid-hypa-preset-file') return
-            alertError(`${error}`)
+            JSON.parse(text)
+        } catch {
+            alertError(language.comfyWorkflowInvalidJson)
+            return
         }
+        DBState.db.comfyConfig.workflow = text
     }
 
+    // HypaV3
     $effect(() => {
         const settings = DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]?.settings;
         const currentValue = settings?.similarMemoryRatio;
@@ -106,53 +74,22 @@
         })
     });
 
-    async function getMaxMemoryRatio(): Promise<number> {
-        const db = DBState.db;
-        const char = db.characters[$selectedCharID];
-        const [promptTemplateToken, charToken] = await countTogether(
-            db,
-            () => tokenizePreset(db.promptTemplate, false, db),
-            () => getCharToken(char, db),
-        );
-        const maxLoreToken = char.loreSettings?.tokenBudget ?? DBState.db.loreBookToken;
-        const maxResponse = DBState.db.maxResponse;
-        const requiredToken = promptTemplateToken + charToken.persistant + Math.min(charToken.dynamic, maxLoreToken) + maxResponse * 3;
-        const maxContext = DBState.db.maxContext;
-
-        if (maxContext === 0) {
-            return 0;
-        }
-
-        const maxMemoryRatio = Math.max((maxContext - requiredToken) / maxContext, 0);
-
-        return parseFloat(maxMemoryRatio.toFixed(2));
-    }
     // End HypaV3
 
     // wavespeed
+    interface WavespeedModel {
+        model_id: string;
+        name: string;
+        base_price?: number;
+        supportsImageInput: boolean;
+        supportsLoras: boolean;
+    }
     interface LoraItem {
         path: string;
         scale: number;
     }
     let wavespeedModels = $state<WavespeedModel[]>([]);
     let isWavespeedLoading = $state(false);
-    let wavespeedRefresh: { key: string; signal: AbortSignal } | undefined;
-
-    // The button also unmounts when the legacy image accordion closes.
-    function trackWavespeedRefresh(_button: HTMLButtonElement) {
-        $effect(() => {
-            if (!active) return;
-            const storedKey = DBState.db.wavespeedImage.key;
-            const key = typeof storedKey === 'object' ? '' : String(storedKey ?? '');
-            wavespeedRefresh = { key, signal: getAbortSignal() };
-            return () => {
-                wavespeedRefresh = undefined;
-                isWavespeedLoading = false;
-                wavespeedModels = [];
-            };
-        });
-    }
-
     let wavespeedSearchQuery = $state("");
     let loraDraft = $state.raw<{ saved: LoraItem[], rows: LoraItem[] }>();
     let wavespeedLoras = $derived.by(() => {
@@ -177,55 +114,85 @@
      * https://wavespeed.ai/docs/docs-common-api/models
      */
     async function fetchWavespeedModels() {
-        if (!wavespeedRefresh || isWavespeedLoading) return;
-        const { key, signal } = wavespeedRefresh;
-        if (!key.trim()) {
+        if (!DBState.db.wavespeedImage.key || DBState.db.wavespeedImage.key.trim() === '') {
             alertError(language.modelSettings.missingKey);
-            return;
+            return [];
         }
 
         isWavespeedLoading = true;
         try {
-            const { loadWavespeedModels } = await import("src/ts/process/wavespeedModels");
-            const result = await loadWavespeedModels(key, signal);
-            if (signal.aborted) return;
-            if ('error' in result) {
-                alertError({
-                    fetch: language.modelSettings.fetchError,
-                    parse: language.modelSettings.parseError,
-                    invalid: language.modelSettings.invalid,
-                }[result.error]);
+            const result = await globalFetch('https://api.wavespeed.ai/api/v3/models', {
+                method: 'GET',
+                headers: {
+                    'Authorization': `Bearer ${DBState.db.wavespeedImage.key}`
+                },
+            });
+
+            if (!result.ok || !result.data) {
+                alertError(language.modelSettings.fetchError);
                 return;
             }
-            wavespeedModels = result.models;
-            alertNormal(`${language.modelSettings.loaded}: ${result.models.length}`);
-        } catch {
-            if (!signal.aborted) alertError(language.modelSettings.fetchError);
+
+            let responseData;
+            try {
+                responseData = typeof result.data === 'string' ? JSON.parse(result.data) : result.data;
+            } catch (e) {
+                alertError(language.modelSettings.parseError);
+                return;
+            }
+
+            if (responseData.code !== 200 || !Array.isArray(responseData.data)) {
+                alertError(language.modelSettings.invalid);
+                return;
+            }
+
+            // Filter, transform, and sort models by name
+            const filteredModels: WavespeedModel[] = responseData.data
+              .filter((model: any) =>
+                model.type === 'text-to-image' || model.type === 'image-to-image'
+              )
+              .map((model: any) => {
+                  // Check if model supports LoRAs
+                  const supportsLoras = model.api_schema?.api_schemas?.some((schema: any) =>
+                    schema.request_schema?.properties?.loras !== undefined
+                  ) ?? false;
+
+                  return {
+                      model_id: model.model_id,
+                      name: model.name,
+                      base_price: model.base_price,
+                      type: model.type,
+                      supportsImageInput: model.type === 'image-to-image',
+                      supportsLoras: supportsLoras,
+                  };
+              })
+              .sort((a, b) => a.name.localeCompare(b.name));
+
+            wavespeedModels = filteredModels;
+            alertNormal(`${language.modelSettings.loaded}: ${filteredModels.length}`);
+        } catch (error) {
+            alertError(`${language.modelSettings.fetchError} ${error}`);
         } finally {
-            if (!signal.aborted) isWavespeedLoading = false;
+            isWavespeedLoading = false;
         }
     }
 
     /**
      * Handle model selection change
      */
-    function handleModelChange(value: string | number) {
-        const config = DBState.db.wavespeedImage;
-        const modelId = String(value);
-        if (config.model === modelId) return;
-        config.model = modelId;
-        const selectedModel = wavespeedModels.find(m => m.model_id === modelId);
-        if (!selectedModel) return;
+    function handleModelChange() {
+        const selectedModel = wavespeedModels.find(m => m.model_id === DBState.db.wavespeedImage.model);
 
-        if (!selectedModel.supportsImageInput) {
-            config.reference_mode = '';
-            config.reference_image = undefined;
-            config.reference_base64image = undefined;
+        // Reset reference_mode for text-to-image models
+        if (selectedModel && !selectedModel.supportsImageInput) {
+            DBState.db.wavespeedImage.reference_mode = '';
+            DBState.db.wavespeedImage.reference_image = undefined;
+            DBState.db.wavespeedImage.reference_base64image = undefined;
         }
 
-        if (!selectedModel.supportsLoras) {
-            config.loras = undefined;
-            loraDraft = undefined;
+        // Reset loras if model doesn't support them
+        if (selectedModel && !selectedModel.supportsLoras) {
+            DBState.db.wavespeedImage.loras = undefined;
         }
     }
 
@@ -236,7 +203,7 @@
     function getModelDisplayName(model: WavespeedModel): string {
         const imageInputIcon = model.supportsImageInput ? '✓' : '✗';
         const loraIcon = model.supportsLoras ? '✓' : '✗';
-        const price = model.base_price == null || model.base_price === '' ? '' : ` (${language.modelSettings.price}: ${model.base_price})`;
+        const price = model.base_price == null ? '' : ` (${language.modelSettings.price}: ${model.base_price})`;
         return `${model.name}${price} [${imageInputIcon} ${language.modelSettings.image}] [${loraIcon} LoRA]`;
     }
 
@@ -259,7 +226,7 @@
 
 
 {#if submenu !== -1}
-    <div class="flex w-full rounded-md border border-darkborderc mb-4">
+    <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg">
         <button onclick={() => {
             submenu = 0
         }} class="p-2 flex-1 border-r border-darkborderc" class:bg-darkbutton={submenu === 0}>
@@ -347,6 +314,7 @@
             <span class="text-textcolor">{language.model}</span>
             <SelectInput className="mb-4" bind:value={DBState.db.NAIImgModel} >
                 <OptionInput value="nai-diffusion-5-full" >nai-diffusion-5-full</OptionInput>
+                <OptionInput value="nai-diffusion-5-full-medium" >nai-diffusion-5-full-medium</OptionInput>
                 <OptionInput value="nai-diffusion-5-curated" >nai-diffusion-5-curated</OptionInput>
                 <OptionInput value="nai-diffusion-4-5-full" >nai-diffusion-4-5-full</OptionInput>
                 <OptionInput value="nai-diffusion-4-5-curated" >nai-diffusion-4-5-curated</OptionInput>
@@ -354,8 +322,6 @@
                 <OptionInput value="nai-diffusion-4-curated-preview" >nai-diffusion-4-curated-preview</OptionInput>
                 <OptionInput value="nai-diffusion-3" >nai-diffusion-3</OptionInput>
                 <OptionInput value="nai-diffusion-furry-3" >nai-diffusion-furry-3</OptionInput>
-                <OptionInput value="nai-diffusion-2" >nai-diffusion-2</OptionInput>
-
             </SelectInput>
 
             <span class="text-textcolor">{language.modelSettings.width}</span>
@@ -726,7 +692,10 @@
             <TextInput size="sm" marginBottom placeholder="http://127.0.0.1:8188" bind:value={DBState.db.comfyUiUrl}/>
 
             <span class="text-textcolor">{language.modelSettings.workflow} <Help key="comfyWorkflow" /></span>
-            <TextInput size="sm" marginBottom bind:value={DBState.db.comfyConfig.workflow}/>
+            <TextAreaInput size="sm" fullwidth height="32" bind:value={DBState.db.comfyConfig.workflow}/>
+            <div class="mt-2 mb-4 flex items-center">
+                <button class="text-textcolor2 hover:text-green-500 cursor-pointer" onclick={importComfyWorkflow}><HardDriveUploadIcon size={24}/></button>
+            </div>
 
             <span class="text-textcolor">{language.modelSettings.timeout}</span>
             <NumberInput size="sm" marginBottom bind:value={DBState.db.comfyConfig.timeout} min={1} max={120} />
@@ -735,7 +704,7 @@
         {#if DBState.db.sdProvider === 'comfy'}
             <span class="text-draculared text-xs mb-2">{language.modelSettings.first}</span>
             {#if !isTauri}
-                <span class="text-draculared text-xs mb-2">"Please run comfyUI with --enable-cors-header."</span>
+                <span class="text-draculared text-xs mb-2">{language.comfyCorsHeaderWarning}</span>
             {/if}
             <span class="text-textcolor mt-2">ComfyUI {language.providerURL}</span>
             <TextInput size="sm" marginBottom placeholder="http://127.0.0.1:8188" bind:value={DBState.db.comfyUiUrl}/>
@@ -855,18 +824,17 @@
             <button
               class="px-3 py-2 bg-darkbutton rounded-md hover:bg-textcolor2 transition-colors disabled:opacity-50"
               disabled={isWavespeedLoading}
-              use:trackWavespeedRefresh
               onclick={fetchWavespeedModels}
             >
                 {isWavespeedLoading ? language.loading : language.modelSettings.refresh}
             </button>
             <TextInput
               bind:value={wavespeedSearchQuery}
-              placeholder={language.openRouterSearchModel}
+              placeholder={language.modelGridSearch}
               size="sm"
               marginBottom
             />
-            <SelectInput className="mb-4" bind:value={() => DBState.db.wavespeedImage.model, handleModelChange}>
+            <SelectInput className="mb-4" bind:value={DBState.db.wavespeedImage.model} onchange={handleModelChange}>
                 <OptionInput value="" >{language.selectModel}</OptionInput>
                 {#if wavespeedModels.length > 0}
                     {#each getFilteredModels() as model}
@@ -1178,7 +1146,32 @@
                     <DownloadIcon size={24}/>
                 </button>
 
-                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={importHypaV3Preset}>
+                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={async() => {
+                    try {
+                        const selectedFile = await selectSingleFile(['json'])
+                        if(!selectedFile) return
+
+                        const bytesImport = selectedFile.data
+
+                        const objImport = JSON.parse(Buffer.from(bytesImport).toString('utf-8'))
+
+                        if(objImport.type !== 'risu' || !objImport.data) return
+
+                        const newPreset = createHypaV3Preset(
+                            objImport.data.name || "Imported Preset",
+                            objImport.data.settings || {}
+                        );
+                        const presets = DBState.db.hypaV3Presets
+                        
+                        presets.push(newPreset)
+                        DBState.db.hypaV3Presets = presets
+                        DBState.db.hypaV3PresetId = DBState.db.hypaV3Presets.length - 1
+
+                        alertNormal(language.successImport)
+                    } catch (error) {
+                        alertError(`${error}`)
+                    }
+                }}>
                     <HardDriveUploadIcon size={24}/>
                 </button>
             </div>
@@ -1203,12 +1196,7 @@
                 <div class="mb-4">
                     <TextAreaInput size="sm" placeholder={language.hypaV3Settings.supaMemoryPromptPlaceHolder} bind:value={settings.reSummarizationPrompt} />
                 </div>
-                {#await getMaxMemoryRatio() then maxMemoryRatio}
-                <span class="text-textcolor">{language.hypaV3Settings.maxMemoryTokensRatioLabel}</span>
-                <NumberInput marginBottom disabled size="sm" value={maxMemoryRatio} />
-                {:catch error}
-                <span class="mb-4 text-red-400">{language.hypaV3Settings.maxMemoryTokensRatioError}</span>
-                {/await}
+                <HypaV3RatioEstimate />
                 <span class="text-textcolor">{language.hypaV3Settings.memoryTokensRatioLabel} <Help key="hypaV3MemoryTokensRatio"/></span>
                 <SliderInput marginBottom min={0} max={1} step={0.01} fixed={2} bind:value={settings.memoryTokensRatio} />
                 <span class="text-textcolor">{language.hypaV3Settings.extraSummarizationRatioLabel} <Help key="hypaV3ExtraSummarizationRatio"/></span>

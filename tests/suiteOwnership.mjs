@@ -6,14 +6,6 @@ export const appRoots = ['src', 'tests', 'scripts', 'src-tauri/src']
 export const appTestIncludes = appRoots.map(root => `${root}/${testSuffix}`)
 export const luaWorkerTests = ['src/ts/process/scriptings.test.ts', 'src/ts/process/scriptings.historyWindow.test.ts']
 export const extendedAppTests = ['src/ts/storage/selectedConversationEvictionCorpus.test.ts']
-// Tests that pose as the app load the native modules that its build puts in place of the TypeScript ones.
-export const nativeAppTests = [
-  'src/ts/process/nativeInteraction.test.ts',
-  'src/ts/process/nativeOllamaRoute.test.ts',
-  'src/ts/process/nativePluginHost.test.ts',
-  'src/ts/storage/nativeInput.test.ts',
-  'src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts',
-]
 // Tests that need no DOM run without happy-dom, which skips its per-file setup.
 export const nodeAppTests = [
   'scripts/phase3AndroidSmoke.test.ts',
@@ -145,15 +137,15 @@ export const nodeAppTests = [
   'src/ts/process/mcp/stdioApproval.test.ts',
   'src/ts/process/memory/hypaCacheKey.test.ts',
   'src/ts/process/memory/hypaEmbeddingCacheUse.test.ts',
-  'src/ts/process/memory/memoryPrefetch.test.ts',
   'src/ts/process/memory/taskRateLimiter.test.ts',
+  'src/ts/process/nativeRegexBatch.test.ts',
   'src/ts/process/presetChain.test.ts',
   'src/ts/process/promptHistory.test.ts',
   'src/ts/process/regexExecutionPlan.test.ts',
+  'src/ts/process/regexSafePlan.test.ts',
   'src/ts/process/regexWorkerClient.test.ts',
   'src/ts/process/request/anthropic.bedrock.test.ts',
   'src/ts/process/request/openAI/requests.responses.test.ts',
-  'src/ts/process/request/request.novelai.test.ts',
   'src/ts/process/request/request.ollama.test.ts',
   'src/ts/process/request/streamTextDecoding.test.ts',
   'src/ts/process/request/tests/additionalParams.test.ts',
@@ -203,7 +195,6 @@ export const nodeAppTests = [
   'src/ts/storage/conversationBranchJobs.test.ts',
   'src/ts/storage/conversationHistoryOperation.test.ts',
   'src/ts/storage/conversationInsertPages.test.ts',
-  'src/ts/storage/conversationJournalRebase.test.ts',
   'src/ts/storage/dataHealth.test.ts',
   'src/ts/storage/dataHealthModel.test.ts',
   'src/ts/storage/dataHealthNames.test.ts',
@@ -236,8 +227,7 @@ export const nodeAppTests = [
   'src/ts/storage/nativeFileTaxonomyGolden.test.ts',
   'src/ts/storage/nativeJpegAssetImport.test.ts',
   'src/ts/storage/nativeMediaIpc.test.ts',
-  'src/ts/storage/nativePresetImportRoute.test.ts',
-  'src/ts/storage/nativePresetExportRoute.test.ts',
+  'src/ts/storage/nativeModuleRisumExportRoute.test.ts',
   'src/ts/storage/nativeOfficialPublicationUpload.test.ts',
   'src/ts/storage/nativePaths.test.ts',
   'src/ts/storage/nativePersistenceValue.test.ts',
@@ -339,10 +329,8 @@ export const nodeAppTests = [
   'src/ts/storage/upstreamReplacement.test.ts',
   'src/ts/storage/workingSetCatalog.test.ts',
   'src/ts/storage/workingSetResidency.test.ts',
-  'src/ts/text/latestEvaluation.test.ts',
   'src/ts/toggleBindings.test.ts',
   'src/ts/tokenizer/nativeTokenizer.test.ts',
-  'src/ts/tokenizer/nativeTokenizerCoalescer.test.ts',
   'src/ts/tokenizer/nativeTokenizerCorpus.test.ts',
   'src/ts/tokenizer/nativeTokenizerProduction.test.ts',
   'src/ts/translator/presets.test.ts',
@@ -351,6 +339,7 @@ export const nodeAppTests = [
   'src/ts/ui/qrScanner.test.ts',
   'src/ts/ui/specialDay.test.ts',
   'src/ts/update/manifest.test.ts',
+  'src/ts/update/notes.test.ts',
   'src/ts/update/persistence.test.ts',
   'src/ts/util/tests/byteBudgetLru.test.ts',
   'tests/support/testNetwork.test.ts',
@@ -358,6 +347,8 @@ export const nodeAppTests = [
 const nodeAppTestSet = new Set(nodeAppTests)
 export const harnessVitestTests = [
   `benchmarks/${testSuffix}`,
+  'src/ts/process/regexSafePlan.differential.test.ts',
+  'src/ts/process/regexSafePlan.profile.test.ts',
 ]
 export const nodeTestExceptions = [
   'crates/sync-wire/tests/golden.test.mjs',
@@ -384,7 +375,7 @@ export function ownerOf(path) {
   if (!isTestEntry(path)) return null
   if (nodeTestExceptions.includes(path)
     || (path.endsWith('.node-test.mjs') && ['tests', 'benchmarks'].some(root => under(path, root)))) {
-    return under(path, 'benchmarks') || under(path, 'tests/native/execution-profile') || under(path, 'tests/native/ollama-route') ? 'harness-node' : 'node'
+    return under(path, 'benchmarks') ? 'harness-node' : 'node'
   }
   if (under(path, 'tests/browser')) return 'browser'
   if (under(path, 'tests/native')) return 'native'
@@ -392,7 +383,6 @@ export function ownerOf(path) {
   if (under(path, 'server/manager/gui') && ordinaryTest.test(path)) return 'manager'
   if (under(path, 'tools/web-risu-export/tests') && ordinaryTest.test(path)) return 'web-export'
   if (extendedAppTests.includes(path)) return 'app-extended'
-  if (nativeAppTests.includes(path)) return 'app-native'
   if (nodeAppTestSet.has(path)) return 'app-node'
   if (ordinaryTest.test(path) && (under(path, 'benchmarks') || harnessVitestTests.includes(path))) return 'harness'
   if (ordinaryTest.test(path) && appRoots.some(root => under(path, root))) return 'app'
@@ -414,13 +404,6 @@ export async function discoverTestEntries(root, relative = '') {
   return files.sort()
 }
 
-export async function discoverNodeTestEntries(root, harness = false) {
-  const roots = harness ? ['benchmarks', 'tests/native/execution-profile', 'tests/native/ollama-route'] : ['tests']
-  const files = []
-  for (const directory of roots) files.push(...await discoverTestEntries(root, directory))
-  return files
-}
-
 export function selectNodeTests(files, owner = 'node') {
   const selected = files.map(normalizePath).filter(path => ownerOf(path) === owner).sort()
   if (selected.length === 0) throw new Error('No Node test entries found')
@@ -431,7 +414,7 @@ export function selectNodeTests(files, owner = 'node') {
 // A listed path that no longer exists would silently stop routing a renamed test.
 export function assertListedTestsExist(files) {
   const present = new Set(files.map(normalizePath))
-  const missing = [...extendedAppTests, ...nativeAppTests, ...nodeAppTests, ...luaWorkerTests].filter(path => !present.has(path))
+  const missing = [...extendedAppTests, ...nodeAppTests, ...luaWorkerTests].filter(path => !present.has(path))
   if (missing.length) throw new Error(`Listed test entries missing: ${missing.join(', ')}`)
 }
 

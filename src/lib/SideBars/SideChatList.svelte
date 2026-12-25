@@ -1,16 +1,10 @@
-<script module lang="ts">
-    const noFolders: Record<string, boolean> = {}
-    /** Folders that were opened or closed during a reply, when the chat list cannot be saved. */
-    let foldedDuringReply = $state.raw(noFolders)
-</script>
-
 <script lang="ts">
-    import { onDestroy, tick, untrack } from "svelte";
+    import { onDestroy, tick } from "svelte";
     import { v4 } from "uuid";
     import type Sortable from 'sortablejs';
     import { DownloadIcon, PencilIcon, HardDriveUploadIcon, MenuIcon, TrashIcon, SplitIcon, FolderPlusIcon, BookmarkCheckIcon, MaximizeIcon, MinimizeIcon } from "@lucide/svelte";
 
-    import type { character, ChatFolder } from "src/ts/storage/database.svelte";
+    import type { character } from "src/ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "src/ts/stores.svelte";
 
@@ -29,7 +23,6 @@
     import Toggles from "./Toggles.svelte";
     import ModuleScopeButton from "./ModuleScopeButton.svelte";
     import { changeChatTo } from "src/ts/globalApi.svelte";
-    import { doingChat } from "src/ts/process/generationState";
     import { isWorkingSetCharacterStub } from "src/ts/storage/workingSetCatalog";
     import { indexSideChatListRows, moveDroppedChatToFolderTop, orderChatsByDroppedRows, orderFoldersByDroppedIds, type DroppedChatRow } from "./sideChatListRows";
     import { chatListExpansion } from "./chatListExpansion.svelte";
@@ -84,24 +77,6 @@
             return null
         })
     }
-
-    const isFolded = (folder: ChatFolder) => foldedDuringReply[folder.id] ?? folder.folded
-
-    function toggleFolder(folder: ChatFolder) {
-        if ($doingChat) foldedDuringReply = { ...foldedDuringReply, [folder.id]: !isFolded(folder) }
-        else void editFolder(chara.chaId, folder.id, (current) => { current.folded = !current.folded })
-    }
-
-    // Saves the folders of this list once the reply has ended.
-    $effect(() => {
-        if ($doingChat || foldedDuringReply === noFolders) return
-        const kept = foldedDuringReply
-        untrack(() => editSelectedChatList(chara.chaId, 'edit-chat-folder', (character) => {
-            const changed = character.chatFolders?.filter(({ id, folded }) => (kept[id] ?? folded) !== folded) ?? []
-            for (const folder of changed) folder.folded = kept[folder.id]
-            return changed.length ? null : false
-        })).finally(() => { if (foldedDuringReply === kept) foldedDuringReply = noFolders })
-    })
 
     function renameChat(characterId: string, chatId: string, name: string) {
         return editSelectedChatList(characterId, 'rename-chat', (character) => {
@@ -408,7 +383,9 @@
                 <!-- folder header -->
                 <button data-risu-chat-folder-header
                     onclick={() => {
-                        if(!editMode) toggleFolder(folder)
+                        if(!editMode) {
+                            void editFolder(chara.chaId, folder.id, (current) => { current.folded = !current.folded })
+                        }
                     }}
                     class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
                     class:bg-red-900={folder.color === 'red'}
@@ -484,14 +461,15 @@
                 </button>
                 <!-- chats in folder -->
                 <!-- An empty folder keeps no child element, so its whole area takes a dropped chat. -->
-                <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {isFolded(folder) ? 'hidden' : ''}">
-                    {#each folderRow.chats as chat (chat.id)}
-                    {@const chatIndex = chat.index}
+                <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
+                    {#each folderRow.chats as chatRow (chatRow.chat.id)}
+                    {@const chat = chatRow.chat}
+                    {@const chatIndex = chatRow.index}
                     <button data-risu-chat-idx={chatIndex} onclick={async () => {
                         if(!editMode){
                             await changeChatTo(chat.id)
                         }
-                    }} class="risu-chats flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
+                    }} class="risu-chats risu-chat-row flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"class:bg-selected={chatIndex === chara.chatPage}>
                         {#if editMode}
                             <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
                         {:else}
@@ -534,14 +512,15 @@
         </div>
         <!-- chat without folder div -->
         <div class="risu-chat risu-chat-ungrouped flex flex-col">
-            {#each indexedRows.ungrouped as chat (chat.id)}
-            {@const i = chat.index}
+            {#each indexedRows.ungrouped as chatRow (chatRow.chat.id)}
+            {@const chat = chatRow.chat}
+            {@const i = chatRow.index}
             <button data-risu-chat-idx={i} onclick={async () => {
                 if(!editMode){
                     await changeChatTo(chat.id)
                 }
             }}
-            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
+            class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md risu-chat-row"
             class:bg-selected={i === chara.chatPage}>
                 {#if editMode}
                     <TextInput value={chat.name} onchange={(e) => renameChat(chara.chaId, chat.id, e.currentTarget.value)} className="grow min-w-0" padding={false}/>
@@ -651,7 +630,7 @@
     /* With every chat in a folder, a dragged chat still needs room to leave them. */
     .risu-chat-dragging > .risu-chat-ungrouped:not(:has(> [data-risu-chat-idx]:not(:global(.sortable-fallback)))) {
         min-height: 2.5rem;
-        border-radius: 0.375rem;
+        border-radius: var(--radius-md);
         outline: 1px dashed var(--risu-theme-darkborderc);
         outline-offset: -1px;
     }

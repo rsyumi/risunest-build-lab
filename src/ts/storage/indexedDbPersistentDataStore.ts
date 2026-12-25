@@ -1,4 +1,3 @@
-import { hasCbsSyntax } from '../parser/cbsSyntax'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { PersistentStorageQuotaError } from './persistentDataStore'
 import isEqual from 'lodash/isEqual'
@@ -720,7 +719,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     ...(role === undefined ? {} : { role }),
                     ...(disabled === undefined ? {} : { disabled }),
                     parserInert: typeof data === 'string'
-                        && !hasCbsSyntax(data)
+                        && !data.includes('{{')
                         && !data.includes('}}')
                         && !data.includes('<Thoughts>')
                         && !data.includes('</Thoughts>'),
@@ -1420,7 +1419,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                             ...(role === undefined ? {} : { role }),
                             ...(disabled === undefined ? {} : { disabled }),
                             parserInert: typeof data === 'string'
-                                && !hasCbsSyntax(data)
+                                && !data.includes('{{')
                                 && !data.includes('}}')
                                 && !data.includes('<Thoughts>')
                                 && !data.includes('</Thoughts>'),
@@ -2623,6 +2622,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             if (mutation.type === 'delete') delete value[key]
             else Object.defineProperty(value, key, { value: structuredClone(mutation.value), enumerable: true, writable: true, configurable: true })
         }
+        if (kind === 'plugin') throw new Error('The web version cannot write pluginCustomStorage together with the database. Use pluginStorage instead.')
         if (kind === 'exists' && id === 'character') {
             if (mutation.type === 'delete') await this.deleteCharacter(transaction, generation, field)
             else {

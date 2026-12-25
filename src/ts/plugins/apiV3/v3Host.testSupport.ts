@@ -138,12 +138,12 @@ export function colorschemeModule() {
 
 export function pluginMcpModule() {
     return {
-        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(), registeredCustomPluginMCPs: new Map(),
+        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(),
     } satisfies Partial<typeof import('src/ts/process/mcp/pluginmcp')>
 }
 
 export function inlaysModule() {
-    return { getInlayAsset: vi.fn(), createInlayFromData: vi.fn() } satisfies Partial<typeof import('src/ts/process/files/inlays')>
+    return { getInlayAsset: vi.fn(), getInlayAssetMetadata: vi.fn(), createInlayFromData: vi.fn() } satisfies Partial<typeof import('src/ts/process/files/inlays')>
 }
 
 export function translatorModule() {
@@ -167,11 +167,19 @@ export function modellistModule() {
 }
 
 export function requestModule() {
-    return { requestPluginModel: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
+    return { requestChatDataMain: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
 }
 
 export function modulesModule() {
     return { getModuleLorebooks: vi.fn() } satisfies Partial<typeof import('src/ts/process/modules')>
+}
+
+/** Embeds a text as the words it holds, so it scores one for each word it shares with the query. */
+export function transformersModule() {
+    return {
+        runEmbedding: vi.fn(async (texts: string[]) => texts.map((text) =>
+            Float32Array.from(['cat', 'dog', 'bird'].map((word) => Number(text.includes(word)))))),
+    } satisfies Partial<typeof import('src/ts/process/transformers')>
 }
 
 export function ttsHooksModule() {

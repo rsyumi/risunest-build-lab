@@ -6,7 +6,6 @@
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { ChatEditorDraft } from 'src/ts/chatEditorDrafts'
-    import { registerDisplayRefreshTarget } from 'src/ts/process/displayRenderActivity'
 
     let {
         message,
@@ -15,6 +14,7 @@
         character,
         rawStreamingText,
         bookmarked = false,
+        isStreaming = false,
         currentPage = 1,
         totalPages = 1,
         parserProjection,
@@ -29,6 +29,7 @@
         character: unknown
         rawStreamingText: string
         bookmarked?: boolean
+        isStreaming?: boolean
         currentPage?: number
         totalPages?: number
         parserProjection?: BoundedLiveChatParserProjection
@@ -53,6 +54,7 @@
     }
 
     export function updateStreamingDisplay(state: {
+        isStreaming: boolean
         isOptimizedStreamingMessage: boolean
         streamingOptimizationMode: StreamingDisplayOptimizationMode
         rawStreamingText: string
@@ -62,6 +64,7 @@
         chatMountProbe.streamingUpdates.push({
             instanceId,
             rawStreamingText: state.rawStreamingText,
+            isStreaming: state.isStreaming,
             isOptimizedStreamingMessage: state.isOptimizedStreamingMessage,
         })
     }
@@ -145,13 +148,13 @@
             image: img,
             character,
             bookmarked,
+            isStreaming,
             parserProjectionKind: parserProjection?.kind,
             projectedChatID: parserProjection?.projectedChatID,
             parserAbortSignal,
         })
     })
 
-    onDestroy(registerDisplayRefreshTarget(() => idx, () => {}))
     onDestroy(() => {
         chatMountProbe.pendingDisplays.delete(instanceId)
         chatMountProbe.closeEditors.delete(instanceId)
@@ -170,7 +173,6 @@
     data-candidate-total={totalPages}
     data-refresh-count={refreshCount}
     data-restored-draft={restored?.draft}
-    data-projected={parserProjection && `${parserProjection.chatID} of ${parserProjection.totalMessages}: ${parserProjection.messages[parserProjection.projectedChatID]?.data}`}
 ></div>
 {#if windowDialog}
     <ChatWindowLayer><span data-window-dialog={instanceId}></span></ChatWindowLayer>

@@ -1,13 +1,16 @@
 import { userScriptConsole } from '../../userScriptConsole'
 import { pluginStartupGate } from '../pluginStartupGate'
 import { parseRisuChat } from '../parseRisuChat'
-import { bindNativeOutputHandler } from '../../process/generationRequestPhase'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
-import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
+import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type PluginV2ProviderResult, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
+import { createPluginEmbeddingProcesser, EmbeddingIndex } from './embeddingIndex';
+import { assertDbFieldFilter, dropFieldFilteredKeys, patchReadsDatabase, type DbFieldFilter, type DbPath } from './databaseFieldAccess';
+import { attachPluginReadProvenance, getPluginReadToken } from '../pluginReadBaselines';
+import { PLUGIN_STORAGE_INDEX_KEY, PLUGIN_STORAGE_LEGACY_MAP_KEY } from 'src/ts/process/coldPayloadExpansion';
 import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
 import versionData from "../../../../version.json";
 import { getDatabase } from "src/ts/storage/database.svelte";
@@ -25,7 +28,8 @@ import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
-import { getInlayAsset } from "src/ts/process/files/inlays";
+import { getInlayAsset, getInlayAssetMetadata } from "src/ts/process/files/inlays";
+import { galleryInlayItem } from "src/ts/gallery/inlayGalleryState";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import { hasher } from "src/ts/parser/parser.svelte";
 import { getPluginPermissionStore } from "src/ts/storage/nativePluginPermissions";
@@ -35,7 +39,9 @@ import { reserveGeneration } from "src/ts/process/generationState";
 import { beginGenerationEndRun, type GenerationEndRun } from "src/ts/process/generationEnd";
 import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
-import { requestPluginModel } from "src/ts/process/request/request";
+import { requestChatDataMain } from "src/ts/process/request/request";
+import { holdModelCall } from "src/ts/process/generationBackground";
+import { joinAbortSignals } from "src/ts/abortSignals";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -65,8 +71,6 @@ import type { CompleteConversationLease } from "src/ts/storage/activeWorkingSet.
 import { getPersistentRevision, commitPersistentUnitIntent } from "src/ts/storage/persistentDataRuntime.svelte";
 import { invalidatePluginDeviceKeyspaces } from '../pluginDeviceKeyspace';
 import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from "src/ts/storage/selectedConversationLifecycle";
-import { rollbackAppendedMessage, rollbackGenerationMessage } from '../generationConversationOwner';
 import {
     registerChatOutputListener,
     removeChatOutputListener,
@@ -578,7 +582,13 @@ class SafeMutationObserver {
     __classType = 'REMOTE_REQUIRED' as const;
     constructor(callback: SafeMutationCallback) {
         this.#observer = new MutationObserver((mutations) => {
-            const safeMutations: SafeMutationRecordObject[] = mutations.map(mutation => {
+            const safeMutations: SafeMutationRecordObject[] = mutations.flatMap(mutation => {
+                const target = mutation.target.nodeType === Node.ELEMENT_NODE
+                    ? mutation.target
+                    : mutation.target.parentElement;
+                if(!target){
+                    return [];
+                }
 
                 const elementMapHelper = (nodeList: NodeList): SafeElement[] => {
                     const elements: SafeElement[] = [];
@@ -590,13 +600,13 @@ class SafeMutationObserver {
                     return elements;
                 }
 
-                return {
+                return [{
                     type: mutation.type,
-                    target: new SafeElement(mutation.target as HTMLElement),
+                    target: new SafeElement(target as HTMLElement),
                     addedNodes: elementMapHelper(mutation.addedNodes),
                     removedNodes: elementMapHelper(mutation.removedNodes)
-                    
-                }
+
+                }]
             })
 
             const safeClassed = new SafeClassArray<SafeMutationRecord>([]);
@@ -691,9 +701,15 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
+const patchReadOnlyPaths: DbPath[] = [
+    ['plugins'],
+    ['pluginCustomStorage', PLUGIN_STORAGE_INDEX_KEY],
+    ['pluginCustomStorage', PLUGIN_STORAGE_LEGACY_MAP_KEY],
+]
+
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
-const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
+const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'embedding', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
@@ -807,6 +823,7 @@ const pluginPermissionConsent: Record<PluginPermission, () => string> = {
     replacer: () => language.replacerPermissionConsent,
     provider: () => language.providerPermissionConsent,
     sendChat: () => language.sendChatConsent,
+    embedding: () => language.embeddingConsent,
     inlay: () => language.inlayPermissionConsent,
     hostTools: () => language.hostToolPermissionConsent,
     screenCapture: () => language.screenCaptureConsent,
@@ -851,12 +868,19 @@ async function askPluginPermissions(context: PluginPermissionContext, epoch: num
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
 
 function assertPluginRequestUrlAllowed(url: string): void {
-    // Trailing DNS root dots do not change the destination domain.
-    const hostname = new URL(url, document.baseURI).hostname
-        .toLowerCase()
-        .replace(/\.+$/, '')
-    const blocked = urlBlacklist.find(
-        (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+    if (typeof url !== 'string') throw new Error('Invalid URL')
+    // `http:host/path` is relative to a page of the same scheme but absolute for a native request, so both hosts are checked.
+    const hostnames = [undefined, document.baseURI].flatMap((base) => {
+        try {
+            // Trailing DNS root dots do not change the destination domain.
+            return [new URL(url, base).hostname.toLowerCase().replace(/\.+$/, '')]
+        } catch {
+            return []
+        }
+    })
+    if (!hostnames.length) throw new Error('Invalid URL')
+    const blocked = urlBlacklist.find((domain) =>
+        hostnames.some((hostname) => hostname === domain || hostname.endsWith(`.${domain}`)),
     )
     if (blocked) {
         throw new Error(
@@ -918,7 +942,6 @@ const makeRisuaiAPIV3 = (
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
-        permissionEpoch: () => permissionEpoch,
         hostTools: hostToolBridge.forPlugin(plugin.name),
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
@@ -951,6 +974,24 @@ const makeRisuaiAPIV3 = (
             if (!(await hasDatabaseWritePermission())) return
             await write(...args)
         }
+    const withoutFieldFilteredKeys = async (
+        database: Record<string, unknown>,
+        apiName: string,
+        write: (database: Record<string, unknown>) => unknown,
+    ) => {
+        const { db, dropped } = dropFieldFilteredKeys(database)
+        for (const key of dropped) {
+            console.warn(`Plugin "${plugin.name}" attempted to write field-filtered "${key}" using ${apiName}. The change was ignored. Use patchDatabase for partial updates.`)
+        }
+        // The copy stands for the plugin's object, which keeps the read or the save it comes from.
+        const moveToken = (from: unknown, to: unknown) => {
+            const token = from === to ? undefined : getPluginReadToken(from)
+            if (token) attachPluginReadProvenance(to, [{ path: [], token }])
+        }
+        moveToken(database, db)
+        await write(db)
+        moveToken(db, database)
+    }
     const setCompleteCurrentCharacter = withDbWrite((character: unknown) =>
         databaseAccess.setCurrentCharacter(
             character as any,
@@ -990,7 +1031,7 @@ const makeRisuaiAPIV3 = (
         },
         getChar: getCompleteCurrentCharacter,
         setChar: setCompleteCurrentCharacter,
-        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<{ success: boolean, content: string | ReadableStream<string> }>, options?: PluginV3ProviderOptions) => {
+        addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<PluginV2ProviderResult>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
             const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
@@ -1053,10 +1094,7 @@ const makeRisuaiAPIV3 = (
             registerTTSPostprocessor(func);
             addPluginUnloadCallback(plugin.name, () => unregisterTTSPostprocessor(func));
         },
-        addRisuScriptHandler: (...args: Parameters<typeof oldApis.addRisuScriptHandler>) => {
-            oldApis.addRisuScriptHandler(...args)
-            if (args[0] === 'output' || args[0] === 'editoutput') bindNativeOutputHandler(args[1], pluginLifetime.signal)
-        },
+        addRisuScriptHandler: oldApis.addRisuScriptHandler,
         removeRisuScriptHandler: oldApis.removeRisuScriptHandler,
         addRisuReplacer: async (name:string,func:Function) => {
             //permission check for replacer
@@ -1089,9 +1127,9 @@ const makeRisuaiAPIV3 = (
             removeChatOutputListener(pluginV2.chatOutput, func as ChatOutputListener)
         },
         setDatabaseLite: withDbWrite((database: Record<string, unknown>) =>
-            databaseAccess.setDatabaseLite(database, allowedDbKeys)),
+            withoutFieldFilteredKeys(database, 'setDatabaseLite', (db) => databaseAccess.setDatabaseLite(db, allowedDbKeys))),
         setDatabase: withDbWrite((database: Record<string, unknown>) =>
-            databaseAccess.setDatabase(database, allowedDbKeys)),
+            withoutFieldFilteredKeys(database, 'setDatabase', (db) => databaseAccess.setDatabase(db, allowedDbKeys))),
         loadPlugins: oldApis.loadPlugins,
         readImage: (path: string) => oldApis.readImage(path, { background: true }),
         readInlay: async (id: string) => {
@@ -1099,22 +1137,36 @@ const makeRisuaiAPIV3 = (
             if(!conf){
                 return null;
             }
-            return await getInlayAsset(id, { background: true });
+            const asset = await getInlayAsset(id, { background: true });
+            const metadata = asset && await getInlayAssetMetadata(id);
+            const created = metadata && galleryInlayItem(metadata).sortTime;
+            return created ? { ...asset, created } : asset;
         },
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
-        getDatabase: async (includeOnly:string[]|'all' = 'all') => {
+        getDatabase: async (includeOnly:string[]|'all' = 'all', options?: DbFieldFilter) => {
+            // A malformed filter throws before the permission prompt, so the plugin author sees it.
+            assertDbFieldFilter(options, allowedDbKeys)
             const conf = await getPluginPermission(permissionContext, 'db');
             if(!conf){
                 return null;
             }
             const access = databaseAccess
             const needsCharacters = includeOnly === 'all' || includeOnly.includes('characters')
-            if (!needsCharacters) return access.getDatabaseSnapshot(includeOnly, allowedDbKeys)
+            if (!needsCharacters) return access.getDatabaseSnapshot(includeOnly, allowedDbKeys, options)
             return {
                 __type: 'IFRAME_OBJECT_STREAM',
-                value: await access.getDatabaseSnapshotStream(includeOnly, allowedDbKeys),
+                value: await access.getDatabaseSnapshotStream(includeOnly, allowedDbKeys, options),
             }
+        },
+        patchDatabase: async (operations: unknown) => {
+            if (patchReadsDatabase(operations) && !(await writePermissionUntilUnload('db'))) return false
+            if (!(await hasDatabaseWritePermission())) return false
+            await databaseAccess.patchDatabase(operations, {
+                allowedKeys: allowedDbKeys,
+                readOnlyPaths: patchReadOnlyPaths,
+            }, fullObjectContext())
+            return true
         },
         queryCharacters: async (input?: PluginCharacterQuery) => {
             const allowed = await getPluginPermission(permissionContext, 'db')
@@ -1381,7 +1433,7 @@ const makeRisuaiAPIV3 = (
             id?:string
         ) => {
             if(iconType !== 'html' && iconType !== 'img' && iconType !== 'none'){
-                throw new Error("registerSetting: fourth argument iconType must be 'html', 'img' or 'none'");
+                throw new Error("iconType must be 'html', 'img' or 'none'");
             }
             if(typeof name !== 'string' || name.trim() === ''){
                 throw new Error("name must be a non-empty string");
@@ -1454,7 +1506,7 @@ const makeRisuaiAPIV3 = (
             let { name, icon, iconType, location, id: providedId } = arg;
             location = location || 'action';
             if(iconType !== 'html' && iconType !== 'img' && iconType !== 'none'){
-                throw new Error("registerButton: options.iconType must be 'html', 'img' or 'none'");
+                throw new Error("iconType must be 'html', 'img' or 'none'");
             }
             if(typeof name !== 'string' || name.trim() === ''){
                 throw new Error("name must be a non-empty string");
@@ -1742,8 +1794,12 @@ const makeRisuaiAPIV3 = (
             messages: OpenAIChat[]
             staticModel?: string
             allowPlugins?: boolean
+            abortSignal?: AbortSignal
         }) => {
-            return requestPluginModel({
+            const linked = options.abortSignal
+                ? joinAbortSignals([options.abortSignal, pluginLifetime.signal])
+                : { signal: pluginLifetime.signal, dispose() {} }
+            return holdModelCall(signal => requestChatDataMain({
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1756,7 +1812,14 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, pluginLifetime.signal)
+            }, options.mode, signal), linked.signal).then(response => {
+                // A streamed answer can still be cancelled while it is read.
+                if (response.type !== 'streaming') linked.dispose()
+                return response
+            }, error => {
+                linked.dispose()
+                throw error
+            })
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1794,32 +1857,47 @@ const makeRisuaiAPIV3 = (
             let completeLease: CompleteConversationLease | null = null;
             let endRun: GenerationEndRun | null = null;
             let completed = false;
-            const reservation = reserveGeneration(undefined, 'plugin-v3');
+            const reservation = reserveGeneration();
             if(!reservation){
                 throw new Error("A chat is already in progress");
             }
-            const currentChat = () => {
+            let appendedMessageId: string | null = null;
+            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
+            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
+            const rollbackAppendedMessage = () => {
+                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
-                if(!isCurrentTarget()) return;
-                const current = DBState.db.characters[get(selectedCharID)];
-                return current?.chats[current.chatPage];
+                const currentCharacter = DBState.db.characters[get(selectedCharID)];
+                if(currentCharacter !== appendedCharacter){
+                    return;
+                }
+                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
+                if(currentChat !== appendedChat){
+                    return;
+                }
+                const messageIndex = currentChat.message.findIndex(
+                    (candidate) => candidate.chatId === appendedMessageId,
+                );
+                if(messageIndex < 0) return;
+                const currentSession = getActiveConversationSession();
+                if(currentSession?.matchesConversation(currentCharacter.chaId, currentChat)){
+                    currentSession.delete(currentSession.locate(messageIndex));
+                }
+                else if(!currentSession){
+                    currentChat.message.splice(messageIndex, 1);
+                }
             };
-            let rollback: (() => void | Promise<void>) | undefined;
             try {
                 const target = captureSelectedConversationTarget();
-                const runtime = getPersistentDataRuntime();
-                const authority = target && runtime.captureSelectedConversationAuthority();
-                if(target && (target.characterId !== characterId || target.conversationId !== conversationId)) return false;
-                // The send engine owns promotion if the chosen route needs complete history.
-                if(target && !authority){
+                if(target){
                     completeLease = await acquireCompleteConversation('plugin-v3-send-chat', target);
                 }
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!isCurrentTarget() || !reservation.isCurrent()) return false;
+                if(!isCurrentTarget()) return false;
                 const charId = get(selectedCharID);
                 const char = DBState.db.characters[charId];
                 if(!char){
@@ -1830,51 +1908,43 @@ const makeRisuaiAPIV3 = (
                 if(!chat){
                     throw new Error("No active chat found");
                 }
-                if(isMetadataOnlySelectedConversation(chat) !== !!authority) return false;
-                if(target && authority && target.navigationGeneration !== navigationGeneration) return false;
-                if(completeLease && !completeLease.session.matchesConversation(char.chaId, chat)){
+                const activeSession = completeLease?.session ?? getActiveConversationSession();
+                if(completeLease && !activeSession.matchesConversation(char.chaId, chat)){
                     return false;
                 }
                 if(message){
-                    const chatId = v4();
-                    const row = { role: 'user' as const, data: message, time: Date.now(), chatId };
-                    if(target && authority){
-                        const tail = { ...cloneConversationMetadata(chat), message: [] };
-                        const controller = runtime.captureWindowedConversationMutationController(target, tail, authority.totalMessages);
-                        if(!controller) return false;
-                        try {
-                            if(!controller.applyRange(0, 0, [row], 'append')) return false;
-                        } finally {
-                            controller.release();
-                        }
-                    } else {
-                        appendCurrentConversationMessage(char, chat, completeLease?.session ?? getActiveConversationSession(), row);
-                    }
-                    const pending = authority?.overlay && {
-                        overlay: authority.overlay, version: authority.overlay.version,
-                        sessionVersion: authority.sessionVersion + 1, index: authority.totalMessages,
-                    };
-                    rollback = () => {
-                        if(target) return rollbackGenerationMessage(target, chatId, runtime, currentChat, pending);
-                        const selected = currentChat();
-                        if(selected) rollbackAppendedMessage(characterId, selected, getActiveConversationSession(), chatId);
-                    };
+                    appendedMessageId = v4();
+                    appendedCharacter = char;
+                    appendedChat = chat;
+                    appendCurrentConversationMessage(char, chat, activeSession, {
+                        role: 'user',
+                        data: message,
+                        time: Date.now(),
+                        chatId: appendedMessageId,
+                    });
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
-                completed = await (endRun ? endRun.capture(generate) : generate());
+                const generate = () => processSendChat({}, reservation);
+                const sent = await (endRun ? endRun.capture(generate) : generate());
+                completed = sent;
                 assertPersistentMutationAllowed(authorityEpoch);
-                return completed;
-            } finally {
-                try {
-                    if(!completed && rollback) await rollback();
-                } finally {
-                    reservation.release();
-                    completeLease?.release();
-                    endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                if(!sent){
+                    rollbackAppendedMessage();
+                    return false;
                 }
+            } catch(error) {
+                rollbackAppendedMessage();
+                throw error;
+            } finally {
+                // Plugin API path does not pass through the UI unlock logic,
+                // so release doingChat here on both success and failure.
+                reservation.release();
+                completeLease?.release();
+                endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
             }
+
+            return true;
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             let channels = pluginChannel.get(plugin.name);
@@ -1918,6 +1988,29 @@ const makeRisuaiAPIV3 = (
                 });
             }
         },
+        similaritySearchScored: async (query: string, documents: string[]): Promise<[string, number][]> => {
+            if(!await getPluginPermission(permissionContext, 'embedding')){
+                return [];
+            }
+            if(typeof query !== 'string'){
+                throw new Error("query must be a string");
+            }
+            if(!Array.isArray(documents) || !documents.every((text) => typeof text === 'string')){
+                throw new Error("documents must be an array of strings");
+            }
+            const processer = createPluginEmbeddingProcesser(pluginLifetime.signal);
+            await processer.addText([...new Set(documents)]);
+            return await processer.similaritySearchScored(query);
+        },
+        createEmbeddingIndex: async () => {
+            if(!await getPluginPermission(permissionContext, 'embedding')){
+                return null;
+            }
+            return new EmbeddingIndex(
+                createPluginEmbeddingProcesser(pluginLifetime.signal),
+                () => getPluginPermission(permissionContext, 'embedding'),
+            );
+        },
         saveSecretHeader: async (key: string, value: string|string[]) => {
             //TODO: Implement server-side secret storage with write-only access for plugins, to enhance security when handling sensitive information like API keys.
             //This will have rate-limit, to prevent saving it publicly and writing as secret every time before using it.
@@ -1925,8 +2018,6 @@ const makeRisuaiAPIV3 = (
         }
     }
 }
-
-export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
 
 type V3PluginInstance = {
     name: string;
@@ -1957,11 +2048,6 @@ export function canInterruptV3Plugins(): boolean {
 export function areV3PluginsIdle(): boolean {
     return canInterruptV3Plugins()
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
-}
-
-export function areV3PluginScriptsSettled(): boolean {
-    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
-        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
 /** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
@@ -2025,13 +2111,19 @@ export async function loadV3Plugins(plugins:RisuPlugin[], isCurrent: () => boole
 
         if (!isCurrent() || authorityReplacementFenced) return false;
         const current = () => isCurrent() && !authorityReplacementFenced;
-        const loadPromises = plugins.map(plugin => executePluginV3(plugin, current));
+        // The frames are prepared together, but the scripts start in list order.
+        let previous: Promise<void> = Promise.resolve();
+        const loadPromises = plugins.map(plugin => {
+            const started = executePluginV3(plugin, current, previous);
+            previous = started.catch(() => undefined);
+            return started;
+        });
         await Promise.all(loadPromises);
         return current();
     });
 }
 
-export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true){
+export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true, previous?: Promise<void>){
     if (!isCurrent() || authorityReplacementFenced) return;
 
     const alreadyRunning = v3PluginInstances.find(p => p.name === plugin.name);
@@ -2070,6 +2162,7 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         host.onScriptSettled(closeClaimSession);
         addPluginUnloadCallback(plugin.name, closeClaimSession);
     }
+    await previous;
     if (!isCurrent() || authorityReplacementFenced) { await unloadV3Plugin(plugin.name); return; }
     host.run(iframe, plugin.script, plugin.name);
     console.log(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);
