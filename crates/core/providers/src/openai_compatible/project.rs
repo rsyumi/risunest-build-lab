@@ -108,12 +108,13 @@ impl Projected {
             multi_gen,
             main_model_has_image_input: self.main_model_has_image_input,
             instruct_prompt: None,
+            chat_session_id: None,
             settings: &self.settings,
         }
     }
 
     /// Builds the Responses request from the captured owner settings.
-    pub fn build_responses_request(&self, call: &ProviderCall,
+    pub fn build_responses_request(&self, call: &ProviderCall, chat_session_id: Option<&Text>,
         decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let sampling = self.responses_sampling.as_ref().ok_or(BuildError::Unsupported("format"))?;
         let settings = ResponsesSettings {
@@ -130,7 +131,7 @@ impl Projected {
                 .map(|(key, value)| Ok((key.copy(budget)?, value.copy(budget)?))).collect::<Result<_, Error>>()?,
         };
         let inputs = ResponsesInputs { ai_model: &self.ai_model, key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), key_identifier: None,
-            max_tokens: self.max_tokens, sampling, settings: &settings };
+            max_tokens: self.max_tokens, chat_session_id, sampling, settings: &settings };
         responses_request::build_request(call, &inputs, decode_tool_call, budget)
     }
 }

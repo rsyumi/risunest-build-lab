@@ -270,10 +270,10 @@ fn failure_with_dump(context: &ParseContext<'_>, dat: &J, budget: &Budget) -> Re
     Ok(js::concat(context.http_error_prefix, &stringify(dat, budget)?, budget)?)
 }
 
-fn buffered_ok(dat: &mut J, context: &ParseContext<'_>, budget: &Budget) -> Result<Buffered, Failed> {
-    if let Some(calls) = tool_call_entries(dat, context, budget)? { return Ok(Buffered::ToolCalls(calls)); }
+fn buffered_ok(dat: &mut J, context: &ParseContext<'_>, budget: &Budget) -> Result<(Buffered, Vec<Option<Text>>), Failed> {
+    if let Some(calls) = tool_call_entries(dat, context, budget)? { return Ok((Buffered::ToolCalls(calls), Vec::new())); }
     if context.multi_gen && has_choices(dat)? {
-        let mut texts = Vec::new();
+        let (mut texts, mut finish) = (Vec::new(), Vec::new());
         for choice in choice_list(dat)? {
             let content = read(read(Some(choice), "message")?, "content")?;
             let text = match (content, context.extract_json) {
@@ -283,20 +283,27 @@ fn buffered_ok(dat: &mut J, context: &ParseContext<'_>, budget: &Budget) -> Resu
                 (Some(_), _) => return Err(Failed::Decline("message-content-not-text")),
             };
             texts.push(text);
+            finish.push(finish_reason(Some(choice), budget)?);
         }
-        return Ok(Buffered::Multiline(texts));
+        return Ok((Buffered::Multiline(texts), finish));
     }
-    Ok(Buffered::Success(process_text_response(dat, context, budget)?))
+    let text = process_text_response(dat, context, budget)?;
+    let choice = read_optional(read_optional(Some(&*dat), "choices")?, "0")?;
+    Ok((Buffered::Success(text), vec![finish_reason(choice, budget)?]))
 }
 
 /// The response of a request sent with `globalFetch`: `ok` is TS `res.ok`, `data` is `res.data` (the parsed JSON body,
-/// or the `${error}` text of a transport failure).
-pub fn parse_buffered(ok: bool, data: &Value, context: &ParseContext<'_>, budget: &Budget) -> Result<Buffered, BuildError> {
+/// or the `${error}` text of a transport failure). The second value holds `finishReason`, or the `finishReasons` of a
+/// `multiline` result.
+pub fn parse_buffered(
+    ok: bool, data: &Value, context: &ParseContext<'_>, budget: &Budget,
+) -> Result<(Buffered, Vec<Option<Text>>), BuildError> {
+    let failed = |text| Ok((Buffered::Fail(text), Vec::new()));
     let mut dat = js::from_value(data, budget)?;
     if ok {
         return match buffered_ok(&mut dat, context, budget) {
             Ok(result) => Ok(result),
-            Err(Failed::Thrown) => Ok(Buffered::Fail(failure_with_dump(context, &dat, budget)?)),
+            Err(Failed::Thrown) => failed(failure_with_dump(context, &dat, budget)?),
             Err(other) => Err(other.into()),
         };
     }
@@ -311,9 +318,9 @@ pub fn parse_buffered(ok: bool, data: &Value, context: &ParseContext<'_>, budget
         if let Ok(message) = read(error, "message") {
             if truthy(message) {
                 let rendered = to_text(message.expect("truthy"), budget)?;
-                return Ok(Buffered::Fail(js::concat(context.http_error_prefix, &rendered, budget)?));
+                return failed(js::concat(context.http_error_prefix, &rendered, budget)?);
             }
         }
     }
-    Ok(Buffered::Fail(failure_with_dump(context, &dat, budget)?))
+    failed(failure_with_dump(context, &dat, budget)?)
 }

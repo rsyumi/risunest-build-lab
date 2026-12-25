@@ -126,7 +126,7 @@ impl ScopedTextProcessor for LiteralCbs {
 }
 
 impl risunest_cbs_experimental::cbs::processor::Calculator for LiteralCbs {
-    fn calc_string(&mut self, _: &[u16], _: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&self, _: &[u16], _: &Budget) -> Result<Option<Text>, StageError> {
         Err(StageError::Unsupported(Cow::Borrowed("calculation")))
     }
 }

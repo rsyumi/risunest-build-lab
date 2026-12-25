@@ -15,9 +15,6 @@ use risunest_records::edits::{window_at_index, window_slice, window_splice_index
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-mod run;
-pub(super) use run::{render, Mode};
-
 // A message row as JSON.stringify writes it. `role` is the stored role read as text, None for a nullish one; `data`
 // is the stored value, which a trigger or Lua edit need not make a string, `Json::Null` for a nullish one.
 pub(super) struct Row {
