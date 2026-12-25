@@ -24537,8 +24537,8 @@
     {
       "path": "src/ts/plugins/pluginDatabaseAccess.ts",
       "mode": "100644",
-      "bytes": 137021,
-      "sha256": "ccc7815418b2aacb5ee6b09811454e098154dd5ff004bef74d918fe82460b0d3"
+      "bytes": 137674,
+      "sha256": "99091e6474d83b858248d22de6df73aa3b0b2ec7b98b8384add2ee338a8ad814"
     },
     {
       "path": "src/ts/plugins/pluginDatabasePatch.test.ts",
@@ -29157,8 +29157,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 247725,
-      "sha256": "8f972d65f055a474f4a2cef91a2f116c57be8fc295dc14935dc88250efa1e4e4"
+      "bytes": 248372,
+      "sha256": "25e1d82c22516fb2a474f1628da5a0a2be4f13900b92b0ff2974b9976faa4fd6"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
