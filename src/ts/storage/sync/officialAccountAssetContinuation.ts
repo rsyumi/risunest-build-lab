@@ -1,7 +1,7 @@
 import { v4 } from 'uuid'
 import type { NativeDeviceSettings } from '../nativeDeviceSettings'
 import type { NativeFileJobStatus } from '../nativeFileJobs'
-import type { PersistentDataStore } from '../persistentDataStore'
+import { readCurrentRevision, type PersistentDataStore } from '../persistentDataStore'
 import { withPersistentRevisionLease } from '../persistentRecordIterator'
 import { hashPayloadBytes } from '../payloadCas'
 import { collectPinnedReferences } from './officialAccountSnapshot'
@@ -77,7 +77,7 @@ export function createOfficialAccountAssetContinuation(dependencies: {
         const { previous: _previous, preActivationLibrary: _preActivationLibrary, ...receipt } = prepared
         receipt.library = await store.readLibraryIdentity?.()
         await guard(receipt)
-        const lease = await store.acquireCurrentRevision()
+        const lease = await store.acquireRevision(await readCurrentRevision(store))
         receipt.manifest = await withPersistentRevisionLease(lease, async reader => (await collectPinnedReferences(reader)).assets)
         receipt.manifestId = await digest(receipt.manifest)
         receipt.status = status

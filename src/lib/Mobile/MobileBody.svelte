@@ -57,7 +57,7 @@
             {#if $MobileSideBar === 1}
                 <SideChatList bind:chara={DBState.db.characters[$selectedCharID]} />
             {:else if $MobileSideBar === 2}
-                <SelectedConversationEditor allowWindowed>
+                <SelectedConversationEditor>
                     <CharConfig />
                 </SelectedConversationEditor>
             {:else if $MobileSideBar === 3}
