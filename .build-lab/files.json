@@ -604,7 +604,7 @@
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
       "bytes": 198125,
-      "sha256": "3cc212f1d4de7de9c3cfc81e9b3891234bbf0ca05a57176c497a9e9736a75cea"
+      "sha256": "744b1658ca4b845559da63758fad4a77da5b0b14c0fc63cb2a6a805217188012"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -1042,7 +1042,7 @@
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
       "bytes": 197859,
-      "sha256": "f68195be4624625d68060ef9e789694435ee61b9f05371b98a2e6233dad1b1a4"
+      "sha256": "06598f6b71ed639bf615c9b05f2e40bf3b389530f38bcdc5274f68c1a0233d75"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -9652,7 +9652,7 @@
       "path": "package.json",
       "mode": "100644",
       "bytes": 11344,
-      "sha256": "948761bb47f14b2178dbcd975c0c025e3cb1842e60c81603c0cf7f58c2f39f11"
+      "sha256": "364f1741a0eb94835fe5b24e47c6148687bc1aaf38e5f2ec6ef285b365d6a75f"
     },
     {
       "path": "patches/@tauri-apps__plugin-http@2.8.0.patch",
@@ -10251,8 +10251,8 @@
     {
       "path": "scripts/release/package-app.mjs",
       "mode": "100644",
-      "bytes": 24128,
-      "sha256": "eded9a11ba81cc9731a9df5dbbad166c81e1a73bfa9c1bdd5f4a019d88c7c501"
+      "bytes": 24538,
+      "sha256": "6c93886e416c9c745c67aff137215ed7bb34349fac981eade43b57db3c88c0c7"
     },
     {
       "path": "scripts/release/platform/native.mjs",
@@ -10516,13 +10516,13 @@
       "path": "server/manager/Cargo.lock",
       "mode": "100644",
       "bytes": 65506,
-      "sha256": "95331dc236441ddeb7b95024a559e3afe1635e4a5c99565ba506f61f3c360644"
+      "sha256": "87daaeaf7595fdd158caec3e01e49a5302bc87efa7ca3418a46f4a1ba06d549a"
     },
     {
       "path": "server/manager/Cargo.toml",
       "mode": "100644",
       "bytes": 1719,
-      "sha256": "d8e3721d52bc1b63c5d0fb39e46fa6f6a5dcb9e8c7fcbe0aeffb2d39c9c7b72c"
+      "sha256": "0389a44815683f0a04af70ebe72658ecac7af281a27e2b959fbd0fa545b820b7"
     },
     {
       "path": "server/manager/gui/index.html",
@@ -10534,7 +10534,7 @@
       "path": "server/manager/gui/package.json",
       "mode": "100644",
       "bytes": 907,
-      "sha256": "aa5a24736f878332ad6ce435b149358b3f8e33c27633f0452356193dc64bce65"
+      "sha256": "d420153a6fd696fd32e082de243bb23ae56a4d21577da76e2ac306058669148c"
     },
     {
       "path": "server/manager/gui/pnpm-lock.yaml",
@@ -10552,13 +10552,13 @@
       "path": "server/manager/gui/src-tauri/Cargo.lock",
       "mode": "100644",
       "bytes": 145139,
-      "sha256": "dd2619479fcd82251e28efebfeb909acaa4cd3583a1299de74185882052870e9"
+      "sha256": "c29bf4fe37e80aacb93e618f5533b4550f94206415c1b0db4ba468ff0a248508"
     },
     {
       "path": "server/manager/gui/src-tauri/Cargo.toml",
       "mode": "100644",
       "bytes": 1002,
-      "sha256": "e283fcdc2d71311e619844a791d8235fe0239849dab69277cb96a4e1f984630c"
+      "sha256": "a60a4548272357c8506d05e0aacee44fc72ad9be43a80fc22da677c850fb5e2b"
     },
     {
       "path": "server/manager/gui/src-tauri/build.rs",
@@ -10630,7 +10630,7 @@
       "path": "server/manager/gui/src-tauri/tauri.conf.json",
       "mode": "100644",
       "bytes": 1290,
-      "sha256": "acdaf3d6fd56a47ea6f4a6f740b41e8d8427580d3457fa561dfdefe070559f50"
+      "sha256": "e9c955b5f132c1197cb271b9a039f8226f42bc62129a980f6a701015287c1f26"
     },
     {
       "path": "server/manager/gui/src/App.svelte",
@@ -10929,8 +10929,8 @@
     {
       "path": "server/manager/src/update/mod.rs",
       "mode": "100644",
-      "bytes": 58025,
-      "sha256": "3600560c519b51115bddfe71334f744e3c7bead6d24341a85e5d05a91228a0c4"
+      "bytes": 59452,
+      "sha256": "0329e7a3ed5adbe2d6f4f79e0476e31460545c5df024abb4bafb38eaef70633e"
     },
     {
       "path": "server/manager/src/update/transaction.rs",
@@ -11026,13 +11026,13 @@
       "path": "server/sync/Cargo.lock",
       "mode": "100644",
       "bytes": 55037,
-      "sha256": "c8aba7797fdfd8b73fb409cf0e3c0bb8cea47c08122ec4523ca50371818f8456"
+      "sha256": "5973934feaedf61e3cc6f3665b5733ba052be49feace8bc637b9f9a40313018e"
     },
     {
       "path": "server/sync/Cargo.toml",
       "mode": "100644",
       "bytes": 1978,
-      "sha256": "922f33fb433c6b09be4f71663c8e2d7eefb229d2e7817f4cf9c88548a7a0a4c5"
+      "sha256": "d897b3b813ec68a6ba5036bc464ae6c835fb34371e1fde4d867a8955f99ef60b"
     },
     {
       "path": "server/sync/README.md",
@@ -11482,7 +11482,7 @@
       "path": "server/version.json",
       "mode": "100644",
       "bytes": 163,
-      "sha256": "63b1dc484507bb1c833647eb3947b241bece431b5a273f968ab134b9d4f1bf17"
+      "sha256": "b5bfc7f02090ce56e2038f6b9b79a1169034bcf1c3c44e79b8ee430eeda8268d"
     },
     {
       "path": "src-tauri/.gitignore",
@@ -11494,13 +11494,13 @@
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
       "bytes": 201900,
-      "sha256": "7f5bca111808ae75c7bb0c53c3b59c27499e3474ca2775bae5208209035c9a54"
+      "sha256": "67f6055ff06272ef384a46e0e5a1f2b75cdeef0f2c697c949bb2bb0da4e07110"
     },
     {
       "path": "src-tauri/Cargo.toml",
       "mode": "100644",
       "bytes": 10400,
-      "sha256": "1fd59fd8c8f994cfdc9065e8b2d5f7201d08e5bc06cbfafb09deace358bde369"
+      "sha256": "535141655ff92ceacedb747e4f48a01c4abac690a908d7122bfac1589b96cf01"
     },
     {
       "path": "src-tauri/Info.plist",
@@ -12346,7 +12346,7 @@
       "path": "src-tauri/gen/apple/RisuNestLiveActivity/Info.plist",
       "mode": "100644",
       "bytes": 896,
-      "sha256": "304fe6a5e63d8dc48d680373eae2dce132af86918ef9baff3f37dd906cbc9d96"
+      "sha256": "dfe1ecfd43457b818d6d14c9b58bbd6be786bd85af507dfe44357dad27715d3f"
     },
     {
       "path": "src-tauri/gen/apple/RisuNestLiveActivity/RisuNestLiveActivity.swift",
@@ -12370,7 +12370,7 @@
       "path": "src-tauri/gen/apple/project.yml",
       "mode": "100644",
       "bytes": 5804,
-      "sha256": "81f813708f3f2969fc6bb71197d582c5361423f8b3dac3a33f7fc9a763e36589"
+      "sha256": "2e0cc023d4f7d7dbfaa7cad7bcbfa024c4ff2858bdfb9fede2b8e8f7f1a44532"
     },
     {
       "path": "src-tauri/gen/apple/risunest.xcodeproj/project.pbxproj",
@@ -12400,7 +12400,7 @@
       "path": "src-tauri/gen/apple/risunest_iOS/Info.plist",
       "mode": "100644",
       "bytes": 3981,
-      "sha256": "3cc1b3ea11402c6120b0e99456681a87e33a487214d99d698d913b435801b7b6"
+      "sha256": "d25fb1a6f4dd0d477e188e5999649465ead7fbb50489e4af1fe3c55ac62f100b"
     },
     {
       "path": "src-tauri/gen/apple/risunest_iOS/de.lproj/InfoPlist.strings",
@@ -17632,7 +17632,7 @@
       "path": "src-tauri/tauri.conf.json",
       "mode": "100644",
       "bytes": 3198,
-      "sha256": "f301aa9eccf2793172e50de779e2f106d180c0e329fe05dfc648dd2eeb8f86c7"
+      "sha256": "3598d44f9ae405a655326776151cae1d39c8ddae997e6ef937550e705d47d1ac"
     },
     {
       "path": "src-tauri/tauri.ios.conf.json",
@@ -34894,7 +34894,7 @@
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
       "bytes": 197837,
-      "sha256": "b023d9447e6f59579f33a7102459e0e44e7b600858857c739f3fe8f5711be9cd"
+      "sha256": "ae7b69977a6a3689cdeba13c5325d13287e80eaae2d25d806d0869901110f09b"
     },
     {
       "path": "tests/native/native/Cargo.toml",
@@ -35229,8 +35229,8 @@
     {
       "path": "tests/release/build-native-package.node-test.mjs",
       "mode": "100644",
-      "bytes": 21393,
-      "sha256": "064e1b75b97f1cce0ecc3bf1fa85f2bf03f3a59c621f001f523094a9c8a28041"
+      "bytes": 22135,
+      "sha256": "eed36046368d4e708236512fed3edff7afb29cb2dfa9f37eb8d74b536df6b7f0"
     },
     {
       "path": "tests/release/build-runtime-parity.node-test.mjs",
@@ -35530,7 +35530,7 @@
       "path": "version.json",
       "mode": "100644",
       "bytes": 25,
-      "sha256": "10266a693066ef77f3e1f1b4c4c04eaea286f97b7a555267c9fcbcb7c138819e"
+      "sha256": "8833282da2d913e5bae23691ace4671e70777c47c95a2d9ff505fd0e5a501054"
     },
     {
       "path": "vite.config.ts",
@@ -36260,10 +36260,10 @@
       "reason": "explanatory-document"
     },
     {
-      "path": "release-notes/app/unreleased.md",
+      "path": "release-notes/app/1.7.0.md",
       "mode": "100644",
-      "bytes": 1160,
-      "sha256": "9025f4fd7911f7952ae3534863a28cd1a7314e6f96157fe8c11afaaaed2aeb68",
+      "bytes": 4089,
+      "sha256": "12688cb9d8ebb332ada9e54080e118e4d7974bbeb695c63b90d55d735cd854f6",
       "reason": "explanatory-document"
     },
     {
@@ -36358,10 +36358,10 @@
       "reason": "explanatory-document"
     },
     {
-      "path": "release-notes/sync/unreleased.md",
+      "path": "release-notes/sync/1.2.0.md",
       "mode": "100644",
-      "bytes": 1170,
-      "sha256": "2891d825268b562020df3bc8810d6ea33a46f3d05cd70291fbc933306612f2cb",
+      "bytes": 488,
+      "sha256": "865c88de326d5fd98d47b7d13ee8687266067bfde682da528e3466592dcc4a12",
       "reason": "explanatory-document"
     },
     {
