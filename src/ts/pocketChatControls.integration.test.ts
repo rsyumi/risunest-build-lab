@@ -4,7 +4,6 @@ import type { Chat, Database } from './storage/database.svelte'
 import { IndexedDbPersistentDataStore } from './storage/indexedDbPersistentDataStore'
 import { capturePersistentRoot, createPersistentDataRuntime } from './storage/persistentDataRuntime'
 import { generateResponseCandidate, moveResponseCandidate, recoverInterruptedReroll } from './durableReroll'
-import { precomputedResponseVariants } from './responseVariants'
 import { captureGenerationConversationOperation } from './process/generationConversationOperation'
 vi.mock('./storage/database.svelte', () => ({
     getDatabase: () => {
@@ -83,7 +82,6 @@ it('keeps candidates and recovery through real session commits, IndexedDB reopen
     const read = vi.spyOn(lease.session, 'readRange')
     let interrupted: Chat | undefined
     let fail = true
-    const choices = ['Synthetic streamed response {{inlay::inactive-image}}', 'Alternative {{inlay::second-image}}']
     const options = {
         chat,
         session: () => lease.session,
@@ -99,8 +97,7 @@ it('keeps candidates and recovery through real session commits, IndexedDB reopen
                 getCurrentChat: () => chat,
                 append: { role: 'char', data: '', chatId: `generation-${serial}` },
             })
-            operation.commitData(choices[0])
-            if (!fail) operation.commitMessage(precomputedResponseVariants(operation.snapshot()!, choices))
+            operation.commitData('Synthetic streamed response {{inlay::inactive-image}}')
             await runtime.flushPendingData('synthetic-stream')
             interrupted = (await store.readConversation('char', 'chat'))!.value
             operation.release()
@@ -114,17 +111,12 @@ it('keeps candidates and recovery through real session commits, IndexedDB reopen
     fail = false
     expect(await generateResponseCandidate(options)).toBe(true)
     expect(chat.message.at(-1)?.chatId).toBe(`m-${TURNS - 1}`)
-    expect(chat.message.at(-1)?.data).toBe(choices[0])
-    expect(moveResponseCandidate(chat, lease.session, 1, options.createId)).toBe(true)
+    moveResponseCandidate(chat, lease.session, -1, options.createId)
     await runtime.flushPendingData('synthetic-select')
     expect(read.mock.calls.every(([, limit]) => limit < TURNS)).toBe(true)
     lease.release()
     const reopened = (await store.readConversation('char', 'chat'))!.value
-    const selected = reopened.message.at(-1)!
-    const variants = selected.responseVariants!
-    expect(variants.candidates.map(candidate => candidate.messages[0].data)).toEqual([`synthetic-${TURNS - 1}`, ...choices])
-    expect(selected.data).toBe(choices[1])
-    expect(variants.selectedId).toBe(variants.candidates[2].id)
+    expect(reopened.message.at(-1)?.responseVariants?.candidates).toHaveLength(2)
     expect(reopened.savedToggleValues).toEqual({})
     expect(reopened.bindedPersona).toBe('persona')
     const chunks: Uint8Array[] = []
@@ -139,6 +131,4 @@ it('keeps candidates and recovery through real session commits, IndexedDB reopen
     expect(exported.characters[0].chats[0].message.at(-1)?.responseVariants).toEqual(
         reopened.message.at(-1)?.responseVariants,
     )
-    expect(moveResponseCandidate(reopened, null, -1, options.createId)).toBe(true)
-    expect(reopened.message.at(-1)?.data).toBe(choices[0])
 })

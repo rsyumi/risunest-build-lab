@@ -71,47 +71,8 @@ fn staging_is_incoming_only_and_does_not_remap_active_retired_ids_or_issue_stamp
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_source_units WHERE staging_id=?1", [&stage.staging_id], |r| r.get::<_,i64>(0)).unwrap(), incoming.len() as i64);
 }
 
-/// Binding activation creates held rows without a transport receipt. A later page or
-/// generation-finish drain must still publish them and report their effects.
-fn finish_binding_holds(store: &mut PersistentStore, parent: Option<Header>, expected: &str) {
-    use super::super::tests::{begin_kernel_from, seal_kernel};
-    use crate::persistent_store::receive_batches::*;
-    let source = match &parent {
-        Some(header) => Source::Staged { header: header.clone() },
-        None => Source::Drain { binding_authority: store.lww_binding_authority().unwrap() },
-    };
-    let cap = begin_kernel_from(store, source);
-    assert_eq!(seal_kernel(store, &cap), Outcome::Processed);
-    let roots = store.read_native_receive_state(&cap).unwrap().roots.unwrap();
-    assert_eq!(roots.library.disposition_pages.0, 0);
-    let mut previous_digest = "0".repeat(64);
-    let mut affected = false;
-    for ordinal in 0..roots.library.pages.0 {
-        let read = ReadPage { capability: cap.clone(), partition: Partition::Library, kind: PageKind::Effects,
-            ordinal: ordinal.into(), previous_digest };
-        let HistoryPage::Effects { page, digest } = store.read_native_receive_page(&read).unwrap()
-            else { panic!("expected library effects") };
-        affected |= page.effects.iter().any(|effect| effect.affected && effect.key == expected);
-        previous_digest = digest;
-    }
-    assert!(affected, "missing projected message effect for {expected}");
-    let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-    let projection = store.read_native_receive_evidence(&lease).unwrap();
-    store.release_revision(&lease).unwrap();
-    let delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection };
-    store.acknowledge_native_receive_delivery(&delivery).unwrap();
-    if let Some(header) = parent { store.lww_finish_native_receive(&header, &cap).unwrap(); }
-    let retire = RetireRequest { capability: cap.clone(), roots };
-    assert!(matches!(store.retire_native_receive(None, &retire).unwrap(), RetireResult::Retired));
-    assert!((0..100).any(|_| store.cleanup_native_receive(&cap).unwrap()));
-}
-
 #[test]
 fn held_children_survive_activation_restart_and_project_on_parent_arrival_without_restamping() {
-    for compact in [false, true] { check_held_children(compact); }
-}
-
-fn check_held_children(compact: bool) {
     let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
     let mut messages = change(&["messages","missing","chat"], Value::Null);
     messages.value = message_value(&store, &[json!({"role":"user","data":"synthetic-message","chatId":"m"})]);
@@ -123,16 +84,10 @@ fn check_held_children(compact: bool) {
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status='held'", [], |r| r.get::<_,i64>(0)).unwrap(), 3);
     drop(store); let mut store = PersistentStore::open(dir.path()).unwrap();
     let receive = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() };
-    let page = StageReceive { header: receive.clone(), changes: vec![change(&["exists","character","missing"], json!({"type":"character"}))], progress: Progress {kind:"server".into(),cursor:1.into(),writer_id:None}, admitted_time_upper_ms:7.into() };
-    if compact {
-        store.lww_stage_receive_source(&page).unwrap();
-        finish_binding_holds(&mut store, Some(receive), messages.key.as_str());
-    } else {
-        store.lww_stage_receive(&page).unwrap();
-        let result = store.lww_apply_receive(&ApplyReceive { header: receive.clone(), generating:vec![] }).unwrap();
-        store.lww_finish_receive(&receive).unwrap();
-        assert!(result.held_keys.is_empty()); assert!(result.affected_keys.contains(&messages.key));
-    }
+    store.lww_stage_receive(&StageReceive { header: receive.clone(), changes: vec![change(&["exists","character","missing"], json!({"type":"character"}))], progress: Progress {kind:"server".into(),cursor:1.into(),writer_id:None}, admitted_time_upper_ms:7.into() }).unwrap();
+    let result = store.lww_apply_receive(&ApplyReceive { header: receive.clone(), generating:vec![] }).unwrap();
+    store.lww_finish_receive(&receive).unwrap();
+    assert!(result.held_keys.is_empty()); assert!(result.affected_keys.contains(&messages.key));
     let value = catalog(&store, &active_generation(&store.connection).unwrap());
     assert_eq!(value["characters"][0]["chats"][0]["name"], "held-name");
     assert_eq!(value["characters"][0]["chats"][0]["message"][0]["data"], "synthetic-message");
@@ -144,10 +99,6 @@ fn check_held_children(compact: bool) {
 
 #[test]
 fn held_message_deferred_during_generation_projects_after_restart_and_drain_without_restamping() {
-    for compact in [false, true] { check_deferred_message(compact); }
-}
-
-fn check_deferred_message(compact: bool) {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let mut messages=change(&["messages","missing","chat"],Value::Null);
     messages.value=message_value(&store,&[json!({"data":"deferred-held-message","chatId":"m"})]);
@@ -161,12 +112,8 @@ fn check_deferred_message(compact: bool) {
     assert_eq!(store.connection.query_row("SELECT count(*) FROM messages",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     store.lww_finish_receive(&receive).unwrap();
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
-    if compact {
-        finish_binding_holds(&mut store, None, messages.key.as_str());
-    } else {
-        let drained=store.lww_drain_deferred(&ApplyReceive{header:Header{binding_authority:store.lww_binding_authority().unwrap(),request_id:uuid::Uuid::new_v4().to_string()},generating:vec![]}).unwrap();
-        assert!(drained.deferred_keys.is_empty()); assert!(drained.affected_keys.contains(&messages.key));
-    }
+    let drained=store.lww_drain_deferred(&ApplyReceive{header:Header{binding_authority:store.lww_binding_authority().unwrap(),request_id:uuid::Uuid::new_v4().to_string()},generating:vec![]}).unwrap();
+    assert!(drained.deferred_keys.is_empty()); assert!(drained.affected_keys.contains(&messages.key));
     let value=catalog(&store,&active_generation(&store.connection).unwrap());
     assert_eq!(value["characters"][0]["chats"][0]["message"][0]["data"],"deferred-held-message");
     assert_eq!(read_unit(&store.connection,&messages.key).unwrap(),Some((messages.stamp.clone(),messages.value.clone())));

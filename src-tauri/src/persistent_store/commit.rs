@@ -16,32 +16,22 @@ pub(super) fn incremental_commit<T>(
     body: impl FnOnce(&Transaction<'_>, &str, T) -> StoreResult<()>,
 ) -> StoreResult<RevisionResult> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let result = apply_incremental(&transaction, expected_revision, prepare, body)?;
-    transaction.commit()?;
-    Ok(result)
-}
-
-pub(super) fn apply_incremental<T>(
-    transaction: &Transaction<'_>,
-    expected_revision: i64,
-    prepare: impl FnOnce(&Transaction<'_>, &str) -> StoreResult<T>,
-    body: impl FnOnce(&Transaction<'_>, &str, T) -> StoreResult<()>,
-) -> StoreResult<RevisionResult> {
-    let actual_revision = current_revision(transaction)?;
+    let actual_revision = current_revision(&transaction)?;
     if actual_revision != expected_revision {
         return Err(StoreError::RevisionConflict {
             expected: expected_revision,
             actual: actual_revision,
         });
     }
-    let active = active_generation(transaction)?;
-    let prepared = prepare(transaction, &active)?;
+    let active = active_generation(&transaction)?;
+    let prepared = prepare(&transaction, &active)?;
     let revision = actual_revision + 1;
     let generation = active;
-    super::content_change_index::begin_mutation(transaction, &generation, revision, "local")?;
-    body(transaction, &generation, prepared)?;
-    super::content_change_index::finish_mutation(transaction)?;
-    set_active(transaction, revision, &generation)?;
+    super::content_change_index::begin_mutation(&transaction, &generation, revision, "local")?;
+    body(&transaction, &generation, prepared)?;
+    super::content_change_index::finish_mutation(&transaction)?;
+    set_active(&transaction, revision, &generation)?;
+    transaction.commit()?;
     Ok(RevisionResult { revision })
 }
 
@@ -189,162 +179,134 @@ fn commit_inner(
     incremental_commit(
         connection,
         input.expected_revision,
-        |transaction, active| prepare_working_set(transaction, active, input, asset_aliases),
-        |transaction, generation, prepared| {
-            apply_working_set(transaction, generation, input, asset_aliases, prepared, lww.map(|(header, stamp, _)| (header, stamp)))?;
-            if let Some((header, _, digest)) = lww {
+        |transaction, active| {
+            if let Some(mutations) = &input.root_mutations {
+                validate_root_mutations(mutations)?;
+            }
+            if let Some(fence) = input.gallery_pending_fence {
+                if super::gallery::pending_fence(transaction)? != fence {
+                    return Err(StoreError::RevisionConflict { expected: input.expected_revision, actual: current_revision(transaction)? });
+                }
+            }
+            if input.root.as_ref().is_some_and(|root| root.get("account").is_some()) {
+                return Err(validation("Account credentials are device-local"));
+            }
+            if let Some(character) = &input.replace_character {
+                validate_character(character, "Selected character replacement")?;
+            }
+            if let Some(character) = &input.add_character {
+                validate_character(character, "Character addition")?;
+            }
+            let mut alias_identities = HashSet::new();
+            for alias in asset_aliases {
+                alias.validate()?;
+                if !alias_identities.insert((alias.kind.as_str(), alias.key.as_str())) {
+                    return Err(validation("Duplicate asset alias"));
+                }
+            }
+            if let Some(details) = &input.character_details {
+                validate_character_details(
+                    transaction,
+                    active,
+                    details,
+                    input.delete_character_ids.as_deref().unwrap_or_default(),
+                )?;
+            }
+            if let Some(ids) = &input.delete_character_ids {
+                let unique: HashSet<_> = ids.iter().collect();
+                if ids.len() > 128 || unique.len() != ids.len() || ids.iter().any(String::is_empty) {
+                    return Err(validation("Character deletion requires at most 128 unique nonempty IDs"));
+                }
+            }
+            validate_conversation_patches(input)?;
+            super::lww::validate_local_targets(transaction,input)?;
+            if let Some(collections) = input.root_mutations.as_deref().and_then(mutated_collections) {
+                super::lww::validate_local_targets(transaction, &collections)?;
+            }
+            reject_archived_targets(transaction, active, input)?;
+            let (owner_input, previous_root, scope) = owner_validation_commit(transaction, active, input)?;
+            validate_changed_owner_shapes(transaction, active, &owner_input, previous_root.as_ref())?;
+            validate_owner_heads_for_commit(&owner_input)?;
+            let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref(), scope.as_ref())?;
+            let mut conversation_orders = BTreeSet::new();
+            for mutation in input.conversations.iter().flatten() {
+                match mutation {
+                    ConversationMutation::Delete { character_id, .. }
+                    | ConversationMutation::Reorder { character_id, .. } => {
+                        conversation_orders.insert(character_id.clone());
+                    }
+                    ConversationMutation::ReplaceRange { character_id, conversation_id, .. } => {
+                        let exists: bool = transaction.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3)",
+                            params![active, character_id, conversation_id], |row| row.get(0),
+                        )?;
+                        let created_by_unit = input.unit_mutations.iter().flatten().any(|mutation| {
+                            if let super::lww::UnitMutation::Set { key, .. } = mutation {
+                                let parts = key.components();
+                                parts.len() == 4 && parts[0] == "exists" && parts[1] == "conversation"
+                                    && parts[2] == *character_id && parts[3] == *conversation_id
+                            } else { false }
+                        });
+                        if !exists && !created_by_unit {
+                            conversation_orders.insert(character_id.clone());
+                        }
+                    }
+                }
+            }
+            let capture = LocalCapture::begin(transaction, active, input, asset_aliases, conversation_orders)?;
+            Ok((owner_input, retained, capture))
+        },
+        |transaction, generation, (owner_input, retained, mut capture)| {
+            if let Some(root) = &input.root {
+                put_root(transaction, generation, root)?;
+            }
+            apply_root_mutations(transaction, generation, input.root_mutations.as_deref().unwrap_or_default())?;
+            if let Some(presets) = &input.replace_presets {
+                replace_presets(transaction, generation, presets)?;
+            }
+            for character_id in input.delete_character_ids.as_deref().unwrap_or_default() {
+                delete_character(transaction, generation, character_id)?;
+            }
+            if let Some(character) = &input.character {
+                put_character_detail(transaction, generation, character)?;
+            }
+            for detail in input.character_details.as_deref().unwrap_or_default() {
+                put_character_detail(transaction, generation, detail)?;
+            }
+            if let Some(character) = &input.replace_character {
+                replace_character(transaction, generation, character)?;
+            }
+            if let Some(character) = &input.add_character {
+                let character_id = required_string(character, "chaId", "Character addition")?;
+                if character_exists(transaction, generation, character_id)? {
+                    return Err(validation(format!(
+                        "Character {character_id} already exists"
+                    )));
+                }
+                replace_character(transaction, generation, character)?;
+            }
+            super::lww::apply_mutations(transaction, generation, input.unit_mutations.as_deref().unwrap_or_default())?;
+            for mutation in input.conversations.as_deref().unwrap_or_default() {
+                apply_conversation_mutation(transaction, generation, mutation)?;
+                if let ConversationMutation::ReplaceRange { character_id, conversation_id, patch: Some(patch), .. } = mutation {
+                    let fields = capture.patched.entry((character_id, conversation_id)).or_default();
+                    apply_conversation_patch(transaction, generation, conversation_owner(character_id, conversation_id), patch, fields)?;
+                }
+            }
+            for mutation in input.plugin_storage.as_deref().unwrap_or_default() {
+                apply_plugin_storage_mutation(transaction, generation, mutation)?;
+            }
+            for alias in asset_aliases {
+                put_asset_alias(transaction, generation, alias)?;
+            }
+            replace_changed_owner_heads(transaction, generation, &owner_input, &retained)?;
+            if let Some((header, stamp, digest)) = lww {
+                capture.record(transaction, generation, header, stamp)?;
                 transaction.execute("INSERT INTO lww_requests(request_id,digest,revision) VALUES(?1,?2,?3)", params![header.request_id, digest, current_revision(transaction)?+1])?;
             }
             Ok(())
         },
     )
-}
-
-pub(super) struct PreparedWorkingSet<'a> {
-    owner_input: std::borrow::Cow<'a, WorkingSetCommit>,
-    retained: Vec<AssetOwnerHead>,
-    capture: LocalCapture<'a>,
-}
-
-pub(super) fn prepare_working_set<'a>(
-    transaction: &Transaction<'_>,
-    active: &str,
-    input: &'a WorkingSetCommit,
-    asset_aliases: &'a [AssetAlias],
-) -> StoreResult<PreparedWorkingSet<'a>> {
-    if let Some(mutations) = &input.root_mutations {
-        validate_root_mutations(mutations)?;
-    }
-    if let Some(fence) = input.gallery_pending_fence {
-        if super::gallery::pending_fence(transaction)? != fence {
-            return Err(StoreError::RevisionConflict { expected: input.expected_revision, actual: current_revision(transaction)? });
-        }
-    }
-    if input.root.as_ref().is_some_and(|root| root.get("account").is_some()) {
-        return Err(validation("Account credentials are device-local"));
-    }
-    if let Some(character) = &input.replace_character {
-        validate_character(character, "Selected character replacement")?;
-    }
-    if let Some(character) = &input.add_character {
-        validate_character(character, "Character addition")?;
-    }
-    let mut alias_identities = HashSet::new();
-    for alias in asset_aliases {
-        alias.validate()?;
-        if !alias_identities.insert((alias.kind.as_str(), alias.key.as_str())) {
-            return Err(validation("Duplicate asset alias"));
-        }
-    }
-    if let Some(details) = &input.character_details {
-        validate_character_details(
-            transaction,
-            active,
-            details,
-            input.delete_character_ids.as_deref().unwrap_or_default(),
-        )?;
-    }
-    if let Some(ids) = &input.delete_character_ids {
-        let unique: HashSet<_> = ids.iter().collect();
-        if ids.len() > 128 || unique.len() != ids.len() || ids.iter().any(String::is_empty) {
-            return Err(validation("Character deletion requires at most 128 unique nonempty IDs"));
-        }
-    }
-    validate_conversation_patches(input)?;
-    super::lww::validate_local_targets(transaction,input)?;
-    if let Some(collections) = input.root_mutations.as_deref().and_then(mutated_collections) {
-        super::lww::validate_local_targets(transaction, &collections)?;
-    }
-    reject_archived_targets(transaction, active, input)?;
-    let (owner_input, previous_root, scope) = owner_validation_commit(transaction, active, input)?;
-    validate_changed_owner_shapes(transaction, active, &owner_input, previous_root.as_ref())?;
-    validate_owner_heads_for_commit(&owner_input)?;
-    let retained = retained_commit_owner_heads(transaction, active, &owner_input, previous_root.as_ref(), scope.as_ref())?;
-    let mut conversation_orders = BTreeSet::new();
-    for mutation in input.conversations.iter().flatten() {
-        match mutation {
-            ConversationMutation::Delete { character_id, .. }
-            | ConversationMutation::Reorder { character_id, .. } => {
-                conversation_orders.insert(character_id.clone());
-            }
-            ConversationMutation::ReplaceRange { character_id, conversation_id, .. } => {
-                let exists: bool = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3)",
-                    params![active, character_id, conversation_id], |row| row.get(0),
-                )?;
-                let created_by_unit = input.unit_mutations.iter().flatten().any(|mutation| {
-                    if let super::lww::UnitMutation::Set { key, .. } = mutation {
-                        let parts = key.components();
-                        parts.len() == 4 && parts[0] == "exists" && parts[1] == "conversation"
-                            && parts[2] == *character_id && parts[3] == *conversation_id
-                    } else { false }
-                });
-                if !exists && !created_by_unit {
-                    conversation_orders.insert(character_id.clone());
-                }
-            }
-        }
-    }
-    let capture = LocalCapture::begin(transaction, active, input, asset_aliases, conversation_orders)?;
-    Ok(PreparedWorkingSet { owner_input, retained, capture })
-}
-
-pub(super) fn apply_working_set<'a>(
-    transaction: &Transaction<'_>,
-    generation: &str,
-    input: &'a WorkingSetCommit,
-    asset_aliases: &[AssetAlias],
-    prepared: PreparedWorkingSet<'a>,
-    lww: Option<(&super::lww::Header, &risunest_sync_wire::stamp::Stamp)>,
-) -> StoreResult<()> {
-    let PreparedWorkingSet { owner_input, retained, mut capture } = prepared;
-    if let Some(root) = &input.root {
-        put_root(transaction, generation, root)?;
-    }
-    apply_root_mutations(transaction, generation, input.root_mutations.as_deref().unwrap_or_default())?;
-    if let Some(presets) = &input.replace_presets {
-        replace_presets(transaction, generation, presets)?;
-    }
-    for character_id in input.delete_character_ids.as_deref().unwrap_or_default() {
-        delete_character(transaction, generation, character_id)?;
-    }
-    if let Some(character) = &input.character {
-        put_character_detail(transaction, generation, character)?;
-    }
-    for detail in input.character_details.as_deref().unwrap_or_default() {
-        put_character_detail(transaction, generation, detail)?;
-    }
-    if let Some(character) = &input.replace_character {
-        replace_character(transaction, generation, character)?;
-    }
-    if let Some(character) = &input.add_character {
-        let character_id = required_string(character, "chaId", "Character addition")?;
-        if character_exists(transaction, generation, character_id)? {
-            return Err(validation(format!(
-                "Character {character_id} already exists"
-            )));
-        }
-        replace_character(transaction, generation, character)?;
-    }
-    super::lww::apply_mutations(transaction, generation, input.unit_mutations.as_deref().unwrap_or_default())?;
-    for mutation in input.conversations.as_deref().unwrap_or_default() {
-        apply_conversation_mutation(transaction, generation, mutation)?;
-        if let ConversationMutation::ReplaceRange { character_id, conversation_id, patch: Some(patch), .. } = mutation {
-            let fields = capture.patched.entry((character_id, conversation_id)).or_default();
-            apply_conversation_patch(transaction, generation, conversation_owner(character_id, conversation_id), patch, fields)?;
-        }
-    }
-    for mutation in input.plugin_storage.as_deref().unwrap_or_default() {
-        apply_plugin_storage_mutation(transaction, generation, mutation)?;
-    }
-    for alias in asset_aliases {
-        put_asset_alias(transaction, generation, alias)?;
-    }
-    replace_changed_owner_heads(transaction, generation, &owner_input, &retained)?;
-    if let Some((header, stamp)) = lww {
-        capture.record(transaction, generation, header, stamp)?;
-    }
-    Ok(())
 }
 
 /// An archived character has no conversations and only a marker detail, so any
@@ -614,7 +576,7 @@ fn stored_owner_parent(connection: &Connection, generation: &str, character_id: 
 }
 
 /// One top-level field of a record as its encoded value, or `None` when the record lacks it.
-pub(super) fn record_field(connection: &Connection, generation: &str, owner: RecordOwner<'_>, field: &str) -> StoreResult<Option<Vec<u8>>> {
+fn record_field(connection: &Connection, generation: &str, owner: RecordOwner<'_>, field: &str) -> StoreResult<Option<Vec<u8>>> {
     let mut value = Vec::new();
     Ok(record_fields::stream_field(connection, generation, owner, field, &mut value)?.map(|_| value))
 }
@@ -2571,7 +2533,7 @@ fn put_conversation(
     )
 }
 
-pub(super) fn conversation_recent_at(conversation: &Value, last_message_time: Option<&Value>) -> i64 {
+fn conversation_recent_at(conversation: &Value, last_message_time: Option<&Value>) -> i64 {
     conversation
         .get("lastDate")
         .and_then(Value::as_i64)
@@ -2580,7 +2542,7 @@ pub(super) fn conversation_recent_at(conversation: &Value, last_message_time: Op
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn put_conversation_record(
+fn put_conversation_record(
     transaction: &Transaction<'_>,
     generation: &str,
     character_id: &str,
@@ -2619,7 +2581,7 @@ pub(super) fn put_conversation_record(
     Ok(())
 }
 
-pub(super) fn insert_messages(
+fn insert_messages(
     transaction: &Transaction<'_>,
     generation: &str,
     character_id: &str,
@@ -2634,8 +2596,6 @@ pub(super) fn insert_messages(
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for (offset, message) in messages.iter().enumerate() {
-        // Writing it would drop the fields a send left unread.
-        if super::generation::is_partial(message) { return Err(super::generation::invalid("partial-message")); }
         let canonical = binaries.canonical(message)?;
         let message_id = message.get("chatId").and_then(Value::as_str);
         statement.execute(params![
@@ -2997,20 +2957,6 @@ pub(super) fn apply_conversation_mutation(
             Ok(())
         }
     }
-}
-
-/// A newly stored conversation already has a complete manifest. Capture its units without
-/// rebuilding that manifest from the message bodies.
-pub(super) fn record_new_conversation(
-    tx: &Transaction<'_>, generation: &str, character: &str, id: &str,
-    header: &super::lww::Header, stamp: &risunest_sync_wire::stamp::Stamp,
-) -> StoreResult<()> {
-    let target = WorkingSetCommit { messages_changed: Some(vec![super::lww::MessageLocator {
-        character_id: character.to_owned(), conversation_id: id.to_owned(), start: None,
-    }]), ..Default::default() };
-    let after = super::lww::capture_targets(tx, generation, &target, &[], true, &BTreeSet::new())?;
-    super::lww::record_changes(tx, Default::default(), after, stamp, header.binding_authority, &header.request_id)?;
-    Ok(())
 }
 
 pub(super) fn refresh_character_summary(
