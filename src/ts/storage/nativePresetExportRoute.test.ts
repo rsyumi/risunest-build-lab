@@ -20,6 +20,7 @@ const preset = { id: 'stable-preset', name: 'Synthetic', mainPrompt: 'body', ope
 const result: NativeFileJobResult = { revision: 8, sourceBytes: 2, sourceSha256: 'a'.repeat(64), sourceFingerprintKind: 'whole-file-sha256', characterCount: 0, presetCount: 1, warningCodes: [] }
 
 function setup() {
+    let revision = 8
     let valid = true
     let declined = false
     const calls: string[] = []
@@ -32,20 +33,20 @@ function setup() {
     const dependencies = {
         isDesktop: () => true, isAndroid: () => false,
         chooseDestination: async () => { calls.push('picker'); return 'synthetic.risup' as string | null },
-        runtime: () => ({ revision: 8, flushPendingData: async () => { calls.push('flush') } }),
-        readPreset: async (index: number) => { expect(index).toBe(1); calls.push('read'); return structuredClone(preset) },
+        runtime: () => ({ get revision() { return revision }, flushPendingData: async () => { calls.push('flush') } }),
+        readPreset: async (index: number, pinned: number) => { expect([index, pinned]).toEqual([1, 8]); calls.push('read'); return structuredClone(preset) },
         runExport: async (request: NativePresetExportInput, _options?: import('./nativeFileJobs').NativeFileJobOptions) => { requests.push(request); calls.push('export'); if (declined && !request.compatibilitySourcePath) throw new NativeFileJobError('native-preset-export-declined', 'declined'); return result },
         stage: async (bytes: Uint8Array) => { expect(bytes).toEqual(Uint8Array.of(9, 8, 7)); calls.push('stage'); return { path: 'owned-download', release: async () => { calls.push('release') } } },
     }
-    return { input, dependencies, calls, requests, decline: () => { declined = true }, change: () => { valid = false } }
+    return { input, dependencies, calls, requests, decline: () => { declined = true }, change: () => { valid = false }, revise: () => { revision++ } }
 }
 
 describe('native preset export route', () => {
-    it('names the exact identity and index and returns the secret-blanked local record', async () => {
+    it('pins exact identity/index and returns the secret-blanked local record', async () => {
         const h = setup()
         const output = await exportNativePresetFromPicker(h.input, {}, h.dependencies)
-        expect(h.requests).toEqual([{ presetIndex: 1, presetId: 'stable-preset', format: 'risup', destination: { type: 'desktopPath', path: 'synthetic.risup' } }])
-        expect(h.calls).toEqual(['picker', 'flush', 'export'])
+        expect(h.requests).toEqual([{ presetIndex: 1, presetId: 'stable-preset', format: 'risup', expectedRevision: 8, destination: { type: 'desktopPath', path: 'synthetic.risup' } }])
+        expect(h.calls).toEqual(['picker', 'flush', 'read', 'export'])
         expect(output).toEqual({ published: true, data: { ...preset, openAIKey: '', forceReplaceUrl: '', forceReplaceUrl2: '', proxyKey: '', textgenWebUIStreamURL: '', textgenWebUIBlockingURL: '' } })
         expect(preset.openAIKey).toBe('secret')
     })
@@ -68,13 +69,13 @@ describe('native preset export route', () => {
             } else {
                 settle()
                 expect(await settled).toMatchObject({ value: { published: true } })
-                expect(h.calls).toEqual(['picker', 'flush', 'export'])
+                expect(h.calls).toEqual(['picker', 'flush', 'read', 'export'])
             }
             expect(isLibraryFileOperationReserved()).toBe(false)
         } finally { settle?.(); unregister() }
     })
 
-    it('cancels the shared operation of a running job without reporting publication', async () => {
+    it('cancels the shared operation after pinning without reporting publication', async () => {
         const h = setup()
         h.dependencies.runExport = async (_request, options) => {
             cancelActiveNativeFileOperation()
@@ -85,35 +86,32 @@ describe('native preset export route', () => {
         expect(isLibraryFileOperationReserved()).toBe(false)
     })
 
-    it('stages the exact TS bytes of the stored preset on decline and reuses the destination and identity once', async () => {
+    it('stages exact TS bytes on decline and reuses the destination and pinned identity once', async () => {
         const h = setup(); h.decline()
-        const encode = h.input.encodeFallback
-        // A running reply committed after the export was chosen.
-        h.dependencies.readPreset = async () => { h.calls.push('read'); return { ...preset, mainPrompt: 'Moved on' } }
-        h.input.encodeFallback = async data => { expect(data.mainPrompt).toBe('Moved on'); return encode(data) }
-        await expect(exportNativePresetFromPicker(h.input, {}, h.dependencies)).resolves.toMatchObject({ published: true, data: { mainPrompt: 'Moved on' } })
-        expect(h.calls).toEqual(['picker', 'flush', 'export', 'read', 'encode', 'stage', 'export', 'release'])
+        await expect(exportNativePresetFromPicker(h.input, {}, h.dependencies)).resolves.toMatchObject({ published: true })
+        expect(h.calls).toEqual(['picker', 'flush', 'read', 'export', 'encode', 'stage', 'export', 'release'])
         expect(h.requests[1]).toEqual({ ...h.requests[0], compatibilitySourcePath: 'owned-download' })
     })
 
-    it.each(['picker', 'flush', 'read', 'encode'] as const)('rejects a list change during %s before native publication', async during => {
-        const h = setup(); h.decline()
+    it.each(['picker', 'flush', 'read'] as const)('rejects a list change during %s before native publication', async during => {
+        const h = setup()
         if (during === 'picker') h.dependencies.chooseDestination = async () => { h.change(); return 'synthetic.risup' }
         if (during === 'flush') h.dependencies.runtime = () => ({ revision: 8, flushPendingData: async () => { h.change() } })
         if (during === 'read') h.dependencies.readPreset = async () => { h.change(); return preset }
-        if (during === 'encode') h.input.encodeFallback = async () => { h.change(); return Uint8Array.of(9, 8, 7) }
         await expect(exportNativePresetFromPicker(h.input, {}, h.dependencies)).rejects.toThrow('Preset list changed')
-        expect(h.requests.filter(request => request.compatibilitySourcePath)).toEqual([])
-        expect(h.requests).toHaveLength(during === 'read' || during === 'encode' ? 1 : 0)
-        if (during === 'encode') expect(h.calls.at(-1)).toBe('release')
+        expect(h.requests).toEqual([])
     })
 
-    it('encodes no other preset that took the place of the selected one', async () => {
-        const h = setup(); h.decline()
+    it('rejects a replaced identity and a revision change while fallback bytes are prepared', async () => {
+        const h = setup()
         h.dependencies.readPreset = async () => ({ ...preset, id: 'replacement' })
         await expect(exportNativePresetFromPicker(h.input, {}, h.dependencies)).rejects.toThrow('identity changed')
-        expect(h.requests).toHaveLength(1)
-        expect(h.calls).not.toContain('encode')
+        expect(h.requests).toEqual([])
+        const declined = setup(); declined.decline()
+        declined.input.encodeFallback = async () => { declined.revise(); return Uint8Array.of(9, 8, 7) }
+        await expect(exportNativePresetFromPicker(declined.input, {}, declined.dependencies)).rejects.toThrow('revision changed')
+        expect(declined.requests).toHaveLength(1)
+        expect(declined.calls.at(-1)).toBe('release')
     })
 
     it('keeps web on TS and reports picker cancellation without publication', async () => {
@@ -196,7 +194,7 @@ it('uses the production Downloads destination and normalized filename without op
         if (command === 'plugin:path|resolve_directory') { expect(args).toEqual({ directory: BaseDirectory.Download }); return 'C:/synthetic/Downloads' }
         if (command === 'plugin:path|join') { expect(args).toEqual({ paths: ['C:/synthetic/Downloads', 'A_B_Name_preset.risup'] }); return destination }
         if (command === 'native_file_job_start') {
-            expect(args).toEqual({ request: { kind: 'export-preset', presetIndex: 0, presetId: selected.id, format: 'risup', destination } })
+            expect(args).toEqual({ request: { kind: 'export-preset', expectedRevision: storage.revision, presetIndex: 0, presetId: selected.id, format: 'risup', destination } })
             return { jobId: 'desktop-preset' }
         }
         if (command === 'native_file_job_status') return { jobId: 'desktop-preset', kind: 'export-preset', state: 'succeeded', phase: 'complete', progress: { completedBytes: 2, completedItems: 1 }, result: { ...result, revision: storage.revision } }

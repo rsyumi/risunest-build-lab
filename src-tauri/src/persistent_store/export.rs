@@ -87,7 +87,6 @@ pub(crate) fn projected_root_module(
     snapshots_dir: &Path,
     target: &ReadTarget,
     module_index: u64,
-    module_id: &str,
 ) -> StoreResult<ProjectedRootModule> {
     let root = super::query::read_root_fields(connection, &target.generation, &["modules"])?;
     let index = usize::try_from(module_index).map_err(|_| StoreError::Validation {
@@ -101,11 +100,6 @@ pub(crate) fn projected_root_module(
         .ok_or_else(|| StoreError::Validation {
             message: "pinned root module does not exist".to_owned(),
         })?;
-    if module.get("id").and_then(Value::as_str) != Some(module_id) {
-        return Err(StoreError::Validation {
-            message: "pinned root module identity changed".to_owned(),
-        });
-    }
     let object = module
         .as_object_mut()
         .ok_or_else(|| StoreError::Validation {
@@ -2257,7 +2251,6 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             &store.snapshots_dir,
             &target,
             fixture["moduleIndex"].as_u64().unwrap(),
-            "module-0",
         )
         .unwrap();
         let mut expected=fixture["expected"].clone();expected["id"]=serde_json::json!("module-0");
@@ -2283,8 +2276,8 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
         );
         assert_ne!(occurrences[0].payload_hash, occurrences[1].payload_hash);
 
-        let missing = projected_root_module(connection, &store.snapshots_dir, &target, 1, "module-1").unwrap();
-        let empty = projected_root_module(connection, &store.snapshots_dir, &target, 2, "module-2").unwrap();
+        let missing = projected_root_module(connection, &store.snapshots_dir, &target, 1).unwrap();
+        let empty = projected_root_module(connection, &store.snapshots_dir, &target, 2).unwrap();
         assert!(missing.value.get("assets").is_none());
         assert_eq!(missing.asset_entries, Some(Vec::new()));
         assert_eq!(empty.value["assets"], json!([]));

@@ -490,6 +490,17 @@ mod tests {
     }
 
     #[test]
+    fn native_json_export_rejects_a_stale_revision_before_publication() {
+        let mut fixture = fixture();
+        let error = fixture
+            .store
+            .prepare_risu_save_export(fixture.revision + 1)
+            .err()
+            .unwrap();
+        assert!(matches!(error, StoreError::RevisionConflict { .. }));
+    }
+
+    #[test]
     fn portable_json_export_returns_the_exact_managed_handoff_name() {
         let mut fixture = fixture();
         let prepared = fixture

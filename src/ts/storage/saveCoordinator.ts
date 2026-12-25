@@ -53,6 +53,7 @@ import type { NativeGenerationPatchScope } from './nativeGeneration'
 import type { NativeGenerationGuard, NativeGenerationGuardTicket, NativeGenerationHold, NativeGenerationTargetWrite } from './nativeGenerationGuard'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
+import { selectRemainingPersona } from './personaRemoval'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
@@ -2755,14 +2756,6 @@ export class SaveCoordinator {
         }))
     }
 
-    deletePersistentCharacter(
-        characterId: string,
-        reason: string,
-    ): Promise<boolean> {
-        return this.deletePersistentCharacters([characterId], reason)
-            .then((count) => count > 0)
-    }
-
     async expirePersistentTrash(now = Date.now()): Promise<number> {
         const cutoff = now - 3 * 24 * 60 * 60 * 1000
         const expired: string[] = []
@@ -2787,6 +2780,7 @@ export class SaveCoordinator {
         return removed
     }
 
+    /** Deletes at most 128 characters in one commit and resolves how many of them were stored. */
     deletePersistentCharacters(
         characterIds: readonly string[],
         reason: string,
@@ -2805,79 +2799,86 @@ export class SaveCoordinator {
         const ownedAssetKeys = new Map<string, string[]>()
         const strongBanTexts: string[] = []
         let conversationAssetKeys: string[] = []
-        return this.enqueue(async () => {
+        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation('character-deletion')
             const residentsBefore = new Map([...deletedIds].map((id) => [id, this.captureResidentCharacter(id)]))
-            const revision = this.revision
             const mutationGeneration = this.dirtyGeneration
-            const lease = await this.dependencies.store.acquireRevision(revision)
-            let stored: Pick<RootDatabase, 'characterOrder' | 'loadouts'> | undefined
-            const found = await withPersistentRevisionLease(lease, async (reader) => {
-                this.assertReadRevision(revision, reader.revision)
-                stored = (await readRootSelection(reader, { fields: ['characterOrder', 'loadouts'] })).fields as typeof stored
-                for (const id of deletedIds) {
-                    const summary = isTauri ? await reader.readCharacterSummary(id) : null
-                    // The native store keeps an archived character's details in its archive and refuses to read them, so
-                    // its owned keys come from the store with the conversation keys.
-                    const archived = Boolean(summary?.archived)
-                    const targetValue = archived ? null : await reader.readCharacter(id)
-                    const expired = expiryCutoff === undefined || (isTauri
-                        ? summary?.trashed && summary.trashStampMs !== undefined && BigInt(summary.trashStampMs) < BigInt(expiryCutoff)
-                        : targetValue?.value.trashTime !== undefined && targetValue.value.trashTime < expiryCutoff)
-                    if (!(archived || targetValue) || !expired) {
-                        deletedIds.delete(id)
-                        continue
-                    }
-                    if (!targetValue) continue
-                    this.assertReadRevision(revision, targetValue.revision)
-                    if (targetValue.value.chaId !== id) throw new Error(`Character ${id} returned mismatched detail`)
-                    ownedAssetKeys.set(id, collectOwnedAssetKeys(targetValue.value))
-                    const bias = targetValue.value.bias
-                    if (Array.isArray(bias)) {
-                        for (const row of bias) {
-                            if (Array.isArray(row) && row[1] === -101 && typeof row[0] === 'string') strongBanTexts.push(row[0])
+            // A send that stores its reply meanwhile makes this run again.
+            const removeStored = async (revision: DataRevision) => {
+                strongBanTexts.length = 0
+                const lease = await this.dependencies.store.acquireRevision(revision)
+                let stored: Pick<RootDatabase, 'characterOrder' | 'loadouts'> | undefined
+                const found = await withPersistentRevisionLease(lease, async (reader) => {
+                    this.assertReadRevision(revision, reader.revision)
+                    stored = (await readRootSelection(reader, { fields: ['characterOrder', 'loadouts'] })).fields as typeof stored
+                    for (const id of deletedIds) {
+                        const summary = isTauri ? await reader.readCharacterSummary(id) : null
+                        // The native store keeps an archived character's details in its archive and refuses to read them, so
+                        // its owned keys come from the store with the conversation keys.
+                        const archived = Boolean(summary?.archived)
+                        const targetValue = archived ? null : await reader.readCharacter(id)
+                        const expired = expiryCutoff === undefined || (isTauri
+                            ? summary?.trashed && summary.trashStampMs !== undefined && BigInt(summary.trashStampMs) < BigInt(expiryCutoff)
+                            : targetValue?.value.trashTime !== undefined && targetValue.value.trashTime < expiryCutoff)
+                        if (!(archived || targetValue) || !expired) {
+                            deletedIds.delete(id)
+                            continue
+                        }
+                        if (!targetValue) continue
+                        this.assertReadRevision(revision, targetValue.revision)
+                        if (targetValue.value.chaId !== id) throw new Error(`Character ${id} returned mismatched detail`)
+                        ownedAssetKeys.set(id, collectOwnedAssetKeys(targetValue.value))
+                        const bias = targetValue.value.bias
+                        if (Array.isArray(bias)) {
+                            for (const row of bias) {
+                                if (Array.isArray(row) && row[1] === -101 && typeof row[0] === 'string') strongBanTexts.push(row[0])
+                            }
                         }
                     }
-                }
-                if (deletedIds.size === 0) return false
+                    if (deletedIds.size === 0) return false
 
-                return true
-            })
-            if (!found) return 0
-            if (!stored) return 0
-            // A detail read leaves out conversations, and the delete removes them.
-            conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
-            for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
-            this.operationTrace?.phase('preparation', revision)
-            const withoutDeleted = (fields: Partial<Pick<RootDatabase, 'characterOrder' | 'loadouts'>>) => {
-                if (fields.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(fields, id)
-                for (const loadout of fields.loadouts ?? []) {
-                    if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+                    return true
+                })
+                if (!found) return null
+                if (!stored) return null
+                // A detail read leaves out conversations, and the delete removes them.
+                conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
+                for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
+                this.operationTrace?.phase('preparation', revision)
+                const withoutDeleted = (fields: Partial<Pick<RootDatabase, 'characterOrder' | 'loadouts'>>) => {
+                    if (fields.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(fields, id)
+                    for (const loadout of fields.loadouts ?? []) {
+                        if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+                    }
+                    return fields
                 }
-                return fields
+                const mutated = withoutDeleted(canonicalClone(stored))
+                // Removal writes an empty order where none was stored.
+                mutated.characterOrder ||= []
+                const liveBeforeCommit = this.capture()
+                const orderChanged = !canonicalValuesEqual(stored.characterOrder, mutated.characterOrder)
+                const previousLoadouts = new Map((stored.loadouts ?? []).map(value => [value.id, value]))
+                const changedLoadouts = (mutated.loadouts ?? []).filter((loadout) => {
+                    const previous = previousLoadouts.get(loadout.id)
+                    return previous !== undefined && !canonicalValuesEqual(loadout, previous)
+                })
+                const commit: WorkingSetCommit = {
+                    expectedRevision: revision,
+                    unitMutations: [
+                        ...[...deletedIds].map((id): PersistentUnitMutation => ({type:'delete',key:JSON.stringify(['exists','character',id])})),
+                        ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:mutated.characterOrder}] : []),
+                        ...changedLoadouts.map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
+                    ],
+                }
+                return { mutated, orderChanged, changedLoadouts, withoutDeleted, liveBeforeCommit, committed: await this.commitAtRevision(commit) }
             }
-            const mutated = withoutDeleted(canonicalClone(stored))
-            // Removal writes an empty order where none was stored.
-            mutated.characterOrder ||= []
-            const liveBeforeCommit = this.capture()
-            const orderChanged = !canonicalValuesEqual(stored.characterOrder, mutated.characterOrder)
-            const previousLoadouts = new Map((stored.loadouts ?? []).map(value => [value.id, value]))
-            const changedLoadouts = (mutated.loadouts ?? []).filter((loadout) => {
-                const previous = previousLoadouts.get(loadout.id)
-                return previous !== undefined && !canonicalValuesEqual(loadout, previous)
-            })
-            const commit: WorkingSetCommit = {
-                expectedRevision: revision,
-                unitMutations: [
-                    ...[...deletedIds].map((id): PersistentUnitMutation => ({type:'delete',key:JSON.stringify(['exists','character',id])})),
-                    ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:mutated.characterOrder}] : []),
-                    ...changedLoadouts.map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
-                ],
-            }
+            // An expired character is deleted only at the revision its expiry was read from.
+            const deletion = await (expiryCutoff === undefined ? this.readAtCurrentHead(removeStored, true) : removeStored(this.revision))
+            if (!deletion) return 0
+            const { mutated, orderChanged, changedLoadouts, withoutDeleted, liveBeforeCommit, committed } = deletion
             const committedLoadouts = new Map(changedLoadouts.map((loadout) => [loadout.id, loadout]))
             const order: RootMutation[] = !orderChanged ? [] : [{ type: 'set', key: 'characterOrder', value: mutated.characterOrder }]
-            const committed = await this.commitAtRevision(commit)
             this.operationTrace?.phase('projection', committed.revision)
             const acknowledged = [...order]
             if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: (this.rootBaseline!
@@ -2907,7 +2908,7 @@ export class SaveCoordinator {
             )
             await this.finishExplicitCommit(committed.revision)
             return deletedIds.size
-        }).then((count) => {
+        })).then((count) => {
             if (count > 0) {
                 const keys = new Set([...deletedIds].flatMap((id) => ownedAssetKeys.get(id) ?? []).concat(conversationAssetKeys))
                 this.dependencies.deletedCharacterAssets?.cleanup([...keys], startedAtMs)
@@ -7021,7 +7022,9 @@ export class SaveCoordinator {
             await this.flushForWrite(reason, check?.saveFailed)
             ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
+            let units: readonly PersistentUnitMutation[] = mutations
             return (await this.commitUnitIntentAttempts(reason, async (revision) => {
+                units = await selectRemainingPersona({ revision, readRootSelection: (selection) => this.dependencies.store.readRootSelection(selection) }, mutations)
                 const replacements: ConversationMutation[] = []
                 for (const [index, target] of messages.entries()) {
                     const planner = guard?.guardedSince(target, target.nativeSends ?? start) ? wholeMessages[index].rangesOn : undefined
@@ -7045,8 +7048,8 @@ export class SaveCoordinator {
                     replacements.push({ type: 'replace-range', characterId: target.characterId, conversationId: target.conversationId,
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
-                return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
+                return { unitMutations: units, conversations: [...ranges, ...replacements] }
+            }, onCommitted && ((revision) => onCommitted(revision, units)), check))!
         }))
     }
 
