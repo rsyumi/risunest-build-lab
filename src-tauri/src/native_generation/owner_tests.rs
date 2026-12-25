@@ -1397,7 +1397,7 @@ async fn buffered_openai_reserved_send_matches_the_typescript_request_oracle() {
     for record in oracle["cases"].as_array().unwrap() {
         let id = record["id"].as_str().unwrap();
         let result = &record["result"];
-        let server = serve(vec![Reply::Respond { status: "200 OK", body: super::openai_transport::tests::completion() }]).await;
+        let server = serve(vec![openai_oracle_reply(&json!({"kind":"completion","content":"Synthetic reply."}))]).await;
         let mut database = buffered_oracle_database(first, result, &server.origin);
         // Provider selection comes from the stored preset, even when the root mirror is stale.
         database["aiModel"] = json!("ollama-hosted");
@@ -2002,7 +2002,7 @@ fn openai_oracle_reply(value: &Value) -> Reply {
         "completion" => {
             let mut message = json!({"role":"assistant", "content":value["content"]});
             if let Some(reasoning) = value.get("reasoning") { message["reasoning_content"] = reasoning.clone(); }
-            json!({"choices":[{"message":message}]}).to_string().into_bytes()
+            json!({"choices":[{"message":message,"finish_reason":"stop"}]}).to_string().into_bytes()
         }
         "json" => value["body"].to_string().into_bytes(),
         "error" => json!({"error":{"message":value["message"]}}).to_string().into_bytes(),

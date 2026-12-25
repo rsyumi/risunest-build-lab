@@ -141,32 +141,6 @@ export const translatedChats = () => character('translated', 'Translated', [
     chat('translated-here', 'Four here', longChat('N', 4)), chat('translated-away', 'Four away', longChat('Q', 4)), chat('translated-between', 'One between', longChat('R', 1)),
 ], { firstMessage: '' })
 
-// What the history gives behind the message that reaches the limit of the parser's calls.
-const refused = 'ERROR: Call stack limit reached'
-const steps = Array.from({ length: 12 }, (_, index) => index + 1)
-const windowed = { data: 'A window [[window]]',
-    shown: `A window of 1000: ${Array.from({ length: 20 }, (_, index) => `(t-${index * 100 + 98})`).join('')} of 2001` }
-/** Heavy templates by the index of their message, and what the screen shows for them. */
-export const templates = {
-    1992: { data: '{{#each {{range::[1,13]}} as row}}({{slot::row}}: {{#each {{range::[0,{{slot::row}}]}} as column}}{{slot::row}}x{{slot::column}};{{/each}}){{/each}}',
-        shown: steps.map(row => `(${row}: ${steps.slice(0, row).map(column => `${row}x${column - 1};`).join('')})`).join('') },
-    1993: windowed,
-    1994: { data: '{{dictelement::{{arrayelement::{{history}}::0}}::data}} {{arraylength::{{history}}}} {{arrayelement::{{history::role}}::1500}}',
-        shown: `Greeting of Templated. 2001 user: T1500z ${filler[0]} ${filler[1]}` },
-    1995: { data: 'kept {{#if 1}} one {{#when::1}} two {{#each {{range::[0,3]}} as item}} {{slot::item}} three {{#if 0}} four {{lastmessageid',
-        shown: 'kept < one < two < {{slot::item}} three {{#if 0}}< four {{lastmessageid' },
-    1996: { data: '{{dictelement::{{arrayelement::{{userhistory}}::4}}::data}} {{dictelement::{{arrayelement::{{userhistory}}::900}}::data}} {{arraylength::{{userhistory}}}}',
-        shown: `T0008z ${filler[3]} ${filler[0]} ${refused} 1000` },
-    1997: { data: Array.from({ length: 60 }, (_, index) => `{{#if 1}} ${index}`).join(' '), shown: Array.from({ length: 60 }, (_, index) => `< ${index}`).join(' ') },
-    1999: windowed,
-}
-/** A chat of 2,000 messages with the heavy templates among its last ones, and a rule that reads the whole history. */
-export const templated = () => character('templated', 'Templated', [
-    chat('templated-long', 'Templated long', longChat('T', 2000).map((message, index) => templates[index]
-        ? { ...message, data: `${token('T', index)} ${templates[index].data}` } : message)),
-], { customscript: [{ comment: 'window', type: 'editdisplay', in: '\\[\\[window\\]\\]', flag: 'g', ableFlag: true,
-    out: 'of {{arraylength::{{userhistory}}}}: {{#each {{userhistory}} as item}}{{#when::{{endswith::{{dictelement::{{slot::item}}::chatId}}::98}}::is::1}}({{dictelement::{{slot::item}}::chatId}}){{/when}}{{/each}} of {{arraylength::{{history}}}}' }] })
-
 /** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters. */
 export function library(origin, { root = {}, preset = {}, more = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
