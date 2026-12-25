@@ -1,0 +1,748 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-models.oracle.test.ts",
+  "fixtureSha256": "801f7beafd3de15a36f028e8861d36317c3c90e4ad7cedc164bb5b66c981cff5",
+  "tsSourceSha256": {
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
+    "src/ts/model/types.ts": "07b89dabeefaa051a7b90b43bbd69c597867d82610867b106f88c251b6a0cfbe",
+    "src/ts/process/nativeHostCapture.ts": "dda6d0393230043671f117cbd65b70c49db54c3e494212e3bb613d1661a621f3",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
+    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
+    "src/ts/process/request/google.ts": "6c400c6f721ac659d95a1b08354222851586ffdb0071df420eb03c0ccb327c2f",
+    "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
+    "src/ts/process/models/nai.ts": "575ee5f527a94bb3cbcbcdaead0aeec001c4ca9ad01ad9cd1e8aec8bbe151da8",
+    "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
+    "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "legacy-instruct",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## User\\nsystem: You are a narrator.\\n## User\\nOpen the door.\\n## Assistant\\nThe door creaks open.\\n## User\\nsystem: Stay brief.\\n## User\\nWalk in.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "legacy-instruct-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://api.openai.com/v1/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## User\\nsystem: You are a narrator.\\n## User\\nOpen the door.\\n## Assistant\\nThe door creaks open.\\n## User\\nsystem: Stay brief.\\n## User\\nWalk in.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "legacy-instruct-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer "
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## User\\nsystem: You are a narrator.\\n## User\\nOpen the door.\\n## Assistant\\nThe door creaks open.\\n## User\\nsystem: Stay brief.\\n## User\\nWalk in.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "legacy-instruct-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo-instruct\",\"prompt\":\"\\n## User\\nsystem: You are a narrator.\\n## User\\nOpen the door.\\n## Assistant\\nThe door creaks open.\\n## User\\nsystem: Stay brief.\\n## User\\nWalk in.\\n## Response\\n\",\"max_tokens\":300,\"temperature\":0.8,\"top_p\":1,\"stop\":[\"User:\",\" User:\",\"user:\",\" user:\"],\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"top_k\":7}"
+        }
+      }
+    },
+    {
+      "id": "legacy-instruct-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}"
+      }
+    },
+    {
+      "id": "novellist",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-custom\",\"Content-Type\":\"application/json\"}}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"}"
+        }
+      }
+    },
+    {
+      "id": "novellist-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://api.tringpt.com//api\",\"body\":{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-custom\",\"Content-Type\":\"application/json\"}}",
+        "sent": {
+          "url": "https://api.tringpt.com//api",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"}"
+        }
+      }
+    },
+    {
+      "id": "novellist-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer \",\"Content-Type\":\"application/json\"}}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer "
+            ]
+          ],
+          "body": "{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"}"
+        }
+      }
+    },
+    {
+      "id": "novellist-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":7,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-custom\",\"Content-Type\":\"application/json\",\"X-Synthetic\":\"yes\"}}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":7,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"}"
+        }
+      }
+    },
+    {
+      "id": "novellist-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\\n\\nThe door creaks open.\\n\\nsystem: Stay brief.\\n\\nWalk in.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-custom\",\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "novelai",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"input\":\"Mina: system: You are a narrator.\\nMina: Open the door.\\nAria: The door creaks open.\\nMina: system: Stay brief.\\nMina: Walk in.\\nAria:\",\"model\":\"clio-v1\",\"parameters\":{\"temperature\":0.8,\"max_length\":300,\"min_length\":1,\"top_k\":12,\"top_p\":0.85,\"top_a\":0.1,\"tail_free_sampling\":0.915,\"repetition_penalty\":2.8,\"repetition_penalty_range\":2048,\"repetition_penalty_slope\":0.02,\"repetition_penalty_frequency\":0.03,\"repetition_penalty_presence\":0,\"generate_until_sentence\":true,\"use_cache\":false,\"use_string\":true,\"return_full_text\":false,\"prefix\":\"vanilla\",\"order\":[6,2,3,0,4,1,5,8],\"typical_p\":1,\"repetition_penalty_whitelist\":[49256,49264,49231,49230,49287,85,49255,49399,49262,336,333,432,363,468,492,745,401,426,623,794,1096,2919,2072,7379,1259,2110,620,526,487,16562,603,805,761,2681,942,8917,653,3513,506,5301,562,5010,614,10942,539,2976,462,5189,567,2032,123,124,125,126,127,128,129,130,131,132,588,803,1040,49209,4,5,6,7,8,9,10,11,12],\"stop_sequences\":[[49287],[49405]],\"bad_words_ids\":[[60],[62],[544],[683],[696],[880],[905],[1008],[1019],[1084],[1092],[1181],[1184],[1254],[1447],[1570],[1656],[2194],[2470],[2479],[2498],[2947],[3138],[3291],[3455],[3725],[3851],[3891],[3921],[3951],[4207],[4299],[4622],[4681],[5013],[5032],[5180],[5218],[5290],[5413],[5456],[5709],[5749],[5774],[6038],[6257],[6334],[6660],[6904],[7082],[7086],[7254],[7444],[7748],[8001],[8088],[8168],[8562],[8605],[8795],[8850],[9014],[9102],[9259],[9318],[9336],[9502],[9686],[9793],[9855],[9899],[9955],[10148],[10174],[10943],[11326],[11337],[11661],[12004],[12084],[12159],[12520],[12977],[13380],[13488],[13663],[13811],[13976],[14412],[14598],[14767],[15640],[15707],[15775],[15830],[16079],[16354],[16369],[16445],[16595],[16614],[16731],[16943],[17278],[17281],[17548],[17555],[17981],[18022],[18095],[18297],[18413],[18736],[18772],[18990],[19181],[20095],[20197],[20481],[20629],[20871],[20879],[20924],[20977],[21375],[21382],[21391],[21687],[21810],[21828],[21938],[22367],[22372],[22734],[23405],[23505],[23734],[23741],[23781],[24237],[24254],[24345],[24430],[25416],[25896],[26119],[26635],[26842],[26991],[26997],[27075],[27114],[27468],[27501],[27618],[27655],[27720],[27829],[28052],[28118],[28231],[28532],[28571],[28591],[28653],[29013],[29547],[29650],[29925],[30522],[30537],[30996],[31011],[31053],[31096],[31148],[31258],[31350],[31379],[31422],[31789],[31830],[32214],[32666],[32871],[33094],[33376],[33440],[33805],[34368],[34398],[34417],[34418],[34419],[34476],[34494],[34607],[34758],[34761],[34904],[34993],[35117],[35138],[35237],[35487],[35830],[35869],[36033],[36134],[36320],[36399],[36487],[36586],[36676],[36692],[36786],[37077],[37594],[37596],[37786],[37982],[38475],[38791],[39083],[39258],[39487],[39822],[40116],[40125],[41000],[41018],[41256],[41305],[41361],[41447],[41449],[41512],[41604],[42041],[42274],[42368],[42696],[42767],[42804],[42854],[42944],[42989],[43134],[43144],[43189],[43521],[43782],[44082],[44162],[44270],[44308],[44479],[44524],[44965],[45114],[45301],[45382],[45443],[45472],[45488],[45507],[45564],[45662],[46265],[46267],[46275],[46295],[46462],[46468],[46576],[46694],[47093],[47384],[47389],[47446],[47552],[47686],[47744],[47916],[48064],[48167],[48392],[48471],[48664],[48701],[49021],[49193],[49236],[49550],[49694],[49806],[49824],[50001],[50256],[0],[1],[3],[49356],[1431],[31715],[34387],[20765],[30702],[10691],[49333],[1266],[19438],[43145],[26523],[41471],[2936],[23]],\"logit_bias_exp\":[],\"mirostat_lr\":1,\"mirostat_tau\":0,\"cfg_scale\":1,\"cfg_uc\":\"\"}}"
+        }
+      }
+    },
+    {
+      "id": "novelai-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://api.novelai.net/ai/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"input\":\"Mina: system: You are a narrator.\\nMina: Open the door.\\nAria: The door creaks open.\\nMina: system: Stay brief.\\nMina: Walk in.\\nAria:\",\"model\":\"clio-v1\",\"parameters\":{\"temperature\":0.8,\"max_length\":300,\"min_length\":1,\"top_k\":12,\"top_p\":0.85,\"top_a\":0.1,\"tail_free_sampling\":0.915,\"repetition_penalty\":2.8,\"repetition_penalty_range\":2048,\"repetition_penalty_slope\":0.02,\"repetition_penalty_frequency\":0.03,\"repetition_penalty_presence\":0,\"generate_until_sentence\":true,\"use_cache\":false,\"use_string\":true,\"return_full_text\":false,\"prefix\":\"vanilla\",\"order\":[6,2,3,0,4,1,5,8],\"typical_p\":1,\"repetition_penalty_whitelist\":[49256,49264,49231,49230,49287,85,49255,49399,49262,336,333,432,363,468,492,745,401,426,623,794,1096,2919,2072,7379,1259,2110,620,526,487,16562,603,805,761,2681,942,8917,653,3513,506,5301,562,5010,614,10942,539,2976,462,5189,567,2032,123,124,125,126,127,128,129,130,131,132,588,803,1040,49209,4,5,6,7,8,9,10,11,12],\"stop_sequences\":[[49287],[49405]],\"bad_words_ids\":[[60],[62],[544],[683],[696],[880],[905],[1008],[1019],[1084],[1092],[1181],[1184],[1254],[1447],[1570],[1656],[2194],[2470],[2479],[2498],[2947],[3138],[3291],[3455],[3725],[3851],[3891],[3921],[3951],[4207],[4299],[4622],[4681],[5013],[5032],[5180],[5218],[5290],[5413],[5456],[5709],[5749],[5774],[6038],[6257],[6334],[6660],[6904],[7082],[7086],[7254],[7444],[7748],[8001],[8088],[8168],[8562],[8605],[8795],[8850],[9014],[9102],[9259],[9318],[9336],[9502],[9686],[9793],[9855],[9899],[9955],[10148],[10174],[10943],[11326],[11337],[11661],[12004],[12084],[12159],[12520],[12977],[13380],[13488],[13663],[13811],[13976],[14412],[14598],[14767],[15640],[15707],[15775],[15830],[16079],[16354],[16369],[16445],[16595],[16614],[16731],[16943],[17278],[17281],[17548],[17555],[17981],[18022],[18095],[18297],[18413],[18736],[18772],[18990],[19181],[20095],[20197],[20481],[20629],[20871],[20879],[20924],[20977],[21375],[21382],[21391],[21687],[21810],[21828],[21938],[22367],[22372],[22734],[23405],[23505],[23734],[23741],[23781],[24237],[24254],[24345],[24430],[25416],[25896],[26119],[26635],[26842],[26991],[26997],[27075],[27114],[27468],[27501],[27618],[27655],[27720],[27829],[28052],[28118],[28231],[28532],[28571],[28591],[28653],[29013],[29547],[29650],[29925],[30522],[30537],[30996],[31011],[31053],[31096],[31148],[31258],[31350],[31379],[31422],[31789],[31830],[32214],[32666],[32871],[33094],[33376],[33440],[33805],[34368],[34398],[34417],[34418],[34419],[34476],[34494],[34607],[34758],[34761],[34904],[34993],[35117],[35138],[35237],[35487],[35830],[35869],[36033],[36134],[36320],[36399],[36487],[36586],[36676],[36692],[36786],[37077],[37594],[37596],[37786],[37982],[38475],[38791],[39083],[39258],[39487],[39822],[40116],[40125],[41000],[41018],[41256],[41305],[41361],[41447],[41449],[41512],[41604],[42041],[42274],[42368],[42696],[42767],[42804],[42854],[42944],[42989],[43134],[43144],[43189],[43521],[43782],[44082],[44162],[44270],[44308],[44479],[44524],[44965],[45114],[45301],[45382],[45443],[45472],[45488],[45507],[45564],[45662],[46265],[46267],[46275],[46295],[46462],[46468],[46576],[46694],[47093],[47384],[47389],[47446],[47552],[47686],[47744],[47916],[48064],[48167],[48392],[48471],[48664],[48701],[49021],[49193],[49236],[49550],[49694],[49806],[49824],[50001],[50256],[0],[1],[3],[49356],[1431],[31715],[34387],[20765],[30702],[10691],[49333],[1266],[19438],[43145],[26523],[41471],[2936],[23]],\"logit_bias_exp\":[],\"mirostat_lr\":1,\"mirostat_tau\":0,\"cfg_scale\":1,\"cfg_uc\":\"\"}}"
+        }
+      }
+    },
+    {
+      "id": "novelai-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer "
+            ]
+          ],
+          "body": "{\"input\":\"Mina: system: You are a narrator.\\nMina: Open the door.\\nAria: The door creaks open.\\nMina: system: Stay brief.\\nMina: Walk in.\\nAria:\",\"model\":\"clio-v1\",\"parameters\":{\"temperature\":0.8,\"max_length\":300,\"min_length\":1,\"top_k\":12,\"top_p\":0.85,\"top_a\":0.1,\"tail_free_sampling\":0.915,\"repetition_penalty\":2.8,\"repetition_penalty_range\":2048,\"repetition_penalty_slope\":0.02,\"repetition_penalty_frequency\":0.03,\"repetition_penalty_presence\":0,\"generate_until_sentence\":true,\"use_cache\":false,\"use_string\":true,\"return_full_text\":false,\"prefix\":\"vanilla\",\"order\":[6,2,3,0,4,1,5,8],\"typical_p\":1,\"repetition_penalty_whitelist\":[49256,49264,49231,49230,49287,85,49255,49399,49262,336,333,432,363,468,492,745,401,426,623,794,1096,2919,2072,7379,1259,2110,620,526,487,16562,603,805,761,2681,942,8917,653,3513,506,5301,562,5010,614,10942,539,2976,462,5189,567,2032,123,124,125,126,127,128,129,130,131,132,588,803,1040,49209,4,5,6,7,8,9,10,11,12],\"stop_sequences\":[[49287],[49405]],\"bad_words_ids\":[[60],[62],[544],[683],[696],[880],[905],[1008],[1019],[1084],[1092],[1181],[1184],[1254],[1447],[1570],[1656],[2194],[2470],[2479],[2498],[2947],[3138],[3291],[3455],[3725],[3851],[3891],[3921],[3951],[4207],[4299],[4622],[4681],[5013],[5032],[5180],[5218],[5290],[5413],[5456],[5709],[5749],[5774],[6038],[6257],[6334],[6660],[6904],[7082],[7086],[7254],[7444],[7748],[8001],[8088],[8168],[8562],[8605],[8795],[8850],[9014],[9102],[9259],[9318],[9336],[9502],[9686],[9793],[9855],[9899],[9955],[10148],[10174],[10943],[11326],[11337],[11661],[12004],[12084],[12159],[12520],[12977],[13380],[13488],[13663],[13811],[13976],[14412],[14598],[14767],[15640],[15707],[15775],[15830],[16079],[16354],[16369],[16445],[16595],[16614],[16731],[16943],[17278],[17281],[17548],[17555],[17981],[18022],[18095],[18297],[18413],[18736],[18772],[18990],[19181],[20095],[20197],[20481],[20629],[20871],[20879],[20924],[20977],[21375],[21382],[21391],[21687],[21810],[21828],[21938],[22367],[22372],[22734],[23405],[23505],[23734],[23741],[23781],[24237],[24254],[24345],[24430],[25416],[25896],[26119],[26635],[26842],[26991],[26997],[27075],[27114],[27468],[27501],[27618],[27655],[27720],[27829],[28052],[28118],[28231],[28532],[28571],[28591],[28653],[29013],[29547],[29650],[29925],[30522],[30537],[30996],[31011],[31053],[31096],[31148],[31258],[31350],[31379],[31422],[31789],[31830],[32214],[32666],[32871],[33094],[33376],[33440],[33805],[34368],[34398],[34417],[34418],[34419],[34476],[34494],[34607],[34758],[34761],[34904],[34993],[35117],[35138],[35237],[35487],[35830],[35869],[36033],[36134],[36320],[36399],[36487],[36586],[36676],[36692],[36786],[37077],[37594],[37596],[37786],[37982],[38475],[38791],[39083],[39258],[39487],[39822],[40116],[40125],[41000],[41018],[41256],[41305],[41361],[41447],[41449],[41512],[41604],[42041],[42274],[42368],[42696],[42767],[42804],[42854],[42944],[42989],[43134],[43144],[43189],[43521],[43782],[44082],[44162],[44270],[44308],[44479],[44524],[44965],[45114],[45301],[45382],[45443],[45472],[45488],[45507],[45564],[45662],[46265],[46267],[46275],[46295],[46462],[46468],[46576],[46694],[47093],[47384],[47389],[47446],[47552],[47686],[47744],[47916],[48064],[48167],[48392],[48471],[48664],[48701],[49021],[49193],[49236],[49550],[49694],[49806],[49824],[50001],[50256],[0],[1],[3],[49356],[1431],[31715],[34387],[20765],[30702],[10691],[49333],[1266],[19438],[43145],[26523],[41471],[2936],[23]],\"logit_bias_exp\":[],\"mirostat_lr\":1,\"mirostat_tau\":0,\"cfg_scale\":1,\"cfg_uc\":\"\"}}"
+        }
+      }
+    },
+    {
+      "id": "novelai-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"input\":\"Mina: system: You are a narrator.\\nMina: Open the door.\\nAria: The door creaks open.\\nMina: system: Stay brief.\\nMina: Walk in.\\nAria:\",\"model\":\"clio-v1\",\"parameters\":{\"temperature\":0.8,\"max_length\":300,\"min_length\":1,\"top_k\":12,\"top_p\":0.85,\"top_a\":0.1,\"tail_free_sampling\":0.915,\"repetition_penalty\":2.8,\"repetition_penalty_range\":2048,\"repetition_penalty_slope\":0.02,\"repetition_penalty_frequency\":0.03,\"repetition_penalty_presence\":0,\"generate_until_sentence\":true,\"use_cache\":false,\"use_string\":true,\"return_full_text\":false,\"prefix\":\"vanilla\",\"order\":[6,2,3,0,4,1,5,8],\"typical_p\":1,\"repetition_penalty_whitelist\":[49256,49264,49231,49230,49287,85,49255,49399,49262,336,333,432,363,468,492,745,401,426,623,794,1096,2919,2072,7379,1259,2110,620,526,487,16562,603,805,761,2681,942,8917,653,3513,506,5301,562,5010,614,10942,539,2976,462,5189,567,2032,123,124,125,126,127,128,129,130,131,132,588,803,1040,49209,4,5,6,7,8,9,10,11,12],\"stop_sequences\":[[49287],[49405]],\"bad_words_ids\":[[60],[62],[544],[683],[696],[880],[905],[1008],[1019],[1084],[1092],[1181],[1184],[1254],[1447],[1570],[1656],[2194],[2470],[2479],[2498],[2947],[3138],[3291],[3455],[3725],[3851],[3891],[3921],[3951],[4207],[4299],[4622],[4681],[5013],[5032],[5180],[5218],[5290],[5413],[5456],[5709],[5749],[5774],[6038],[6257],[6334],[6660],[6904],[7082],[7086],[7254],[7444],[7748],[8001],[8088],[8168],[8562],[8605],[8795],[8850],[9014],[9102],[9259],[9318],[9336],[9502],[9686],[9793],[9855],[9899],[9955],[10148],[10174],[10943],[11326],[11337],[11661],[12004],[12084],[12159],[12520],[12977],[13380],[13488],[13663],[13811],[13976],[14412],[14598],[14767],[15640],[15707],[15775],[15830],[16079],[16354],[16369],[16445],[16595],[16614],[16731],[16943],[17278],[17281],[17548],[17555],[17981],[18022],[18095],[18297],[18413],[18736],[18772],[18990],[19181],[20095],[20197],[20481],[20629],[20871],[20879],[20924],[20977],[21375],[21382],[21391],[21687],[21810],[21828],[21938],[22367],[22372],[22734],[23405],[23505],[23734],[23741],[23781],[24237],[24254],[24345],[24430],[25416],[25896],[26119],[26635],[26842],[26991],[26997],[27075],[27114],[27468],[27501],[27618],[27655],[27720],[27829],[28052],[28118],[28231],[28532],[28571],[28591],[28653],[29013],[29547],[29650],[29925],[30522],[30537],[30996],[31011],[31053],[31096],[31148],[31258],[31350],[31379],[31422],[31789],[31830],[32214],[32666],[32871],[33094],[33376],[33440],[33805],[34368],[34398],[34417],[34418],[34419],[34476],[34494],[34607],[34758],[34761],[34904],[34993],[35117],[35138],[35237],[35487],[35830],[35869],[36033],[36134],[36320],[36399],[36487],[36586],[36676],[36692],[36786],[37077],[37594],[37596],[37786],[37982],[38475],[38791],[39083],[39258],[39487],[39822],[40116],[40125],[41000],[41018],[41256],[41305],[41361],[41447],[41449],[41512],[41604],[42041],[42274],[42368],[42696],[42767],[42804],[42854],[42944],[42989],[43134],[43144],[43189],[43521],[43782],[44082],[44162],[44270],[44308],[44479],[44524],[44965],[45114],[45301],[45382],[45443],[45472],[45488],[45507],[45564],[45662],[46265],[46267],[46275],[46295],[46462],[46468],[46576],[46694],[47093],[47384],[47389],[47446],[47552],[47686],[47744],[47916],[48064],[48167],[48392],[48471],[48664],[48701],[49021],[49193],[49236],[49550],[49694],[49806],[49824],[50001],[50256],[0],[1],[3],[49356],[1431],[31715],[34387],[20765],[30702],[10691],[49333],[1266],[19438],[43145],[26523],[41471],[2936],[23]],\"logit_bias_exp\":[],\"mirostat_lr\":1,\"mirostat_tau\":0,\"cfg_scale\":1,\"cfg_uc\":\"\"},\"top_k\":7}"
+        }
+      }
+    },
+    {
+      "id": "novelai-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}"
+      }
+    },
+    {
+      "id": "ooba-legacy",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{\"X-API-KEY\":\"sk-synthetic-custom\"}}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "X-API-KEY",
+              "sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
+        }
+      }
+    },
+    {
+      "id": "ooba-legacy-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/api/v1/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
+        }
+      }
+    },
+    {
+      "id": "ooba-legacy-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/api/v1/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
+        }
+      }
+    },
+    {
+      "id": "ooba-legacy-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":7,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{\"X-API-KEY\":\"sk-synthetic-custom\",\"X-Synthetic\":\"yes\"}}",
+        "sent": {
+          "url": "https://custom.example.test/synthetic/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "X-API-KEY",
+              "sk-synthetic-custom"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":7,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
+        }
+      }
+    },
+    {
+      "id": "ooba-legacy-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"wss://ooba.example.test/api/v1/stream\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{}}"
+      }
+    },
+    {
+      "id": "ooba",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/v1/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9}"
+        }
+      }
+    },
+    {
+      "id": "ooba-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/v1/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9}"
+        }
+      }
+    },
+    {
+      "id": "ooba-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/v1/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9}"
+        }
+      }
+    },
+    {
+      "id": "ooba-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9,\"top_k\":7},\"headers\":{\"X-Synthetic\":\"yes\"}}",
+        "sent": {
+          "url": "https://ooba.example.test/v1/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9,\"top_k\":7}"
+        }
+      }
+    },
+    {
+      "id": "ooba-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}"
+      }
+    },
+    {
+      "id": "kobold",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"http://kobold.example.test:5001/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}",
+        "sent": {
+          "url": "http://kobold.example.test:5001/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "kobold-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"http://kobold.example.test:5001/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}",
+        "sent": {
+          "url": "http://kobold.example.test:5001/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "kobold-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"http://kobold.example.test:5001/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}",
+        "sent": {
+          "url": "http://kobold.example.test:5001/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "kobold-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"http://kobold.example.test:5001/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":7,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\",\"X-Synthetic\":\"yes\"}}",
+        "sent": {
+          "url": "http://kobold.example.test:5001/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "X-Synthetic",
+              "yes"
+            ]
+          ],
+          "body": "{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":7,\"top_a\":0.2}"
+        }
+      }
+    },
+    {
+      "id": "kobold-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"http://kobold.example.test:5001/api/v1/generate\",\"body\":{\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\",\"max_length\":300,\"max_context_length\":4000,\"n\":1,\"temperature\":0.8,\"top_p\":0.9,\"rep_pen\":1.1,\"top_k\":40,\"top_a\":0.2},\"headers\":{\"content-type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "novelai-empty-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"error\":\"This model is not supported in preview mode\"}",
+        "sent": {
+          "url": "https://api.novelai.net/ai/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-custom"
+            ]
+          ],
+          "body": "{\"input\":\"Mina: system: You are a narrator.\\nMina: Open the door.\\nAria: The door creaks open.\\nMina: system: Stay brief.\\nMina: Walk in.\\nAria:\",\"model\":\"clio-v1\",\"parameters\":{\"temperature\":0.8,\"max_length\":300,\"min_length\":1,\"top_k\":12,\"top_p\":0.85,\"top_a\":0.1,\"tail_free_sampling\":0.915,\"repetition_penalty\":2.8,\"repetition_penalty_range\":2048,\"repetition_penalty_slope\":0.02,\"repetition_penalty_frequency\":0.03,\"repetition_penalty_presence\":0,\"generate_until_sentence\":true,\"use_cache\":false,\"use_string\":true,\"return_full_text\":false,\"prefix\":\"vanilla\",\"order\":[6,2,3,0,4,1,5,8],\"typical_p\":1,\"repetition_penalty_whitelist\":[49256,49264,49231,49230,49287,85,49255,49399,49262,336,333,432,363,468,492,745,401,426,623,794,1096,2919,2072,7379,1259,2110,620,526,487,16562,603,805,761,2681,942,8917,653,3513,506,5301,562,5010,614,10942,539,2976,462,5189,567,2032,123,124,125,126,127,128,129,130,131,132,588,803,1040,49209,4,5,6,7,8,9,10,11,12],\"stop_sequences\":[[49287],[49405]],\"bad_words_ids\":[[60],[62],[544],[683],[696],[880],[905],[1008],[1019],[1084],[1092],[1181],[1184],[1254],[1447],[1570],[1656],[2194],[2470],[2479],[2498],[2947],[3138],[3291],[3455],[3725],[3851],[3891],[3921],[3951],[4207],[4299],[4622],[4681],[5013],[5032],[5180],[5218],[5290],[5413],[5456],[5709],[5749],[5774],[6038],[6257],[6334],[6660],[6904],[7082],[7086],[7254],[7444],[7748],[8001],[8088],[8168],[8562],[8605],[8795],[8850],[9014],[9102],[9259],[9318],[9336],[9502],[9686],[9793],[9855],[9899],[9955],[10148],[10174],[10943],[11326],[11337],[11661],[12004],[12084],[12159],[12520],[12977],[13380],[13488],[13663],[13811],[13976],[14412],[14598],[14767],[15640],[15707],[15775],[15830],[16079],[16354],[16369],[16445],[16595],[16614],[16731],[16943],[17278],[17281],[17548],[17555],[17981],[18022],[18095],[18297],[18413],[18736],[18772],[18990],[19181],[20095],[20197],[20481],[20629],[20871],[20879],[20924],[20977],[21375],[21382],[21391],[21687],[21810],[21828],[21938],[22367],[22372],[22734],[23405],[23505],[23734],[23741],[23781],[24237],[24254],[24345],[24430],[25416],[25896],[26119],[26635],[26842],[26991],[26997],[27075],[27114],[27468],[27501],[27618],[27655],[27720],[27829],[28052],[28118],[28231],[28532],[28571],[28591],[28653],[29013],[29547],[29650],[29925],[30522],[30537],[30996],[31011],[31053],[31096],[31148],[31258],[31350],[31379],[31422],[31789],[31830],[32214],[32666],[32871],[33094],[33376],[33440],[33805],[34368],[34398],[34417],[34418],[34419],[34476],[34494],[34607],[34758],[34761],[34904],[34993],[35117],[35138],[35237],[35487],[35830],[35869],[36033],[36134],[36320],[36399],[36487],[36586],[36676],[36692],[36786],[37077],[37594],[37596],[37786],[37982],[38475],[38791],[39083],[39258],[39487],[39822],[40116],[40125],[41000],[41018],[41256],[41305],[41361],[41447],[41449],[41512],[41604],[42041],[42274],[42368],[42696],[42767],[42804],[42854],[42944],[42989],[43134],[43144],[43189],[43521],[43782],[44082],[44162],[44270],[44308],[44479],[44524],[44965],[45114],[45301],[45382],[45443],[45472],[45488],[45507],[45564],[45662],[46265],[46267],[46275],[46295],[46462],[46468],[46576],[46694],[47093],[47384],[47389],[47446],[47552],[47686],[47744],[47916],[48064],[48167],[48392],[48471],[48664],[48701],[49021],[49193],[49236],[49550],[49694],[49806],[49824],[50001],[50256],[0],[1],[3],[49356],[1431],[31715],[34387],[20765],[30702],[10691],[49333],[1266],[19438],[43145],[26523],[41471],[2936],[23]],\"logit_bias_exp\":[],\"mirostat_lr\":1,\"mirostat_tau\":0,\"cfg_scale\":1,\"cfg_uc\":\"\"}}"
+        }
+      }
+    },
+    {
+      "id": "ooba-legacy-empty-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://ooba.example.test/api/v1/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{}}",
+        "sent": {
+          "url": "https://ooba.example.test/api/v1/generate",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ]
+          ],
+          "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>user\\nsystem: You are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nsystem: Stay brief.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
+        }
+      }
+    },
+    {
+      "id": "anthropic-legacy",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"model\":\"my-model\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":40,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-synthetic-custom\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
+      }
+    },
+    {
+      "id": "anthropic-legacy-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate\",\"body\":{\"model\":\"my-model\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"top_k\":7,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-synthetic-custom\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\",\"X-Synthetic\":\"yes\"}}"
+      }
+    },
+    {
+      "id": "bedrock",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://bedrock-runtime.us-west-2.amazonaws.com/model/global.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"max_tokens\":300,\"temperature\":1,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"},\"headers\":{\"Host\":\"bedrock-runtime.us-west-2.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"4619a04495fdf92524b4ae5d90157a10324bd98c862de019828651ae5af47fd7\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-west-2/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=01b95e753431d817a3e03206b7cd208b27322bae5a8edc9e7ec1509f586e19ac\"}}"
+      }
+    },
+    {
+      "id": "bedrock-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://bedrock-runtime.us-west-2.amazonaws.com/model/us.anthropic.claude-3-5-haiku-20241022-v1:0/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"max_tokens\":300,\"temperature\":1,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"},\"headers\":{\"Host\":\"bedrock-runtime.us-west-2.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"4619a04495fdf92524b4ae5d90157a10324bd98c862de019828651ae5af47fd7\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-west-2/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=3575e2185b94e11c04bb4c3da0a618d6c488b0866a55ca4afab46153fc06dbb9\"}}"
+      }
+    },
+    {
+      "id": "bedrock-parameters",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://bedrock-runtime.us-west-2.amazonaws.com/model/global.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"max_tokens\":300,\"temperature\":1,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\",\"top_k\":7},\"headers\":{\"Host\":\"bedrock-runtime.us-west-2.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"X-Synthetic\":\"yes\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"7dfbb51544471e9b687fae9e83cd349311b545e833a6afb6f19ff344a5a616b1\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-west-2/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date;x-synthetic, Signature=7e66abb11d9ac801a2f7c8951110b8947ea6e54b5465a5aaa1e21abe120efff1\"}}"
+      }
+    },
+    {
+      "id": "vertex",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/my-model:generateContent?key=sk-synthetic-custom\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-synthetic-custom\"}}"
+      }
+    },
+    {
+      "id": "vertex-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/my-model:streamGenerateContent?key=sk-synthetic-custom&alt=sse\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-synthetic-custom\"}}"
+      }
+    },
+    {
+      "id": "vertex-no-key",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/my-model:generateContent?key=\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer \"}}"
+      }
+    },
+    {
+      "id": "vertex-no-address",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://us-central1-aiplatform.googleapis.com/v1/projects/synthetic-project/locations/us-central1/publishers/google/models/my-model:generateContent\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-synthetic-custom\"}}"
+      }
+    },
+    {
+      "id": "vertex-empty-address-stream",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://us-central1-aiplatform.googleapis.com/v1/projects/synthetic-project/locations/us-central1/publishers/google/models/my-model:streamGenerateContent?alt=sse\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"top_k\":7},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-synthetic-custom\",\"X-Synthetic\":\"yes\"}}"
+      }
+    },
+    {
+      "id": "vertex-global-only",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://aiplatform.googleapis.com/v1/projects/synthetic-project/locations/global/publishers/google/models/gemini-3-pro-preview:generateContent\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"Bearer sk-synthetic-custom\"}}"
+      }
+    },
+    {
+      "id": "google-image-output",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/my-model:generateContent?key=sk-synthetic-custom\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"responseModalities\":[\"TEXT\",\"IMAGE\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "google-sound-output",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/my-model:generateContent?key=sk-synthetic-custom\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"responseModalities\":[\"TEXT\",\"AUDIO\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "google-no-model",
+      "result": {
+        "label": "xcustom:::one",
+        "preview": "{\"url\":\"https://custom.example.test/synthetic/generate/models/undefined:generateContent?key=sk-synthetic-custom\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-google-image-flag",
+      "result": {
+        "label": "gemini-2.5-pro",
+        "preview": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=synthetic-google\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"responseModalities\":[\"TEXT\",\"IMAGE\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+      }
+    },
+    {
+      "id": "listed-google-sound-flag",
+      "result": {
+        "label": "gemini-2.5-pro",
+        "preview": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=synthetic-google\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"system: You are a narrator.\\n\\nOpen the door.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"The door creaks open.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"system: Stay brief.\\n\\nWalk in.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"responseModalities\":[\"TEXT\",\"AUDIO\"]},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+      }
+    }
+  ]
+}

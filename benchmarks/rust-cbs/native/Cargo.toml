@@ -1,10 +1,9 @@
 [package]
-name = "rust-cbs-resident"
+name = "rust-cbs-timer"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
 risunest-cbs-experimental = { path = "../../../crates/cbs-experimental" }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+risunest-ir = { path = "../../../crates/core/ir" }
