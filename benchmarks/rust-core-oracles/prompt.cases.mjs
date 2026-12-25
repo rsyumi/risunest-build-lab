@@ -423,6 +423,39 @@ function writeSend() {
             ['user', 'Next.'],
         ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
     )
+    // Every reasoning block of a message is its own thought, and the line breaks behind it go with it. An opening tag
+    // without an end of its own is text of the block around it.
+    cases.push({ id: 'thoughts-nested-blocks', messages: [
+        msg('char', 'Before.\n<Thoughts>Outer <Thoughts>inner</Thoughts> rest</Thoughts>\n\nBetween.\n<Thoughts>Second\nblock</Thoughts>\n\n\nAfter.', 'tn-a'),
+        msg('user', '<Thoughts>One</Thoughts>\n<Thoughts>Two</Thoughts>\nQuestion.', 'tn-b'),
+        msg('char', 'Mentions <Thoughts>a <Thoughts> tag</Thoughts>\n\nOpen answer.', 'tn-c')] })
+
+    // The part of the prompt each input token comes from. These models join system messages that follow each other, so
+    // one message can hold several parts and its count is shared out between them.
+    const joined = { tokenizer: 'none', capture: 'replacer' }
+    addLore('tokens-format-order', [lore('Order lore.'), placed('before_desc', 'Lore before.'), placed('after_desc', 'Lore after.', 'user'),
+        lore('@@depth 0\nLore at the end.'), lore('@@depth 1\nLore between the chats.'),
+        lore('@@reverse_depth 1\n@@role user\nLore below the start.')], { ...joined, preset: { aiModel: 'gpt4o' },
+        root: { jailbreakToggle: true, chainOfThought: true }, character: { depth_prompt: { depth: 2, prompt: 'Depth note.' } } })
+    // The lorebook blocks place the same entries again: with what joined them before, below another block, twice in a row.
+    addLore('tokens-repeated-blocks', [lore('Lore.', { insertorder: 200 }), lore('Synthetic persona.')], { ...joined,
+        preset: { aiModel: 'claude-synthetic', promptTemplate: [
+            { type: 'lorebook' }, { type: 'persona' }, { type: 'chat', rangeStart: 0, rangeEnd: 1 },
+            { type: 'plain', type2: 'main', text: ' Template main. \n', role: 'system' }, { type: 'lorebook' },
+            { type: 'description', innerFormat: '<desc>{{slot}}</desc>' }, { type: 'chat', rangeStart: 1, rangeEnd: -1 },
+            { type: 'lorebook' }, { type: 'lorebook' }, { type: 'chat', rangeStart: -1, rangeEnd: 'end' },
+            { type: 'authornote' }, { type: 'postEverything' }] } })
+    // The first block places the chats as they are and the last one as system text, which joins the block before it.
+    addLore('tokens-chat-as-system', [placed('before_desc', 'Lore before.'), lore('@@depth 1\nLore between the chats.')], { ...joined,
+        preset: { aiModel: 'gpt4o', promptSettings: ps({ sendChatAsSystem: true, postEndInnerFormat: 'Final format line.' }), promptTemplate: [
+            { ...chatAll, chatAsOriginalOnSystem: true }, { type: 'description' }, mainPlain, chatAll, { type: 'postEverything' }] } })
+    // A Lua listener turns the messages around, rewrites one, leaves one out, repeats one and adds one.
+    cases.push({ id: 'tokens-request-edit', ...joined, decline: 'trigger-effect-triggerlua', preset: { aiModel: 'gpt4o' },
+        character: { triggerscript: startTrigger({ type: 'triggerlua', code: 'listenEdit("editRequest", function(id, value)\n'
+            + '  local edited = {}\n  for i = #value, 1, -1 do edited[#edited + 1] = value[i] end\n'
+            + '  edited[1].content = edited[1].content .. " Rewritten."\n  table.remove(edited, 2)\n'
+            + '  edited[#edited + 1] = { role = edited[2].role, content = edited[2].content }\n'
+            + '  edited[#edited + 1] = { role = "user", content = "Added." }\n  return edited\nend)\n' }) } })
     write('send', { schema: 1, base, cases })
     return cases.length
 }

@@ -1581,10 +1581,7 @@ async fn custom_api_streamed_continue_keeps_the_user_target_across_an_automatic_
         assert_eq!(status.continued_message_id.as_deref(), Some("target"));
         let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(proof.output_message_id.as_deref(), Some("target"));
-        let messages = harness.messages();
-        assert!(messages[0]["generationInfo"]["generationId"].is_string() && messages[0]["generationInfo"]["generationId"] != "target");
-        assert_eq!(messages, [json!({"role":"user","data":expected,"chatId":"target","time":42,
-            "generationInfo":messages[0]["generationInfo"],"promptInfo":{}})]);
+        assert_eq!(harness.messages(), [json!({"role":"user","data":expected,"chatId":"target","time":42})]);
         let wire = serde_json::to_value(&status).unwrap();
         assert_eq!(wire["speech"], json!([{"text":" more","streamed":true}]));
         if index == 0 {
@@ -5541,11 +5538,7 @@ async fn retained_terminal_ticket_is_readable_without_the_host_registry() {
             let execution = store.generation_execution(&ticket).unwrap().unwrap();
             assert!(matches!(execution.terminal, Some(TerminalDecision::Normal { resend_chat: true, .. })));
             expected[2]["data"] = json!("Prefix: Persisted terminal reply.");
-            let stored = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-            assert!(stored["message"][2]["generationInfo"]["generationId"].is_string());
-            expected[2]["generationInfo"] = stored["message"][2]["generationInfo"].clone();
-            expected[2]["promptInfo"] = json!({});
-            assert_eq!(stored["message"], expected);
+            assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"], expected);
         }
     }
 }
@@ -6016,7 +6009,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         })], Some(snapshot.history.total())).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
             output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None, resend_chat: false })?;

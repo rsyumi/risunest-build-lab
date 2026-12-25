@@ -1239,24 +1239,6 @@ async fn blank_echo_preview_advances_only_with_an_enabled_next_model_and_preserv
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_body_preview_keys_the_prompt_cache_with_its_chat() {
-    let (mut root, mut preset, character) = case_records("echo");
-    root["echoMessage"] = json!("\u{feff}\t ");
-    root["echoDelay"] = json!(0);
-    preset["promptTemplate"] = json!([{"type":"chat","rangeStart":0,"rangeEnd":"end"},{"type":"cache","name":"","depth":1,"role":"all"}]);
-    preset["fallbackWhenBlankResponse"] = json!(true);
-    for (model, fallbacks) in [("gpt-5.6", json!([])), ("echo_model", json!(["", "gpt-5.6-sol-response-api"]))] {
-        preset["aiModel"] = json!(model);
-        preset["fallbackModels"] = json!({"model":fallbacks});
-        let harness = setup(&root, &preset, &character);
-        let Preview::Body { body, .. } = commands::preview(harness.handle(), harness.request("body", None)).await.unwrap()
-            else { panic!("{model}: expected a request body") };
-        let request: Value = serde_json::from_str(&body).unwrap_or_else(|error| panic!("{model}: {error}"));
-        assert_eq!(request["body"]["prompt_cache_key"], "conversation", "{model}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edited_body_preview_keeps_the_page_result_or_restarts_from_the_prepared_prompt() {
     let (mut root, mut preset, mut character) = case_records("ollama-hosted");
     root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);

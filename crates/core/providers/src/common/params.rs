@@ -7,19 +7,12 @@ use risunest_ir::{json, Budget, Error, Text, Value};
 
 fn has(parameters: &[Text], name: &str) -> bool { parameters.iter().any(|parameter| parameter.equals_ascii(name.as_bytes())) }
 
-/// `isReasoningCapabilityParameter(parameter)`: a name that only says which efforts the model takes.
-pub(crate) fn is_effort_capability(name: &str) -> bool {
-    matches!(name, "reasoning_effort_min_medium" | "reasoning_effort_none" | "reasoning_effort_xhigh" | "reasoning_effort_max")
-}
-
-/// `highest` is the strongest effort the model takes: `high`, `xhigh` or `max`.
-fn effort_name(effort: f64, disabled: &'static str, supports_xhigh: bool, highest: &'static str, minimum: &'static str) -> &'static str {
+fn effort_name(effort: f64, disabled: &'static str, supports_xhigh: bool, minimum: &'static str) -> &'static str {
     if effort == -1.0 { disabled }
     else if effort == 0.0 { minimum }
     else if effort == 1.0 { "medium" }
     else if effort == 2.0 { "high" }
     else if effort == 3.0 { if supports_xhigh { "xhigh" } else { "high" } }
-    else if effort == 4.0 { highest }
     else { "medium" }
 }
 
@@ -45,7 +38,6 @@ pub fn apply_parameters_with(
     let disabled = if has(parameters, "reasoning_effort_none") { "none" } else { "minimal" };
     let minimum = if has(parameters, "reasoning_effort_min_medium") { "medium" } else { "low" };
     let supports_xhigh = has(parameters, "reasoning_effort_xhigh");
-    let highest = if has(parameters, "reasoning_effort_max") { "max" } else if supports_xhigh { "xhigh" } else { "high" };
     let is_model = model_mode.equals_ascii(b"model");
     let separate = settings.separate_enabled && (!is_model || settings.separate_by_model);
     let mut chosen: Option<&ParameterValues> = Some(&settings.base);
@@ -65,7 +57,7 @@ pub fn apply_parameters_with(
     let mut output = Vec::new();
     for parameter in parameters {
         let Some(name) = parameter.as_unicode() else { continue };
-        if is_effort_capability(name) { continue; }
+        if matches!(name, "reasoning_effort_min_medium" | "reasoning_effort_none" | "reasoning_effort_xhigh") { continue; }
         let chosen = chosen.ok_or(BuildError::Thrown(js::text("Cannot read properties of undefined", budget)?))?;
         if ignore_top_k_if_zero && name == "top_k" && chosen.top_k == 0.0 { continue; }
         let value = match name {
@@ -78,7 +70,7 @@ pub fn apply_parameters_with(
             "thinking_tokens" => Number(chosen.thinking_tokens),
             "frequency_penalty" => Number(scaled(chosen.frequency_penalty)),
             "presence_penalty" => Number(scaled(chosen.presence_penalty)),
-            "reasoning_effort" => Word(effort_name(chosen.reasoning_effort, disabled, supports_xhigh, highest, minimum)),
+            "reasoning_effort" => Word(effort_name(chosen.reasoning_effort, disabled, supports_xhigh, minimum)),
             "verbosity" => Word(verbosity_name(chosen.verbosity)),
             _ => Number(0.0),
         };

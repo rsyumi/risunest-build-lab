@@ -215,12 +215,6 @@ function writeResponses() {
     add('content-object-declines', { ...reply(msg({ a: 1 })), declines: 'response-content-not-text' })
     add('content-false-declines', { ...reply(msg(false)), declines: 'response-content-not-text' })
     add('error-message-with-to-string-declines', { ...status(400, { error: { message: { toString: 1 } } }), declines: 'thrown' })
-    const ending = finish_reason => ({ ...msg('Answer.'), finish_reason })
-    add('finish-reason-length', reply(ending('length')))
-    add('finish-reason-null', reply(ending(null)))
-    add('finish-reason-empty', reply(ending('')))
-    add('finish-reason-of-the-first-choice', reply(ending('model_length'), ending('stop')))
-    add('finish-reason-http-error', status(400, { error: { message: 'Bad key.' }, choices: [ending('length')] }))
     write('responses', cases)
 }
 

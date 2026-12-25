@@ -250,32 +250,6 @@ function writeRequests() {
     add('system-only', { messages: [sys('Only a system prompt.')] })
 
     for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
-
-    // The prompt cache of GPT-5.6: a breakpoint on the last block of a marked user, developer or system message, and a key
-    // when one is set.
-    const M56 = 'gpt-5.6-response-api'
-    const marked = message => ({ ...message, cachePoint: true })
-    const session = 'chat-synthetic-1'
-    const cached = (id, entry) => add(id, { model: M56, chatSessionId: session, messages: [marked(sys('Stable rules.')), user('Hello')], ...entry })
-    cached('gpt56-cache-point', {})
-    cached('gpt56-cache-point-stream', { stream: true })
-    cached('gpt56-cache-points-two', { messages: [marked(sys('Stable rules.')), marked(user('One')), bot('Two'), marked(sys('Late rules.')), user('Three')] })
-    cached('gpt56-cache-point-on-assistant', { messages: [sys('Rules.'), user('One'), marked(bot('Two')), user('Three')] })
-    cached('gpt56-cache-point-image', { messages: [sys('Look.'), marked(user('See', { multimodals: [media('image', 'data:image/png;base64,AAAA')] })), user('Go')] })
-    cached('gpt56-cache-point-image-without-text', { messages: [marked(user('', { multimodals: [media('image', 'data:image/png;base64,AAAA')] })), user('Go')] })
-    cached('gpt56-cache-point-file', { messages: [marked(user('Hear', { multimodals: [media('audio', 'data:audio/wav;base64,BBBB')] })), user('Go')] })
-    cached('gpt56-without-cache-point', { messages: chat })
-    cached('gpt56-cache-point-without-chat', { chatSessionId: undefined })
-    cached('gpt56-cache-key-cut', { chatSessionId: ` ${'k'.repeat(63)}\u{1F600}rest` })
-    cached('gpt56-cache-key-order', { schema, tools: [lookup], db: { modelTools: ['search'] } })
-    cached('gpt4o-cache-point-ignored', { model: G })
-    cached('reverse-proxy-gpt56-cache-point', { model: 'reverse_proxy', db: { forceReplaceUrl: 'https://proxy.example.test/v1/responses', customProxyRequestModel: 'gpt-5.6-custom' } })
-    cached('gpt56-cache-key-additional-parameter', { db: { applyAdditionalParamsToAll: true, additionalParams: [['prompt_cache_key', 'custom-cache-key']] } })
-
-    // `max` falls back to the highest effort the model takes.
-    for (const [name, model] of [['max', M56], ['xhigh', 'gpt-5.5-response-api'], ['base', R5], ['pro', 'gpt-5.4-pro-response-api']]) {
-        for (const effort of [3, 4]) add(`effort-${name}-${effort}`, { model, db: { reasoningEffort: effort }, messages: chat })
-    }
     write('requests', cases)
 }
 
@@ -478,25 +452,6 @@ function writeStreams() {
     add('done-text-number-declines', { replies: [reply(delta('A'), ev('response.output_text.done', { text: 5 }))], declines: 'stream-value-not-text', terminal: true })
     add('reasoning-delta-number-declines', { replies: [reply(ev('response.reasoning_summary_text.delta', { delta: 5 }))], declines: 'stream-value-not-text' })
     add('completed-output-string-declines', { replies: [reply(ev('response.completed', { response: { output: 'x' } }))], declines: 'response-output-not-array' })
-
-    // Line ends, and events that the body leaves unfinished.
-    const cr = value => value.replaceAll('\n', '\r')
-    add('event-cr-line-endings', { replies: [reply(cr(delta('A')), cr(delta('B')), cr(done))] })
-    add('event-crlf-split-between-chunks', { replies: [reply(`${delta('A').trimEnd()}\r`, '\n\r', `\n${delta('B')}`)] })
-    add('event-one-newline-between-events', { replies: [reply('data: {"type":"response.output_text.delta","delta":"A"}\ndata: {"type":"response.output_text.delta","delta":"B"}\ndata: [DONE]\n')] })
-    add('event-cut-off-at-the-end', { replies: [reply(delta('A'), 'data: {"type":"response.output_text.delta","delta":"B')] })
-    add('event-unfinished-at-the-end', { replies: [reply(delta('A'), 'data: {"type":"response.output_text.delta","delta":"B"}\ndata: [DONE]')] })
-    add('event-done-with-spaces-gives-a-repeat', { replies: [reply(delta('A'), 'data: [DONE] \n\n', delta('B'))] })
-    add('event-split-by-byte', { replies: [{ chunks: [...Buffer.from(delta('답😀') + delta('.'), 'utf8')].map(byte => ({ hex: byte.toString(16).padStart(2, '0') })) }] })
-
-    // An answer that a limit or a filter ended.
-    const incomplete = (reason, extra = {}) => ev('response.incomplete', { response: { status: 'incomplete', ...(reason === undefined ? {} : { incomplete_details: { reason } }), ...extra } })
-    add('incomplete-reason', { replies: [reply(delta('Cut off'), incomplete('max_output_tokens'))] })
-    add('incomplete-reason-filter-then-done', { replies: [reply(delta('Cut'), incomplete('content_filter'), done)] })
-    add('incomplete-without-reason', { replies: [reply(delta('Cut'), incomplete(undefined), ev('response.incomplete'), ev('response.incomplete', { response: { incomplete_details: null } }))] })
-    add('incomplete-reason-kept-by-the-reader', { replies: [reply(delta('Cut'), incomplete('max_output_tokens'), incomplete(undefined))] })
-    add('incomplete-reason-extract-json', { extractJson: 'answer', schema, replies: [reply(delta('{"answer":"yes"}'), incomplete('max_output_tokens'))] })
-    add('completed-has-no-reason', { replies: [reply(delta('Whole'), completed({ status: 'completed', output: [text('Whole')] }))] })
 
     write('streams', cases)
 }
