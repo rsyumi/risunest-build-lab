@@ -8,16 +8,14 @@ import {get} from 'svelte/store'
 import {downloadGallery, galleryArchiveDate, galleryDownloadName, type GalleryDownloadDependencies} from './galleryDownloads'
 import {isLibraryFileOperationReserved, registerLibraryFileOperationGate} from '../storage/libraryFileOperation'
 import {nativeFileOperation} from '../storage/nativeFileJobManager'
+import {RevisionConflictError} from '../storage/persistentDataStore'
 import type {NativeFileJobResult, NativeGalleryExportInput} from '../storage/nativeFileJobs'
-import type {ScopedRevisionReader} from '../storage/storeSelectors'
-import {nativeRevisionPin} from '../../../tests/support/nativeRevisionPin'
 
 const result: NativeFileJobResult = {revision: 4, sourceBytes: 3, sourceSha256: 'a'.repeat(64),
     sourceFingerprintKind: 'whole-file-sha256', characterCount: 0, presetCount: 0, warningCodes: []}
 function dependencies(runExport: GalleryDownloadDependencies['runExport']): GalleryDownloadDependencies {
     return {isDesktop: () => true, isAndroid: () => false, isIOS: () => false,
         runtime: () => ({revision: 4, flushPendingData: async () => {}}),
-        acquireCurrentRevision: async () => {throw new Error('Only the names of assets come from a pinned read')},
         chooseDestination: async () => '/synthetic/chosen.zip', runExport,
         downloadWeb: async () => {throw new Error('Native downloads must not read WebView bytes')}}
 }
@@ -45,29 +43,26 @@ describe('gallery downloads', () => {
         expect(galleryArchiveDate(new Date(2026, 9, 20, 0, 30))).toBe('2026-10-20')
         expect(galleryArchiveDate(new Date(2026, 0, 5, 23, 59))).toBe('2026-01-05')
     })
-    const assetNames = async (reader: ScopedRevisionReader) => [{key: 'assets/shared.png', name: `at-${reader.revision}`, section: 'icons'}]
-    it('hands the pin that the names of the assets came from to the job after the picker flush', async () => {
-        // The store has moved on to 9 since the flush.
-        const pin = nativeRevisionPin(9, {})
-        const events: string[] = []
+    it('captures asset occurrences after picker flush and retries a stale revision once', async () => {
+        let revision = 3
+        let captured = 0
         const requests: NativeGalleryExportInput[] = []
         const deps = dependencies(async request => {
-            expect(pin.release).not.toHaveBeenCalled()
             requests.push(request)
+            if (requests.length === 1) throw {code: 'revision-conflict'}
             return {...result, warningCodes: ['gallery-skipped:2']}
         })
-        deps.runtime = () => ({revision: 4, flushPendingData: async () => {events.push('flush')}})
-        deps.acquireCurrentRevision = async () => {events.push('pin'); return pin}
+        deps.runtime = () => ({get revision() {return revision}, flushPendingData: async () => {revision++}})
         deps.chooseDestination = async name => {
-            events.push(name)
+            expect(name).toBe('owner_icons.zip')
             return '/synthetic/chosen.zip'
         }
-        const answer = await downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner/icons.zip', captureEntries: assetNames}, {}, deps)
+        const answer = await downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner/icons.zip',
+            captureEntries: async at => { captured = at; return [{key: 'assets/shared.png', name: `at-${at}`, section: 'icons'}] }}, {}, deps)
         expect(answer).toEqual({cancelled: false, skipped: 2})
-        expect(events).toEqual(['owner_icons.zip', 'flush', 'pin'])
-        expect(requests).toEqual([{destination: {type: 'desktopPath', path: '/synthetic/chosen.zip'}, lease: 'snapshot-9', archive: true,
-            selection: {kind: 'asset', entries: [{key: 'assets/shared.png', name: 'at-9', section: 'icons'}]}}])
-        expect(pin.release).toHaveBeenCalledOnce()
+        expect(captured).toBe(5)
+        expect(requests.map(request => request.expectedRevision)).toEqual([4, 5])
+        expect(requests[1].selection).toEqual({kind: 'asset', entries: [{key: 'assets/shared.png', name: 'at-5', section: 'icons'}]})
     })
     it('keeps the extension when an iOS gallery name exceeds the Files picker byte limit', async () => {
         const deps = dependencies(async request => {
@@ -76,41 +71,44 @@ describe('gallery downloads', () => {
         })
         deps.isDesktop = () => false
         deps.isIOS = () => true
-        await expect(downloadGallery({kind: 'inlay', keys: [], archive: true, suggestedName: `A/B${'한'.repeat(80)}.zip`}, {}, deps))
+        await expect(downloadGallery({kind: 'asset', archive: true, suggestedName: `A/B${'한'.repeat(80)}.zip`}, {}, deps))
             .resolves.toEqual({cancelled: false, skipped: 0})
     })
-    it('picks the Android destination once and releases it when the export fails', async () => {
+    it('picks the Android destination once and keeps it for the stale-revision retry', async () => {
         const events: unknown[] = []
         const reservation = {requestId: 'synthetic-request', bind: async () => {}, release: async () => {events.push('release')}}
         const requests: NativeGalleryExportInput[] = []
         const deps = dependencies(async request => {
             requests.push(request)
-            throw {code: 'unreadable-item'}
+            if (requests.length === 1) throw {code: 'revision-conflict'}
+            return result
         })
         deps.isDesktop = () => false
         deps.isAndroid = () => true
         deps.reserveAndroidDestination = async (name, kind) => { events.push(['pick', name, kind]); return reservation }
         await expect(downloadGallery({kind: 'inlay', keys: ['first'], archive: true, suggestedName: 'attachments.zip'}, {}, deps))
-            .rejects.toEqual({code: 'unreadable-item'})
+            .resolves.toEqual({cancelled: false, skipped: 0})
         expect(requests.map(request => request.destination))
-            .toEqual([{type: 'androidSaf', suggestedName: 'attachments.zip', reservation}])
+            .toEqual(Array(2).fill({type: 'androidSaf', suggestedName: 'attachments.zip', reservation}))
         expect(events).toEqual([['pick', 'attachments.zip', 'download'], 'release'])
     })
-    it('starts no job for assets that are gone from the pinned revision', async () => {
-        const pin = nativeRevisionPin(9, {})
-        const deps = dependencies(async () => {throw new Error('unexpected export')})
-        deps.acquireCurrentRevision = async () => pin
-        const gone = new Error('Asset registrations changed')
-        await expect(downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner.zip',
-            captureEntries: async () => {throw gone}}, {}, deps)).rejects.toBe(gone)
-        expect(pin.release).toHaveBeenCalledOnce()
+    it('retries a caller snapshot lease conflict before starting any native job', async () => {
+        let captures = 0
+        let exports = 0
+        const answer = await downloadGallery({kind: 'asset', archive: true, suggestedName: 'owner.zip',
+            captureEntries: async () => {
+                if (++captures === 1) throw new RevisionConflictError(3, 4)
+                return [{key: 'assets/photo.png', name: 'photo', section: 'icons'}]
+            }}, {}, dependencies(async () => { exports++; return result }))
+        expect(answer.cancelled).toBe(false)
+        expect(captures).toBe(2)
+        expect(exports).toBe(1)
     })
-    it('lets the job pin the selected inlays without loading metadata or bodies', async () => {
-        const sent: NativeGalleryExportInput[] = []
+    it('passes selected inlay keys without loading metadata or bodies', async () => {
+        let sent: NativeGalleryExportInput | undefined
         await downloadGallery({kind: 'inlay', keys: ['first', 'second'], archive: true, suggestedName: 'attachments.zip'}, {},
-            dependencies(async input => {sent.push(input); return result}))
-        expect(sent).toEqual([{destination: {type: 'desktopPath', path: '/synthetic/chosen.zip'}, archive: true,
-            selection: {kind: 'inlay', keys: ['first', 'second']}}])
+            dependencies(async input => {sent = input; return result}))
+        expect(sent?.selection).toEqual({kind: 'inlay', keys: ['first', 'second']})
     })
     it('does not export when the system picker is cancelled', async () => {
         const deps = dependencies(async () => {throw new Error('unexpected export')})
@@ -164,5 +162,9 @@ describe('gallery downloads', () => {
             expect(picks).toEqual(['attachments.zip'])
             expect(isLibraryFileOperationReserved()).toBe(false)
         } finally { unregister() }
+    })
+    it('propagates a second stale revision failure', async () => {
+        await expect(downloadGallery({kind: 'inlay', keys: ['first'], archive: false, suggestedName: 'photo.png'}, {},
+            dependencies(async () => {throw {code: 'revision-conflict'}}))).rejects.toEqual({code: 'revision-conflict'})
     })
 })

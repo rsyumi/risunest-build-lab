@@ -668,10 +668,7 @@
       {:else if devTool}
         <DevTool />
       {:else if $botMakerMode}
-        <SelectedConversationEditor
-          active={!hidden}
-          allowWindowed
-        >
+        <SelectedConversationEditor active={!hidden}>
           <CharConfig />
         </SelectedConversationEditor>
       {:else}

@@ -9,10 +9,7 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
-vi.mock('./tokenizer', () => ({
-    tokenizeAccurate: vi.fn(async () => 0),
-    tokenizeAccurateList: vi.fn(async (texts: readonly string[]) => texts.map(() => 0)),
-}))
+vi.mock('./tokenizer', () => ({ tokenizeAccurate: vi.fn(async () => 0) }))
 vi.mock('./gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: vi.fn(async () => undefined) }))
 vi.mock('./storage/persistentDataStoreFactory', async (importOriginal) => ({
     ...await importOriginal<typeof import('./storage/persistentDataStoreFactory')>(),
@@ -115,71 +112,6 @@ describe('leaving a selected character with its character tab open', { timeout: 
         expect(opened.selectedIndex()).toBe(-1)
         expect(opened.target.textContent).toBe('')
         expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
-    })
-})
-
-describe('removing characters while the save queue is busy', { timeout: 30_000 }, () => {
-    it('deletes each confirmed character although others are deleted and opened before the queue is free', async () => {
-        const { store, stores, database } = await openProductionLibrary('queued-removals', (value) => {
-            state.store = value
-        }, (initial) => {
-            const [base] = initial.characters
-            initial.characters = ['first', 'second', 'third', 'kept'].map((id) => ({
-                ...structuredClone(base), chaId: id, name: id,
-                chats: base.chats.map((chat, index) => ({ ...structuredClone(chat), id: `${id}-chat-${index}` })),
-            })) as typeof initial.characters
-            initial.characterOrder = initial.characters.map((character) => character.chaId)
-        })
-        const { get } = await import('svelte/store')
-        const characters = await import('./characters')
-        const { getPersistentDataRuntime } = await import('./storage/persistentDataRuntime.svelte')
-        const live = () => database.getDatabase().characters.map((character) => character.chaId)
-        expect(await characters.changeChar(0)).toBe(true)
-        let free!: () => void
-        const busy = new Promise<void>((resolve) => { free = resolve })
-        const held = getPersistentDataRuntime().runStorageOnlyMutation(async (revision) => { await busy; return revision })
-
-        const removals = [
-            characters.removeConfirmedCharacter('first', 'permanent'),
-            characters.removeConfirmedCharacter('second', 'permanent'),
-            characters.deleteConfirmedCharacters(['third']),
-        ]
-        const opened = characters.changeChar(3)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        // A removal is listed until it is stored, so an app killed here never brings one back.
-        expect(live()).toEqual(['first', 'second', 'third', 'kept'])
-        free()
-
-        expect(await Promise.all(removals)).toEqual(['removed', 'removed', 1])
-        expect(await opened).toBe(true)
-        await held
-        expect(live()).toEqual(['kept'])
-        expect(database.getDatabase().characters[get(stores.selectedCharID)]?.chaId).toBe('kept')
-        for (const id of ['first', 'second', 'third']) expect(await store.readCharacter(id)).toBeNull()
-        expect((await store.readRoot()).value.characterOrder).toEqual(['kept'])
-    })
-
-    it('removes no character in which a native send still runs, although another one is open', async () => {
-        const { store, database } = await openProductionLibrary('generating-removal', (value) => {
-            state.store = value
-        })
-        const characters = await import('./characters')
-        const { getPersistentDataRuntime } = await import('./storage/persistentDataRuntime.svelte')
-        const [open, answering, other] = database.getDatabase().characters.map((character) => character.chaId)
-        const live = () => database.getDatabase().characters.map((character) => character.chaId)
-        expect(await characters.changeChar(0)).toBe(true)
-        const [{ id: conversationId }] = (await store.queryConversations({ characterId: answering, order: 'configured', limit: 1 })).items
-        getPersistentDataRuntime().installNativeGenerationGuard({ epoch: '1', sequence: '1' }, { characterId: answering, conversationId })
-
-        expect(await characters.removeConfirmedCharacter(answering, 'normal')).toBe('blocked')
-        expect(await characters.removeConfirmedCharacter(answering, 'permanent')).toBe('blocked')
-        expect(await characters.deleteConfirmedCharacters([other, answering])).toBe('blocked')
-
-        expect(live()).toEqual([open, answering, other])
-        expect((await store.readCharacter(answering))!.value.trashTime).toBeUndefined()
-        expect(await store.readCharacter(other)).not.toBeNull()
-        expect(await characters.deleteConfirmedCharacters([other])).toBe(1)
-        expect(live()).toEqual([open, answering])
     })
 })
 
@@ -415,13 +347,9 @@ describe('leaving a selected character with the real chat view open', { timeout:
         const { language } = await import('src/lang')
         const { reserveGeneration } = await import('./process/generationState')
         opened.stores.CharConfigSubMenu.set(6)
-        // This page opens once the whole conversation has loaded.
-        const remove = await vi.waitFor(() => {
-            const button = [...opened.target.querySelectorAll('button')]
-                .find((button) => button.textContent?.trim() === language.removeCharacter)
-            expect(button).toBeDefined()
-            return button!
-        })
+        await opened.tick()
+        const remove = [...opened.target.querySelectorAll('button')]
+            .find((button) => button.textContent?.trim() === language.removeCharacter)!
         const alerts = opened.stores.alertStore
         if (timing === 'during') {
             remove.click()
