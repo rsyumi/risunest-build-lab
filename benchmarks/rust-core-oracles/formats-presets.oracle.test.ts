@@ -29,8 +29,12 @@ vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) =>
         getPersistentDataRuntime: () => ({
             revision: 1,
             store: {
-                queryPresets: async () => ({ revision: 1, items: [{ configuredIndex: 0, id: 'stored' }] }),
-                readPreset: async () => ({ revision: 1, value: structuredClone(io.stored) }),
+                acquireCurrentRevision: async () => ({
+                    revision: 1,
+                    queryPresets: async () => ({ revision: 1, items: [{ configuredIndex: 0, id: 'stored' }] }),
+                    readPreset: async () => ({ revision: 1, value: structuredClone(io.stored) }),
+                    release: async () => {},
+                }),
             },
         }),
     }
@@ -92,7 +96,8 @@ async function imported(file: { name: string; data: Uint8Array }): Promise<strin
 async function download(preset: unknown, type: 'json' | 'return'): Promise<Uint8Array> {
     io.stored = structuredClone(preset)
     io.downloads.length = 0
-    DBState.db = { botPresets: [{ name: (preset as { name?: string }).name }] } as unknown as typeof DBState.db
+    const { id, name } = preset as { id?: string; name?: string }
+    DBState.db = { botPresets: [{ id, name }] } as unknown as typeof DBState.db
     const result = await downloadPreset(0, type)
     if (type === 'return') return result.buf!
     if (io.downloads.length !== 1) throw new Error(`${io.downloads.length} downloads`)

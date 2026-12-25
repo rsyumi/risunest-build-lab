@@ -21,16 +21,15 @@
 //!   [`Item::to_number`], [`Item::push_string`], [`Item::push_json`], and
 //!   [`Item::push_set`].
 //! - [`Prop`]: Result of JavaScript property lookup (`value[key]`).
-//! - [`List`] and [`count_array`]: Array-specific parsing and element counting.
+//! - [`parse`] and [`count_array`]: Array-specific parsing and element counting.
 //! - [`ItemsWriter`], [`push_array`], and [`push_object`]: Bounded JSON builders.
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-use super::{JsSplit, JsStr, JsString, push_number, to_boolean, to_number};
+use super::{JsStr, JsString, push_number, to_boolean, to_number};
 
 /// Method names inherited from `String.prototype` (Node 26), used by
 /// [`Item::get`] when looking up non-index properties on [`Item::Str`].
@@ -356,42 +355,36 @@ impl<'a> Item<'a> {
 				JsonParser { rest: raw }.stringify_assigned(out, key, value)
 			}
 			Self::Array(raw) => {
-				let mut items = List::parse(raw);
-				let old = items.len();
-				let set = array_index(key).map(|i| i as usize);
-				let len = if let Some(i) = set {
-					old.max(i + 1)
+				let mut items: Vec<Item<'_>> = parse(raw).expect("valid array");
+				if let Some(i) = array_index(key).map(|i| i as usize) {
+					// `"null,"` is 5 bytes
+					if i.saturating_sub(items.len()).saturating_mul(5) > limit {
+						return Some(false);
+					}
+					// holes, `undefined` -> `null`
+					if i >= items.len() {
+						items.resize_with(i + 1, || Item::Null);
+					}
+					items[i] = value.map_or(Item::Null, Item::from);
 				} else if key == JsStr::from_str("length") {
 					let len = value.map_or(f64::NAN, to_number);
 					// bad length: RangeError
 					if !(len == len.trunc() && (0.0..=f64::from(u32::MAX)).contains(&len)) {
 						return None;
 					}
-					len as usize
-				} else {
-					// other keys: not in JSON
-					old
-				};
-				// `"null,"` is 5 bytes
-				let holes = len.saturating_sub(old + usize::from(set.is_some()));
-				if holes.saturating_mul(5) > limit {
-					return Some(false);
-				}
-				out.push_str("[");
-				for i in 0..len {
-					if out.len() - start > limit {
+					let len = len as usize;
+					if len.saturating_sub(items.len()).saturating_mul(5) > limit {
 						return Some(false);
 					}
+					items.resize_with(len, || Item::Null);
+				}
+				// other keys: not in JSON
+				out.push_str("[");
+				for (i, item) in items.iter().enumerate() {
 					if i > 0 {
 						out.push_str(",");
 					}
-					let item = items.next();
-					let item = match set == Some(i) {
-						true => value.map(Item::from),
-						false => item,
-					};
-					// holes, `undefined` -> `null`
-					item.unwrap_or(Item::Null).push_json(out);
+					item.push_json(out);
 				}
 				out.push_str("]");
 			}
@@ -503,6 +496,15 @@ impl<'a> ItemsWriter<'a> {
 		self.writer.push_quoted(s)
 	}
 
+	/// Appends `String(x)` as a JSON-quoted string element (see
+	/// [`push_number`]).
+	pub(crate) fn push_num(&mut self, x: f64) -> Option<()> {
+		self.push_comma()?;
+		self.scratch.clear();
+		push_number(&mut self.scratch, x);
+		self.writer.push_quoted(&self.scratch)
+	}
+
 	/// Appends `item` as an element: [`Item::Str`] as [`ItemsWriter::push_str`]
 	/// does, and any other item as its [`Item::push_json`] text.
 	pub(crate) fn push_item(&mut self, item: &Item<'_>) -> Option<()> {
@@ -525,67 +527,12 @@ impl<'a> ItemsWriter<'a> {
 	}
 }
 
-/// The elements of a list argument, matching RisuAI's `parseArray`: those of a
-/// JSON array, or the pieces between `§` of any other text.
+/// Parses a JSON array string into a `Vec` of typed [`Item`] elements.
 ///
-/// Reads one element at a time, so a long list takes no memory of its own.
-#[derive(Clone)]
-pub(crate) enum List<'a> {
-	/// A validated JSON array.
-	Array {
-		/// Cursor before the next element.
-		parser: JsonParser<'a>,
-		/// Elements not read yet.
-		left: usize,
-	},
-	/// The pieces of a text that is no JSON array.
-	Pieces(JsSplit<'a>),
-}
-
-impl<'a> List<'a> {
-	/// Reads `s` as a list, validating the full syntax of a JSON array.
-	pub(crate) fn parse(s: &'a JsStr) -> Self {
-		let Some(left) = count_array(s) else {
-			return Self::Pieces(s.split("§"));
-		};
-		let mut parser = JsonParser { rest: s };
-		parser.skip_whitespace();
-		parser.skip(1); // `[`
-		Self::Array { parser, left }
-	}
-
-	/// Counts the elements not read yet.
-	pub(crate) fn len(&self) -> usize {
-		match self {
-			Self::Array { left, .. } => *left,
-			Self::Pieces(pieces) => pieces.clone().count(),
-		}
-	}
-}
-
-impl<'a> Iterator for List<'a> {
-	type Item = Item<'a>;
-
-	fn next(&mut self) -> Option<Item<'a>> {
-		match self {
-			Self::Array { parser, left } => {
-				*left = left.checked_sub(1)?;
-				parser.skip_whitespace();
-				let item = parser.read_val().expect("valid array");
-				parser.skip_whitespace();
-				parser.advance(b',');
-				Some(item)
-			}
-			Self::Pieces(pieces) => pieces.next().map(Item::from),
-		}
-	}
-}
-
-/// Collects the elements of a JSON array with [`List`]. Returns `None` if `s` is
-/// not a valid JSON array (including valid non-array JSON values).
-#[cfg(test)]
-fn parse(s: &JsStr) -> Option<Vec<Item<'_>>> {
-	count_array(s).map(|_| List::parse(s).collect())
+/// Allows leading and trailing JSON whitespace. Returns `None` if `s` is not a
+/// valid JSON array (including valid non-array JSON values).
+pub(crate) fn parse(s: &JsStr) -> Option<Vec<Item<'_>>> {
+	JsonParser::parse(s, JsonParser::read_val)
 }
 
 /// Looks up `key` on an object with no own properties, matching JavaScript
@@ -645,8 +592,7 @@ pub(crate) fn push_object<'s>(
 	limit: usize,
 ) -> Option<()> {
 	let mut writer = JsonWriter::new(out, limit);
-	let mut moves = Moves::default();
-	let mut object = Object::new(writer.out.len(), &moves);
+	let mut object = Object::new(writer.out.len());
 	writer.push(b"{")?;
 	for (key, value) in pairs {
 		if key == JsStr::from_str("__proto__") {
@@ -665,8 +611,7 @@ pub(crate) fn push_object<'s>(
 	if writer.out.len() == writer.limit {
 		return None;
 	}
-	object.close(writer.out, &mut moves);
-	moves.apply(0, writer.out);
+	object.close(writer.out);
 	Some(())
 }
 
@@ -680,14 +625,12 @@ struct Object {
 	/// `(key_start, colon_offset)` byte positions in the output buffer for each
 	/// written member, where `&out[key_start..colon_offset]` is the quoted key.
 	members: Vec<(usize, usize)>,
-	/// Number of objects [`Moves`] held when this one was opened.
-	outside: usize,
 }
 
 impl Object {
 	/// Creates a tracker for an object whose opening `{` is written at `start`.
-	fn new(start: usize, moves: &Moves) -> Self {
-		Self { start, indexed: false, members: Vec::new(), outside: moves.objects.len() }
+	fn new(start: usize) -> Self {
+		Self { start, indexed: false, members: Vec::new() }
 	}
 
 	/// Parses a quoted JSON key (`"..."`) as a canonical JavaScript array index,
@@ -729,112 +672,48 @@ impl Object {
 			})
 	}
 
-	/// Closes the object with `}`. When `JSON.stringify` (`OrdinaryOwnPropertyKeys`)
-	/// has the members in another order, records that order in `moves`, which
-	/// rewrites the text now or with an object around this one.
+	/// Closes the object with `}`, normalizing key uniqueness and order to match
+	/// JavaScript `JSON.stringify` (`OrdinaryOwnPropertyKeys`).
 	///
-	/// - **Fast path**: no array-index keys and no duplicates.
-	/// - **Reordering path**: deduplicates keys (keeping first-seen position and
-	///   last value) and stably sorts array-index keys first in ascending numeric
-	///   order.
-	fn close(self, out: &mut JsString, moves: &mut Moves) {
-		self.record_order(out, moves);
-		// The rewriting costs the length of the object, and the records it frees pay
-		// for it: so all of it takes linear time, and the records less room than the text.
-		if moves.held_since(self.outside) >= out.len() - self.start {
-			moves.apply(self.outside, out);
-		}
-	}
-
-	/// Writes `}` and records the order of the members in `moves` if it changes.
-	fn record_order(&self, out: &mut JsString, moves: &mut Moves) {
-		let end = out.len();
-		out.push_str("}");
+	/// - **Fast path**: When there are no array-index keys and no duplicates,
+	///   simply appends `}` without rewriting.
+	/// - **Rewrite path**: Splits off the body after `{`, deduplicates keys
+	///   (keeping first-seen position and last value), stably sorts array-index
+	///   keys first in ascending numeric order, and writes the normalized members.
+	fn close(self, out: &mut JsString) {
 		// already in `JSON.stringify` order
 		if !self.indexed && !self.may_repeat(out) {
-			return;
+			return out.push_str("}");
 		}
-		// `(key_start, colon_offset, end)`
-		let mut members: Vec<(usize, usize, usize)> = Vec::new();
+		// split body after `{`
+		let text = out.split_off(self.start + 1);
+		let at = |offset: usize| offset - self.start - 1;
+		let mut members: Vec<(&JsStr, &JsStr)> = Vec::with_capacity(self.members.len());
 		let mut seen: FxHashMap<&JsStr, usize> = FxHashMap::default();
 		for (i, &(key, colon)) in self.members.iter().enumerate() {
 			// drop `,` before next key
-			let end = self.members.get(i + 1).map_or(end, |&(next, _)| next - 1);
-			match seen.entry(&out[key..colon]) {
-				Entry::Occupied(slot) => members[*slot.get()] = (key, colon, end),
+			let end =
+				self.members.get(i + 1).map_or(text.len(), |&(next, _)| at(next) - 1);
+			let member = (&text[at(key)..at(colon)], &text[at(colon) + 1..end]);
+			match seen.entry(member.0) {
+				Entry::Occupied(slot) => members[*slot.get()].1 = member.1,
 				Entry::Vacant(slot) => {
 					slot.insert(members.len());
-					members.push((key, colon, end));
+					members.push(member);
 				}
 			}
 		}
 		// `JSON.stringify` order: index keys first
-		if self.indexed {
-			members.sort_by_key(|&(key, colon, _)| {
-				Self::index(&out[key..colon]).map_or((1, 0), |i| (0, i))
-			});
-		}
-		if members.len() < self.members.len() || !members.is_sorted() {
-			let first = moves.members.len();
-			moves.members.extend(members.into_iter().map(|(key, _, end)| key..end));
-			moves.objects.push((self.start..end, first..moves.members.len()));
-		}
-	}
-}
-
-/// The objects of a written text whose members are to change their order.
-///
-/// Rewriting nested ones together takes one pass over the text, where one rewriting
-/// for each level would copy the innermost text as many times as it is nested.
-#[derive(Default)]
-struct Moves {
-	/// Byte offsets of an object's braces, and the range of its members below.
-	/// An object follows the ones inside it.
-	objects: Vec<(Range<usize>, Range<usize>)>,
-	/// Byte ranges of each `"key":value`, in the final order of their object.
-	members: Vec<Range<usize>>,
-}
-
-impl Moves {
-	/// Bytes the records take from the object at index `first` on.
-	fn held_since(&self, first: usize) -> usize {
-		let members = self.objects.get(first).map_or(0, |(_, members)| {
-			self.members.len() - members.start
-		});
-		size_of_val(&self.objects[first..]) + members * size_of::<Range<usize>>()
-	}
-
-	/// Rewrites the objects from index `from` on, which reach to the end of `out`,
-	/// and forgets them.
-	fn apply(&mut self, from: usize, out: &mut JsString) {
-		let objects = &mut self.objects[from..];
-		let Some(kept) = objects.first().map(|(_, members)| members.start) else {
-			return;
-		};
-		objects.sort_unstable_by_key(|(braces, _)| braces.start);
-		let first = &objects[0].0;
-		let base = first.start;
-		let text = out.split_off(base);
-		// what is left to write, the next part last; `true` puts `,` before it
-		let mut parts = vec![(false, base..base + text.len())];
-		while let Some((comma, part)) = parts.pop() {
-			if comma {
+		members.sort_by_key(|&(key, _)| Self::index(key).map_or((1, 0), |i| (0, i)));
+		for (i, (key, value)) in members.into_iter().enumerate() {
+			if i > 0 {
 				out.push_str(",");
 			}
-			let next = objects.partition_point(|(braces, _)| braces.start < part.start);
-			let object = objects.get(next).filter(|(braces, _)| braces.start < part.end);
-			let Some((braces, members)) = object else {
-				out.push_str(&text[part.start - base..part.end - base]);
-				continue;
-			};
-			// through `{`, then the members, then from `}` on
-			out.push_str(&text[part.start - base..braces.start + 1 - base]);
-			parts.push((false, braces.end..part.end));
-			let members = self.members[members.clone()].iter().enumerate();
-			parts.extend(members.rev().map(|(i, member)| (i > 0, member.clone())));
+			out.push_str(key);
+			out.push_str(":");
+			out.push_str(value);
 		}
-		self.objects.truncate(from);
-		self.members.truncate(kept);
+		out.push_str("}");
 	}
 }
 
@@ -952,7 +831,7 @@ impl<'a> JsonWriter<'a> {
 
 /// Lightweight cursor over WTF-8 JSON text.
 #[derive(Clone, Copy)]
-pub(crate) struct JsonParser<'a> {
+struct JsonParser<'a> {
 	/// Unparsed suffix of the input string.
 	rest: &'a JsStr,
 }
@@ -1052,7 +931,6 @@ impl<'a> JsonParser<'a> {
 	fn stringify(&mut self, out: &mut JsString) -> Option<()> {
 		// `None` for arrays, `Some` for objects
 		let mut stack: Vec<Option<Object>> = Vec::new();
-		let mut moves = Moves::default();
 		loop {
 			self.skip_whitespace();
 			match self.peek()? {
@@ -1068,7 +946,7 @@ impl<'a> JsonParser<'a> {
 				}
 				b'{' => {
 					self.skip(1);
-					let mut object = Object::new(out.len(), &moves);
+					let mut object = Object::new(out.len());
 					out.push_str("{");
 					self.skip_whitespace();
 					if !self.advance(b'}') {
@@ -1096,7 +974,6 @@ impl<'a> JsonParser<'a> {
 			}
 			loop {
 				let Some(top) = stack.last_mut() else {
-					moves.apply(0, out);
 					return Some(());
 				};
 				self.skip_whitespace();
@@ -1110,7 +987,7 @@ impl<'a> JsonParser<'a> {
 				self.advance(if top.is_some() { b'}' } else { b']' }).then_some(())?;
 				match stack.pop().expect("open container") {
 					None => out.push_str("]"),
-					Some(object) => object.close(out, &mut moves),
+					Some(object) => object.close(out),
 				}
 			}
 		}
@@ -1201,8 +1078,9 @@ impl<'a> JsonParser<'a> {
 	///
 	/// - If `value` is `None`, existing members named `key` are omitted (because
 	///   `JSON.stringify` omits `undefined` properties).
-	/// - If `value` is `Some`, the first member named `key` gets the new string
-	///   value and later ones are omitted. Without such a member, it is appended.
+	/// - If `value` is `Some`, appends the new string value for `key` (and
+	///   [`Object::close`] preserves the first-seen key position when updating an
+	///   existing key).
 	/// - Assigning a string to `"__proto__"` when the object has no own
 	///   `"__proto__"` key is ignored as a no-op, matching JavaScript.
 	///
@@ -1215,8 +1093,7 @@ impl<'a> JsonParser<'a> {
 		key: &JsStr,
 		value: Option<&JsStr>,
 	) {
-		let mut moves = Moves::default();
-		let mut members = Object::new(out.len(), &moves);
+		let mut members = Object::new(out.len());
 		out.push_str("{");
 		self.skip(1); // `{`
 		self.skip_whitespace();
@@ -1228,31 +1105,27 @@ impl<'a> JsonParser<'a> {
 			self.skip_whitespace();
 			let start = self.rest;
 			self.skip_val().expect("valid value");
-			if *name != *key {
+			let matched = *name == *key;
+			seen_key |= matched;
+			// `undefined` value drops `key`
+			if value.is_some() || !matched {
 				members.push_name(out, &name);
 				let raw = &start[..start.len() - self.rest.len()];
 				Self { rest: raw }.stringify(out).expect("valid JSON");
-			} else if let Some(value) = value
-				&& !seen_key
-			{
-				members.push_name(out, key);
-				JsonWriter::new(out, usize::MAX).push_quoted(value).expect("unbounded");
 			}
-			seen_key |= *name == *key;
 			self.skip_whitespace();
 			self.advance(b',');
 			self.skip_whitespace();
 		}
+		// repeat key: `close` keeps 1st place, last value;
 		// assigning string to inherited `__proto__` is a no-op
 		if let Some(value) = value
-			&& !seen_key
-			&& key != JsStr::from_str("__proto__")
+			&& (seen_key || key != JsStr::from_str("__proto__"))
 		{
 			members.push_name(out, key);
 			JsonWriter::new(out, usize::MAX).push_quoted(value).expect("unbounded");
 		}
-		members.close(out, &mut moves);
-		moves.apply(0, out);
+		members.close(out);
 	}
 
 	/// Reads one JSON value from `self.rest` into an [`Item`].
@@ -3002,49 +2875,6 @@ mod tests {
 		out
 	}
 
-	/// Verifies the member order of objects that nest inside each other against a
-	/// recursive reference: index keys first in ascending order, then the others in
-	/// first-seen order, each with its last value.
-	#[test]
-	fn nested_objects_keep_js_order() {
-		/// Returns a random value as written and as `JSON.stringify` writes it.
-		fn value(rng: &mut Rng, depth: usize) -> (String, String) {
-			if depth == 0 || rng.below(6) == 0 {
-				let number = rng.below(100).to_string();
-				return (number.clone(), number);
-			}
-			if rng.below(4) == 0 {
-				let items: Vec<_> = (0..rng.below(4)).map(|_| value(rng, depth - 1)).collect();
-				let (raw, json): (Vec<_>, Vec<_>) = items.into_iter().unzip();
-				return (format!("[{}]", raw.join(",")), format!("[{}]", json.join(",")));
-			}
-			let mut raw = Vec::new();
-			let mut members: Vec<(&str, String)> = Vec::new();
-			for _ in 0..rng.below(6) {
-				let key = rng.pick(&["1", "0", "10", "01", "a", "b"]);
-				let (text, json) = value(rng, depth - 1);
-				raw.push(format!("\"{key}\":{text}"));
-				match members.iter_mut().find(|(name, _)| *name == key) {
-					Some(member) => member.1 = json,
-					None => members.push((key, json)),
-				}
-			}
-			members.sort_by_key(|(key, _)| match *key {
-				"01" | "a" | "b" => u32::MAX,
-				index => index.parse().expect("number"),
-			});
-			let json: Vec<_> =
-				members.iter().map(|(key, json)| format!("\"{key}\":{json}")).collect();
-			(format!("{{{}}}", raw.join(",")), format!("{{{}}}", json.join(",")))
-		}
-		let mut rng = Rng::new();
-		for _ in 0..ITERATIONS {
-			let (raw, json) = value(&mut rng, 5);
-			let got = stringify(JsStr::from_str(&raw));
-			assert_eq!(got, Some(JsString::from(json.as_str())), "{raw}");
-		}
-	}
-
 	/// Verifies [`Item::parse`] and [`Item::push_json`] against Node 26
 	/// [`STRINGIFY`] vectors, covering number formatting, escapes, surrogates,
 	/// object key ordering/deduplication, and syntax errors.
@@ -3273,10 +3103,12 @@ mod tests {
 
 			let picked: Vec<&Item<'_>> =
 				(0..rng.below(6)).map(|_| &mixed[rng.below(mixed.len())]).collect();
+			let times: Vec<f64> = (0..rng.below(4)).map(|i| i as f64 * 1.5e12).collect();
 			let write = |out: &mut JsString, limit| {
 				let mut writer = ItemsWriter::new(out, limit)?;
 				picked.iter().try_for_each(|item| writer.push_item(item))?;
 				items().try_for_each(|s| writer.push_str(s))?;
+				times.iter().try_for_each(|x| writer.push_num(*x))?;
 				writer.finish()
 			};
 			let mut full = JsString::new();

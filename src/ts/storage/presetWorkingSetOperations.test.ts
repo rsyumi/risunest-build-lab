@@ -7,6 +7,7 @@ import {
     readPersistentPresetBody,
     readPersistentPresetBodies,
 } from './presetWorkingSetOperations'
+import { createLeaseStub } from './persistentDataStore.testSupport'
 
 vi.mock('../util', async () => ({
     checkNullish: (value: unknown) => value === null || value === undefined,
@@ -22,7 +23,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.t
 vi.mock('../process/memory/hypav3', () => ({ createHypaV3Preset: vi.fn() }))
 const runtime = vi.hoisted(() => ({
     mutatePersistentPresets: vi.fn(),
-    store: { queryPresets: vi.fn(), readPreset: vi.fn() },
+    store: { acquireCurrentRevision: vi.fn(), queryPresets: vi.fn(), readPreset: vi.fn() },
     revision: 1,
 }))
 vi.mock('./persistentDataRuntime.svelte', () => ({
@@ -393,27 +394,47 @@ it('rejects a confirmed same-name replacement before entering the mutation queue
     expect(live.botPresets.map(item => item.mainPrompt)).toEqual(['A', 'C'])
 })
 
-it.each(['unchanged', 'replace-during-read'] as const)('reads a preset after its own save publication: %s', async mode => {
-    DBState.db = { botPresetsId: 0, botPresets: [preset('X', 'A'), preset('X', 'B')], mainPrompt: 'edited A' } as Database
+it.each([
+    ['unchanged', undefined],
+    ['replace-during-read', 'Preset list changed'],
+    ['stored-list-reordered', 'Preset list changed'],
+    ['stored-preset-missing', 'Preset b was not found'],
+] as const)('reads a preset beside a send that stores between any two calls, after its own save: %s', async (mode, failure) => {
+    const a = { ...preset('X', 'A'), id: 'a' }, b = { ...preset('X', 'B'), id: 'b' }
+    DBState.db = { botPresetsId: 0, botPresets: [a, b], mainPrompt: 'edited A' } as Database
     const expected = capturePresetNames(DBState.db.botPresets)
     expect(DBState.db.botPresets[1]).toBe(DBState.db.botPresets[1])
-    const saved = [preset('X', 'edited A'), preset('X', 'B')]
+    const saved = [{ ...a, mainPrompt: 'edited A' }, b]
     runtime.mutatePersistentPresets.mockImplementation(async (_reason, mutate) => {
         const state = { root: { botPresetsId: 0 }, presets: saved }
         await mutate(state)
         DBState.db.botPresets = [...state.presets]
     })
-    runtime.store.queryPresets.mockResolvedValue({ revision: 1, items: [
-        { id: 'a', configuredIndex: 0, name: 'X' }, { id: 'b', configuredIndex: 1, name: 'X' },
-    ] })
-    runtime.store.readPreset.mockImplementation(async () => {
-        if (mode === 'replace-during-read') DBState.db.botPresets[1] = preset('X', 'C')
-        return { revision: 1, value: saved[1] }
+    // Every answer names a revision newer than the page's and than the answer before it.
+    let head = runtime.revision
+    const stored = mode === 'stored-list-reordered' ? ['b', 'a'] : ['a', 'b']
+    const items = stored.map((id, configuredIndex) => ({ id, configuredIndex, name: 'X' }))
+    const read = (id: string) => {
+        if (mode === 'replace-during-read') DBState.db.botPresets[1] = { ...preset('X', 'C'), id: 'b' }
+        return mode === 'stored-preset-missing' ? null : saved.find(item => item.id === id)!
+    }
+    const release = vi.fn(async () => {})
+    runtime.store.acquireCurrentRevision.mockImplementation(async () => {
+        const revision = ++head
+        return createLeaseStub({
+            revision,
+            queryPresets: async () => ({ revision, items }),
+            readPreset: async id => { const value = read(id); return value && { revision, value } },
+            release,
+        })
     })
+    runtime.store.queryPresets.mockImplementation(async () => ({ revision: ++head, items }))
+    runtime.store.readPreset.mockImplementation(async (id: string) => { const value = read(id); return value && { revision: ++head, value } })
     const task = readPresetBodies([1], expected)
-    if (mode === 'unchanged') await expect(task).resolves.toEqual([preset('X', 'B')])
-    else await expect(task).rejects.toThrow('Preset list changed')
-    expect(DBState.db.botPresets[1].mainPrompt).toBe(mode === 'unchanged' ? 'B' : 'C')
+    if (failure) await expect(task).rejects.toThrow(failure)
+    else await expect(task).resolves.toEqual([b])
+    expect(release).toHaveBeenCalledOnce()
+    expect(DBState.db.botPresets[1].mainPrompt).toBe(mode === 'replace-during-read' ? 'C' : 'B')
 })
 
 it('honors cancellation inside queued preparation and returns a committed append after late cancellation', async () => {

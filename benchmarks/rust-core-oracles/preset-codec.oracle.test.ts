@@ -14,10 +14,12 @@ vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) =>
     mutatePersistentPresets: async (_reason: string, mutate: (state: { root: object; presets: unknown[] }) => void) => {
         const state = { root: {}, presets: [] as unknown[] }; mutate(state); if (state.presets.length) io.pushed.push(state.presets)
     },
-    getPersistentDataRuntime: () => ({ revision: 1, store: {
+    getPersistentDataRuntime: () => ({ revision: 1, store: { acquireCurrentRevision: async () => ({
+        revision: 1,
         queryPresets: async () => ({ revision: 1, items: [{ configuredIndex: 0, id: 'stored' }] }),
         readPreset: async () => ({ revision: 1, value: structuredClone(io.stored) }),
-    } }),
+        release: async () => {},
+    }) } }),
 }))
 vi.mock('../../src/ts/globalApi.svelte', async (original) => ({
     ...(await original<typeof import('../../src/ts/globalApi.svelte')>()),
@@ -93,7 +95,7 @@ it('records real preset bytes and TS import/export outcomes for native cross-rea
     for (const entry of set.cases) {
         if (entry.kind === 'export') {
             io.stored = entry.rawJson ? JSON.parse(entry.rawJson) : structuredClone(entry.body); io.downloads.length = 0
-            DBState.db = { botPresets: [{ name: (io.stored as { name: string }).name }] } as unknown as typeof DBState.db
+            DBState.db = { botPresets: [{ id: (io.stored as { id?: string }).id, name: (io.stored as { name: string }).name }] } as unknown as typeof DBState.db
             await downloadPreset(0, 'json')
             const json = Buffer.from(io.downloads[0]).toString('utf8')
             const returned = await downloadPreset(0, 'return')
@@ -119,7 +121,7 @@ it('records real preset bytes and TS import/export outcomes for native cross-rea
     if (nativeDir) for (const entry of set.cases.filter(entry => entry.kind === 'export' && !entry.declineBinaryExport)) {
         io.stored = JSON.parse(readFileSync(join(nativeDir, `job-${entry.id}.source.json`), 'utf8'))
         io.downloads.length = 0
-        DBState.db = { botPresets: [{ name: (io.stored as { name: string }).name }] } as unknown as typeof DBState.db
+        DBState.db = { botPresets: [{ id: (io.stored as { id?: string }).id, name: (io.stored as { name: string }).name }] } as unknown as typeof DBState.db
         await downloadPreset(0, 'json')
         const tsJson = Buffer.from(io.downloads[0]).toString('utf8')
         expect(readFileSync(join(nativeDir, `job-${entry.id}.json`), 'utf8')).toBe(tsJson)

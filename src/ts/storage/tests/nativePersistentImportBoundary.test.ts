@@ -42,10 +42,10 @@ class InMemoryNativeCommandDouble {
                 return nativeReceiveEvidence(lease.revision)
             }
             case 'pds_acquire_revision': {
-                if (args.revision !== this.revision) throw new Error('Requested revision is unavailable')
+                if (args.revision !== undefined && args.revision !== this.revision) throw new Error('Requested revision is unavailable')
                 const lease=crypto.randomUUID()
                 this.leases.set(lease,{revision:this.revision,database:structuredClone(this.database)})
-                return {lease}
+                return {lease,revision:this.revision}
             }
             case 'pds_release_revision':
                 this.leases.delete(args.lease as string)

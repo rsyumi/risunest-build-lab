@@ -70,7 +70,6 @@ import {
 
 const MAX_STAGED_CHARACTER_COUNT = 16
 const MAX_STAGED_ASSET_RECORDS = 512
-const ROOT_READ_ATTEMPTS = 3
 
 /** Mirrors the Rust `PersistentStoreOpenResult` returned by the `pds_open` command. */
 export interface PersistentStoreOpenResult {
@@ -389,20 +388,11 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
 
     /** The current root, read under a lease of its own. */
     async readRoot(): Promise<Versioned<PersistentRoot>> {
-        for (let attempt = 1; ; attempt++) {
-            let lease: PersistentRevisionLease
-            try {
-                lease = await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                // A commit landed between the two reads; the next attempt pins the newer revision.
-                if (error instanceof RevisionConflictError && attempt < ROOT_READ_ATTEMPTS) continue
-                throw error
-            }
-            try {
-                return await lease.readRoot()
-            } finally {
-                await lease.release()
-            }
+        const lease = await this.acquireCurrentRevision()
+        try {
+            return await lease.readRoot()
+        } finally {
+            await lease.release()
         }
     }
 
@@ -715,11 +705,22 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         } })
     }
 
-    async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
-        const { lease } = await invokeStore<{ lease: string }>('pds_acquire_revision', {
-            revision,
+    acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
+        return this.pinRevision(revision)
+    }
+
+    /** One command, because a native send can commit between any two. */
+    acquireCurrentRevision(): Promise<PersistentRevisionLease> {
+        return this.pinRevision()
+    }
+
+    private async pinRevision(expected?: DataRevision): Promise<PersistentRevisionLease> {
+        const pinned = await invokeStore<{ lease: string; revision: DataRevision }>('pds_acquire_revision', {
+            ...(expected !== undefined && { revision: expected }),
             document: rendererDocument(),
         })
+        const { lease } = pinned
+        const revision = expected ?? pinned.revision
         let released = false
         let releasePromise: Promise<void> | undefined
         const assertActive = () => {

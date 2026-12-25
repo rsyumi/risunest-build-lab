@@ -586,20 +586,7 @@ impl TextVariables for ScopeValues<'_> {
     }
 }
 
-// The recorded setChatVar calls as the processor returns them: each name once, where it was first written, with its last value.
-fn last_writes(calls: &Json) -> Vec<(Units, Option<Units>)> {
-    let mut writes: Vec<(Units, Option<Units>)> = Vec::new();
-    for call in list(calls) {
-        let (name, value) = (text(&list(call)[0]), optional_text(Some(&list(call)[1])));
-        match writes.iter_mut().find(|(written, _)| written == name) {
-            Some(write) => write.1 = value,
-            None => writes.push((name.clone(), value)),
-        }
-    }
-    writes
-}
-
-// Every host case through the adapter: each step's output and variable writes and the tape values drawn match the
+// Every host case through the adapter: each step's output and setChatVar calls and the tape values drawn match the
 // oracle, a step with `refusal` declines with that reason, and every step the product threw on carries one or its
 // `native` text.
 #[test]
@@ -708,11 +695,10 @@ fn oracle_host() {
                 (None, Some(error)) => panic!("{id}: the product threw {} on a step without a refusal", shown(text(error))),
                 (None, None) => HostStep::Output {
                     output: text(field(result, "output").unwrap()).clone(),
-                    // The caller of a scoped run gets every call.
-                    effects: if field(step, "scope").is_none() { last_writes(field(result, "effects").unwrap()) } else {
-                        list(field(result, "effects").unwrap()).iter()
-                            .map(|e| (text(&list(e)[0]).clone(), optional_text(Some(&list(e)[1])))).collect()
-                    },
+                    effects: list(field(result, "effects").unwrap())
+                        .iter()
+                        .map(|e| (text(&list(e)[0]).clone(), optional_text(Some(&list(e)[1]))))
+                        .collect(),
                 },
             });
         }

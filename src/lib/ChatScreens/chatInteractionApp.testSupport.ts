@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import type { Chat, Database, Message, character } from 'src/ts/storage/database.svelte'
+import type { PersistentDataStore, PersistentRevisionLease } from 'src/ts/storage/persistentDataStore'
 
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
@@ -68,6 +69,13 @@ async function settleEarlierImports() {
     const stuck = new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000) })
     await Promise.race([Promise.allSettled([lastBoot]).then(() => vi.dynamicImportSettled()), stuck])
     clearTimeout(timer)
+}
+
+/** Passes every lease that the app's store pins from now on through `change`. */
+export function changeLeases(store: PersistentDataStore, change: (lease: PersistentRevisionLease) => PersistentRevisionLease) {
+    const { acquireRevision, acquireCurrentRevision } = store
+    store.acquireRevision = vi.fn(async (revision) => change(await acquireRevision(revision)))
+    store.acquireCurrentRevision = vi.fn(async () => change(await acquireCurrentRevision()))
 }
 
 export async function bootChatInteractionApp(options: BootOptions = {}) {
@@ -191,9 +199,7 @@ async function bootApp(options: BootOptions) {
         fullReads.push(`${characterId}/${conversationId}`)
         return readConversation(characterId, conversationId)
     })
-    const acquireRevision = runtime.store.acquireRevision.bind(runtime.store)
-    vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async (revision) => {
-        const lease = await acquireRevision(revision)
+    changeLeases(runtime.store, (lease) => {
         const read = lease.readConversation.bind(lease)
         return Object.assign(lease, {
             readConversation: (characterId: string, conversationId: string) => {

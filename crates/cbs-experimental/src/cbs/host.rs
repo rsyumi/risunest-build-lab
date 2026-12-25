@@ -1,7 +1,7 @@
 // The records a parse reads: the selected character with its loaded conversation or the call's prepared history access,
 // the prompt texts and settings, lorebooks, modules, assets and model metadata, the clock in the captured local time and
 // the variables, with the edits a run makes of them.
-use super::json::{js_string, json_object, json_string, Json};
+use super::json::{json_object, json_string, Json};
 use super::local_time::{self, time_clip};
 use super::processor::{AssetEntries, AssetReader, CallArgs, Database, HistoryRead, LocalTime, Platform};
 use super::{number_string, units, Units};
@@ -167,15 +167,14 @@ pub(super) struct Flags {
     pub chara_name: Option<Units>,
 }
 
-// What a call wrote under one name with setChatVar. Its last value is in `variables`, where a missing one is undefined.
+// One setChatVar call: the value, None for undefined, and the stored value it replaced.
 #[derive(Clone)]
-struct Write {
-    // The place of the first write among the names, which is where `scriptstate` lists a new one.
-    order: usize,
-    // The stored value before the call, and whether getChatVar could read it.
+pub(super) struct Write {
+    pub key: Units,
+    pub value: Option<Units>,
     previous: Option<Units>,
+    // Whether the write replaced a value getChatVar could not read.
     unreadable: bool,
-    _held: Arc<Charge>,
 }
 
 #[derive(Clone)]
@@ -192,7 +191,7 @@ pub(super) struct Host {
     pub(super) draws: usize,
     pub(super) declined: Vec<&'static str>,
     pub(super) flags: Flags,
-    writes: HashMap<Units, Write>,
+    writes: Vec<Write>,
     clock: Arc<dyn Clock + Send + Sync>,
     call: Arc<Invocation>,
     history: Option<Arc<Access>>,
@@ -367,7 +366,7 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
         draws: 0,
         declined,
         flags: Flags { consistant_char, ..Flags::default() },
-        writes: HashMap::new(),
+        writes: Vec::new(),
         clock,
         call: Arc::default(),
         history: None,
@@ -755,35 +754,17 @@ fn note_text(value: Option<&Value>) -> Units {
     }
 }
 
-// Stores a value as setChatVar does, None for undefined, and keeps what the call replaced.
-fn write(host: &mut Host, key: Units, value: Option<Units>, budget: &StageBudget) -> Result<(), StageError> {
-    let units = key.len().saturating_add(value.as_ref().map_or(0, Vec::len));
-    let held = Arc::new(budget.reserve_owned(units.saturating_mul(size_of::<u16>()))?);
-    let previous = match value {
-        Some(value) => host.variables.insert(key.clone(), value),
-        None => host.variables.remove(&key),
-    };
-    let unreadable = host.unreadable.remove(&key);
-    let order = host.writes.len();
-    host.writes.entry(key).and_modify(|write| write._held = held.clone())
-        .or_insert(Write { order, previous, unreadable, _held: held });
-    Ok(())
-}
-// The names the current call wrote with their last values, in the order of their first writes.
-pub(super) fn writes(host: &Host) -> Vec<(&Units, Option<&Units>)> {
-    let mut writes: Vec<_> = host.writes.iter().collect();
-    writes.sort_by_key(|(_, write)| write.order);
-    writes.into_iter().map(|(key, _)| (key, host.variables.get(key))).collect()
-}
+// The writes of the current call, in TS order.
+pub(super) fn writes(host: &Host) -> &[Write] { &host.writes }
 // Ends a call: a kept call leaves its writes in the variables, a declined one restores the values they replaced.
 pub(super) fn finish(host: &mut Host, keep: bool) {
     let writes = std::mem::take(&mut host.writes);
     if keep { return; }
-    for (key, write) in writes {
-        if write.unreadable { host.unreadable.insert(key.clone()); }
+    for write in writes.into_iter().rev() {
+        if write.unreadable { host.unreadable.insert(write.key.clone()); }
         match write.previous {
-            Some(value) => host.variables.insert(key, value),
-            None => host.variables.remove(&key),
+            Some(value) => host.variables.insert(write.key, value),
+            None => host.variables.remove(&write.key),
         };
     }
 }

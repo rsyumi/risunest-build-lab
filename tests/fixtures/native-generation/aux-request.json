@@ -2325,8 +2325,7 @@
                 "message": {
                   "role": "assistant",
                   "content": "Accepted"
-                },
-                "finish_reason": "stop"
+                }
               }
             ]
           }
@@ -2359,8 +2358,7 @@
       ],
       "result": {
         "type": "success",
-        "result": "Accepted",
-        "finishReason": "stop"
+        "result": "Accepted"
       }
     },
     {

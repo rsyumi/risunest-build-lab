@@ -30,9 +30,11 @@ import {
     assertPresetNames,
     capturePresetNames,
     createPresetWorkingSetController,
+    PresetListChangedError,
     readPersistentPresetBodies,
     type PresetListExpectation,
 } from './presetWorkingSetOperations';
+import { withPersistentRevisionLease } from './persistentRecordIterator';
 import { normalizeInlayEncodeOptions } from './blobStore';
 import { v4 } from 'uuid';
 import * as identity from './effectiveIdentityState';
@@ -2669,9 +2671,11 @@ export async function readPresetBodies(ids: readonly number[], expectedNames: Pr
     await saveCurrentPreset(capturePresetNames(DBState.db.botPresets))
     const afterSave = capturePresetNames(DBState.db.botPresets)
     const { getPersistentDataRuntime } = await import('./persistentDataRuntime.svelte')
-    const runtime = getPersistentDataRuntime()
-    const result = await readPersistentPresetBodies(runtime.store, runtime.revision, ids)
+    const result = await withPersistentRevisionLease(await getPersistentDataRuntime().store.acquireCurrentRevision(),
+        (lease) => readPersistentPresetBodies(lease, lease.revision, ids))
     assertPresetNames(DBState.db.botPresets, afterSave)
+    // The stored list can be ahead of the page's, which the indices belong to.
+    if (result.some((body, at) => body.id !== DBState.db.botPresets[ids[at]].id)) throw new PresetListChangedError()
     return result
 }
 
