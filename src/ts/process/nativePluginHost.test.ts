@@ -1049,16 +1049,20 @@ describe('native plugin host exchange', () => {
         expect(next).not.toHaveBeenCalled()
     })
 
-    it('answers a failure with the error that the provider streamed as text before the stream broke off', async () => {
-        const chunks = ['Synthetic ', 'error']
-        const stream = new ReadableStream<string>({
+    it.each<{ name: string, chunks: (string | Uint8Array)[], noRetry?: unknown, unit: object }>([
+        { name: 'text', chunks: ['Synthetic ', 'error'], unit: {} },
+        { name: 'bytes', chunks: [new TextEncoder().encode('Synthetic '), new TextEncoder().encode('error')], unit: {} },
+        { name: 'text of a request that must not be repeated', chunks: ['Synthetic ', 'error'], noRetry: true, unit: { noRetry: true } },
+        { name: 'text with a wrong flag', chunks: ['Synthetic ', 'error'], noRetry: 'yes', unit: {} },
+    ])('answers a failure with the error that the provider streamed as $name before the stream broke off', async ({ chunks, noRetry, unit }) => {
+        const stream = new ReadableStream<string | Uint8Array>({
             pull(controller) {
                 if (chunks.length) controller.enqueue(chunks.shift()!)
                 else controller.error(new Error('Synthetic break'))
             },
         })
         vi.spyOn(console, 'error').mockImplementation(() => {})
-        api.addProvider('synthetic', async () => ({ success: false, content: stream }))
+        api.addProvider('synthetic', async () => ({ success: false, content: stream, noRetry }) as never)
         const answers: unknown[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
@@ -1066,7 +1070,7 @@ describe('native plugin host exchange', () => {
             answers.push(JSON.parse(answer.text))
             return closed
         }).finished
-        expect(answers).toEqual([{ ok: true, value: { kind: 'fail', value: 'Synthetic error' } }])
+        expect(answers).toEqual([{ ok: true, value: { kind: 'fail', value: 'Synthetic error', ...unit } }])
     })
 
     it('waits for the delta acknowledgement while serving an editoutput preview on the held provider', async () => {

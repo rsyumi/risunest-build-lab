@@ -588,6 +588,23 @@ pub(crate) struct ClosingOutput {
     pub(crate) prepared_inlays: Option<Arc<[String]>>,
 }
 
+fn write_output_info(message: &mut Value, record: &Record, info: &OutputInfo) {
+    let stage1 = record.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
+    message["generationInfo"] = json!({ "model": info.model, "generationId": record.message_id,
+        "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
+        "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
+    if let Some(tokens) = &info.token_breakdown { message["generationInfo"]["tokenBreakdown"] = tokens.clone(); }
+    message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
+}
+
+// `index` is the place of the result among those of the reply.
+fn write_finish_reason(message: &mut Value, info: &OutputInfo, index: usize) {
+    let Some(reason) = info.finish.get(index).and_then(Option::as_deref).filter(|reason| !reason.is_empty()) else { return };
+    let Some(fields) = message.get_mut("generationInfo").and_then(Value::as_object_mut) else { return };
+    fields.insert("stopReason".into(), json!(reason));
+    fields.insert("truncated".into(), json!(matches!(reason, "length" | "max_output_tokens" | "max_tokens" | "MAX_TOKENS")));
+}
+
 fn update_output_timings(message: &mut Value, info: &OutputInfo) {
     if let Some(timing) = message.pointer_mut("/generationInfo/stageTiming").filter(|value| value.is_object()) {
         timing["stage3"] = json!(info.stage3);

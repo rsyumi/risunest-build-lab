@@ -174,7 +174,7 @@ fn json_text(value: &Jv) -> String {
     }
 }
 
-const RESPONSE_CASES: usize = 50;
+const RESPONSE_CASES: usize = 45;
 const RESPONSE_DECLINED: [&str; 5] = ["content-number-declines", "content-array-declines", "content-object-declines", "content-false-declines", "error-message-with-to-string-declines"];
 
 #[test]

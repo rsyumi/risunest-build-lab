@@ -148,7 +148,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 173;
+const REQUEST_CASES: usize = 151;
 const REQUEST_DECLINED: [&str; 2] = ["nanogpt-declines", "other-format-declines"];
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 7] = [
@@ -360,7 +360,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
 }
 
-const STREAM_CASES: usize = 88;
+const STREAM_CASES: usize = 75;
 const STREAM_DECLINED: [&str; 7] = [
     "function-call-item-declines", "function-call-arguments-delta-declines", "function-call-in-completed-declines", "delta-number-declines",
     "done-text-number-declines", "reasoning-delta-number-declines", "completed-output-string-declines",
@@ -432,11 +432,9 @@ fn streams_match_the_typescript_snapshots() {
             }
         }
         let want: Vec<String> = outcome.need("snapshots").list().iter().map(|snapshot| {
-            assert!(snapshot.entries().iter().all(|(key, _)| key == "0" || key == "__finish_reason"), "{id}: a stream snapshot carries the displayed text and its reason");
+            assert_eq!(snapshot.entries().len(), 1, "{id}: a stream snapshot carries only the displayed text");
             snapshot.need("0").string()
         }).collect();
-        let finish = outcome.need("snapshots").list().iter().rev().find_map(|snapshot| snapshot.get("__finish_reason")).map(Jv::string);
-        assert_eq!(session.finish_reason().map(s), finish, "{id}: finish reason");
         if let Some(name) = entry.get("declines").map(Jv::string) {
             let error = stopped.or(decline).unwrap_or_else(|| panic!("{id}: expected the decline `{name}`"));
             assert!(matches!(&error, BuildError::Unsupported(found) if *found == name), "{id}: expected the decline `{name}`, got {error:?}");

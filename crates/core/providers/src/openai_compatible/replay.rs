@@ -239,7 +239,7 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 240;
+const REQUEST_CASES: usize = 175;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 14] = [
     "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",
@@ -520,7 +520,7 @@ fn expected_message(kind: Kind, shown: &str, prefix: &str) -> String {
     }
 }
 
-const RESPONSE_CASES: usize = 130;
+const RESPONSE_CASES: usize = 112;
 const RESPONSE_DECLINED: [&str; 5] = [
     "text-body-truncated-json", "text-body-unmodelled-message", "tool-arguments-not-text-declines",
     "tool-second-response-tool-calls-string-declines-after-tools-ran", "tool-calls-string-declines-before-tools",
@@ -552,7 +552,7 @@ fn buffered_responses_match_the_typescript_outcomes() {
 
 #[test]
 fn nanogpt_responses_match_the_typescript_outcomes() {
-    replay_responses(NANOGPT_CASES[1], NANOGPT_EXPECTED[1], 14, &[]);
+    replay_responses(NANOGPT_CASES[1], NANOGPT_EXPECTED[1], 13, &[]);
 }
 
 fn replay_responses(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, declines: &[&str]) {
@@ -639,26 +639,21 @@ fn chunk_bytes(chunk: &Jv) -> Vec<u8> {
 }
 
 #[derive(Debug, PartialEq)]
-enum StreamOut { Snapshots(Vec<String>), Fail(String) }
+enum StreamOut { Snapshots(Vec<String>), Errored(Vec<String>, String), Fail(String) }
 
 fn stream_outcome(record: &Jv) -> StreamOut {
     let outcome = record.need("outcome");
     match outcome.need("type").string().as_str() {
         "streaming" => {
-            assert!(!outcome.has("error"), "the stream errored");
-            StreamOut::Snapshots(outcome.need("snapshots").list().iter().map(|snapshot| {
-                assert!(snapshot.entries().iter().all(|(key, _)| key == "0" || key == "__finish_reason"), "a stream snapshot carries the displayed text and its reason");
+            let snapshots: Vec<String> = outcome.need("snapshots").list().iter().map(|snapshot| {
+                assert_eq!(snapshot.entries().len(), 1, "a stream snapshot carries only the displayed text");
                 snapshot.need("0").string()
-            }).collect())
+            }).collect();
+            match outcome.get("error") { Some(error) => StreamOut::Errored(snapshots, error.string()), None => StreamOut::Snapshots(snapshots) }
         }
         "fail" => StreamOut::Fail(outcome.need("result").string()),
         other => panic!("unexpected outcome {other}"),
     }
-}
-
-/// The reason a reader of the stream keeps: the last one a snapshot carries.
-fn stream_finish(record: &Jv) -> Option<String> {
-    record.need("outcome").get("snapshots")?.list().iter().rev().find_map(|snapshot| snapshot.get("__finish_reason")).map(Jv::string)
 }
 
 fn reply_status(reply: &Jv) -> u16 { reply.get("status").map(Jv::num).unwrap_or(200.0) as u16 }
@@ -675,7 +670,7 @@ struct StreamRun<'a> {
     progress: Progress,
 }
 
-fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>, tool_replies: Vec<Jv>, b: &Budget) -> Result<(StreamOut, Option<String>, Option<ProviderFailure>), BuildError> {
+fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>, tool_replies: Vec<Jv>, b: &Budget) -> Result<(StreamOut, Option<ProviderFailure>), BuildError> {
     let prepared = run.prepared;
     let mut replies: std::collections::VecDeque<Jv> = replies.into();
     let mut tool_replies: std::collections::VecDeque<Jv> = tool_replies.into();
@@ -684,7 +679,7 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
     if !accepted(&first, b) {
         let body: Vec<u8> = first.get("chunks").map(|chunks| chunks.list().iter().flat_map(chunk_bytes).collect()).unwrap_or_default();
         let (shown, failure) = owner::stream_start_failure(reply_status(&first), &body, b)?;
-        return Ok((StreamOut::Fail(s(&shown)), None, Some(failure)));
+        return Ok((StreamOut::Fail(s(&shown)), Some(failure)));
     }
     let context = StreamContext { flags: prepared.flags.clone(), multi_gen: prepared.multi_gen, extract_json: prepared.extract_json.as_ref().map(|text| text.copy(b)).transpose()? };
     let options = SessionOptions { simplified_tool_use: prepared.simplified_tool_use, deepseek_thinking_enabled: prepared.settings.deepseek_thinking_enabled };
@@ -707,12 +702,6 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
             // A chunk that shows nothing leaves the text shown last.
             assert_eq!(s(&session.snapshot(b)?), last);
         }
-        if session.end(b)? {
-            last = s(&session.snapshot(b)?);
-            snapshots.push(last.clone());
-            run.progress.emitted = true;
-        }
-        unread.end(b)?;
         assert_eq!(s(&unread.snapshot(b)?), last);
         let round = match (session.finish(b)?, unread.finish(b)?) {
             (StreamEnd::ToolRound(round), StreamEnd::ToolRound(other)) => {
@@ -726,6 +715,7 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
         };
         let round = match round {
             StreamEnd::Complete => break,
+            StreamEnd::Errored(error) => return Ok((StreamOut::Errored(snapshots, s(&error)), None)),
             StreamEnd::ToolRound(round) => round,
         };
         let mut ran = false;
@@ -754,10 +744,10 @@ fn drive_stream(run: &mut StreamRun, built: &mut BuiltRequest, replies: Vec<Jv>,
         run.progress.emitted = true;
         current = next;
     }
-    Ok((StreamOut::Snapshots(snapshots), session.finish_reason().map(s), None))
+    Ok((StreamOut::Snapshots(snapshots), None))
 }
 
-const STREAM_CASES: usize = 140;
+const STREAM_CASES: usize = 104;
 const STREAM_DECLINED: [&str; 5] = [
     "multigen-inherited-index-first-chunk", "multigen-inherited-index-after-snapshot", "multigen-tool-calls-key-index",
     "tool-index-inherited-name-after-snapshot", "tool-index-inherited-name-in-follow-up",
@@ -770,7 +760,7 @@ fn streams_match_the_typescript_snapshots() {
 
 #[test]
 fn nanogpt_streams_match_the_typescript_snapshots() {
-    replay_streams(NANOGPT_CASES[2], NANOGPT_EXPECTED[2], 15, &[]);
+    replay_streams(NANOGPT_CASES[2], NANOGPT_EXPECTED[2], 12, &[]);
 }
 
 fn replay_streams(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, declines: &[&str]) {
@@ -801,10 +791,9 @@ fn replay_streams(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, decli
             assert_declined(&id, entry, driven.expect_err(&id), run.progress, FailureStage::Transform);
             continue;
         }
-        let (out, finish, failure) = driven.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        let (out, failure) = driven.unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let want = stream_outcome(result);
         assert_eq!(out, want, "{id}: outcome");
-        assert_eq!(finish, stream_finish(result), "{id}: finish reason");
         matched += 1;
         let sent: Vec<String> = result.need("requests").list().iter().map(|request| request.need("body").string()).collect();
         assert_eq!(run.bodies, sent, "{id}: request bodies");

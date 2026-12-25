@@ -83,9 +83,8 @@ fn an_unfinished_line_is_not_read_again_for_every_part() {
             format!(r#"data: {{"candidates":[{{"content":{{"parts":[{{"text":"abcd"}},{{"inlineData":{{"data":"{image}"}}}}]}}}}]}}"#)),
     ];
     for (name, mut reader, line) in cases {
-        let body = format!("{line}\n\n");
-        let budget = budget(body.len() * WORK_PER_BYTE);
-        for part in body.as_bytes().chunks(READ) { reader.push(part, &budget); }
+        let budget = budget(line.len() * WORK_PER_BYTE);
+        for part in line.as_bytes().chunks(READ) { reader.push(part, &budget); }
         assert_eq!(reader.text(&budget).as_unicode(), Some("abcd"), "{name}");
     }
 }
