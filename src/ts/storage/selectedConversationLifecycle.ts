@@ -96,15 +96,6 @@ export function captureVariables(chat: { scriptstate?: unknown }): unknown {
     if (draft) return draftVariables(state)
     const tracker = tracked.get(state)
     if (tracker) return tracker.capture()
-    const installed = trackVariables(state)
-    // Subscribe to subsequent edits without subscribing to the tracker installation.
-    untrack(() => { chat.scriptstate = installed.proxy })
-    tracked.set(chat.scriptstate as Variables, installed)
-    return installed.capture()
-}
-
-// The variables stay in use after their chat is paged out, so nothing here may refer to the chat.
-function trackVariables(state: Variables) {
     let notify: (() => void) | undefined
     const subscribe = createSubscriber(update => {
         notify = update
@@ -182,7 +173,10 @@ function trackVariables(state: Variables) {
         nested.set(proxy, entry)
         return proxy
     }
-    return { proxy: watch(state), capture, subscribe }
+    // Subscribe to subsequent edits without subscribing to the tracker installation.
+    untrack(() => { chat.scriptstate = watch(state) })
+    tracked.set(chat.scriptstate as Variables, { capture, subscribe })
+    return capture()
 }
 
 /** Only an explicit replacement has no shared capture and needs a full key pass. */
@@ -225,10 +219,6 @@ export function writeVariables(state: Variables, edits: ConversationEdits) {
         if (key === '__proto__') defineOwnEnumerableProperty(state, key, safeStructuredClone(value))
         else state[key] = safeStructuredClone(value)
     }
-}
-
-export function isStoredMessageRow(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 const metadataOnlySelectedConversation = Symbol('metadataOnlySelectedConversation')

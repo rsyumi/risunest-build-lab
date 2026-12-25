@@ -511,7 +511,7 @@ async function appendResponsesToolOutputs(body:any, calls:ResponseFunctionCallIt
                                 arg: toolCall.arguments
                             },
                             response: used
-                        }, arg.toolCallTarget))
+                        }))
                     }
                 }
             }

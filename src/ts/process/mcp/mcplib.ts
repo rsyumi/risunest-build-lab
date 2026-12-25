@@ -302,13 +302,10 @@ export class MCPClient{
 
         if(this.customTransport){
             const { signal } = this.customTransport
-            if (signal?.aborted) throw new Error('MCP client stopped')
-            if(method !== 'response' && options.notifications){
-                try {
-                    await this.customTransport.send(body as JsonRPC)
-                } catch {
-                    throw new Error('Failed to send stdio MCP notification')
-                }
+            if(signal?.aborted) throw new Error('MCP client stopped')
+            if(options.notifications){
+                // A notification has no answer to wait for.
+                await this.customTransport.send(body as JsonRPC)
                 return {
                     rpc: { jsonrpc: "2.0", id: body.id, result: null },
                     http: { status: 200, headers: {} }
@@ -337,10 +334,10 @@ export class MCPClient{
                 }
                 signal?.addEventListener('abort', stopped, { once: true })
                 Promise.resolve(this.customTransport.addListener(func))
-                    .then(() => { if (!signal?.aborted) return this.customTransport.send(body as JsonRPC) })
-                    .catch(() => {
+                    .then(() => this.customTransport.send(body as JsonRPC))
+                    .catch((error) => {
                         detach()
-                        reject(new Error('Failed to send stdio MCP request'))
+                        reject(new Error(`Failed to send stdio MCP request: ${error}`, { cause: error }))
                     })
             })
         }
@@ -533,7 +530,7 @@ export class MCPClient{
     async handshake(refreshed = false){
 
         if(this.destroyed) throw new Error('MCP client stopped')
-        if(!this.customTransport) console.log("MCP Handshake", this.url, this.mcpClientObjectId)
+        console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
         let {rpc:d,http} = await this.request('initialize', {
             "protocolVersion": this.protocolVersion,
@@ -653,13 +650,13 @@ export class MCPClient{
             
             
             if(d?.result?.protocolVersion !== "2025-03-26" && d?.result?.protocolVersion !== "2024-11-05"){
-                if(!this.customTransport) console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
+                console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
             }
             else{
                 this.protocolVersion = d.result.protocolVersion
             }
 
-            if(!this.customTransport) console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
+            console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
             this.initialized = true
 
             return this.serverInfo
@@ -904,7 +901,7 @@ export class MCPClient{
             }
 
             const response = await this.request("tools/list", args)
-            if(!this.customTransport) console.log("MCP Tools List Response", response)
+            console.log("MCP Tools List Response", response)
             if(response.rpc.result?.tools){
                 tools.push(...response.rpc.result.tools)
                 if(response.rpc.result.nextCursor){

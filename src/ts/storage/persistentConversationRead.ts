@@ -1,6 +1,8 @@
 import { safeStructuredClone } from '../safeStructuredClone'
 import {
     CONVERSATION_RANGE_MAX_LIMIT,
+    readCurrentRevision,
+    RevisionConflictError,
     type CharacterDetail,
     type ConversationWindow,
     type DataRevision,
@@ -12,6 +14,8 @@ import {
     releasePersistentRevisionLease,
     withPersistentRevisionLease,
 } from './persistentRecordIterator'
+
+const REVISION_ACQUIRE_ATTEMPTS = 3
 
 export class PersistentConversationReadCancelledError extends Error {
     constructor() {
@@ -41,7 +45,6 @@ export interface PersistentConversationReadDependencies {
 
 export interface PersistentSelectedConversationWindowQuery {
     characterId: string
-    conversationId?: string
     count: number
     offset: number
     reason: string
@@ -81,22 +84,36 @@ export async function acquireCurrentPersistentRevision(
     generation: number,
     signal?: AbortSignal,
 ): Promise<PersistentRevisionLease> {
-    assertCurrent(dependencies, generation, signal)
-    const lease = await dependencies.store.acquireCurrentRevision()
-    try {
+    for (let attempt = 0; attempt < REVISION_ACQUIRE_ATTEMPTS; attempt++) {
         assertCurrent(dependencies, generation, signal)
-    } catch (error) {
+        const revision = await readCurrentRevision(dependencies.store)
+        assertCurrent(dependencies, generation, signal)
         try {
-            await releasePersistentRevisionLease(lease)
-        } catch (releaseError) {
-            console.error(
-                'Persistent conversation revision release failed after current-read validation failed',
-                releaseError,
-            )
+            const lease = await dependencies.store.acquireRevision(revision)
+            try {
+                assertCurrent(dependencies, generation, signal)
+            } catch (error) {
+                try {
+                    await releasePersistentRevisionLease(lease)
+                } catch (releaseError) {
+                    console.error(
+                        'Persistent conversation revision release failed after current-read validation failed',
+                        releaseError,
+                    )
+                }
+                throw error
+            }
+            return lease
+        } catch (error) {
+            if (
+                !(error instanceof RevisionConflictError) ||
+                attempt === REVISION_ACQUIRE_ATTEMPTS - 1
+            ) {
+                throw error
+            }
         }
-        throw error
     }
-    return lease
+    throw new Error('Unable to acquire persistent revision')
 }
 
 export async function readPinnedSelectedConversationWindow(
@@ -122,30 +139,19 @@ export async function readPinnedSelectedConversationWindow(
             throw new Error(`Character ${input.characterId} returned mismatched detail`)
         }
 
-        let summary: { id: string, characterId: string, messageCount: number } | undefined
-        if (input.conversationId !== undefined) {
-            if (!input.conversationId) throw new Error('Missing conversation ID')
-            const metadata = await reader.readConversationMetadata(input.characterId, input.conversationId)
-            assertCurrent(dependencies, generation, input.signal)
-            if (!metadata || metadata.value.conversationId !== input.conversationId ||
-                metadata.value.characterId !== input.characterId) throw new Error('Original conversation is unavailable')
-            assertPinnedRevision(reader.revision, metadata.revision, 'Original conversation')
-            summary = { id: input.conversationId, characterId: input.characterId, messageCount: metadata.value.totalMessages }
-        } else {
-            const selectedIndex = character.value.chatPage ?? 0
-            if (!Number.isSafeInteger(selectedIndex) || selectedIndex < 0) {
-                throw new RangeError('Selected conversation position must be a nonnegative safe integer')
-            }
-            const conversations = await reader.queryConversations({
-                characterId: input.characterId,
-                order: 'configured',
-                limit: 1,
-                cursor: selectedIndex === 0 ? undefined : String(selectedIndex),
-            })
-            assertCurrent(dependencies, generation, input.signal)
-            assertPinnedRevision(reader.revision, conversations.revision, 'Selected conversation')
-            summary = conversations.items[0]
+        const selectedIndex = character.value.chatPage ?? 0
+        if (!Number.isSafeInteger(selectedIndex) || selectedIndex < 0) {
+            throw new RangeError('Selected conversation position must be a nonnegative safe integer')
         }
+        const conversations = await reader.queryConversations({
+            characterId: input.characterId,
+            order: 'configured',
+            limit: 1,
+            cursor: selectedIndex === 0 ? undefined : String(selectedIndex),
+        })
+        assertCurrent(dependencies, generation, input.signal)
+        assertPinnedRevision(reader.revision, conversations.revision, 'Selected conversation')
+        const summary = conversations.items[0]
         if (!summary) {
             return {
                 revision: reader.revision,

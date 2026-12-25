@@ -81,7 +81,7 @@ async function openLibrary(windowed = false, Store = NativeLikeStore as typeof I
         acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
         refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
         getPersistentRevision: () => runtime.revision,
-        commitPersistentUnitIntent: runtime.commitPersistentUnitIntent,
+        commitPersistentUnitIntent: (...input) => runtime.commitPersistentUnitIntent(...input),
         reportIdentityReplacementRejected: () => undefined,
         getNavigationGeneration: () => runtime.getNavigationGeneration(),
         readPluginStorageSnapshot: async () => ({ mine: await stored('mine') }),
@@ -318,6 +318,105 @@ describe('patchDatabase on the persistent store', () => {
         expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('added')
     })
 
+    it.each(['setDatabase', 'setDatabaseLite', 'patchDatabase'] as const)('stores the persona shown after %s deletes the selected one', async (method) => {
+        const { access, patch, saved } = await openLibrary()
+        const persona = (id: string) => ({ id, name: id, personaPrompt: '', icon: '' })
+        await patch(replace(['personas'], [...safeStructuredClone(getDatabase().personas), persona('second'), persona('third')]), replace(['selectedPersona'], 1))
+        const write = async (change: (personas: Database['personas']) => unknown[]) => {
+            const { personas } = await access.getDatabaseSnapshot(['personas'], keys)
+            const next = change(personas as Database['personas'])
+            if (method === 'patchDatabase') await patch(replace(['personas'], next))
+            else await access[method]({ personas: next }, keys)
+        }
+        const selected = async () => {
+            const { personas, selectedPersona } = await saved()
+            return [personas[selectedPersona].id, getDatabase().personas[getDatabase().selectedPersona].id]
+        }
+        await write((personas) => personas.filter(({ id }) => id !== 'second'))
+        expect(await selected()).toEqual(['persona', 'persona'])
+        await write((personas) => personas.toReversed())
+        expect(await selected()).toEqual(['persona', 'persona'])
+        await write((personas) => [persona('second'), ...personas])
+        expect(await selected()).toEqual(['persona', 'persona'])
+        await write((personas) => [persona('new'), ...personas.filter(({ id }) => id !== 'persona')])
+        expect(await selected()).toEqual(['new', 'new'])
+    })
+
+    it('selects a persona that is still stored when the plugin read one that is gone', async () => {
+        const { access, patch, runtime, saved } = await openLibrary()
+        const persona = (id: string) => ({ id, name: id, personaPrompt: '', icon: '' })
+        await patch(replace(['personas'], [persona('gone'), persona('selected'), persona('kept')]), replace(['selectedPersona'], 1))
+        const read = await access.getDatabaseSnapshot(['personas'], keys)
+        await runtime.commitPersistentUnitIntent('delete-persona', [{ key: '["exists","persona","gone"]', type: 'delete' }])
+        await access.setDatabase({ personas: (read.personas as Database['personas']).filter(({ id }) => id !== 'selected') }, keys)
+        const { personas, selectedPersona } = await saved()
+        expect(personas.map(({ id }) => id)).toEqual(['kept'])
+        expect(selectedPersona).toBe(0)
+        await patch(replace(['personas'], [persona('gone'), ...personas]))
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe('kept')
+    })
+
+    it('stores another selection when a patch deletes the persona that another writer selected', async () => {
+        const { patch, runtime, saved, store } = await openLibrary()
+        await store.commit({ expectedRevision: runtime.revision, unitMutations: [
+            { key: '["exists","persona","second"]', type: 'set', value: true }, { key: '["persona","second","name"]', type: 'set', value: 'Second' },
+            { key: '["order","personas"]', type: 'set', value: ['persona', 'second'] }, { key: '["root","selectedPersona"]', type: 'set', value: 'second' },
+        ] })
+        const [persona, second] = (await store.readRoot()).value.personas
+        await patch(replace(['personas'], [persona]))
+        await patch(replace(['personas'], [second, persona]))
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe('persona')
+    })
+
+    it.each((['setDatabase', 'setDatabaseLite', 'patchDatabase'] as const).flatMap((method) => [
+        { method, by: 'the page', from: 'first', to: 'third', stored: 'third' },
+        { method, by: 'the page', from: 'third', to: 'first', stored: 'second' },
+        { method, by: 'another writer', from: 'first', to: 'third', stored: 'third' },
+        { method, by: 'another writer', from: 'third', to: 'first', stored: 'second' },
+        // An ID that no persona has selects the first one.
+        { method, by: 'another writer', from: 'third', to: 'missing', stored: 'second' },
+    ]))('stores the selection of $stored when $method deletes the first persona while $by selects $to instead of $from', async ({ method, by, from, to, stored }) => {
+        const { access, patch, runtime, saved, store } = await openLibrary()
+        const personas = ['first', 'second', 'third'].map((id) => ({ id, name: id, personaPrompt: '', icon: '' }))
+        const indexOf = (id: string) => personas.findIndex((persona) => persona.id === id)
+        await patch(replace(['personas'], personas), replace(['selectedPersona'], indexOf(from)))
+        await runtime.flushPendingDataLocally('select-persona')
+        const commit = store.commit.bind(store)
+        if (by === 'another writer') vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            await commit({ expectedRevision: runtime.revision, unitMutations: [{ key: '["root","selectedPersona"]', type: 'set', value: to }] })
+            return commit(input)
+        })
+        const kept = personas.slice(1)
+        const queued = vi.spyOn(runtime, method === 'patchDatabase' ? 'commitPreparedUnitIntent' : 'commitPersistentUnitIntent')
+        // The write waits behind this save, so the page still changes before it is stored.
+        const earlier = runtime.withPausedPersistentWrites('earlier-save', async () => {
+            await vi.waitFor(() => expect(queued).toHaveBeenCalled())
+            if (by === 'the page') {
+                getDatabase().selectedPersona = indexOf(to)
+                runtime.markPersistentDataDirty(1)
+            }
+        })
+        await Promise.all([earlier, method === 'patchDatabase' ? patch(replace(['personas'], kept)) : access[method]({ personas: kept }, keys)])
+        expect((await store.readRoot()).value.selectedPersona).toBe(stored)
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe(stored)
+        // The page does not take over a selection that another writer stored.
+        if (by === 'the page') expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe(stored)
+    })
+
+    it('keeps the index a patch writes when the same patch deletes the selected persona', async () => {
+        const { patch, saved } = await openLibrary()
+        const persona = (id: string) => ({ id, name: id, personaPrompt: '', icon: '' })
+        await patch(replace(['personas'], [persona('first'), persona('selected'), persona('next')]), replace(['selectedPersona'], 1))
+        expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('selected')
+        await patch(replace(['personas'], [persona('first'), persona('next')]), replace(['selectedPersona'], 1))
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe('next')
+        expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('next')
+    })
+
     it('empties the personas together with the selection, which leaves the new one the app adds', async () => {
         const { patch, saved } = await openLibrary()
         await patch(replace(['personas'], [...getDatabase().personas, { id: 'second', name: 'Second' }]), replace(['selectedPersona'], 1))
@@ -481,10 +580,9 @@ describe('patchDatabase while a reply is written', () => {
     async function openReply(windowed = false) {
         const library = await openLibrary(windowed)
         const { runtime } = library, session = runtime.getActiveConversationSession()!, observer = vi.fn() as never
-        const reply = { messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true, snapshot: () => getDatabase().characters[0].chats[0].message[2] }
         const open = () => {
             const opened = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
-                () => reply as never, () => true, observer)
+                () => ({ messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true }) as never, () => true, observer)
             onTestFinished(() => opened.close())
             return opened
         }
@@ -511,7 +609,7 @@ describe('patchDatabase while a reply is written', () => {
                 return result
             }, ...rest))
         }
-        return { ...library, session, reply, open, phase, runScript, live, write, saveElsewhere }
+        return { ...library, session, open, phase, runScript, live, write, saveElsewhere }
     }
 
     it('is not tested against its own write when another writer moves the library on', async () => {
@@ -545,76 +643,6 @@ describe('patchDatabase while a reply is written', () => {
         const list = [{ role: 'user', data: 'patched', chatId: 'new' }, rows('open-1')[2]]
         await patch(replace(['characters', 0, 'chats', 0, 'message'], list), replace(['characters', 0, 'desc'], 'patched'))
         expect(characterOf(await saved(), 'open').chats[0].message).toEqual([list[0], { ...list[1], data: 'complete reply' }])
-    })
-
-    describe.each(['before the patch reaches the save queue', 'after the other writes', 'after the patch'] as const)('when the reply ends %s', (end) => {
-        it.each([
-            ['leaves the reply out', false, null, 'complete reply'],
-            ['has a part of its text', false, 'open', 'complete reply'],
-            ['has the text it had while a script changed it', true, 'open-1 2', 'complete reply'],
-            ['is newer than its last text', true, 'edited reply', 'edited reply'],
-        ] as const)('keeps the reply, or takes its edit, from a message list that %s', async (_, complete, listed, expected) => {
-            const { patch, phase, runtime, write, saved, store, live } = await openReply()
-            if (complete) {
-                await phase.endStream()
-                if (expected !== 'complete reply') write(2, 'last text')
-                await runtime.flushPendingDataLocally('last-text')
-            }
-            const finish = () => {
-                if (expected === 'complete reply') write(2, 'complete reply')
-                if (!end.includes('after the patch')) phase.loseOutput()
-            }
-            const commit = store.commit.bind(store)
-            if (end.includes('other writes')) vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
-                const result = await commit(input)
-                finish()
-                return result
-            })
-            // The list drops the second message, edits the first and adds one.
-            const [first, , reply] = rows('open-1'), added = { role: 'user', data: 'added', chatId: 'added' }
-            const list = [{ ...first, data: 'edited' }, ...(listed === null ? [] : [{ ...reply, data: listed }]), added]
-            const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], list),
-                ...(end.includes('other writes') ? [replace(['characters', 0, 'desc'], 'patched')] : []))
-            if (!end.includes('other writes')) finish()
-            await patched
-            expect(live()).toEqual(listed === null ? ['edited', 'added', expected] : ['edited', expected, 'added'])
-            expect(characterOf(await saved(), 'open').chats[0].message.map(({ data }) => data)).toEqual(live())
-        })
-    })
-
-    it('keeps a reply that started after the call and ended after the other writes', async () => {
-        const { patch, open, phase, live, store } = await openReply()
-        phase.loseOutput()
-        const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], rows('open-1', 1)), replace(['characters', 0, 'desc'], 'patched'))
-        const next = open(), commit = store.commit.bind(store)
-        vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
-            const result = await commit(input)
-            next.loseOutput()
-            return result
-        })
-        await patched
-        expect(live()).toEqual(['open-1 0', 'open-1 2'])
-    })
-
-    it.each([false, true])('takes the text of a finished reply from a message list only when the plugin wrote it (%s)', async (edits) => {
-        const { access, context, patch, phase, write, live } = await openReply()
-        const { message: list } = (await access.getChatFromIndex(0, 0, context))!
-        write(2, 'complete reply')
-        await phase.endStream()
-        if (edits) list[2].data = 'by the plugin'
-        await patch(replace(['characters', 0, 'chats', 0, 'message'], [{ ...list[0], data: 'edited' }, list[1], list[2]]))
-        expect(live()).toEqual(['edited', 'open-1 1', edits ? 'by the plugin' : 'complete reply'])
-    })
-
-    it.each([false, true])('keeps the continued reply that got another ID from a message list (reply ends first: %s)', async (ends) => {
-        const { patch, phase, session, reply, live } = await openReply()
-        await phase.endStream()
-        const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], [{ ...rows('open-1')[0], data: 'edited' }, rows('open-1')[2]]))
-        session.edit(session.locate(2), { role: 'char', data: 'open-1 2 continued', chatId: 'continued' })
-        reply.messageId = 'continued'
-        if (ends) phase.loseOutput()
-        await patched
-        expect(live()).toEqual(['edited', 'open-1 2 continued'])
     })
 
     it.each<[string, string, string, number | null]>([
