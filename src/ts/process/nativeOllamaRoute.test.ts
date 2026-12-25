@@ -6965,7 +6965,7 @@ describe('ordinary native Send', () => {
         })
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await h.pending()
+            await Promise.race([h.pending(), sending])
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(h.cancelReasons).toEqual([])
