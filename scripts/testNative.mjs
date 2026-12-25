@@ -28,7 +28,6 @@ export const harnessManifests = [
   'benchmarks/rust-regex-compat/native/Cargo.toml',
   'crates/native-lua-experimental/Cargo.toml',
   'crates/regress/Cargo.toml',
-  'crates/pka-rapidcbs/Cargo.toml',
 ]
 
 export const mluaHarnessTests = {
@@ -131,7 +130,7 @@ export function nativeCommands(group, platform = process.platform) {
     return [...harnessManifests.map(manifest => [
       'cargo', 'test', '--manifest-path', manifest,
       ...(manifest === 'crates/native-lua-experimental/Cargo.toml' ? ['--locked', '--lib']
-        : ['crates/regress/Cargo.toml', 'crates/pka-rapidcbs/Cargo.toml'].includes(manifest) ? ['--locked'] : ['--release', '--locked']),
+        : manifest === 'crates/regress/Cargo.toml' ? ['--locked'] : ['--release', '--locked']),
     ]), [
       'cargo', 'test', '--manifest-path', 'crates/regress/Cargo.toml', '--locked', '--features', 'utf16',
     ], [

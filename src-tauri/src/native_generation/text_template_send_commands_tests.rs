@@ -112,6 +112,14 @@ async fn ooba_sends_a_jinja_template_with_the_names_and_stores_the_cleaned_reply
 }
 
 #[tokio::test]
+async fn an_ooba_reply_reports_why_it_ended() {
+    let server = loopback::serve(vec![ok(json!({"choices":[{"text":"Cut.","finish_reason":"length"}]}))]).await;
+    let mut harness = text_harness(json!({"aiModel":"ooba","textgenWebUIBlockingURL":format!("{}/api", server.origin)}), json!({}));
+    let mut ready = harness.ready().await;
+    assert_eq!(ready.first_finish_reasons().await, [Some("length".to_owned())]);
+}
+
+#[tokio::test]
 async fn ooba_jinja_uses_the_start_trigger_name_in_preview_and_on_the_wire() {
     super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let sub = || ok(json!({"choices":[{"text":"Trigger reply."}]}));

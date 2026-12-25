@@ -6,7 +6,7 @@
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
 // - refusal names the reason the native engine must refuse with (the case is a host-read control);
 // - native is the text the native engine returns where the product throws or shows a member of a JavaScript prototype;
-// - hostlessRefusal applies only without an arithmetic host;
+// - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
 // - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
 // - steps chains checkpoints: each step replaces a literal in the previous output and parses it
@@ -250,13 +250,13 @@ function families() {
     add('prototype-temp-' + i, text, i === 1 ? {} : { native: '' });
   for (const [i, text] of ['{{dictelement::{}::constructor}}', '{{dictelement::{"a":1}::__proto__}}', '{{element::{"a":1}::constructor}}',
     '{{dictelement::{"a":1}::hasOwnProperty}}', '{{dictelement::[1]::map}}', '{{dictelement::"s"::charAt}}', '{{dictelement::1::toFixed}}'].entries())
-    add('prototype-property-' + i, text, i === 2 ? { native: 'function Object() { [native code] }' } : {});
+    add('prototype-property-' + i, text, { native: 'null' });
   // Own properties, and prototype members that only decide truthiness.
   for (const [i, text] of ['{{#when::toggle::valueOf}}x{{/when}}', '{{dictelement::[1]::length}}', '{{dictelement::"s"::length}}', '{{dictelement::"s"::0}}',
     '{{objectassert::{}::toString::x}}', '{{arrayelement::[1]::map}}', '{{objectassert::[1]::length::x}}'].entries()) add('own-property-' + i, text);
   for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text, { hostlessRefusal: 'calc-variable' });
   for (const [i, text] of ['{{pow::2::3}}', '{{calc::2^0.5}}', '{{? 3^40}}', '{{? 3^-1}}', '{{? 1.5^2}}', '{{? 2^1024}}', '{{? 0.5^1075}}', '{{? 4^0.5}}'].entries())
-    add('pow-' + i, text, [1, 2, 3, 6].includes(i) ? { powerRounding: true } : {});
+    add('pow-' + i, text, [1, 2, 3].includes(i) ? { powerRounding: true } : {});
   add('pow-invalid-base', '{{pow::x}}');
   for (const [i, text] of ['{{? 2^-1}}', '{{? 2^-1022}}', '{{? 2^1023}}', '{{? (-2)^3}}', '{{? (-2)^-3}}', '{{? 0.5^-3}}', '{{? 3^33}}', '{{? (-3)^33}}', '{{? 10^15}}',
     '{{? 1^5000}}', '{{? (-1)^-7}}', '{{? 0^-1}}', '{{? (0-0)^-1}}', '{{? (0-0)^-2}}', '{{? (-8)^(1/3)}}', '{{? 1/0^2}}', '{{? (1/0)^-1}}'].entries())
