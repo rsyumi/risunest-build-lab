@@ -19,6 +19,8 @@ pub(crate) struct ErrorInfo {
     pub(crate) input_tokens: serde_json::Number,
     pub(crate) output_tokens: serde_json::Number,
     pub(crate) max_context: serde_json::Number,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) token_breakdown: Option<serde_json::Value>,
     pub(crate) stage1: u64,
     pub(crate) returned_failure: bool,
 }
@@ -26,7 +28,7 @@ pub(crate) struct ErrorInfo {
 impl ErrorInfo {
     pub(super) fn new(info: &OutputInfo, model: String, generation_id: String) -> Self {
         Self { generation_id, model, input_tokens: info.input_tokens.clone(), output_tokens: info.output_tokens.clone(),
-            max_context: info.max_context.clone(), stage1: 0, returned_failure: false }
+            max_context: info.max_context.clone(), token_breakdown: info.token_breakdown.clone(), stage1: 0, returned_failure: false }
     }
 
     pub(super) fn terminal(&mut self, config: &ReadyConfig, sink: &CheckpointSink, outcome: &transport::Outcome, allow_retry: bool) {
@@ -35,7 +37,8 @@ impl ErrorInfo {
         // Plugin rejections name their provider. A noRetry response names an explicit attempt. Exhaustion
         // without a response model keeps the original generation label.
         let named = match config {
-            ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => plugin_transport::retryable(failure),
+            ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } =>
+                plugin_transport::retryable(failure) || plugin_transport::refuses_retry(failure),
             ReadyConfig::Compatible { provider: CompatibleProvider::TextTemplate(template), .. } if !allow_retry =>
                 config.allows_fallback(failure) && !(template.is_horde() && matches!(failure, Failure::Provider { category: "network", .. })),
             _ => false,
@@ -152,4 +155,25 @@ pub(in crate::native_generation) fn transport_failure(failure: &Failure) -> Diag
         Failure::Cancelled | Failure::ConsumerCancelled => (classified("consumer", Some("cancelled"), None), None),
     };
     Diagnostic { failure, message, prefix: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_send_reports_the_counts_of_its_prompt() {
+        let mut saved = json!({"model":"Synthetic label","input_tokens":3,"output_tokens":2,"max_context":200,"stage3":0});
+        let mut expected = json!({"generationId":"generation","model":"Synthetic model","inputTokens":3,"outputTokens":2,"maxContext":200,
+            "stage1":0,"returnedFailure":false});
+        let report = |saved: &serde_json::Value| {
+            let info: OutputInfo = serde_json::from_value(saved.clone()).unwrap();
+            json!(ErrorInfo::new(&info, "Synthetic model".into(), "generation".into()))
+        };
+        assert_eq!(report(&saved), expected);
+        saved["token_breakdown"] = json!({"chat":2,"prompt":1});
+        expected["tokenBreakdown"] = saved["token_breakdown"].clone();
+        assert_eq!(report(&saved), expected);
+    }
 }

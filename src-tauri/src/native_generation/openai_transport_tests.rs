@@ -329,8 +329,8 @@ async fn a_reply_after_a_tool_round_keeps_the_reason_of_its_last_answer() {
             stream_reply(vec![chat("delta", json!({"content":"Second"}), "length")], End::Finish), "length"),
         ("gpt-5-mini-response-api", RESPONSES_PATH, true, stream_reply(vec![response("response.completed", json!({"status":"completed","output":[
                 {"type":"function_call","name":"unknown","call_id":"call_1","arguments":"{}"}]}))], End::Finish),
-            stream_reply(vec![response_frame(json!({"type":"response.output_text.delta","delta":"Second"})),
-                response("response.incomplete", json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}))], End::Finish), "max_output_tokens"),
+            stream_reply(vec![response("response.incomplete", json!({"status":"incomplete","output_text":"Second",
+                "incomplete_details":{"reason":"max_output_tokens"}}))], End::Finish), "max_output_tokens"),
     ];
     for (model, path, streaming, first, second, reason) in cases {
         let server = serve(move |_, _| vec![first, second]).await;

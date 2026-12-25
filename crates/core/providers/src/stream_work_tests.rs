@@ -26,7 +26,7 @@ impl Reader {
             Self::Chat(reader) => { reader.push(part, budget).unwrap(); }
             Self::Responses(reader) => { reader.push(part, budget).unwrap(); }
             Self::Claude(reader) => reader.push(part, 1 << 22, 1 << 22, budget).unwrap(),
-            Self::Gemini(reader) => { reader.push(part, 1 << 22, 1 << 22, budget).unwrap(); }
+            Self::Gemini(reader) => { reader.push(part, 1 << 22, budget).unwrap(); }
         }
     }
 

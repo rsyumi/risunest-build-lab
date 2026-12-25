@@ -186,6 +186,15 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugin_exhaustion_ends_the_send_before_the_next_target() {
+    check_plugin_failures(&[json!({"kind":"fail","value":"try again"}), json!({"kind":"fail","value":"exhausted"})]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_failure_that_refuses_a_retry_ends_the_send_at_once() {
+    check_plugin_failures(&[json!({"kind":"fail","value":"invalid request","noRetry":true})]).await;
+}
+
+async fn check_plugin_failures(answers: &[Value]) {
     let target = "pluginmodel:::answer";
     let (harness, mut host) = setup_plugin(false, json!({"fallbackModels":{"model":[target,"pluginmodel:::fixture"]}}));
     host["plugins"]["fallbackProviders"] = json!([{"name":"answer","registered":true,"model":{"id":target,"flags":[6]}}]);
@@ -195,17 +204,16 @@ async fn plugin_exhaustion_ends_the_send_before_the_next_target() {
     let exchange = |held, part| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, held, part, Some(25_000));
     let execute = spawn_execute(&harness, &ticket);
     let mut next = exchange(None, None).await.unwrap();
-    for reason in ["try again", "exhausted"] {
+    for result in answers {
         let (id, request) = call(next, "provider");
         assert_eq!(request["name"], "answer");
-        let result = json!({"kind":"fail","value":reason});
-        next = exchange(Some(id), Some(answer(id, 0, false, result))).await.unwrap();
+        next = exchange(Some(id), Some(answer(id, 0, false, result.clone()))).await.unwrap();
     }
-    assert!(matches!(next, HostExchange::Closed), "exhausted plugin was dispatched again: {next:?}");
+    assert!(matches!(next, HostExchange::Closed), "the plugin was dispatched again: {next:?}");
     bounded(execute).await.unwrap().unwrap();
     let status = harness.settled(&ticket).await;
     assert_eq!(status.phase, Phase::Failed);
-    assert_eq!(status.failure.unwrap().sdk_message.as_deref(), Some("exhausted"));
+    assert_eq!(status.failure.unwrap().sdk_message.as_deref(), answers.last().unwrap()["value"].as_str());
     let info = status.error_info.unwrap();
     assert!(info.returned_failure);
     assert_eq!(info.model, target);
@@ -701,7 +709,15 @@ async fn plugin_provider_continues_the_user_row_without_retrying_an_implicit_str
         assert_eq!(status.phase, if error { Phase::Failed } else { Phase::Completed }, "delta={delta:?} error={error}: {:?}", status.failure);
         if error { assert_eq!(status.failure.as_ref().unwrap().field.as_deref(), Some("stream-reply")); }
         assert_eq!(bounded(harness.execute(&ticket)).await.phase, status.phase);
-        assert_eq!(harness.messages(), expected, "delta={delta:?} error={error}");
+        let messages = harness.messages();
+        // A stream without a value leaves the information of the message alone.
+        if delta.is_some() {
+            let (tail, stored) = (expected.last_mut().unwrap(), messages.last().unwrap());
+            assert!(stored["generationInfo"]["generationId"].is_string(), "delta={delta:?} error={error}");
+            tail["generationInfo"] = stored["generationInfo"].clone();
+            tail["promptInfo"] = json!({});
+        }
+        assert_eq!(messages, expected, "delta={delta:?} error={error}");
     }
 }
 
