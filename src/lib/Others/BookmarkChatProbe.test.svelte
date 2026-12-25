@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount } from 'svelte'
 
-    let { message, parserAbortSignal, character }: any = $props()
+    let { message, img, parserAbortSignal, character }: any = $props()
     onMount(() => {
         window.dispatchEvent(
             new CustomEvent('bookmark-chat-mounted', {
@@ -16,4 +16,4 @@
     })
 </script>
 
-<div data-bookmark-chat>{message}</div>
+<div data-bookmark-chat data-image={img}>{message}</div>

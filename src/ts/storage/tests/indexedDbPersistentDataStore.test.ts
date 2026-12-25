@@ -7,6 +7,7 @@ import {
     SnapshotReleasedError,
     type AssetOwnerHead,
 } from '../persistentDataStore'
+import { createPersistentStoreHarness } from '../../../../tests/support/persistentStoreHarness'
 import { fixtureDatabase } from './persistentDataFixtures'
 import { persistentDataStoreContract } from './persistentDataStoreContract'
 import { authorNoteFingerprint } from '../../authorNotePresets'
@@ -145,6 +146,29 @@ persistentDataStoreContract(async () => {
             return reopened
         },
     }
+})
+
+describe('IndexedDbPersistentDataStore current revision', () => {
+    it('follows commits that land between the read and the pin, and gives up when they do not end', async () => {
+        const harness = await createPersistentStoreHarness(structuredClone(fixtureDatabase))
+        const { store } = harness
+        let head = harness.revision
+        let commits = 2
+        const pins = harness.observe('acquireRevision', async () => {
+            if (commits-- > 0) head = (await store.commit({ expectedRevision: head,
+                rootMutations: [{ type: 'set', key: 'username', value: `Commit after ${head}` }] })).revision
+        })
+
+        const lease = await store.acquireCurrentRevision()
+        expect(lease.revision).toBe(harness.revision + 2)
+        expect((await lease.readRoot()).value.username).toBe(`Commit after ${harness.revision + 1}`)
+        await lease.release()
+
+        pins.mockClear()
+        commits = Infinity
+        await expect(store.acquireCurrentRevision()).rejects.toBeInstanceOf(RevisionConflictError)
+        expect(pins).toHaveBeenCalledTimes(3)
+    })
 })
 
 describe('IndexedDbPersistentDataStore I/O shape', () => {

@@ -1,5 +1,3 @@
-import markdownit from 'markdown-it'
-
 export type ReleaseNoteInline =
     | { type: 'text'; text: string }
     | { type: 'strong'; text: string }
@@ -13,28 +11,7 @@ export type ReleaseNoteBlock =
     // An empty marker continues the previous item (a second paragraph inside it).
     | { type: 'list-item'; depth: number; marker: string; content: ReleaseNoteInline[] }
 
-type Token = ReturnType<ReturnType<typeof markdownit>['parse']>[number]
-
 const NOTE_LIMIT_BYTES = 4096
-
-// Notes arrive from the signed manifest and are rendered as Svelte elements, never as HTML.
-// The zero preset starts with paragraphs and plain text only; everything else stays literal
-// unless enabled here. HTML and tables are intentionally absent, images reduce to their
-// alt text and fenced code becomes a plain code paragraph.
-const md = markdownit('zero').enable([
-    'heading',
-    'list',
-    'hr',
-    'blockquote',
-    'fence',
-    'newline',
-    'escape',
-    'entity',
-    'backticks',
-    'emphasis',
-    'link',
-    'image',
-])
 
 export function selectLocalizedNotes(
     localized: Record<string, string>,
@@ -55,62 +32,76 @@ export function selectLocalizedNotes(
     return truncateAtLineBoundary(selected, NOTE_LIMIT_BYTES)
 }
 
-export function parseReleaseNotes(markdown: string): ReleaseNoteBlock[] {
+const isBlock = (node: Node | null) => node instanceof Element && /^(?:H[1-6]|P|UL|OL|BLOCKQUOTE|PRE|HR)$/.test(node.tagName)
+
+// Notes arrive from the signed manifest and are rendered as Svelte elements, never as HTML: this reads the output of
+// `renderReleaseNotes` in a document that runs and loads nothing. Images reduce to their alt text and fenced code
+// becomes a plain code paragraph.
+export function readReleaseNotes(html: string): ReleaseNoteBlock[] {
     const blocks: ReleaseNoteBlock[] = []
     const lists: { ordered: boolean; next: number }[] = []
     let itemStarted = false
-    let heading = 0
-    for (const token of md.parse(markdown, {})) {
-        switch (token.type) {
-            case 'heading_open':
-                heading = Number(token.tag.slice(1)) || 1
-                break
-            case 'heading_close':
-                heading = 0
-                break
-            case 'bullet_list_open':
-                lists.push({ ordered: false, next: 0 })
-                break
-            case 'ordered_list_open':
-                lists.push({ ordered: true, next: Number(token.attrGet('start') ?? '1') || 1 })
-                break
-            case 'bullet_list_close':
-            case 'ordered_list_close':
+    const pushInline = (nodes: Node[], heading = 0) => {
+        const content = readInline(nodes)
+        if (!content.length) return
+        const list = lists.at(-1)
+        if (list) {
+            let marker = ''
+            if (itemStarted) {
+                marker = list.ordered ? `${list.next}.` : '•'
+                if (list.ordered) list.next += 1
+                itemStarted = false
+            }
+            blocks.push({ type: 'list-item', depth: lists.length, marker, content })
+        } else if (heading) {
+            blocks.push({ type: 'heading', level: heading, content })
+        } else {
+            blocks.push({ type: 'paragraph', content })
+        }
+    }
+    const readBlock = (element: Element) => {
+        switch (element.tagName) {
+            case 'UL':
+            case 'OL':
+                lists.push({ ordered: element.tagName === 'OL', next: Number(element.getAttribute('start') ?? '1') || 1 })
+                for (const item of element.children) {
+                    itemStarted = true
+                    readBlocks(item)
+                }
                 lists.pop()
                 break
-            case 'list_item_open':
-                itemStarted = true
+            case 'BLOCKQUOTE':
+                readBlocks(element)
                 break
-            case 'fence': {
-                const code = token.content.trimEnd()
+            case 'PRE': {
+                const code = element.textContent!.trimEnd()
                 if (code) blocks.push({ type: 'paragraph', content: [{ type: 'code', text: code }] })
                 break
             }
-            case 'inline': {
-                const content = parseInline(token.children ?? [])
-                if (!content.length) break
-                const list = lists.at(-1)
-                if (list) {
-                    let marker = ''
-                    if (itemStarted) {
-                        marker = list.ordered ? `${list.next}.` : '•'
-                        if (list.ordered) list.next += 1
-                        itemStarted = false
-                    }
-                    blocks.push({ type: 'list-item', depth: lists.length, marker, content })
-                } else if (heading) {
-                    blocks.push({ type: 'heading', level: heading, content })
-                } else {
-                    blocks.push({ type: 'paragraph', content })
-                }
-                break
-            }
+            default:
+                pushInline([...element.childNodes], Number(/^H(\d)$/.exec(element.tagName)?.[1] ?? 0))
         }
     }
+    // An item of a tight list holds its text directly, beside its blocks.
+    const readBlocks = (parent: Element) => {
+        let run: Node[] = []
+        const flush = () => {
+            pushInline(run)
+            run = []
+        }
+        for (const node of parent.childNodes) {
+            if (isBlock(node)) {
+                flush()
+                readBlock(node as Element)
+            } else run.push(node)
+        }
+        flush()
+    }
+    readBlocks(new DOMParser().parseFromString(html, 'text/html').body)
     return blocks
 }
 
-function parseInline(children: Token[]): ReleaseNoteInline[] {
+function readInline(nodes: Node[]): ReleaseNoteInline[] {
     const tokens: ReleaseNoteInline[] = []
     let strong = 0
     let em = 0
@@ -124,43 +115,49 @@ function parseInline(children: Token[]): ReleaseNoteInline[] {
         if (link) link.text += value
         else push({ type: strong ? 'strong' : em ? 'em' : 'text', text: value })
     }
-    for (const child of children) {
-        switch (child.type) {
-            case 'text':
-                text(child.content)
-                break
-            case 'softbreak':
-            case 'hardbreak':
+    const readNode = (node: Node) => {
+        if (!(node instanceof Element)) {
+            let value = node.textContent!
+            // The renderer adds these newlines: one after a line break or a block and one before a block.
+            const previous = node.previousSibling
+            if (previous?.nodeName === 'BR' || isBlock(previous)) value = value.replace(/^\n/, '')
+            if (isBlock(node.nextSibling)) value = value.replace(/\n$/, '')
+            text(value)
+            return
+        }
+        switch (node.tagName) {
+            case 'BR':
                 text(' ')
                 break
-            case 'code_inline':
-                if (link) link.text += child.content
-                else push({ type: 'code', text: child.content })
+            case 'CODE':
+                if (link) link.text += node.textContent
+                else push({ type: 'code', text: node.textContent! })
                 break
-            case 'image':
-                text(child.content)
+            case 'IMG':
+                text(node.getAttribute('alt')!)
                 break
-            case 'strong_open': strong += 1; break
-            case 'strong_close': strong -= 1; break
-            case 'em_open': em += 1; break
-            case 'em_close': em -= 1; break
-            case 'link_open':
-                link = { url: child.attrGet('href') ?? '', text: '' }
+            case 'STRONG':
+                strong += 1
+                node.childNodes.forEach(readNode)
+                strong -= 1
                 break
-            case 'link_close':
-                if (link) {
-                    if (isSafeLink(link.url)) tokens.push({ type: 'link', text: link.text, url: link.url })
-                    else push({ type: strong ? 'strong' : em ? 'em' : 'text', text: link.text })
-                }
+            case 'EM':
+                em += 1
+                node.childNodes.forEach(readNode)
+                em -= 1
+                break
+            case 'A': {
+                const target = { url: node.getAttribute('href')!, text: '' }
+                link = target
+                node.childNodes.forEach(readNode)
                 link = null
+                if (isSafeLink(target.url)) tokens.push({ type: 'link', ...target })
+                else text(target.text)
                 break
+            }
         }
     }
-    if (link) {
-        const pending = link.text
-        link = null
-        text(pending)
-    }
+    nodes.forEach(readNode)
     return tokens.filter(token => token.text)
 }
 

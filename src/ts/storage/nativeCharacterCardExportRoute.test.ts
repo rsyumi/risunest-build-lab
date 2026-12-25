@@ -10,7 +10,8 @@ import { get } from 'svelte/store'
 import { exportNativeCharacterCardFromPicker } from './nativeCharacterCardExportRoute'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate } from './libraryFileOperation'
 import { nativeFileOperation, nativeFileOperationOutcome } from './nativeFileJobManager'
-import type { NativeFileJobResult } from './nativeFileJobs'
+import { NativeFileJobError, type NativeCharacterCardExportInput, type NativeFileJobResult } from './nativeFileJobs'
+import { nativeRevisionPin } from '../../../tests/support/nativeRevisionPin'
 
 describe('native character card export route', () => {
     it('waits for sync and backups to settle before opening the picker', async () => {
@@ -25,7 +26,7 @@ describe('native character card export route', () => {
                 isAndroid: () => false,
                 chooseDestination: async () => { calls.push('pick'); return '/chosen/JSON.json' },
                 runtime: () => ({ revision: 5, flushPendingData: async () => { calls.push('flush') } }),
-                readCharacter: async () => { calls.push('read'); return {} as never },
+                acquireCurrentRevision: async () => { throw new Error('must not pin') },
                 runExport: async () => { calls.push('export'); return { revision: 5 } as NativeFileJobResult },
             })
             await vi.waitFor(() => expect(get(nativeFileOperation)?.waitingForSync).toBe(true))
@@ -34,143 +35,138 @@ describe('native character card export route', () => {
             settle()
             await expect(exporting).resolves.toEqual({ revision: 5 })
         } finally { unregister() }
-        expect(calls).toEqual(['pick', 'flush', 'read', 'export'])
+        expect(calls).toEqual(['pick', 'flush', 'export'])
         expect(get(nativeFileOperationOutcome)).toMatchObject({ kind: 'export', state: 'succeeded' })
         expect(isLibraryFileOperationReserved()).toBe(false)
     })
 
-    it('projects JSON metadata from the exact leased revision after destination selection', async () => {
-        const calls: unknown[] = []
-        const leasedCharacter = {
-            name: 'Leased JSON',
-            triggerscript: [{ comment: 'trigger' }],
-            customscript: [{ comment: 'regex' }],
-        }
+    it.each(['native', 'declined', 'gone', 'failure', 'cancelled'])(
+        'exports the selected JSON character as it is stored when native projection is %s', async outcome => {
+            const controller = new AbortController()
+            const declined = new NativeFileJobError('native-character-export-declined', 'declined')
+            const failed = new NativeFileJobError('invalid-input', 'invalid export')
+            const projectCharacter = vi.fn((character: { name: string }) => ({ spec: 'chara_card_v3', data: { ...character } }))
+            const chooseDestination = vi.fn(async () => 'C:\\chosen\\Leased JSON.json')
+            const result = { revision: 42, characterCount: 1 } as NativeFileJobResult
+            const pins: ReturnType<typeof nativeRevisionPin>[] = []
+            const runExport = vi.fn(async (input: NativeCharacterCardExportInput) => {
+                if (outcome === 'native' || input.metadata) return result
+                if (outcome === 'cancelled') controller.abort()
+                throw outcome === 'failure' ? failed : declined
+            })
 
-        await exportNativeCharacterCardFromPicker(
-            {
-                characterId: 'json-character',
-                suggestedName: 'Leased/JSON.json',
-                format: 'json-card',
-                projectCharacter: (character) => {
-                    const leased = character as typeof character & typeof leasedCharacter
-                    return {
-                        spec: 'chara_card_v3',
-                        spec_version: '3.0',
-                        data: {
-                            name: leased.name,
-                            extensions: {
-                                risuai: {
-                                    triggerscript: leased.triggerscript,
-                                    customScripts: leased.customscript,
-                                },
-                            },
-                        },
-                    }
-                },
-            },
-            {},
-            {
+            const action = exportNativeCharacterCardFromPicker({
+                characterId: 'json-character', suggestedName: 'Leased/JSON.json', format: 'json-card',
+                projectCharacter: projectCharacter as never,
+            }, { signal: controller.signal }, {
                 isDesktop: () => true,
                 isAndroid: () => false,
-                chooseDestination: async (suggestedName, format) => {
-                    calls.push(['pick', suggestedName, format])
-                    return 'C:\\chosen\\Leased JSON.json'
+                chooseDestination,
+                runtime: () => ({ revision: 41, flushPendingData: async () => {} }),
+                // A running reply committed after the export was chosen.
+                acquireCurrentRevision: async () => {
+                    const pin = nativeRevisionPin(42, {
+                        readCharacter: async () => outcome === 'gone' ? null : { revision: 42, value: { name: 'Moved on' } as never },
+                    })
+                    pins.push(pin)
+                    return pin
                 },
-                runtime: () => ({
-                    revision: 42,
-                    flushPendingData: async (reason) => { calls.push(['flush', reason]) },
-                }),
-                readCharacter: async (characterId, revision) => {
-                    calls.push(['read', characterId, revision])
-                    return leasedCharacter as never
-                },
-                runExport: async (input) => {
-                    calls.push(['export', input])
-                    return {
-                        revision: 42,
-                        sourceBytes: 512,
-                        sourceFingerprintKind: 'whole-file-sha256' as const, sourceSha256: 'a'.repeat(64),
-                        characterCount: 1,
-                        presetCount: 0,
-                        warningCodes: [],
-                    }
-                },
-            },
-        )
+                runExport,
+            })
+            if (outcome === 'failure') await expect(action).rejects.toBe(failed)
+            else if (outcome === 'cancelled') await expect(action).rejects.toMatchObject({ name: 'AbortError' })
+            else if (outcome === 'gone') await expect(action).rejects.toThrow('json-character is missing')
+            else await expect(action).resolves.toBe(result)
 
-        expect(calls).toEqual([
-            ['pick', 'Leased_JSON.json', 'json-card'],
-            ['flush', 'native-character-card-export'],
-            ['read', 'json-character', 42],
-            ['export', {
+            const source = {
                 characterId: 'json-character',
                 destination: { type: 'desktopPath', path: 'C:\\chosen\\Leased JSON.json' },
-                expectedRevision: 42,
                 format: 'json-card',
-                metadata: {
-                    spec: 'chara_card_v3',
-                    spec_version: '3.0',
-                    data: {
-                        name: 'Leased JSON',
-                        extensions: {
-                            risuai: {
-                                triggerscript: [{ comment: 'trigger' }],
-                                customScripts: [{ comment: 'regex' }],
-                            },
-                        },
-                    },
-                },
-            }],
-        ])
-        expect(JSON.stringify(calls)).not.toContain('Uint8Array')
-        expect(JSON.stringify(calls)).not.toContain('data:image')
-    })
+            }
+            expect(chooseDestination.mock.calls).toEqual([['Leased_JSON.json', 'json-card']])
+            expect(runExport.mock.calls.map(([input]) => input)).toEqual(outcome === 'declined' ? [source, {
+                ...source, lease: 'snapshot-42', metadata: { spec: 'chara_card_v3', data: { name: 'Moved on' } },
+            }] : [source])
+            expect(pins.map(pin => pin.release.mock.calls.length)).toEqual(outcome === 'declined' || outcome === 'gone' ? [1] : [])
+        },
+    )
 
-    it.each(['success', 'export', 'cancel', 'decode'])('cleans the staged rendition on %s without reopening the picker', async outcome => {
-        const owned = new Map([['/owned/rendition', 'png']])
+    it.each([
+        ['png-card', 'success'], ['png-card', 'declined'], ['png-card', 'export'],
+        ['png-card', 'cancel'], ['png-card', 'decode'], ['png-card-v2', 'success'],
+        ['png-card-v2', 'declined'],
+    ] as const)('%s takes the portrait and the card from one pin and cleans the staged rendition on %s', async (format, outcome) => {
+        const staged = new Set<string>()
         const controller = new AbortController()
         let destination = 'previous'
         let picks = 0
+        let exports = 0
+        // A running reply commits before every pin.
+        let revision = 7
+        const pins: ReturnType<typeof nativeRevisionPin>[] = []
+        const projectCharacter = vi.fn((character: { image: string }) => ({ projected: character.image }))
         const action = exportNativeCharacterCardFromPicker({
-            characterId: 'avif', suggestedName: 'card.png', format: 'png-card', projectCharacter: () => ({}),
+            characterId: 'avif', suggestedName: 'card.png', format, projectCharacter: projectCharacter as never,
         }, { signal: controller.signal }, {
             isDesktop: () => true, isAndroid: () => false,
             chooseDestination: async () => { picks++; return '/chosen/card.png' },
-            runtime: () => ({ revision: 7, flushPendingData: async () => {} }),
-            readCharacter: async () => ({ image: 'assets/old.png' }) as never,
-            preparePortrait: async (_character, revision) => {
-                expect(revision).toBe(7)
-                if (outcome === 'decode') { owned.clear(); throw new Error('decode failed') }
+            runtime: () => ({ revision, flushPendingData: async () => {} }),
+            acquireCurrentRevision: async () => {
+                const pinned = ++revision
+                const pin = nativeRevisionPin(pinned, {
+                    readCharacter: async () => ({ revision: pinned, value: { image: `assets/${pinned}.avif` } as never }),
+                })
+                pins.push(pin)
+                return pin
+            },
+            preparePortrait: async (character, reader, renditionFormat) => {
+                expect(reader).toBe(pins.at(-1))
+                expect(renditionFormat).toBe('png-card')
+                if (outcome === 'decode') throw new Error('decode failed')
+                const path = `/owned/${character.image}`
+                staged.add(path)
                 if (outcome === 'cancel') controller.abort()
-                return { descriptor: { sourceHash: 'a'.repeat(64), path: '/owned/rendition' }, release: async () => { owned.clear() } }
+                return { descriptor: { sourceHash: 'a'.repeat(64), path }, release: async () => { staged.delete(path) } }
             },
             runExport: async input => {
-                expect(input.portraitRendition?.sourceHash).toBe('a'.repeat(64))
-                expect(owned.get(input.portraitRendition!.path)).toBe('png')
+                const image = `assets/${7 + ++exports}.avif`
+                expect(input).toEqual({
+                    characterId: 'avif', format, destination: { type: 'desktopPath', path: '/chosen/card.png' },
+                    lease: `snapshot-${7 + exports}`,
+                    portraitRendition: { sourceHash: 'a'.repeat(64), path: `/owned/${image}` },
+                    ...(exports === 1 ? {} : { metadata: { projected: image } }),
+                })
+                expect([...staged]).toEqual([`/owned/${image}`])
                 if (outcome === 'export') throw new Error('export failed')
+                if (outcome === 'cancel') throw new DOMException('Cancelled', 'AbortError')
+                if (outcome === 'declined' && exports === 1) {
+                    throw new NativeFileJobError('native-character-export-declined', 'declined')
+                }
                 destination = 'new card'
-                return null
+                return null as never
             },
         })
-        if (outcome === 'success') await action
+        const published = outcome === 'success' || outcome === 'declined'
+        if (published) await action
         else await expect(action).rejects.toBeDefined()
         expect(picks).toBe(1)
-        expect(owned.size).toBe(0)
-        expect(destination).toBe(outcome === 'success' ? 'new card' : 'previous')
+        expect(staged.size).toBe(0)
+        expect(destination).toBe(published ? 'new card' : 'previous')
+        expect(exports).toBe(outcome === 'declined' ? 2 : outcome === 'decode' ? 0 : 1)
+        expect(pins.map(pin => pin.release.mock.calls.length)).toEqual(outcome === 'declined' ? [1, 1] : [1])
     })
 
-    it('leaves Web and a cancelled picker on the compatibility path', async () => {
+    it.each(['json-card', 'png-card-v2'] as const)('%s leaves Web and a cancelled picker on the compatibility path', async format => {
         const input = {
-            characterId: 'json-character',
-            suggestedName: 'JSON.json',
-            format: 'json-card' as const,
-            projectCharacter: () => ({ spec: 'chara_card_v3' }),
+            characterId: 'selected-character',
+            suggestedName: format === 'json-card' ? 'JSON.json' : 'Card.png',
+            format,
+            projectCharacter: () => { throw new Error('must not project') },
         }
         const base = {
             isAndroid: () => false,
             runtime: () => ({ revision: 1, flushPendingData: async () => undefined }),
-            readCharacter: async () => { throw new Error('must not read') },
+            acquireCurrentRevision: async () => { throw new Error('must not pin') },
             runExport: async () => { throw new Error('must not export') },
         }
         await expect(exportNativeCharacterCardFromPicker(input, {}, {

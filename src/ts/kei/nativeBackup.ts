@@ -91,8 +91,7 @@ export async function runNativeKeiBackupJob(
     return runWithDeferredMobileBackgroundTask('backup', async background => {
         options = { ...options, signal: background.signal }
         await request.runtime.flushPendingData('kei-auto-backup')
-        const revision = request.runtime.revision
-        const lease = await request.runtime.store.acquireRevision(revision)
+        const lease = await request.runtime.store.acquireCurrentRevision()
         let started: { jobId: string } | undefined
         let startError: unknown
         let releaseError: unknown
@@ -104,7 +103,7 @@ export async function runNativeKeiBackupJob(
                 request: {
                     kind: 'kei-backup-upload',
                     lease: lease[nativePersistentRevisionLease],
-                    expectedRevision: revision,
+                    expectedRevision: lease.revision,
                     url: request.url,
                     expectedAccountId: request.accountId,
                     token: request.token,
@@ -187,8 +186,7 @@ export async function tryNativeKeiBackup(
     if (!dependencies.isTauri()) return false
 
     await request.runtime.flushPendingData('kei-auto-backup')
-    const revision = request.runtime.revision
-    const lease = await request.runtime.store.acquireRevision(revision)
+    const lease = await request.runtime.store.acquireCurrentRevision()
     await withPersistentRevisionLease(lease, async () => {
         if (!hasNativePersistentRevisionLease(lease)) {
             throw new NativeKeiBackupJobError('native-lease-unavailable', 'Native KEI backup requires a native revision lease')
