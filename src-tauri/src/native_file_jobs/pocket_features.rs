@@ -111,14 +111,28 @@ pub(crate) fn chat(value: &mut Value, fallback: &str, origin: Origin) {
 }
 
 pub(crate) fn message(value: &mut Value, fallback: &str) {
+    convert_swipes(value, fallback, None).expect("unmetered swipe conversion");
+}
+
+/// Count the stored representation. Only a newly expanded swipe record has a size limit.
+pub(in crate::native_file_jobs) fn message_with_limit(
+    value: &mut Value,
+    fallback: &str,
+    limit: u64,
+) -> Result<u64, serde_json::Error> {
+    let expanded = convert_swipes(value, fallback, Some(limit))?;
+    super::retained_json_bytes(value, if expanded { limit } else { u64::MAX })
+}
+
+fn convert_swipes(value: &mut Value, fallback: &str, mut remaining: Option<u64>) -> Result<bool, serde_json::Error> {
     let Some(object) = value.as_object_mut() else {
-        return;
+        return Ok(false);
     };
     let Some(Value::Array(items)) = object.get("swipes") else {
-        return;
+        return Ok(false);
     };
     if object.contains_key("responseVariants") {
-        return;
+        return Ok(false);
     }
     // Array holes are not candidates; a usable swipeId keeps pointing at its own text.
     let raw_index = object
@@ -176,28 +190,35 @@ pub(crate) fn message(value: &mut Value, fallback: &str) {
         .filter(|id| !id.is_empty())
         .unwrap_or(fallback)
         .to_owned();
-    let mut snapshot = object.clone();
-    snapshot.shift_remove("swipes");
-    snapshot.shift_remove("swipeId");
-    let candidates: Vec<_> = swipes
-        .into_iter()
-        .enumerate()
-        .map(|(i, data)| {
-            let mut snapshot = snapshot.clone();
-            snapshot.insert("data".into(), Value::String(data));
-            if i != index {
-                for key in ["generationInfo", "promptInfo", "time"] {
-                    snapshot.shift_remove(key);
-                }
-            }
-            json!({"id": format!("{group_id}:{i}"), "messages": [snapshot]})
-        })
-        .collect();
-    object.insert("responseVariants".into(), json!({"groupId": group_id, "selectedId": format!("{group_id}:{index}"), "candidates": candidates}));
+    let mut candidates = Vec::new();
+    for (i, data) in swipes.into_iter().enumerate() {
+        let mut snapshot = Map::new();
+        for (key, value) in object.iter() {
+            let field = match key.as_str() {
+                "swipes" | "swipeId" => continue,
+                "generationInfo" | "promptInfo" | "time" if i != index => continue,
+                "data" => Value::Null,
+                _ => value.clone(),
+            };
+            snapshot.insert(key.clone(), field);
+        }
+        snapshot.insert("data".into(), Value::String(data));
+        let mut candidate = json!({"id": format!("{group_id}:{i}")});
+        candidate["messages"] = Value::Array(vec![Value::Object(snapshot)]);
+        // Stop repeated metadata from growing past the record budget during conversion.
+        if let Some(left) = &mut remaining {
+            *left -= super::retained_json_bytes::<serde_json::Error>(&candidate, *left)?;
+        }
+        candidates.push(candidate);
+    }
+    let mut variants = json!({"groupId": group_id, "selectedId": format!("{group_id}:{index}")});
+    variants["candidates"] = Value::Array(candidates);
+    object.insert("responseVariants".into(), variants);
     object.insert("chatId".into(), Value::String(group_id));
     if !warnings.is_empty() {
         object.insert("pocketRisuImportWarnings".into(), json!(warnings));
     }
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -1,0 +1,4594 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/render-display-regex.oracle.test.ts",
+  "fixtureSha256": "93965ee31fcc3885285971dbfeb384a3016117ad933f6d3de780a05f30e8ee7f",
+  "tsSourceSha256": {
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "d762d33e8c76c45dca7adc62102da8972cad0e693530111849ffd2f137dc031d",
+    "src/lib/ChatScreens/ChatBody.svelte": "4e1824d2693fba29b3f3aedd9cdfea198bf245db4b54902d253d5f6dd54dc879",
+    "src/ts/chatScreenshotRange.ts": "07dcb240b93cfdc886dd6d16879bd41311a684d4007aa116587f77e341a54b7c",
+    "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7",
+    "src/ts/chatParserHistoryProjection.ts": "69433f2560e157a4d049e2dfdb8e297cf10d402976497c1f6c536423047a74b3",
+    "src/ts/chatParserHistory.ts": "7b61de6fe8adb3deb90b84f4a95089a1d7a4e2f2b049173ef2442e5e5d4c15aa",
+    "src/ts/prepareCbsHistory.ts": "2ed58126290e27b361e1a1cd141fd09a4fd4e4f4b2bf36554849b672b58723c4",
+    "src/ts/selectedConversationLiveParserProjection.ts": "18602604d8e41686329bb45017a05fa0098a112c5fa1e6c20df56b643d3f494b",
+    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
+    "src/ts/process/regexExecutionPlan.ts": "eef08a3f21ee8bd0a0bf21863b882a249ff1e7fd9f562fee08d4b7f1aefa4db6",
+    "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
+    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
+    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
+    "src/ts/displayRecovery.svelte.ts": "09cf9b4623f12f6553924ca8a334cb1befbd336a678b806e9ea417aa5dd69326",
+    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
+    "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "source-preset",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, friend. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-character",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hello, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-module",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, sailor. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-order",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, M. Mode 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-order-preset-first",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hey, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-module-chat",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, beta. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-module-not-selected",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-module-character",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, beta. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-modules-none",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-startup-excluded",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, C. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-other-modes",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, D. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "source-no-type",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. kept 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-empty-pattern",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. C 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-syntax-error",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. C 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-default-global",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, travElEr. CodE 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-flag-first-only",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, travEler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-flag-case",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Yo, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-ableflag-off",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-groups",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "traveler Hi. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-whole-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code [42].",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-named-group",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, <traveler>. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-data-placeholder",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, ({{data}}). Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-trailing-tag-newline",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, <b>traveler</b>\n. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-trailing-tag-no-newline",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, <b>traveler</b>. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-order",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, second. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-chain",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, admiral. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-unknown-directive",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, @@shout. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-unicode",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Smile (smile) now (smile)",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-multiline",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "b1\nb2",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "rule-after-main-parse",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "R. waves",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-names",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, Rin and Ari. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-variable",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, scripted mood|blue|global value. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-row",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "3|char|0 today. Code 9.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-history",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 3,
+          "projectedChatID": 0,
+          "historyOffset": 3,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Good to hear.|How is the harbor? today. Code 9.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-later-rule",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, matched mood. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-writes-stay-text",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, {{setvar::mood::x}}scripted mood. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-pattern-variable",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Mood: M.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-pattern-char",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Ca and C",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-pattern-no-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-pattern-literal-without-flag",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "xRiny",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-replacement-random",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, b. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 1
+      }
+    },
+    {
+      "id": "cbs-pattern-random",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "pick x or R",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 2
+      }
+    },
+    {
+      "id": "cbs-main-text-and-rule",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "scripted mood / Ari 42",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-decline-in-replacement",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, 0. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "cbs-decline-in-main-text",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "0 C",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [
+          [
+            "happy",
+            "emo-happy"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-unknown",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-no-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-two",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [
+          [
+            "sad",
+            "emo-sad"
+          ],
+          [
+            "calm",
+            "emo-calm"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-many",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [
+          [
+            "sad",
+            "emo-sad"
+          ],
+          [
+            "calm",
+            "emo-calm"
+          ],
+          [
+            "happy",
+            "emo-happy"
+          ],
+          [
+            "sad",
+            "emo-sad"
+          ],
+          [
+            "calm",
+            "emo-calm"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-no-images",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-keeps-text",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. C 42.",
+        "emotions": [
+          [
+            "happy",
+            "emo-happy"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "emo-group",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [
+          [
+            "sad",
+            "emo-sad"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-top",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[Code 42]\nHi, traveler. .",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-bottom",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": ", traveler. Code 42.\n<Hi>\n",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-top-groups",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "n=42 all=Code 42\nHi, traveler. .",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-bottom-global",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": " b2 c3\n(a1)",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-top-first-only",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "(a1)\n b2 c3",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-action-flag",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "{traveler}\nHi, . Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "move-no-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "recovery-skips-scripts",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi Rin, traveler.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "recovery-no-scripts",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "scripted mood",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "recovery-greeting",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Welcome Rin 1",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-replace",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Welcome, Rin. Calm day 1.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-alternate",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Alt greeting 2 2.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-cbs-replacement",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "1|char|-1.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-emo",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Welcome.",
+        "emotions": [
+          [
+            "calm",
+            "emo-calm"
+          ]
+        ],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "greeting-empty-history",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": -1,
+          "projectedChatID": -1,
+          "historyOffset": null,
+          "messages": 0
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "[{{lastmessage}}].",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "dynamic-assets-display-off",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, x. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "dynamic-assets-no-assets",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, x. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-lua-trigger",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua"
+        ],
+        "reasons": [
+          "lua"
+        ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-module-lua-trigger",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua"
+        ],
+        "reasons": [
+          "lua"
+        ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-display-trigger",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger"
+        ],
+        "reasons": [
+          "display-trigger"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-plugin-hook",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "plugin-v2"
+        ],
+        "reasons": [
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-inject",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "Hi, . Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-inject-action",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "Hi, . Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-repeat-back",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "reasons": [
+          "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. @@repeat_back end.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-all",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject",
+          "repeat-back"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject",
+          "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "Hi, . @@repeat_back 42.|plugin0|plugin1",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              },
+              {
+                "kind": "plugin",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.|plugin0",
+                "reply": "Hi, traveler. Code 42.|plugin0|plugin1"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.|plugin0|plugin1",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-recovery",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-startup-excluded",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-greeting",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "reasons": [
+          "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "@@repeat_back start.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-not-display-inject",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, traveler. C 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-not-display-trigger",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 0,
+          "historyOffset": 1,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Hi, x. Code 42.",
+        "emotions": [],
+        "transient": null,
+        "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-order",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "from Lua|earlier|bright|new tail|module|plugin0|bright/new tail/earlier/3/char",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "start",
+                "reply": "from Lua"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "from Lua|earlier|bright|new tail|module",
+                "reply": "from Lua|earlier|bright|new tail|module|plugin0"
+              },
+              {
+                "kind": "plugin",
+                "index": 1,
+                "data": "from Lua|earlier|bright|new tail|module|plugin0",
+                "reply": "from Lua|earlier|bright|new tail|module|plugin0|plugin1"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "start",
+              "new tail"
+            ],
+            "mood": "bright",
+            "triggerId": "earlier",
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-any-mode",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua"
+        ],
+        "reasons": [
+          "lua"
+        ],
+        "runs": [
+          {
+            "data": "after Lua|from code",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-empty",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "",
+                "reply": "|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-error",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": null,
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-greeting",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "1|-1|char|template value|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Welcome|template value",
+                "reply": "Welcome|template value|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-recovery-all",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "Rin|char|1",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "{{user}}|{{role}}|{{chat_index}}",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-inject-cbs",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "[KEPT secret.] .",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "KEPT secret."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-lua-repeat",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "repeat-back"
+        ],
+        "reasons": [
+          "lua",
+          "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "No numberCode 88",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "No number",
+                "reply": "No number"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Code 88",
+              "How is the harbor?",
+              "No number",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-cache",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "blue!|plugin0",
+            "emoChanged": true,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "Show",
+                "reply": "Show"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Show!",
+                "reply": "Show!|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Show",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": [
+              [
+                "happy",
+                "emo-happy"
+              ]
+            ]
+          },
+          {
+            "data": "blue!|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "Show",
+                "reply": "Show"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Show!",
+                "reply": "Show!|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Show",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": [
+              [
+                "happy",
+                "emo-happy"
+              ]
+            ]
+          }
+        ],
+        "draws": 1
+      }
+    },
+    {
+      "id": "live-no-unsafe-dependencies",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "3|char|How is the harbor?",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{chat_index}}|{{role}}|{{previoususerchat}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-model-flags",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "1",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{prefillsupported}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-model-format",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "0",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{metadata::modelformat}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-random",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger"
+        ],
+        "reasons": [
+          "display-trigger"
+        ],
+        "runs": [
+          {
+            "data": "2|blue",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 2
+      }
+    },
+    {
+      "id": "live-mixed-writes",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "inject"
+        ],
+        "reasons": [
+          "lua",
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "new mood ",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "post-Lua secret"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "post-Lua secret",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear.",
+              "appended once"
+            ],
+            "mood": "new mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-plugin-failure",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject"
+        ],
+        "runs": [
+          {
+            "error": "hook failed",
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "changed"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "changed!",
+                "error": "hook failed"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear.",
+              "kept on failure"
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-replace",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Streamed reply 5.",
+        "emotions": [],
+        "transient": "Live reply 5.",
+        "injected": "Live reply 5.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-history",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply 5.|5|Good to hear. reply 5.",
+        "emotions": [],
+        "transient": "Live reply 5.",
+        "injected": "Live reply 5.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-inject",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "LIVE [Live secret reply.].",
+        "emotions": [],
+        "transient": "Live secret reply.",
+        "injected": "LIVE secret reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-inject-action",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "LIVE  [Live secret reply.].",
+        "emotions": [],
+        "transient": "Live secret reply.",
+        "injected": "LIVE secret reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-inject-twice",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Keep A and B.  and .",
+        "emotions": [],
+        "transient": "Keep A and B.",
+        "injected": "Keep  and B.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-inject-no-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply. reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-module-inject",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live secret.|.",
+        "emotions": [],
+        "transient": "Live secret.",
+        "injected": "Now secret.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.Code 9",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-end",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.Code 9",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-start",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Code 9Live reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-end-nl",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.\nCode 9",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-start-nl",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Code 9\nLive reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-unknown-position",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-action",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.Code 9",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-present",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live @@repeat_back end.",
+        "emotions": [],
+        "transient": "Live Code 7.",
+        "injected": "Live Code 7.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-no-match",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "L reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-user",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.Good",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-greeting",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 1,
+          "historyOffset": 0,
+          "messages": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live reply.1",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-alternate",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 1,
+          "historyOffset": 0,
+          "messages": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "2Live reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-missing-greeting",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 1,
+          "historyOffset": 0,
+          "messages": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "L reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-text-index",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 1,
+          "historyOffset": 0,
+          "messages": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "2Live reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-repeat-back-text-key",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "repeat-back"
+        ],
+        "projection": {
+          "chatID": 1,
+          "projectedChatID": 1,
+          "historyOffset": 0,
+          "messages": 2
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "L reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-emo",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live happy reply.",
+        "emotions": [
+          [
+            "happy",
+            "emo-happy"
+          ]
+        ],
+        "transient": "Live happy reply.",
+        "injected": "Live happy reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-move-top",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "#12\nLive reply .",
+        "emotions": [],
+        "transient": "Live reply 12.",
+        "injected": "Live reply 12.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-plugin-hook",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "plugin-v2"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "L reply.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-recovery",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [
+          "inject"
+        ],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 5,
+          "historyOffset": 0,
+          "messages": 6
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live Rin secret.",
+        "emotions": [],
+        "transient": "Live {{user}} secret.",
+        "injected": "Live {{user}} secret.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-startup-excluded",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live C.",
+        "emotions": [],
+        "transient": "Live reply.",
+        "injected": "Live reply.",
+        "draws": 0
+      }
+    },
+    {
+      "id": "transient-cbs-pattern",
+      "result": {
+        "kind": "bounded",
+        "dependencies": [],
+        "projection": {
+          "chatID": 5,
+          "projectedChatID": 0,
+          "historyOffset": 5,
+          "messages": 1
+        },
+        "host": {
+          "viewportWidth": 1024,
+          "viewportHeight": 768,
+          "browserLanguage": "en-US",
+          "appVersion": "2026.1.7",
+          "tauri": false,
+          "currentTime": 1768480496789,
+          "timeZone": {
+            "transitions": [
+              [
+                1733011200000,
+                0
+              ]
+            ],
+            "end": 1771072496789
+          }
+        },
+        "main": "Live M.",
+        "emotions": [],
+        "transient": "Live scripted mood.",
+        "injected": "Live scripted mood.",
+        "draws": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,2596 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
+  "fixtureSha256": "5c337f9bde9d7506d88a37fedf636edaecdf4906caaf43c6c7f79adba1691411",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/mcplib.ts": "828818d256cf890ad866e4d4bf813402124bb21b78cbd8b035606f948c3caae9",
+    "src/ts/process/mcp/mcp.ts": "d13da399be16834b12b451eaaebb4e08753c55d1c7e8b09329d6616b46556aac",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "legacy-connect",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-connect-after-405",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-crlf-events",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-cr-events-without-space",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=cr",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=cr",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-origin-keeps-port",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://127.0.0.1:9000/mcp/sse?key=1",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://127.0.0.1:9000/mcp/sse?key=1",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://127.0.0.1:9000/messages/?session_id=x%20y",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://127.0.0.1:9000/messages/?session_id=x%20y",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-list-and-call-out-of-order",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "called"
+                  }
+                ]
+              },
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "legacy-error-status-becomes-rpc-error",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"x\",\"n\":[1,2]}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":500,\"message\":\"Internal Server Error\",\"data\":{\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"x\",\"n\":[1,2]}}}}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "legacy-401-fails-handshake",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "legacy-stream-refused",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: Failed to connect to MCP server: 503 Service Unavailable"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-stream-throws",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "TypeError: connection refused"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-blank-endpoint-waits",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {}
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-ping-answered-at-endpoint",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"srv-ping\",\"result\":{}}"
+              }
+            ]
+          },
+          {}
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-post-throws",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":500,\"message\":\"Internal Error\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "legacy-close-ends-the-stream",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "aborted": [
+              2
+            ],
+            "settled": [
+              {
+                "op": "x",
+                "undefined": true
+              },
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":-32000,\"message\":\"Connection closed\"}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "again",
+                "thrown": "Error: MCP client stopped"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "legacy-close-while-the-stream-opens",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {
+            "aborted": [
+              2
+            ],
+            "settled": [
+              {
+                "op": "x",
+                "undefined": true
+              },
+              {
+                "op": "c",
+                "thrown": "Error: Request cancelled"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-concurrent-connects-share-the-stream",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              },
+              {
+                "op": "b",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "legacy-stream-ends-before-endpoint",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: MCP server closed the event stream"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-stream-fails-before-endpoint",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: MCP server closed the event stream"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "legacy-stream-ends-and-next-call-connects-again",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"first\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"second\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":-32000,\"message\":\"Connection closed\"}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":-32000,\"message\":\"Connection closed\"}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 7,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000007-0000-4000-8000-000000000007\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 8,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 9,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000008-0000-4000-8000-000000000008\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 10,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 11,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000010-0000-4000-8000-000000000010\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"third\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "c2",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "on the next stream"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 10
+      }
+    },
+    {
+      "id": "legacy-endpoint-404-connects-again",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ],
+            "aborted": [
+              2
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 7,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 8,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000007-0000-4000-8000-000000000007\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 9,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 10,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=next",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000009-0000-4000-8000-000000000009\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "retried"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 9
+      }
+    },
+    {
+      "id": "legacy-initialize-404-fails-handshake",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "legacy-endpoint-dot-segments",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "http://localhost:8808/sse",
+                "headers": [
+                  [
+                    "Accept",
+                    "text/event-stream"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "http://localhost:8808/messages?session=abc",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "*/*"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"srv-ping\",\"result\":{}}"
+              }
+            ]
+          },
+          {}
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    }
+  ]
+}
