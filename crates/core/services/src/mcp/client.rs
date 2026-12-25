@@ -134,20 +134,12 @@ fn connect_sse(ctx: &Ctx, request: u64) -> bool {
     })
 }
 
-/// `buffer.replace(/\r\n/g, "\n").replace(/\r(?!$)/g, "\n")`: a line ends with CRLF, CR or LF, and a CR at the end of
-/// the buffer stays until the next chunk shows whether an LF follows it.
+/// `buffer.replace(/\r\n/g, "\n")`.
 fn join_line_ends(buffer: &mut Units) {
     let mut kept = 0;
     for index in 0..buffer.len() {
-        let mut unit = buffer[index];
-        if unit == 0x0d {
-            match buffer.get(index + 1) {
-                Some(&0x0a) => continue,
-                Some(_) => unit = 0x0a,
-                None => {}
-            }
-        }
-        buffer[kept] = unit;
+        if buffer[index] == 0x0d && buffer.get(index + 1) == Some(&0x0a) { continue; }
+        buffer[kept] = buffer[index];
         kept += 1;
     }
     buffer.truncate(kept);
@@ -202,13 +194,11 @@ async fn handle_event(ctx: &Ctx, part: Units) -> Result<(), Fault> {
     let mut data: Units = Vec::new();
     let mut event: &[u16] = &[];
     for line in part.split(|&unit| unit == 0x0a) {
-        if starts_with(line, "data:") {
-            // One space after the colon belongs to the field.
-            let value = &line[5..];
-            data.extend_from_slice(if value.first() == Some(&0x20) { &value[1..] } else { value });
+        if starts_with(line, "data: ") {
+            data.extend_from_slice(&line[6..]);
             data.push(0x0a);
-        } else if starts_with(line, "event:") {
-            event = trim(&line[6..]);
+        } else if starts_with(line, "event: ") {
+            event = trim(&line[7..]);
         }
     }
     let data = trim(&data);
@@ -784,10 +774,7 @@ mod tests {
         for (chunks, joined) in [
             (vec!["a\r\n\r\nb"], "a\n\nb"),
             (vec!["a\r", "\n\r", "\nb"], "a\n\nb"),
-            (vec!["\ra", "\n", "\r"], "\na\n\r"),
-            (vec!["a\r\rb"], "a\n\nb"),
-            (vec!["a\r", "\rb\r"], "a\n\nb\r"),
-            (vec!["a\r\r\nb"], "a\n\nb"),
+            (vec!["\ra", "\n", "\r"], "\ra\n\r"),
         ] {
             let mut buffer = utf16("");
             for chunk in &chunks {

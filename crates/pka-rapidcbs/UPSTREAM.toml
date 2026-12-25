@@ -1,0 +1,75 @@
+name = "pka-rapidcbs"
+version = "0.3.2"
+registry = "crates.io"
+repository = "https://github.com/panpka/rapidcbs"
+license = "GPL-3.0-or-later"
+
+# `src`, README.md, LICENSE.txt and Cargo.toml.orig are the files of this commit, two commits after the release.
+commit = "af13cade6676e02870afba423f372972e1126a61"
+
+# Cargo.toml and Cargo.lock are the ones Cargo generated for the published release.
+release_commit = "c366d2839b00ada0d413c44c108cab45a274e377"
+archive_sha256 = "59c2055363150a0edae7fc7dc5d27364dcd16f8699948fe886ae658adbc6c464"
+
+# Changes to the files of the commit above. An update of the library carries each of them over.
+modified_files = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "src/engine/builtin/array.rs",
+  "src/engine/builtin/chat.rs",
+  "src/engine/builtin/history.rs",
+  "src/engine/builtin/host.rs",
+  "src/engine/builtin/mod.rs",
+  "src/engine/builtin/ops.rs",
+  "src/engine/builtin/text.rs",
+  "src/engine/builtin/vars.rs",
+  "src/engine/control/each.rs",
+  "src/engine/control/func.rs",
+  "src/engine/control/when.rs",
+  "src/engine/mod.rs",
+  "src/engine/state.rs",
+  "src/error.rs",
+  "src/input.rs",
+  "src/jsimpl/jsstr.rs",
+  "src/lib.rs",
+]
+
+[[patch]]
+point = "Context::stopped"
+files = ["src/engine/mod.rs", "src/error.rs", "src/input.rs"]
+change = "The engine polls the host before every token and ends the run with Error::Stopped, so a host can cancel a run and charge its work."
+
+[[patch]]
+point = "Budget.text"
+files = ["src/engine/mod.rs", "src/engine/state.rs", "src/input.rs"]
+change = "No single text of a run grows past this many bytes, apart from the total of Budget.alloc."
+
+[[patch]]
+point = "Replacer::push_within"
+files = ["src/engine/builtin/mod.rs", "src/engine/builtin/text.rs", "src/engine/control/each.rs", "src/engine/control/func.rs", "src/jsimpl/jsstr.rs"]
+change = "replace, #each and call:: stop while a replacement grows past the budget. Before, the budget was checked after the whole result was built."
+
+[[patch]]
+point = "Context::first_loaded"
+files = ["src/engine/builtin/chat.rs", "src/engine/builtin/history.rs", "src/input.rs"]
+change = "The whole-history functions and messageunixtimearray list a chat whose earlier rows the host left out."
+
+[[patch]]
+point = "Context::read_chat_var"
+files = ["src/engine/builtin/ops.rs", "src/engine/builtin/vars.rs", "src/engine/control/when.rs", "src/input.rs", "src/lib.rs"]
+change = "The host learns what a reader does with a chat variable, for a stored value that is not a string. The default forwards to get_chat_var."
+
+[[patch]]
+point = "BoolContext::NoCharacter"
+files = ["src/engine/builtin/chat.rs", "src/engine/builtin/host.rs", "src/input.rs"]
+change = "lastmessage, lastmessageid and emotionlist answer empty when no character is selected."
+
+[[patch]]
+point = "CompatFlags::element_throw"
+files = ["src/engine/builtin/array.rs", "src/input.rs"]
+change = "Split from render_throw: an element that is not a string can keep its text while the other throwing results still throw."
+
+[[patch]]
+point = "dependency minimums"
+files = ["Cargo.toml", "Cargo.lock"]
+change = "memchr 2.8.3 and rustc-hash 2.1.3, the versions the app locks. The later releases hold no fix this code needs. ryu-js stays at 1.0.4, which fixes to_fixed for small numbers. publish = false."

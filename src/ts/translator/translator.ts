@@ -561,7 +561,7 @@ async function renderNodeMarkdown(node: Node): Promise<void> {
         else if (node.textContent) texts.push(node)
     }
     collect(node)
-    const rendered = await renderMarkdownTexts(texts.map((text) => text.textContent), { inline: true })
+    const rendered = await renderMarkdownTexts(texts.map((text) => text.textContent))
     texts.forEach((text, index) => {
         if (rendered[index] === text.textContent) return
         const span = text.ownerDocument.createElement('span')

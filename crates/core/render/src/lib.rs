@@ -42,7 +42,7 @@ mod utils;
 
 pub use assets::{asset_name_ranges, parse_additional_assets, AssetAnswers, AssetCharacter, AssetInputs, AssetLookup, AssetMode, AssetPath,
     AssetStep, AssetTag, AssetUrlRequest};
-pub use display::{find_math, post_translation_lines, render_display_markdown, render_display_markdown_inline, QuoteMode, QuoteSettings};
+pub use display::{find_math, post_translation_lines, render_display_markdown, QuoteMode, QuoteSettings};
 pub use error::RenderError;
 pub use highlight::{locate_highlights, splice_highlights, Highlight, HighlightKind};
 pub use image_hints::{asset_image_hints, AssetImage, ImageHint, ImageReservation};
@@ -59,7 +59,7 @@ pub use style::{decode_style_hex, escape_style_close, has_cbs_syntax, has_risu_s
 
 use meter::Meter;
 use risunest_ir::{Budget, Text};
-use token::{Kind, Token};
+use token::Kind;
 use utils::{units_of, Units};
 
 /// Which markdown-it instance renders.
@@ -89,40 +89,22 @@ const QUOTES: [u16; 4] = [0xe9b0, 0xe9b1, 0xe9b2, 0xe9b3];
 /// `Unsupported("markdown-depth")`. Call it on a thread with the 8 MiB stack of a stage thread; the deepest nestings
 /// the oracle replays fit in 1 MiB in a debug build.
 pub fn render_markdown(source: &Text, engine: Engine, js: &JsEngine, budget: &Budget) -> Result<Text, RenderError> {
-    markdown_text(source, engine, false, js, budget)
-}
-
-/// `md.renderInline(source)`: [`render_markdown`] without the block rules, so the whole source is the content of one
-/// element and no paragraph wraps it.
-pub fn render_markdown_inline(source: &Text, engine: Engine, js: &JsEngine, budget: &Budget) -> Result<Text, RenderError> {
-    markdown_text(source, engine, true, js, budget)
-}
-
-fn markdown_text(source: &Text, engine: Engine, inline: bool, js: &JsEngine, budget: &Budget) -> Result<Text, RenderError> {
     let meter = Meter::new(budget);
     meter.alloc(2 * source.len_units())?;
     let input: Vec<u16> = units_of(&source);
-    let out = markdown_units(&input, engine, inline, js, &meter)?;
+    let out = markdown_units(&input, engine, js, &meter)?;
     drop(input);
     meter.finish()?;
     Ok(Text::from_units(&out, budget)?)
 }
 
-/// [`render_markdown`], or [`render_markdown_inline`] when `inline`, over UTF-16 units, charging `meter` for the
-/// normalized copy and the HTML.
-pub(crate) fn markdown_units(input: &[u16], engine: Engine, inline: bool, js: &JsEngine, meter: &Meter) -> Result<Units, RenderError> {
+/// [`render_markdown`] over UTF-16 units, charging `meter` for the normalized copy and the HTML.
+pub(crate) fn markdown_units(input: &[u16], engine: Engine, js: &JsEngine, meter: &Meter) -> Result<Units, RenderError> {
     meter.alloc(2 * input.len())?;
     let src = core_rules::normalize(input);
     let mut out = Vec::new();
     if !src.is_empty() {
-        let (mut tokens, references) = if inline {
-            let mut token = Token::new(Kind::Inline, "", 0);
-            meter.alloc(2 * src.len())?;
-            token.content = src;
-            (vec![token], None)
-        } else {
-            block::parse(&src, engine, js.case_unicode, meter)?
-        };
+        let (mut tokens, references) = block::parse(&src, engine, js.case_unicode, meter)?;
         for token in tokens.iter_mut() {
             if token.kind == Kind::Inline { token.children = inline::parse(&token.content, &references, engine, js.case_unicode, meter)?; }
         }

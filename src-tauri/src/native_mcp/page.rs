@@ -35,11 +35,10 @@ pub(crate) enum PageRequest {
     #[cfg(desktop)]
     ApproveStdio { entry: String },
     OpenUrl { url: String },
-    /// `default` is the text the prompt is filled with.
-    Prompt { message: &'static str, default: Option<&'static str> },
-    /// One snapshot of the key, engine ID and address. All are written together after every prompt succeeds.
+    Prompt { message: &'static str },
+    /// One snapshot of the key and engine ID. Both are written together after both prompts succeed.
     LoadGoogleSearch,
-    StoreGoogleSearch { load_id: u64, key: String, engine: String, base: String },
+    StoreGoogleSearch { load_id: u64, key: String, engine: String },
     /// The refresh record stored for `entry`, answered with its JSON or nothing.
     LoadRefresh { entry: String },
     /// `record` is a JSON object holding the fields the client defined.
@@ -70,9 +69,9 @@ pub(crate) enum WireRequest {
     #[cfg(desktop)]
     ApproveStdio { id: u64, entry: String },
     OpenUrl { id: u64, url: String },
-    Prompt { id: u64, message: &'static str, #[serde(skip_serializing_if = "Option::is_none")] default: Option<&'static str> },
+    Prompt { id: u64, message: &'static str },
     LoadGoogleSearch { id: u64 },
-    StoreGoogleSearch { id: u64, #[serde(rename = "loadId")] load_id: u64, key: Box<RawValue>, engine: Box<RawValue>, base: Box<RawValue> },
+    StoreGoogleSearch { id: u64, #[serde(rename = "loadId")] load_id: u64, key: Box<RawValue>, engine: Box<RawValue> },
     LoadRefresh { id: u64, entry: String },
     StoreRefresh { id: u64, entry: String, record: Box<RawValue> },
     Outages { id: u64, failed: Vec<Outage>, working: Vec<String> },
@@ -253,10 +252,10 @@ impl PageQueue {
                         #[cfg(desktop)]
                         PageRequest::ApproveStdio { entry } => WireRequest::ApproveStdio { id, entry },
                         PageRequest::OpenUrl { url } => WireRequest::OpenUrl { id, url },
-                        PageRequest::Prompt { message, default } => WireRequest::Prompt { id, message, default },
+                        PageRequest::Prompt { message } => WireRequest::Prompt { id, message },
                         PageRequest::LoadGoogleSearch => WireRequest::LoadGoogleSearch { id },
-                        PageRequest::StoreGoogleSearch { load_id, key, engine, base } => WireRequest::StoreGoogleSearch {
-                            id, load_id, key: raw(key)?, engine: raw(engine)?, base: raw(base)?,
+                        PageRequest::StoreGoogleSearch { load_id, key, engine } => WireRequest::StoreGoogleSearch {
+                            id, load_id, key: raw(key)?, engine: raw(engine)?,
                         },
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
                         PageRequest::StoreRefresh { entry, record } => WireRequest::StoreRefresh { id, entry, record: raw(record)? },

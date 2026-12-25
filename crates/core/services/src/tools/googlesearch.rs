@@ -1,7 +1,7 @@
 //! `GoogleSearchClient` of `src/ts/process/mcp/googlesearchclient.ts`: web and image search through the Google Custom
-//! Search JSON API, or another address that speaks it. The first handshake takes the API key, engine ID and address the
-//! database root stores, or asks for all three with prompts and stores them trimmed; the server keeps them until it is
-//! closed. Every failure of a tool call is returned as text.
+//! Search JSON API. The first handshake takes the API key and engine ID the database root stores, or asks for both with
+//! prompts and stores them trimmed; the server keeps them until it is closed. Every failure of a tool call is returned
+//! as text.
 
 use super::{caught, destructure, joined_content, owned, text_content, Call, Flow, Outcome};
 use crate::exchange::{HttpNeed, HttpResponse, Need, Reply, ServiceError, Setting, Transport};
@@ -16,7 +16,6 @@ const SERVER_INFO: &str = r#"{"protocolVersion":"2025-03-26","capabilities":{"to
 /// What `getToolList()` resolves with.
 const TOOLS: &str = r#"[{"name":"google_search","description":"Search the web using Google Custom Search API. Returns web page results with titles, links, and snippets.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"The search query to execute"},"num":{"type":"integer","description":"Number of search results to return (1-10, default: 10)","minimum":1,"maximum":10,"default":10},"start":{"type":"integer","description":"The index of the first result to return (default: 1)","minimum":1,"default":1},"dateRestrict":{"type":"string","description":"Restrict results to a specific time period (e.g., 'd1' for past day, 'w1' for past week)"},"siteSearch":{"type":"string","description":"Restrict search to a specific site (e.g., 'reddit.com')"},"fileType":{"type":"string","description":"Restrict search to specific file types (e.g., 'pdf', 'doc')"},"language":{"type":"string","description":"Language code for search results (e.g., 'en', 'es')"},"safe":{"type":"string","description":"SafeSearch setting","enum":["active","off"],"default":"active"}},"required":["query"]}},{"name":"google_search_images","description":"Search for images using Google Custom Search API. Returns image results with thumbnails, dimensions, and context.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"The image search query to execute"},"num":{"type":"integer","description":"Number of image results to return (1-10, default: 10)","minimum":1,"maximum":10,"default":10},"start":{"type":"integer","description":"The index of the first result to return (default: 1)","minimum":1,"default":1},"imageSize":{"type":"string","description":"Size of images to search for","enum":["huge","icon","large","medium","small","xlarge","xxlarge"]},"imageType":{"type":"string","description":"Type of images to search for","enum":["clipart","face","lineart","stock","photo","animated"]},"imageColorType":{"type":"string","description":"Color type of images","enum":["color","gray","mono","trans"]},"safe":{"type":"string","description":"SafeSearch setting","enum":["active","off"],"default":"active"}},"required":["query"]}}]"#;
 
-/// `DEFAULT_GOOGLE_SEARCH_BASE_URL`.
 const ENDPOINT: &str = "https://customsearch.googleapis.com/customsearch/v1";
 
 /// The largest search response a run accepts. A page holds at most ten results of a few kilobytes each.
@@ -24,34 +23,28 @@ pub(super) const MAX_RESPONSE_BYTES: u64 = 16 << 20;
 
 const KEY_PROMPT: &str = "Please enter your Google Custom Search API Key:";
 const ENGINE_PROMPT: &str = "Please enter your Google Custom Search Engine ID:";
-const BASE_PROMPT: &str = "Custom Search API address (keep the default to use Google):";
 
 pub(super) fn server_info(budget: &Budget) -> Result<Value, Error> { json::parse_json(SERVER_INFO, budget) }
 
-/// `initialized`, `API_KEY`, `SEARCH_ENGINE_ID` and `BASE_URL` of the client; `None` is the empty string the first two
-/// texts start with, and [`ENDPOINT`] for the address.
+/// `initialized`, `API_KEY` and `SEARCH_ENGINE_ID` of the client; `None` is the empty string they start with.
 #[derive(Default)]
 pub(super) struct Credentials {
     initialized: bool,
     key: Option<Text>,
     engine: Option<Text>,
-    base: Option<Text>,
 }
 
 /// Where a run waits.
 pub(super) enum Pending {
-    /// The handshake read the stored key, then the stored engine ID, then the stored address.
+    /// The handshake read the stored key, then the stored engine ID.
     StoredKey,
     StoredEngine { key: Value },
-    StoredBase,
-    /// The handshake asked for the key, then the engine ID, then the address.
+    /// The handshake asked for the key, then the engine ID.
     AskedKey,
     AskedEngine { key: Text },
-    AskedBase { key: Text, engine: Text },
-    /// The handshake stored the trimmed key, then the trimmed engine ID, then the address.
-    WroteKey { key: Text, engine: Text, base: Text },
-    WroteEngine { key: Text, engine: Text, base: Text },
-    WroteBase { key: Text, engine: Text, base: Text },
+    /// The handshake stored the trimmed key, then the trimmed engine ID.
+    WroteKey { key: Text, engine: Text },
+    WroteEngine { key: Text, engine: Text },
     Search(Search),
 }
 
@@ -84,65 +77,30 @@ pub(super) fn resume(pending: Pending, reply: Reply, credentials: &mut Credentia
         (Pending::StoredEngine { key }, Reply::Setting(engine)) if key.truthy() && engine.truthy() => {
             credentials.key = key.stored_text(budget)?;
             credentials.engine = engine.stored_text(budget)?;
-            Flow::Ask(Pending::StoredBase, Need::ReadSetting(Setting::GoogleSearchBaseUrl))
-        }
-        // A refused address leaves the key and the engine ID set and the client not initialized.
-        (Pending::StoredBase, Reply::Setting(base)) => {
-            let base = match &base {
-                Value::Undefined | Value::Null => None,
-                Value::Text(base) => match address(base, budget)? {
-                    Some(base) => Some(base),
-                    None => return Ok(threw(BASE_REFUSED, budget)?),
-                },
-                _ => return Ok(threw("TypeError: baseUrl?.trim is not a function", budget)?),
-            };
-            credentials.base = base;
             credentials.initialized = true;
             Flow::Done(Outcome::Returned(server_info(budget)?))
         }
-        (Pending::StoredEngine { .. }, Reply::Setting(_)) => Flow::Ask(Pending::AskedKey, Need::Prompt { message: KEY_PROMPT, default: None }),
+        (Pending::StoredEngine { .. }, Reply::Setting(_)) => Flow::Ask(Pending::AskedKey, Need::Prompt { message: KEY_PROMPT }),
         (Pending::AskedKey, Reply::Answer(key)) if blank(&key) => threw("Error: Google Custom Search API Key is required", budget)?,
-        (Pending::AskedKey, Reply::Answer(key)) => Flow::Ask(Pending::AskedEngine { key }, Need::Prompt { message: ENGINE_PROMPT, default: None }),
+        (Pending::AskedKey, Reply::Answer(key)) => Flow::Ask(Pending::AskedEngine { key }, Need::Prompt { message: ENGINE_PROMPT }),
         (Pending::AskedEngine { .. }, Reply::Answer(engine)) if blank(&engine) => threw("Error: Google Custom Search Engine ID is required", budget)?,
         (Pending::AskedEngine { key }, Reply::Answer(engine)) => {
-            Flow::Ask(Pending::AskedBase { key, engine }, Need::Prompt { message: BASE_PROMPT, default: Some(ENDPOINT) })
-        }
-        (Pending::AskedBase { key, engine }, Reply::Answer(base)) => {
-            let Some(base) = address(&base, budget)? else { return Ok(threw(BASE_REFUSED, budget)?) };
             let (key, engine) = (key.trim(budget)?, engine.trim(budget)?);
             let value = key.copy(budget)?;
-            Flow::Ask(Pending::WroteKey { key, engine, base }, Need::WriteSetting { setting: Setting::GoogleSearchApiKey, value })
+            Flow::Ask(Pending::WroteKey { key, engine }, Need::WriteSetting { setting: Setting::GoogleSearchApiKey, value })
         }
-        (Pending::WroteKey { key, engine, base }, Reply::Written) => {
+        (Pending::WroteKey { key, engine }, Reply::Written) => {
             let value = engine.copy(budget)?;
-            Flow::Ask(Pending::WroteEngine { key, engine, base }, Need::WriteSetting { setting: Setting::GoogleSearchEngineId, value })
+            Flow::Ask(Pending::WroteEngine { key, engine }, Need::WriteSetting { setting: Setting::GoogleSearchEngineId, value })
         }
-        (Pending::WroteEngine { key, engine, base }, Reply::Written) => {
-            let value = base.copy(budget)?;
-            Flow::Ask(Pending::WroteBase { key, engine, base }, Need::WriteSetting { setting: Setting::GoogleSearchBaseUrl, value })
-        }
-        (Pending::WroteBase { key, engine, base }, Reply::Written) => {
-            *credentials = Credentials { initialized: true, key: Some(key), engine: Some(engine), base: Some(base) };
+        (Pending::WroteEngine { key, engine }, Reply::Written) => {
+            *credentials = Credentials { initialized: true, key: Some(key), engine: Some(engine) };
             Flow::Done(Outcome::Returned(server_info(budget)?))
         }
         (Pending::Search(search), Reply::Http(response)) => Flow::Done(Outcome::Returned(searched(&search, response, budget)?)),
         (Pending::Search(search), Reply::Failed { error }) => Flow::Done(Outcome::Returned(joined_content(search.failed(), &caught(&units(&error)), budget)?)),
         _ => return Err(ServiceError::Protocol("tools-reply")),
     })
-}
-
-const BASE_REFUSED: &str = "Error: Custom Search API address must start with http:// or https://";
-
-/// `resolveGoogleSearchBaseUrl(value)`: the trimmed address, [`ENDPOINT`] for a blank one, `None` where it throws
-/// [`BASE_REFUSED`].
-fn address(value: &Text, budget: &Budget) -> Result<Option<Text>, Error> {
-    let trimmed = value.trim(budget)?;
-    if trimmed.len_units() == 0 { return Ok(Some(Text::from_str(ENDPOINT, budget)?)); }
-    let scheme = |prefix: &str| {
-        let mut units = trimmed.units();
-        prefix.bytes().all(|byte| units.next().and_then(|unit| u8::try_from(unit).ok()).is_some_and(|unit| unit.eq_ignore_ascii_case(&byte)))
-    };
-    Ok((scheme("http://") || scheme("https://")).then_some(trimmed))
 }
 
 /// `!value || value.trim() === ''`.
@@ -185,7 +143,7 @@ fn search(image: bool, args: Js<'_>, credentials: &Credentials, budget: &Budget)
         return Ok(returned("Google Custom Search API key and Search Engine ID must be configured.", budget)?);
     };
     let search = Search { image, query: js::text(&query, budget)?, start: Value::Undefined };
-    match request(search, args, key, engine, credentials.base.as_ref(), budget) {
+    match request(search, args, key, engine, budget) {
         Ok((search, need)) => Ok(Flow::Ask(Pending::Search(search), need)),
         Err(Fault::Thrown(error)) => Ok(Flow::Done(Outcome::Returned(joined_content(search_failed(image), &caught(&error), budget)?))),
         Err(stop) => Err(stop),
@@ -194,7 +152,7 @@ fn search(image: bool, args: Js<'_>, credentials: &Credentials, budget: &Budget)
 
 /// The search request: `extraParams`, then `buildSearchUrl`, whose `URLSearchParams` converts each value with
 /// `String` and each isolated surrogate to U+FFFD.
-fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, base: Option<&Text>, budget: &Budget) -> Result<(Search, Need), Fault> {
+fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, budget: &Budget) -> Result<(Search, Need), Fault> {
     let num = read(args, "num", budget)?;
     let num = if matches!(num, Js::Undefined) { utf16("10") } else { method_to_string(num, "num", budget)? };
     let start = read(args, "start", budget)?;
@@ -215,8 +173,7 @@ fn request(mut search: Search, args: Js<'_>, key: &Text, engine: &Text, base: Op
         let value = read(args, argument, budget)?;
         if value.truthy() { pairs.push(((*parameter).to_owned(), lossy(&to_string(value, budget)?))); }
     }
-    let base = base.map_or_else(|| ENDPOINT.to_owned(), |base| lossy(&units(base)));
-    let url = format!("{base}?{}", form_serialize(pairs.iter().map(|(name, value)| (name.as_str(), value.as_str()))));
+    let url = format!("{ENDPOINT}?{}", form_serialize(pairs.iter().map(|(name, value)| (name.as_str(), value.as_str()))));
     budget.work(url.len())?;
     let request = HttpRequestSpec {
         method: HttpMethod::Get,

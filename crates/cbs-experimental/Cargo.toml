@@ -7,7 +7,7 @@ license-file = "../../LICENSE"
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
-ryu-js = "=1.0.3"
+ryu-js = "=1.0.4"
 getrandom = "=0.3.4"
 libm = "=0.2.16"
 risunest-ir = { path = "../core/ir" }

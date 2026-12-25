@@ -101,9 +101,9 @@ pub enum Need {
     /// answer with [`Reply::Png`] holding the square as PNG, or with [`Reply::Failed`] when the image does not decode.
     /// Pixels and encoder bytes may differ from the WebView's canvas.
     Letterbox { image: Vec<u8>, side: u32 },
-    /// `alertInput(message, [], default)`: show the page's text prompt, filled with `default` where there is one, and
-    /// answer with [`Reply::Answer`] holding the text it resolves with.
-    Prompt { message: &'static str, default: Option<&'static str> },
+    /// `alertInput(message)`: show the page's text prompt and answer with [`Reply::Answer`] holding the text it resolves
+    /// with.
+    Prompt { message: &'static str },
     /// The root setting of the database (`getDatabase()[setting.key()]`) as it stands: answer with [`Reply::Setting`],
     /// [`Value::Undefined`] where the root has none.
     ReadSetting(Setting),
@@ -269,7 +269,6 @@ pub trait Machine {
 pub enum Setting {
     GoogleSearchApiKey,
     GoogleSearchEngineId,
-    GoogleSearchBaseUrl,
 }
 
 impl Setting {
@@ -278,7 +277,6 @@ impl Setting {
         match self {
             Self::GoogleSearchApiKey => "risunestGoogleSearchApiKey",
             Self::GoogleSearchEngineId => "risunestGoogleSearchEngineId",
-            Self::GoogleSearchBaseUrl => "risunestGoogleSearchBaseUrl",
         }
     }
 }
