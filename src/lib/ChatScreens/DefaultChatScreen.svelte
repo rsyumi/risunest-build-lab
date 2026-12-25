@@ -366,11 +366,6 @@
         try {
             const viewport = chatsInstance
             if (!viewport) return
-            // The session of a target can end after the press, as when the chat returns to its window after a saved edit.
-            const selected = scrollTargetContext.captureSelectedConversationTarget()
-            const origin = target.kind === 'persistent' ? target.selection
-                : target.kind === 'session' && selected?.characterId === target.character.chaId &&
-                    selected.conversationId === target.conversation.id ? selected : null
             let navigated = await navigateCapturedChatMessage({
                 target,
                 context: scrollTargetContext,
@@ -379,10 +374,10 @@
                 viewport,
             })
             const current = scrollTargetContext.captureSelectedConversationTarget()
-            if (!navigated && origin && target.message.chatId &&
-                current?.characterId === origin.characterId &&
-                current.conversationId === origin.conversationId &&
-                current.navigationGeneration === origin.navigationGeneration &&
+            if (!navigated && target.kind === 'persistent' && target.message.chatId &&
+                current?.characterId === target.selection.characterId &&
+                current.conversationId === target.selection.conversationId &&
+                current.navigationGeneration === target.selection.navigationGeneration &&
                 scrollRequestGuard.isCurrent(requestGeneration)) {
                 const fresh = await queryChatMessageTargetById(scrollTargetContext, target.message.chatId, 'last')
                 if (fresh) navigated = await navigateCapturedChatMessage({

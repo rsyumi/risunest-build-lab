@@ -138,7 +138,7 @@ pub(super) fn messageidleduration(
 		return text("[Cannot get time]");
 	};
 	// bad index: Risu throws
-	if at >= ctx.get_list_len(ListContext::MessageTexts)? {
+	if at >= ctx.get_list_len(ListContext::MessageTexts)? && !ctx.clamps_search() {
 		return None;
 	}
 	let user = JsStr::from_str("user");

@@ -6,7 +6,7 @@ use risunest_ir::rng::Rng;
 
 // All text bytes one parse may evaluate, whatever the platform.
 const EVALUATED_BYTES: u32 = 1 << 30;
-// Tokens between two charges of the stage budget, which also notices a cancellation.
+// Tokens between two charges of the stage budget.
 const CHARGED_TOKENS: usize = 64;
 // The indexes of `Run::found`, above any message.
 const FOUND: usize = usize::MAX / 2;
@@ -408,12 +408,8 @@ impl rcbs::Context for Run<'_> {
             self.ok(set);
             return;
         }
-        let previous = match &value {
-            Some(value) => self.host.variables.insert(key.clone(), value.clone()),
-            None => self.host.variables.remove(&key),
-        };
-        let unreadable = self.host.unreadable.remove(&key);
-        self.host.writes.push(Write { key, value, previous, unreadable });
+        let written = write(self.host, key, value, self.budget).map_err(reason);
+        self.ok(written);
     }
 
     fn get_chat_var(&mut self, key: &JsStr) -> Option<&JsStr> {
@@ -480,6 +476,21 @@ impl rcbs::Context for Run<'_> {
 
     fn get_msg_time(&mut self, at: usize) -> Option<Option<f64>> { self.row(at, |row| Some(row.time)) }
 
+    // A prepared history searches back from its end where the loaded chat has no such message and throws.
+    fn clamps_search(&mut self) -> bool { self.host.call.access.is_some() }
+
+    fn push_msg_time(&mut self, at: usize, out: &mut JsString) -> Option<()> {
+        let text = self.row(at, |row| {
+            let time = row.fields.iter().find(|(name, _)| name.iter().copied().eq("time".encode_utf16()));
+            match time {
+                None | Some((_, Json::Null)) => Some(units("0")),
+                Some((_, time)) => js_string(time),
+            }
+        })?;
+        out.push_str(&js(&text));
+        Some(())
+    }
+
     fn first_loaded(&mut self) -> usize {
         let Some(data) = self.data() else { return 0 };
         if let Some(access) = self.access() {
@@ -521,9 +532,11 @@ impl rcbs::Context for Run<'_> {
     fn stopped(&mut self) -> bool {
         self.note_count();
         self.tokens += 1;
-        if self.failure.is_none() && self.tokens % CHARGED_TOKENS == 0 {
-            let charged = charge(self.budget, CHARGED_TOKENS);
-            self.ok(charged);
+        if self.failure.is_none() {
+            // One tag can take a second, so a cancellation is looked for at every token.
+            let charge_due = self.tokens % CHARGED_TOKENS == 0;
+            let going = if charge_due { charge(self.budget, CHARGED_TOKENS) } else { self.budget.check().map_err(budget_reason) };
+            self.ok(going);
         }
         self.failure.is_some()
     }

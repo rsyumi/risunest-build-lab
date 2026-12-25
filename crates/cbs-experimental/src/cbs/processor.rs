@@ -283,7 +283,8 @@ pub fn units_text(units: &[u16], budget: &StageBudget) -> Result<Text, risunest_
 
 /// Evaluates CBS natively against a [`Snapshot`], drawing `Math.random` from `rng`. Every registration the snapshot
 /// cannot serve is `StageError::Unsupported` with the engine's reason, and the caller runs the product parser
-/// instead; a declined call keeps none of its writes. `setChatVar` calls come back as effects in call order.
+/// instead; a declined call keeps none of its writes. `setChatVar` calls come back as one effect for each variable, with
+/// its last value, in the order of the first writes.
 #[derive(Clone)]
 pub struct Processor<R> {
     host: host::Host,
@@ -442,12 +443,12 @@ impl<R: Rng + Send> Processor<R> {
         let output = host::render(&mut self.host, source, mode, &mut self.rng, scope, budget).map_err(stage_error).and_then(|output| {
             let text = rendered_text(&output, budget)?;
             let mut effects = Vec::new();
-            for write in host::writes(&self.host) {
-                let value = match &write.value {
+            for (name, value) in host::writes(&self.host) {
+                let value = match value {
                     Some(value) => Value::Text(units_text(value, budget)?),
                     None => Value::Undefined,
                 };
-                effects.push(Effect::ChatVariable { name: units_text(&write.key, budget)?, value });
+                effects.push(Effect::ChatVariable { name: units_text(name, budget)?, value });
             }
             Ok(TextOutput { text, effects })
         });
@@ -655,7 +656,7 @@ mod tests {
         let input = |text: &str| Text::from_str(text, &b).unwrap();
         let run = TextContext { run_var: true, ..TextContext::default() };
         let mut p = Processor::new(Snapshot { declined: vec!["screenwidth"], ..database() }, Tape::new(Vec::new()));
-        let output = p.process(&input("{{setvar::mood::sad}}{{addvar::level::2}}{{getvar::mood}}{{getvar::level}}"), &run, &b).unwrap();
+        let output = p.process(&input("{{setvar::mood::glad}}{{addvar::level::2}}{{setvar::mood::sad}}{{getvar::mood}}{{getvar::level}}"), &run, &b).unwrap();
         assert_eq!(output.text.as_unicode(), Some("sad3"));
         let effects: Vec<(String, String)> = output
             .effects
@@ -666,7 +667,7 @@ mod tests {
             })
             .collect();
         assert_eq!(effects, [("mood".to_owned(), "sad".to_owned()), ("level".to_owned(), "3".to_owned())]);
-        let declined = p.process(&input("{{setvar::mood::lost}}{{screenwidth}}"), &run, &b);
+        let declined = p.process(&input("{{setvar::mood::lost}}{{setvar::mood::gone}}{{screenwidth}}"), &run, &b);
         assert_eq!(declined.unwrap_err(), StageError::Unsupported("declined:screenwidth".into()));
         let output = p.process(&input("{{getvar::mood}}{{getvar::level}}"), &TextContext::default(), &b).unwrap();
         assert_eq!((output.text.as_unicode(), output.effects.len()), (Some("sad3"), 0));
@@ -1095,7 +1096,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_time_of_another_type_reads_as_a_number() {
+    fn a_message_time_of_another_type_reads_as_a_number_and_is_listed_as_text() {
         // Text and booleans through ToNumber; an array or object, like a missing time, reads as `?? 0` does.
         let (b, _) = budget(limits());
         let mut source = history_snapshot(&b);
@@ -1103,12 +1104,34 @@ mod tests {
         db.character.as_mut().unwrap().chat.messages = [
             r#"{"role":"user","data":"a","time":"2000"}"#,
             r#"{"role":"char","data":"b","time":true}"#,
-            r#"{"role":"user","data":"c","time":"x"}"#,
+            r#"{"role":"char","data":"c","time":"x"}"#,
             r#"{"role":"char","data":"d","time":[5]}"#,
-            r#"{"role":"user","data":"e","time":null}"#,
+            r#"{"role":"user","data":"e","time":"5000"}"#,
+            r#"{"role":"char","data":"f","time":null}"#,
         ].into_iter().map(|s| risunest_ir::parse_json(s, &b).unwrap()).collect();
         let mut p = Processor::new(source, Tape::new(Vec::new()));
-        assert_eq!(process(&mut p, "{{messageunixtimearray}}", &TextContext::default(), &b).unwrap(), r#"["2000","1","NaN","0","0"]"#);
+        let at = |chat_index| TextContext { chat_index, ..TextContext::default() };
+        assert_eq!(process(&mut p, "{{messageunixtimearray}}", &at(-1), &b).unwrap(), r#"["2000","true","x","5","5000","0"]"#);
+        assert_eq!(process(&mut p, "{{messageidleduration}}", &at(4), &b).unwrap(), "0:00:03");
+    }
+
+    #[test]
+    fn a_search_from_past_the_end_starts_at_the_last_prepared_message() {
+        let (b, _) = budget(limits());
+        let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));
+        let context = TextContext { chat_index: 9, ..TextContext::default() };
+        // The loaded chat has no message there, and the tag stays.
+        for text in ["{{previoususerchat}}", "{{previouscharchat}}", "{{messageidleduration}}"] {
+            assert_eq!(process(&mut p, text, &context, &b).unwrap(), text);
+        }
+        let rows = [r#"{"role":"user","data":"one","time":1000}"#, r#"{"role":"char","data":"two","time":2000}"#,
+            r#"{"role":"user","data":"three","time":63000}"#].map(|s| risunest_ir::parse_json(s, &b).unwrap());
+        p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 3,
+            complete: Some(rows.iter().collect()), rows: rows.into_iter().enumerate().collect(), searches: Vec::new() }),
+            ..CallArgs::default() });
+        for (text, expected) in [("{{previoususerchat}}", "three"), ("{{previouscharchat}}", "two"), ("{{messageidleduration}}", "0:01:02")] {
+            assert_eq!(process(&mut p, text, &context, &b).unwrap(), expected, "{text}");
+        }
     }
 
     #[test]
@@ -1297,6 +1320,35 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(p.process(&input, &run, &b).unwrap_err(), StageError::Cancelled);
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_cancellation_during_a_long_tag_stops_before_the_next_one() {
+        let (b, cancel) = budget(limits());
+        let mut p = Processor::new(database(), Tape::new(Vec::new()));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        p.observe_variables(move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(process(&mut p, &"{{hash::{{getvar::mood}}}}".repeat(8), &TextContext::default(), &b), Err(StageError::Cancelled));
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_list_no_text_can_hold_keeps_its_tag() {
+        let (b, _) = budget(limits());
+        let mut p = Processor::new(database(), Tape::new(Vec::new()));
+        for tag in ["{{range::[1,2,0]}}", "{{range::[1,2,-0]}}", "{{range::[0,9,-1]}}", "{{range::[0,1,1e-30]}}", "{{range::[1e20,2e20]}}",
+            "{{range::[1e20,100000000000000100000,1]}}", "{{range::[-1e999,0]}}", "{{range::[0,99999999]}}",
+            "{{arrayassert::[]::1767225600::x}}", "{{objectassert::[]::1767225600::x}}", "{{objectassert::[]::length::1767225600}}"] {
+            assert_eq!(process(&mut p, &format!("{tag}{{{{user}}}}"), &TextContext::default(), &b).unwrap(), format!("{tag}Mina"));
+        }
+        for (tag, list) in [("{{range::[0,3]}}", r#"["0","1","2"]"#), ("{{range::[2,2,0]}}", "[]"), ("{{range::[5,2]}}", "[]"),
+            ("{{range::[0,1,1e999]}}", r#"["0"]"#), ("{{range::[0,x,0]}}", "[]"), ("{{arrayassert::[1]::3::x}}", r#"[1,null,null,"x"]"#)] {
+            assert_eq!(process(&mut p, tag, &TextContext::default(), &b).unwrap(), list, "{tag}");
+        }
     }
 
     #[test]
