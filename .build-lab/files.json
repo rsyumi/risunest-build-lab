@@ -15315,8 +15315,8 @@
     {
       "path": "src-tauri/src/native_generation/stream_length_tests.rs",
       "mode": "100644",
-      "bytes": 8585,
-      "sha256": "36ffbb46361994af0b04d5df725f397b18a5ed64ed578cf7388901d0a45d110c"
+      "bytes": 9644,
+      "sha256": "a31eac31cb59830586d38e3114c45e52591f2b1e174038069a9f97df54f1f4bb"
     },
     {
       "path": "src-tauri/src/native_generation/sub_request.rs",
@@ -33345,8 +33345,8 @@
     {
       "path": "tests/fixtures/rust-core/providers/google/streams.expected.json",
       "mode": "100644",
-      "bytes": 165550,
-      "sha256": "40d7e347bc158f086ec3b827cfe902fee3b1b6d495c84bbebf7d4c656006cd70"
+      "bytes": 165542,
+      "sha256": "648e7b10ed5ffd592964a32695f91c2897624d59cb3633df0e553dddb807673f"
     },
     {
       "path": "tests/fixtures/rust-core/providers/horde/requests.cases.json",
@@ -33705,8 +33705,8 @@
     {
       "path": "tests/fixtures/rust-core/providers/tools/google.expected.json",
       "mode": "100644",
-      "bytes": 271304,
-      "sha256": "1fed1682a88fbdf8958cdfbc47787658e233c81b44385181e90fd017bd8ed351"
+      "bytes": 279109,
+      "sha256": "a52f597162cb775c8d950e7b2c888e14d2fd4a04df4297a9f5e0bc5a9068212e"
     },
     {
       "path": "tests/fixtures/rust-core/providers/tools/openai.cases.json",

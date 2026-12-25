@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
-  "fixtureSha256": "c4d53b412a1b1c2828feb07d226381692b64164a381fdbb05abfbd3b67ab78a6",
+  "fixtureSha256": "3b9288bbab6c891f1f94ea098baa30183addb3b5346caa90783fffde83236a9e",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
@@ -4713,6 +4713,136 @@
               {
                 "type": "text",
                 "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "stream-same-call-again",
+      "result": {
+        "model": {
+          "id": "gemini-2.5-pro",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasImageInput",
+            "poolSupported",
+            "hasAudioInput",
+            "hasVideoInput",
+            "hasStreaming",
+            "requiresAlternateRole",
+            "geminiThinking",
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "thinking_tokens",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 2,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=AIza-synthetic_key&alt=sse",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Find the synthetic fact.\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]},\"tools\":{\"functionDeclarations\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}"
+            }
+          },
+          {
+            "show": "Look. "
+          },
+          {
+            "show": "Look. "
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=AIza-synthetic_key&alt=sse",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"},{\"functionCall\":{\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},{\"parts\":[{\"functionResponse\":{\"name\":\"synthetic_lookup\",\"response\":{\"data\":\"Fact one.\"}}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]},\"tools\":{\"functionDeclarations\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}"
+            }
+          },
+          {
+            "show": "Look. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\n"
+          },
+          {
+            "show": "Look. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\n\n\nLook. "
+          },
+          {
+            "show": "Look. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\n\n\nLook. "
+          },
+          {
+            "tool": {
+              "name": "synthetic_lookup",
+              "args": {
+                "query": "cats"
+              }
+            }
+          },
+          {
+            "send": {
+              "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=AIza-synthetic_key&alt=sse",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ]
+              ],
+              "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Find the synthetic fact.\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"},{\"functionCall\":{\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},{\"parts\":[{\"functionResponse\":{\"name\":\"synthetic_lookup\",\"response\":{\"data\":\"Fact one.\"}}}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Look. \"},{\"functionCall\":{\"name\":\"synthetic_lookup\",\"args\":{\"query\":\"cats\"}}}]},{\"parts\":[{\"functionResponse\":{\"name\":\"synthetic_lookup\",\"response\":{\"data\":\"Again.\"}}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]},\"tools\":{\"functionDeclarations\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}}"
+            }
+          },
+          {
+            "show": "Look. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\nLook. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\n"
+          },
+          {
+            "show": "Look. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\nLook. \n\n<tool_call>call_1synthetic_lookup</tool_call>\n\n\n\nDone."
+          }
+        ],
+        "outcome": {
+          "type": "streaming"
+        },
+        "stored": {
+          "call_1": {
+            "call": {
+              "id": "call_1",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "cats"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Again."
               }
             ]
           }
