@@ -135,5 +135,5 @@ pub fn read_buffered(reply: &BufferedReply<'_>, context: &ReplyContext<'_>, budg
         Some(_) => return Err(BuildError::Unsupported("result-text-not-text")),
     };
     let cleaned = unstringlize_chat(&text, context.formated, context.char_name, context.user_name, budget)?;
-    Ok(OobaBuffered { result: OobaOutcome::Success(cleaned), failure: None, finish: None })
+    Ok(OobaBuffered { result: OobaOutcome::Success(cleaned), failure: None })
 }

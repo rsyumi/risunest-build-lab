@@ -25,8 +25,6 @@ pub struct BufferedOutcome {
     pub result: Buffered,
     /// Set when the outcome is a failure.
     pub failure: Option<ProviderFailure>,
-    /// `finishReason` or `finishReasons`, in the order of the results.
-    pub finish: Vec<Option<Text>>,
 }
 
 /// The text a failure shows after the `httpError` prefix.
@@ -39,7 +37,7 @@ fn without_prefix(shown: &Text, prefix: &Text, budget: &Budget) -> Result<Text, 
 pub fn read_buffered(reply: &BufferedReply<'_>, context: &ParseContext<'_>, budget: &Budget) -> Result<BufferedOutcome, BuildError> {
     let classified = classify(reply, budget)?;
     let (ok, status, data, category, message) = (classified.ok, classified.status, classified.data(), classified.category.clone(), classified.message.as_ref().map(|text| text.copy(budget)).transpose()?);
-    let (result, finish) = parse_buffered(ok, data, context, budget)?;
+    let result = parse_buffered(ok, data, context, budget)?;
     let failure = match &result {
         Buffered::Fail(shown) => {
             let message = match (&category, message) {
@@ -51,7 +49,7 @@ pub fn read_buffered(reply: &BufferedReply<'_>, context: &ParseContext<'_>, budg
         }
         _ => None,
     };
-    Ok(BufferedOutcome { result, failure, finish })
+    Ok(BufferedOutcome { result, failure })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

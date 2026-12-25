@@ -988,27 +988,36 @@ impl Runtime {
         self.lua.globals().raw_set(name, function)
     }
 
-    /// Pass the positional arguments followed by one named option, without invoking a table's metamethods.
-    pub fn register_async_text(&mut self, name: &str, positional: usize, option: &'static str,
-        callback: impl Fn(&[GateArgument]) -> AsyncText + 'static) -> mlua::Result<()> {
+    /// Passes the positional arguments and the one after them, which holds the options. Converting that one may call
+    /// Lua key metamethods, so no service borrow may span the call.
+    pub fn register_async_text(&mut self, name: &str, positional: usize,
+        callback: impl Fn(&[GateArgument], &VariableValue) -> AsyncText + 'static,
+        reserve: impl Fn(usize) -> Result<Box<dyn std::any::Any>, String> + 'static) -> mlua::Result<()> {
         if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
-        let promise = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?.host_promise.clone();
+        let profile = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?;
+        let (promise, null) = (profile.host_promise.clone(), profile.null.clone());
+        let key_string = self.lua.globals().raw_get::<mlua::Function>("tostring")?;
         let (budget, limits, label) = (self.budget.clone(), self.limits.values, format!("lua-host:{name}"));
         let (slot, panicked) = (self.declined.clone(), self.panicked.clone());
         let function = self.lua.create_function_with_argument_limit(limits.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
-            let option = match arguments.get(positional) {
-                Some(Value::Table(table)) => table.raw_get::<Value>(option)?,
-                _ => Value::Nil,
-            };
             let mut room = limits.utf8_bytes;
             let mut args = Vec::new();
-            for value in (0..positional).map(|i| arguments.get(i).unwrap_or(&Value::Nil)).chain([&option]) {
+            for value in (0..positional).map(|i| arguments.get(i).unwrap_or(&Value::Nil)) {
                 if let Value::String(text) = value {
                     room = room.checked_sub(text.as_bytes().len()).ok_or_else(|| wasmoon::decline_error(lua, &slot, b"lua-host-limit"))?;
                 }
                 args.push(wasmoon::gate_argument(value));
             }
-            let answer = wait_for_owner(lua, &budget, || match guarded(lua, &panicked, || callback(&args)) {
+            let mut conversion = value_input::Input::new(lua, &budget, limits, Some(key_string.clone())).with_null(Some(null.clone())).with_reserver(&reserve);
+            let options = arguments.get(positional).cloned().into_iter().collect();
+            let options = conversion.variables(options).map_err(|error| {
+                if lua.terminal_reason().is_some() { return error; }
+                if wasmoon::is_memory_error(&error) { return wasmoon::decline_error(lua, &slot, b"lua-memory"); }
+                if let Some(label) = value_input::quota_label(&error) { return wasmoon::decline_error(lua, &slot, label.as_bytes()); }
+                if value_input::is_limit(&error) { return wasmoon::decline_error(lua, &slot, b"lua-host-limit"); }
+                error
+            })?.pop().unwrap_or_else(|| VariableValue::undefined(limits));
+            let answer = wait_for_owner(lua, &budget, || match guarded(lua, &panicked, || callback(&args, &options)) {
                 AsyncText::Cancelled => None,
                 answer => Some(answer),
             })?;

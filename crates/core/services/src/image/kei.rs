@@ -1,6 +1,6 @@
 //! The `kei` branch of `generateAIImage`: the prompt posted to the account server with the stored account token, or,
 //! when the stored account has none, the token of the account `localStorage.fallbackRisuToken` holds, which TS also
-//! stores as the database's `account`.
+//! stores as the database's `account` when none is stored.
 
 use super::comfy::json_parse;
 use super::wire::{buffer_text, kept, Body, Fetched};
@@ -14,17 +14,20 @@ impl Generation {
         let Some(device) = self.settings.device.as_ref() else { return Err(ServiceError::Protocol("image-kei-device").into()) };
         let hub_url = units(&device.hub_url);
         let fallback = device.fallback_token.as_ref().map(units);
-        let token = optional(self.settings.get("account", budget)?, &["token"], budget)?;
+        let stored = self.settings.get("account", budget)?;
+        let token = optional(stored, &["token"], budget)?;
         let auth = if token.truthy() {
             stored_string(token, budget)?
         } else {
-            // `db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))`, where a missing item parses as `null`.
+            // `JSON.parse(localStorage.getItem("fallbackRisuToken"))`, where a missing item parses as `null`.
             let parsed = match fallback {
                 Some(source) => json_parse(&source, budget)?,
                 None => Value::Null,
             };
-            let account = self.account.insert(parsed);
-            stored_string(optional(Js::Value(&*account), &["token"], budget)?, budget)?
+            let auth = stored_string(optional(Js::Value(&parsed), &["token"], budget)?, budget)?;
+            // An existing account, such as a sionyw login, stays.
+            if parsed.truthy() && !stored.truthy() { self.account = Some(parsed); }
+            auth
         };
         let server = self.settings.get("keiServerURL", budget)?;
         let url = if server.truthy() { concat(&[&stored_string(server, budget)?, &utf16("/imaggen")]) } else { concat(&[&hub_url, &utf16("/kei/imaggen")]) };
