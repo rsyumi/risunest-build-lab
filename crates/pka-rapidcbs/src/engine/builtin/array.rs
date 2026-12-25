@@ -5,7 +5,7 @@ use rustc_hash::FxHashSet;
 
 use super::{Args, Eval};
 use crate::input::Options;
-use crate::jsimpl::json::{self, Item, ItemsWriter, List, Prop};
+use crate::jsimpl::json::{self, Item, ItemsWriter, Prop};
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn all(args: Args) -> Option<Eval<'static>> {
@@ -43,17 +43,17 @@ pub(super) fn arrayelement(
 	mut args: Args,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
-	let mut items = List::parse(args.next()?);
-	let item = jsimpl::rel_index(args.next_num(), items.len()).and_then(|i| items.nth(i));
+	let items = parse_array(args.next()?);
+	let item = jsimpl::rel_index(args.next_num(), items.len()).map(|i| &items[i]);
 	Some(match item {
 		// `?? 'null'`
 		None | Some(Item::Null) => Eval::borrowed(JsStr::from_str("null")),
 		Some(Item::Bool(b)) => {
-			Eval::borrowed(JsStr::from_str(if b { "true" } else { "false" }))
+			Eval::borrowed(JsStr::from_str(if *b { "true" } else { "false" }))
 		}
-		Some(Item::Num(x)) => Eval::num(x),
+		Some(Item::Num(x)) => Eval::num(*x),
 		Some(Item::Str(s)) => {
-			out.push_str(&s);
+			out.push_str(s);
 			Eval::Scratch
 		}
 		Some(item @ (Item::Array(_) | Item::Object(_))) => {
@@ -71,18 +71,13 @@ pub(super) fn range(
 	let s = args.next()?;
 	// only `start`, `end`, `step` convert; `Number(item)` throws: tag kept
 	let arr: Vec<f64> =
-		List::parse(s).take(3).map(|item| item.to_number()).collect::<Option<_>>()?;
+		parse_array(s).iter().take(3).map(Item::to_number).collect::<Option<_>>()?;
 	let (start, end, step) = match arr[..] {
 		[] => (0.0, f64::NAN, 1.0),
 		[end] => (0.0, end, 1.0),
 		[start, end] => (start, end, 1.0),
 		[start, end, step, ..] => (start, end, step),
 	};
-	// `"0",` is 4 bytes; a list the limit cannot hold keeps its tag, as one that
-	// no JS array holds does
-	if start < end && (end - start) / step > (limit / 4) as f64 {
-		return None;
-	}
 	let cap = if step > 0.0 && start < end {
 		let est = ((end - start) / step).ceil();
 		if est.is_finite() && est > 0.0 {
@@ -103,15 +98,13 @@ pub(super) fn range(
 		out.push_str("\"");
 		jsimpl::push_number(out, i);
 		out.push_str("\"");
-		let next = i + step;
-		// never reaches `end`
-		if next <= i {
-			return None;
-		}
-		i = next;
+		i += step;
 	}
 	out.push_str("]");
-	(out.len() <= limit).then_some(Eval::Scratch)
+	if out.len() > limit {
+		return Some(Eval::Over);
+	}
+	Some(Eval::Scratch)
 }
 
 pub(super) fn makearray(
@@ -167,12 +160,7 @@ pub(super) fn objectassert(
 		dict.push_json(out);
 		return Some(fit(limit, out));
 	}
-	match dict.push_set(out, key, value, limit)? {
-		true => Some(Eval::Scratch),
-		// too long a list: tag kept, see `arrayassert`
-		false if matches!(dict, Item::Array(_)) => None,
-		false => Some(Eval::Over),
-	}
+	Some(if dict.push_set(out, key, value, limit)? { Eval::Scratch } else { Eval::Over })
 }
 
 pub(super) fn element(
@@ -230,17 +218,11 @@ pub(super) fn split(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let Some(mut writer) = ItemsWriter::new(out, limit) else {
-		return Some(Eval::Over);
+	let items: Vec<Item> = match args.next() {
+		None => vec![Item::from(s)],
+		Some(sep) => s.split_js(sep).into_iter().map(Item::Str).collect(),
 	};
-	let written = match args.next() {
-		None => writer.push_str(s),
-		Some(sep) => s.split_js_into(sep, |part| writer.push_str(&part)),
-	};
-	Some(match written.and_then(|()| writer.finish()) {
-		Some(()) => Eval::Scratch,
-		None => Eval::Over,
-	})
+	make_array(limit, &items, out)
 }
 
 pub(super) fn filter(
@@ -249,17 +231,19 @@ pub(super) fn filter(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let items = List::parse(s);
+	let items = parse_array(s);
 	let (nonempty, unique) = match args.next().and_then(JsStr::as_str) {
 		Some("nonempty") => (true, false),
 		Some("unique") => (false, true),
 		_ => (true, true),
 	};
 	let mut seen = FxHashSet::default();
-	let kept = items
+	let kept: Vec<&Item> = items
+		.iter()
 		.filter(|item| !(nonempty && matches!(item, Item::Str(s) if s.is_empty())))
 		// `indexOf` uses `===`
-		.filter(|item| !unique || Key::of(item).is_none_or(|key| seen.insert(key)));
+		.filter(|item| !unique || Key::of(item).is_none_or(|key| seen.insert(key)))
+		.collect();
 	make_array(limit, kept, out)
 }
 
@@ -269,8 +253,9 @@ pub(super) fn arraypush(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let item = args.next().map_or(Item::Null, Item::from);
-	make_array(limit, List::parse(s).chain([item]), out)
+	let mut items = parse_array(s);
+	items.push(args.next().map_or(Item::Null, Item::from));
+	make_array(limit, &items, out)
 }
 
 pub(super) fn arraypop(
@@ -279,9 +264,9 @@ pub(super) fn arraypop(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let items = List::parse(s);
-	let kept = items.len().saturating_sub(1);
-	make_array(limit, items.take(kept), out)
+	let mut items = parse_array(s);
+	items.pop();
+	make_array(limit, &items, out)
 }
 
 pub(super) fn arrayshift(
@@ -290,7 +275,8 @@ pub(super) fn arrayshift(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	make_array(limit, List::parse(s).skip(1), out)
+	let items = parse_array(s);
+	make_array(limit, items.iter().skip(1), out)
 }
 
 pub(super) fn arraysplice(
@@ -299,13 +285,13 @@ pub(super) fn arraysplice(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let items = List::parse(s);
+	let mut items = parse_array(s);
 	let start = args.next_num();
 	let range = jsimpl::splice_range(start, args.next_num(), items.len());
 	// `splice(..., undefined)` inserts `null`
 	let item = args.next().map_or(Item::Null, Item::from);
-	let tail = items.clone().skip(range.end);
-	make_array(limit, items.take(range.start).chain([item]).chain(tail), out)
+	items.splice(range, [item]);
+	make_array(limit, &items, out)
 }
 
 pub(super) fn arrayassert(
@@ -314,26 +300,22 @@ pub(super) fn arrayassert(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let s = args.next()?;
-	let items = List::parse(s);
+	let items = parse_array(s);
 	let len = items.len() as f64;
 	let index = args.next_num();
 	// only valid JS array indices extend
 	if !(index >= len && jsimpl::is_array_index(index)) {
-		return make_array(limit, items, out);
+		return make_array(limit, &items, out);
 	}
 	let holes = (index - len) as usize;
-	// `"null,"` is 5 bytes; a list the limit cannot hold keeps its tag, as one
-	// that no JS string holds does
+	// `"null,"` is 5 bytes
 	if holes.saturating_mul(5) > limit {
-		return None;
+		return Some(Eval::Over);
 	}
 	let value = args.next().map_or(Item::Null, Item::from);
 	// array holes stringify as `null`
-	let tail = iter::repeat_with(|| Item::Null).take(holes).chain([value]);
-	match make_array(limit, items.chain(tail), out)? {
-		Eval::Over => None,
-		list => Some(list),
-	}
+	let tail = iter::repeat_n(&Item::Null, holes).chain([&value]);
+	make_array(limit, items.iter().chain(tail), out)
 }
 
 pub(super) fn spread(
@@ -355,16 +337,16 @@ pub(super) fn join(
 	join_with(limit, s, args.next().unwrap_or(JsStr::from_str(",")), out)
 }
 
-fn make_array<'a>(
+fn make_array<'s, 'a: 's>(
 	limit: usize,
-	items: impl IntoIterator<Item = Item<'a>>,
+	items: impl IntoIterator<Item = &'s Item<'a>>,
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	let Some(mut writer) = ItemsWriter::new(out, limit) else {
 		return Some(Eval::Over);
 	};
 	for item in items {
-		if writer.push_item(&item).is_none() {
+		if writer.push_item(item).is_none() {
 			return Some(Eval::Over);
 		}
 	}
@@ -378,7 +360,7 @@ fn join_with(
 	out: &mut JsString,
 ) -> Option<Eval<'static>> {
 	out.reserve(s.len().min(limit));
-	for (i, item) in List::parse(s).enumerate() {
+	for (i, item) in parse_array(s).iter().enumerate() {
 		if i > 0 {
 			out.push_str(sep);
 		}
@@ -398,16 +380,16 @@ fn join_with(
 enum Key<'a> {
 	Null,
 	Bool(bool),
-	Str(Cow<'a, JsStr>),
+	Str(&'a JsStr),
 	Num(u64),
 }
 
 impl<'a> Key<'a> {
-	fn of(item: &Item<'a>) -> Option<Self> {
+	fn of(item: &'a Item) -> Option<Self> {
 		Some(match item {
 			Item::Null => Self::Null,
 			Item::Bool(b) => Self::Bool(*b),
-			Item::Str(s) => Self::Str(s.clone()),
+			Item::Str(s) => Self::Str(s),
 			Item::Num(x) if x.is_nan() => return None, // `NaN !== NaN`
 			Item::Num(x) => Self::Num((x + 0.0).to_bits()), // `-0 === 0`
 			Item::Array(_) | Item::Object(_) => return None, // objects: by reference
@@ -424,8 +406,9 @@ fn check_bools(mut args: Args, all: bool) -> Option<Eval<'static>> {
 			if all { flags.all(|f| f) } else { flags.any(|f| f) }
 		}
 		None => {
-			let mut flags = List::parse(first)
-				.map(|item| matches!(item, Item::Str(s) if *s == *one));
+			let items = parse_array(first);
+			let mut flags =
+				items.iter().map(|item| matches!(item, Item::Str(s) if **s == *one));
 			if all { flags.all(|f| f) } else { flags.any(|f| f) }
 		}
 	};
@@ -446,9 +429,14 @@ fn fold_numbers<T>(
 			.map(|arg| num(jsimpl::to_number(arg)))
 			.fold(init, f),
 		// `Number(item)` throws: tag kept
-		None => List::parse(first)
+		None => parse_array(first)
+			.iter()
 			.try_fold(init, |acc, item| Some(f(acc, num(item.to_number()?))))?,
 	})
+}
+
+pub(super) fn parse_array(s: &JsStr) -> Vec<Item<'_>> {
+	json::parse(s).unwrap_or_else(|| s.split("§").map(Item::from).collect())
 }
 
 // `parseDict`: bad JSON -> `{}`
