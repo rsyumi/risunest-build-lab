@@ -431,14 +431,12 @@ fn seal(state: &mut State<'_>, start: usize, body: usize) -> Result<()> {
 		Some(i) => state.ctx.get_list_item(ListContext::Messages, i),
 		None => Some(JsStr::from_str("{\"role\":\"char\",\"data\":\"\"}")),
 	};
-	let body = state.buf.block_body(body);
-	let mut item =
-		JsString::with_capacity(limit.min(msg.map_or(0, |m| m.len()) + body.len()));
+	let mut item = JsString::new();
 	// not an object: Risu throws
 	let fits = msg
 		.and_then(Item::parse)
 		.and_then(|m| {
-			m.push_set(&mut item, "data".as_ref(), Some(body), limit)
+			m.push_set(&mut item, "data".as_ref(), Some(state.buf.block_body(body)), limit)
 		})
 		.ok_or(Error::Throw)?;
 	state.tmp.clear();

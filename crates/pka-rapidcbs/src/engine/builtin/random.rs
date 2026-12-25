@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use super::{Args, Eval};
+use super::{Args, Eval, array};
 use crate::input::{Context, ListContext, Options, TextContext};
-use crate::jsimpl::json::{Item, List};
+use crate::jsimpl::json::Item;
 use crate::jsimpl::{self, JsStr, JsString};
 
 pub(super) fn random(
@@ -133,9 +133,9 @@ fn choose(
 		let at = index(count);
 		push(if at == 0 { first } else { args.nth(at - 1).expect("at < count") });
 	} else if first.starts_with("[") && first.ends_with("]") {
-		let mut items = List::parse(first);
-		match items.nth(index(items.len())) {
-			Some(Item::Str(text)) => push(&text),
+		let items = array::parse_array(first);
+		match items.get(index(items.len())) {
+			Some(Item::Str(text)) => push(text),
 			Some(item) => item.push_json(out),
 			None => {} // empty array
 		}
