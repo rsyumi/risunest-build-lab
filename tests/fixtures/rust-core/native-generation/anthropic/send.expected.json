@@ -1099,6 +1099,12 @@
                 "inputTokens": 949,
                 "outputTokens": 1000,
                 "maxContext": 16000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 10,
+                  "persona": 12,
+                  "prompt": 893
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -1399,6 +1405,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -1675,6 +1687,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -1959,6 +1977,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -2243,6 +2267,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -2534,6 +2564,12 @@
                 "inputTokens": 45,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 33,
+                  "description": 4,
+                  "persona": 4,
+                  "prompt": 4
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -2826,6 +2862,12 @@
                 "inputTokens": 45,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 33,
+                  "description": 4,
+                  "persona": 4,
+                  "prompt": 4
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -3110,6 +3152,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -3395,6 +3443,12 @@
                 "inputTokens": 53,
                 "outputTokens": 4096,
                 "maxContext": 8192,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -3724,6 +3778,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -3763,6 +3823,12 @@
                 "inputTokens": 69,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 50,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -4082,6 +4148,10 @@
                 "inputTokens": 42,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 8
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -4410,6 +4480,10 @@
                 "inputTokens": 42,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 8
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -4718,6 +4792,10 @@
                 "inputTokens": 42,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 8
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -5035,6 +5113,10 @@
                 "inputTokens": 42,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 8
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -5342,6 +5424,10 @@
                 "inputTokens": 54,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 20
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -5636,6 +5722,12 @@
                 "inputTokens": 26,
                 "outputTokens": 64,
                 "maxContext": 310,
+                "tokenBreakdown": {
+                  "chat": 7,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -5924,6 +6016,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -6254,6 +6352,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -6293,6 +6397,12 @@
                 "inputTokens": 74,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 55,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -6601,6 +6711,10 @@
                 "inputTokens": 52,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "prompt": 18
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -6903,6 +7017,12 @@
                 "inputTokens": 53,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 34,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -7201,6 +7321,12 @@
                 "inputTokens": 45,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 33,
+                  "description": 4,
+                  "persona": 4,
+                  "prompt": 4
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -7555,6 +7681,12 @@
                 "inputTokens": 202,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 183,
+                  "description": 6,
+                  "persona": 6,
+                  "prompt": 7
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",
@@ -7917,6 +8049,12 @@
                 "inputTokens": 169,
                 "outputTokens": 1000,
                 "maxContext": 4000,
+                "tokenBreakdown": {
+                  "chat": 157,
+                  "description": 4,
+                  "persona": 4,
+                  "prompt": 4
+                },
                 "stageTimingKeys": [
                   "stage1",
                   "stage2",

@@ -102,6 +102,7 @@ async function capture(entry: Case, stream: boolean) {
     const gemini = family === 'gemini'
     const urlForSend = stream && gemini ? route.url.replace(':generateContent?', ':streamGenerateContent?') + '&alt=sse' : route.url
     const success = entry.responses.at(-1) === 'answer'
+    const intercepted = success || (gemini && entry.responses.at(-1) === 'empty')
     const runtime = await installCase(databaseFor(base, {
         root: {
             ...route.root, usePlainFetch: true, useStreaming: stream, requestRetrys: entry.retries ?? 0, antiServerOverloads: !stream && gemini && success,
@@ -147,7 +148,7 @@ async function capture(entry: Case, stream: boolean) {
     const rounds: (Input & { answer: string })[] = []
     let recording = true
     const plugin = 'synthetic-family-interceptor'
-    if (success) bodyIntercepterStore.push({ id: plugin, callback: async (body: Input['body'], label: string) => {
+    if (intercepted) bodyIntercepterStore.push({ id: plugin, callback: async (body: Input['body'], label: string) => {
         if (recording) inputs.push({ label, body: JSON.parse(JSON.stringify(body)) })
         if (label === 'meta_gemini' || label === 'meta_gemini_stream') return
         const value = typeof body === 'string' ? JSON.parse(body) : body
@@ -179,9 +180,9 @@ async function capture(entry: Case, stream: boolean) {
     expect(unexpected, id).toEqual([])
     expect(requests, id).toHaveLength(replies.length)
     expect(returned, id).toBe(stream || success || gemini)
-    if (success) {
+    if (intercepted) {
         const labels = stream
-            ? gemini ? ['gemini_base_stream', ...replies.slice(1).map(() => 'gemini_tool'), 'meta_gemini_stream']
+            ? gemini ? ['gemini_base_stream', 'gemini_tool', 'meta_gemini_stream']
                 : ['openai_response_api_streaming', 'openai_response_api_tool']
             : gemini ? ['gemini_base', 'meta_gemini', 'gemini_base', 'gemini_base', 'meta_gemini'] : replies.map(() => route.label)
         expect(rounds.map(round => round.label), id).toEqual(labels)
@@ -207,15 +208,11 @@ async function capture(entry: Case, stream: boolean) {
     if (stream) {
         expect(visibleStates, id).toContain(intro)
         expect(visibleStates.at(-1), id).toBe(text)
-        // Gemini retains the prior call at EOF with no chunks. Preserve the TS trace for replay comparison.
-        const repeated = gemini && entry.responses.includes('empty')
-        expect(text!.split(marker).length - 1, id).toBe(repeated ? 2 : gemini && !success ? 0 : 1)
+        expect(text!.split(marker).length - 1, id).toBe(gemini && entry.responses.at(-1) === 'failure' ? 0 : 1)
         if (gemini) {
-            const output = expect.objectContaining({ parts: [expect.objectContaining({
+            expect(requests[1].contents, id).toContainEqual(expect.objectContaining({ parts: [expect.objectContaining({
                 functionResponse: expect.objectContaining({ name: call.name }),
-            })] })
-            expect(requests[1].contents, id).toContainEqual(output)
-            if (repeated) expect((requests[2].contents as unknown[]).slice(-3), id).toEqual([output, expect.anything(), output])
+            })] }))
         } else {
             expect(requests[1].input, id).toContainEqual(expect.objectContaining({ type: 'function_call_output', call_id: call.id }))
         }

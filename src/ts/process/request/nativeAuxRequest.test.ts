@@ -552,19 +552,19 @@ it('refuses a V3 call while plugins that need consent wait', async () => {
 })
 
 it.each([
-    { pairs: [['char', 'first'], ['char', 'first'], ['char', '']] },
-    { pairs: [] },
-])('delivers the exact V3 multi-generation choices $pairs', async ({ pairs }) => {
+    { pairs: [['char', 'first'], ['char', 'first'], ['char', '']], reasons: ['stop', undefined, 'length'] },
+    { pairs: [], reasons: undefined },
+])('delivers the exact V3 multi-generation choices $pairs', async ({ pairs, reasons }) => {
     const run = await modelGuest()
     getDatabase().genTime = 3
     let options: unknown
     bridge(request => {
         options = request.options
-        return { type: 'multiline', result: structuredClone(pairs) }
+        return JSON.parse(JSON.stringify({ type: 'multiline', result: pairs, finishReasons: reasons }))
     })
     const reply = await run({ mode: 'model', messages: input().formated, staticModel: 'gpt4o' })
     expect(options).toMatchObject({ direct: true, staticModel: 'gpt4o', genTime: 3 })
-    expect(reply.result).toStrictEqual({ type: 'multiline', result: pairs })
+    expect(reply.result).toStrictEqual({ type: 'multiline', result: pairs, ...(reasons && { finishReasons: reasons }) })
 })
 
 it('sends only active n overrides in order when V3 settings change before a save', async () => {

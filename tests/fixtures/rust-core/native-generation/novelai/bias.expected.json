@@ -3,10 +3,10 @@
   "generator": "benchmarks/generation-send/novellist-send.oracle.test.ts",
   "fixtureSha256": "a5da47190c3723fdc5a2bd66a248801712135dd60c9641011abc1be9f1c2b6a1",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "02387a3abac8415980e5607b4a71ab4696173a0c6475965087e7300ce9c4659b",
-    "src/ts/process/request/request.ts": "b5575467b5cb4e1f8bb1ac0ab330859ec758785fbee0e2e97dfaa9ff57711e1c",
-    "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
-    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b"
+    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

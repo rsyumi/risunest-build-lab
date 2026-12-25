@@ -34,6 +34,8 @@ pub(crate) enum Response {
         model: Option<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<ReplyImage>,
+        #[serde(rename = "finishReason", skip_serializing_if = "Option::is_none")]
+        finish: Option<String>,
     },
     Multiline {
         #[serde(rename = "type")]
@@ -41,6 +43,8 @@ pub(crate) enum Response {
         result: Vec<(MessageRole, String)>,
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(rename = "finishReasons", skip_serializing_if = "Vec::is_empty")]
+        finish: Vec<Option<String>>,
     },
     Failure {
         #[serde(rename = "type")]
@@ -321,14 +325,18 @@ impl Prepared {
         let answer = run_targets(&mut self.plan, &self.request, context, cancel, self.bans.take(), None).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         let images = self.plan.take_images();
+        let direct = self.plan.direct;
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {
-            Ok(Answer { reply: HostReply::Llm(Ok(output)), model, .. }) => match (output.shape, output.texts.as_slice()) {
-                (OutputShape::Text, [text]) => Response::Success { kind: "success", result: saved_text(text), model, images },
+            Ok(Answer { reply: HostReply::Llm(Ok(output)), model, flags }) => match (output.shape, output.texts.as_slice()) {
+                // Only a plugin gets to see why the model ended its reply.
+                (OutputShape::Text, [text]) => Response::Success { kind: "success", result: saved_text(text), model, images,
+                    finish: flags.finish.first().filter(|_| direct).cloned().flatten() },
                 // The progress view may have shown part of this text. The reply always carries all of it.
-                (OutputShape::Streamed, [text]) => Response::Success { kind: "streaming", result: saved_text(text), model, images },
+                (OutputShape::Streamed, [text]) => Response::Success { kind: "streaming", result: saved_text(text), model, images, finish: None },
                 (OutputShape::Multiline(roles), texts) if roles.len() == texts.len() =>
-                    Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model },
+                    Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model,
+                        finish: if direct { flags.finish.to_vec() } else { Vec::new() } },
                 _ => Response::fail("Unexpected response type".into(), false),
             },
             Ok(Answer { reply: HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })), model, flags }) => {

@@ -3613,6 +3613,7 @@
       "result": {
         "type": "fail",
         "result": "Unknown Plugin detected. Please change the model or enable the corresponding plugin.",
+        "noRetry": false,
         "model": "custom"
       }
     },
@@ -3900,6 +3901,65 @@
       }
     },
     {
+      "id": "direct-finish-reason",
+      "mode": "model",
+      "settings": {},
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "expectedModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accep"
+                },
+                "finish_reason": "length"
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accep",
+        "finishReason": "length"
+      }
+    },
+    {
       "id": "direct-failure",
       "mode": "model",
       "settings": {
@@ -4048,6 +4108,90 @@
             "char",
             "Second choice"
           ]
+        ],
+        "finishReasons": [
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "id": "direct-multigen-reasons",
+      "mode": "model",
+      "settings": {
+        "genTime": 2
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "staticModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "First tide."
+                }
+              },
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second tide."
+                },
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "n": 2
+          }
+        }
+      ],
+      "result": {
+        "type": "multiline",
+        "result": [
+          [
+            "char",
+            "First tide."
+          ],
+          [
+            "char",
+            "Second tide."
+          ]
+        ],
+        "finishReasons": [
+          null,
+          "stop"
         ]
       }
     },
@@ -11610,13 +11754,15 @@
                 "message": {
                   "role": "assistant",
                   "content": "First tide."
-                }
+                },
+                "finish_reason": "stop"
               },
               {
                 "message": {
                   "role": "assistant",
                   "content": "Second tide."
-                }
+                },
+                "finish_reason": "stop"
               }
             ]
           }
@@ -11655,6 +11801,10 @@
             "char",
             "Second tide."
           ]
+        ],
+        "finishReasons": [
+          "stop",
+          "stop"
         ]
       }
     },
@@ -11696,13 +11846,15 @@
                 "message": {
                   "role": "assistant",
                   "content": "First tide."
-                }
+                },
+                "finish_reason": "stop"
               },
               {
                 "message": {
                   "role": "assistant",
                   "content": "Second tide."
-                }
+                },
+                "finish_reason": "stop"
               }
             ]
           }
@@ -11743,6 +11895,10 @@
             "char",
             "Second tide."
           ]
+        ],
+        "finishReasons": [
+          "stop",
+          "stop"
         ],
         "model": "gpt4o"
       },

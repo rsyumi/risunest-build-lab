@@ -1618,7 +1618,7 @@ async fn manual_compatible_continue_matches_the_ts_wire_and_reopened_storage() {
         let result = &case["result"];
         let db = &result["database"];
         let stop = result["aborted"] == 1;
-        let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":" Additional text."}}]}"#, true).await;
+        let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":" Additional text."},"finish_reason":"stop"}]}"#, true).await;
         let mut root = db["root"].clone();
         let mut preset = db["preset"].clone();
         for url in [&mut root["forceReplaceUrl"], &mut preset["forceReplaceUrl"]] {

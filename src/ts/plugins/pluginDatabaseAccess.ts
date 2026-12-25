@@ -2014,11 +2014,6 @@ export function createPluginDatabaseAccess(
                 try { return write.scriptWait } finally { if (write !== hold) write.release() }
             }
             const calledAt = runtime.revision
-            /** What the plugin read before the call of each reply that a running native send stored, by conversation. */
-            const nativeReads = new Map(runtime.getNativeGenerationGuards().map(({ characterId, conversationId }) => [
-                JSON.stringify([characterId, conversationId]),
-                readBaselines.readMessageDigest(characterId, conversationId, runtime.getNativeReplySince({ characterId, conversationId }, turn.nativeSends!)?.messageId),
-            ]))
             /** As beside a response that the page writes, a list replaces the messages around the stored reply of a native send. */
             const listBesideNativeReply = async (reader: ScopedRevisionReader, { characterId, conversationId, messages }: PluginWholeMessageIntent): Promise<ConversationMutation[] | null> => {
                 const reply = runtime.getNativeReplySince({ characterId, conversationId }, turn.nativeSends!)
@@ -2026,9 +2021,8 @@ export function createPluginDatabaseAccess(
                 const stored = (await reader.readConversation(characterId, conversationId))?.value.message ?? []
                 const index = stored.findIndex(({ chatId }) => chatId === reply.messageId)
                 if (index < 0) return null
-                // The list does not change a reply that was stored during the call, or that the plugin passed back as it read it.
-                const read = nativeReads.get(JSON.stringify([characterId, conversationId]))
-                const list = messages.map((message) => message.chatId === reply.messageId && (reply.revision > calledAt || pluginMessageDigest(message) === read) ? stored[index] : message)
+                // What the send stored during the call is newer than the reply in the list.
+                const list = reply.revision > calledAt ? messages.map((message) => message.chatId === reply.messageId ? stored[index] : message) : messages
                 return planGenerationSetterRanges(undefined, list, stored, new Set([index])).ranges.map(({ start, before, messages }) => (
                     { type: 'replace-range', characterId, conversationId, start, deleteCount: before.length, messages }))
             }

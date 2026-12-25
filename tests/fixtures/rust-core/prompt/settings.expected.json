@@ -9,7 +9,7 @@
     "src/ts/storage/persistentDataStoreFactory.ts": "70c4759b3a431b149d4045323bc81d480f05ffeaa48673ee64b198db158b98a7",
     "src/ts/storage/indexedDbPersistentDataStore.ts": "808b7891e996b96fe6d02e20512a6395703becb44255179269fdd5e52d77eff4",
     "src/ts/storage/persistentDataRuntime.svelte.ts": "36dfe49d65780f5d7aaed175cbb9c310c80ab8358768050baa14de59dd485c2d",
-    "src/ts/storage/persistentDataRuntime.ts": "53f00bfc002f755e1c5033d6d195619fa99f2622e7f1f03bd4b51da39e872231",
+    "src/ts/storage/persistentDataRuntime.ts": "2e794281bc315c2178b6cfb3cda6858f2eb8e3af0d64569416e22e115e403e33",
     "src/ts/storage/saveCoordinator.ts": "918b7ca3c27f35139322efe805dd2beff3f7d0ec17a251bc06dfb1fea1a3b157",
     "src/ts/storage/persistentBootstrap.ts": "d8a58e0226305d94dd80ad14a048f468064d1cc221320ba8f6abdebbb6843f7b",
     "src/ts/storage/databasePreparation.ts": "673d34f412aa30243c220a691581d90d9a9e26a7fc8d128268b062d1f5ea3969",
