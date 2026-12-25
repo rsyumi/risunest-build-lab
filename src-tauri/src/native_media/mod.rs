@@ -191,6 +191,7 @@ impl InlayEncodeOptions {
             format: match root["risunestInlayFormat"].as_str() {
                 Some("original") => InlayEncodeFormat::Original,
                 Some("png") => InlayEncodeFormat::Png,
+                Some("jpeg") => InlayEncodeFormat::Jpeg,
                 _ => defaults.format,
             },
             quality: rounded("risunestInlayWebpQuality", f64::from(defaults.quality)).clamp(1.0, 100.0) as u8,
@@ -198,6 +199,7 @@ impl InlayEncodeOptions {
             skip_reencode: root["risunestInlaySkipReencode"].as_bool().unwrap_or(true),
             animation_max_fps: rounded("risunestInlayAnimationMaxFps", 0.0).clamp(0.0, f64::from(MAX_INLAY_ANIMATION_FPS)) as u32,
             animation_decode_bytes: if low_spec { 64 * 1024 * 1024 } else { defaults.animation_decode_bytes },
+            preserve_metadata: root["inlayPreserveMetadata"].as_bool().unwrap_or(false),
         }
     }
 }

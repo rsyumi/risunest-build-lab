@@ -3381,8 +3381,8 @@
     {
       "path": "crates/core/formats/src/database_defaults.rs",
       "mode": "100644",
-      "bytes": 38792,
-      "sha256": "9f92e95c7ce802a9e7b21a93300f36544285ce6cd4a60f71762f3bfc084fc48d"
+      "bytes": 38801,
+      "sha256": "ae1ad442b92022c3cdb3a9f7370c80020853c814be118b9a354df2fa9c507be7"
     },
     {
       "path": "crates/core/formats/src/defaults_constants.json",
@@ -15561,8 +15561,8 @@
     {
       "path": "src-tauri/src/native_media/mod.rs",
       "mode": "100644",
-      "bytes": 40341,
-      "sha256": "f49434f570b7cb0893f57a2b49855345f2ea3a8ce86c4f80438a6d645bb2d675"
+      "bytes": 40487,
+      "sha256": "b5c9c7426597e89f55546826ad14a545a92422f9e056042ec07749358269218d"
     },
     {
       "path": "src-tauri/src/native_media/persona.rs",
@@ -15615,8 +15615,8 @@
     {
       "path": "src-tauri/src/native_media/tests.rs",
       "mode": "100644",
-      "bytes": 55174,
-      "sha256": "efcf32d336459c9154d7dda9f32e8a795bae7bd005e996797cbc9ac3010e90b3"
+      "bytes": 55798,
+      "sha256": "b9ec6412c386ee49b7f287daa059be0ad112165fca83f7157f90dffe1884679b"
     },
     {
       "path": "src-tauri/src/native_media/thumbnail.rs",

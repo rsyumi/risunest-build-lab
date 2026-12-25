@@ -328,7 +328,7 @@ fn chat_load_pages(value: Option<&Value>, fallback: f64, budget: &Budget) -> Res
 /// (`src/ts/storage/blobStore.ts:24-44`), which only accepts finite numbers and booleans as they are.
 fn inlay_options(data: &mut Value, inlay: &Value, budget: &Budget) -> Result<(), StageError> {
     let format = match field(data, "risunestInlayFormat", budget)? {
-        Some(format) if is_text(Some(format), "png") || is_text(Some(format), "original") => copy(format, budget)?,
+        Some(format) if ["png", "original", "jpeg"].iter().any(|name| is_text(Some(format), name)) => copy(format, budget)?,
         _ => text("webp", budget)?,
     };
     set(data, "risunestInlayFormat", format, budget)?;

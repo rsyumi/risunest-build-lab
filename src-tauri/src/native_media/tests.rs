@@ -689,6 +689,16 @@ fn generated_inlay_uses_send_settings() {
     assert_eq!((metadata.width, metadata.height), (Some(5), Some(3)));
     let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (5, 3));
+
+    let source = with_png_texts(&encoded_fixture(ImageFormat::Png, 20, 10), &[("Software", "NovelAI")]);
+    for kept in [false, true] {
+        let options = InlayEncodeOptions::for_generation(&json!({
+            "risunestInlayFormat": "jpeg", "risunestInlayMaxDimension": 5, "inlayPreserveMetadata": kept,
+        }), false);
+        let (jpeg, metadata) = super::encode_generated_inlay(&ipc, "generated", source.clone(), options).unwrap();
+        assert_eq!(metadata.mime, "image/jpeg");
+        assert_eq!(holds(&jpeg, b"NovelAI"), kept);
+    }
 }
 
 #[test]
@@ -724,6 +734,7 @@ fn configurable_inlay_encoding_resizes_before_webp_encoding() {
         skip_reencode: false,
         animation_max_fps: 0,
         animation_decode_bytes: default_animation_decode_bytes(),
+        preserve_metadata: false,
     }))
     .unwrap();
     assert_eq!((result.metadata.width, result.metadata.height), (Some(100), Some(33)));
@@ -742,6 +753,7 @@ fn a_still_wider_than_webp_allows_is_stored_as_it_arrived() {
             skip_reencode: false,
             animation_max_fps: 0,
             animation_decode_bytes: default_animation_decode_bytes(),
+            preserve_metadata: false,
         };
         let result = std::panic::catch_unwind(|| encode_inlay_image("wide", &source, "wide.png", Some(options)));
         let Ok(Ok(result)) = result else { panic!("a {width} px wide still failed instead of being stored") };
