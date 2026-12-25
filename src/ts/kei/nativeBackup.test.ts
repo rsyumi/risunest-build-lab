@@ -9,20 +9,19 @@ import * as mobileTasks from '../mobileBackgroundTask'
 
 function nativeRuntime() {
     const release = vi.fn(async () => undefined)
-    const acquireCurrentRevision = vi.fn(
-        async (): Promise<PersistentRevisionLease> => createLeaseStub(
-            { revision: 7, release },
+    const acquireRevision = vi.fn(
+        async (revision: number): Promise<PersistentRevisionLease> => createLeaseStub(
+            { revision, release },
             { [nativePersistentRevisionLease]: 'lease-7' },
         ),
     )
     const flushPendingData = vi.fn(async () => undefined)
     const runtime = {
-        // A native send has stored a revision that the page has not taken over yet.
-        revision: 6,
-        store: { acquireCurrentRevision },
+        revision: 7,
+        store: { acquireRevision },
         flushPendingData,
     } as unknown as PersistentDataRuntime
-    return { runtime, acquireCurrentRevision, flushPendingData, release }
+    return { runtime, acquireRevision, flushPendingData, release }
 }
 
 describe('tryNativeKeiBackup', () => {
@@ -50,6 +49,7 @@ describe('tryNativeKeiBackup', () => {
         ).resolves.toBe(true)
 
         expect(harness.flushPendingData).toHaveBeenCalledWith('kei-auto-backup')
+        expect(harness.acquireRevision).toHaveBeenCalledWith(7)
         expect(invoke).toHaveBeenCalledWith('pds_kei_backup_upload', {
             lease: 'lease-7',
             url: 'https://kei.example/autobackup/save',
@@ -81,14 +81,14 @@ describe('tryNativeKeiBackup', () => {
         ).resolves.toBe(false)
 
         expect(harness.flushPendingData).not.toHaveBeenCalled()
-        expect(harness.acquireCurrentRevision).not.toHaveBeenCalled()
+        expect(harness.acquireRevision).not.toHaveBeenCalled()
         expect(invoke).not.toHaveBeenCalled()
     })
 
     it('rejects after releasing a non-native revision lease', async () => {
         const harness = nativeRuntime()
         const release = vi.fn(async () => undefined)
-        harness.acquireCurrentRevision.mockResolvedValueOnce(createLeaseStub({ revision: 7, release }))
+        harness.acquireRevision.mockResolvedValueOnce(createLeaseStub({ revision: 7, release }))
         const invoke = vi.fn()
 
         await expect(
@@ -139,9 +139,9 @@ describe('tryNativeKeiBackup', () => {
 describe('runNativeKeiBackupJob', () => {
     it('releases a missing native lease once without submitting a job', async () => {
         const harness = nativeRuntime()
-        const lease = await harness.acquireCurrentRevision()
+        const lease = await harness.acquireRevision(7)
         delete (lease as any)[nativePersistentRevisionLease]
-        harness.acquireCurrentRevision.mockResolvedValueOnce(lease)
+        harness.acquireRevision.mockResolvedValueOnce(lease)
         const invoke = vi.fn()
         await expect(runNativeKeiBackupJob({
             runtime: harness.runtime, url: 'https://kei.example/autobackup/save',
@@ -160,7 +160,7 @@ describe('runNativeKeiBackupJob', () => {
             runtime: harness.runtime, url: 'https://kei.example/autobackup/save',
             accountId: 'account-1', token: 'synthetic-token',
         }, { isTauri: () => true, invoke }, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
-        expect(harness.acquireCurrentRevision).not.toHaveBeenCalled()
+        expect(harness.acquireRevision).not.toHaveBeenCalled()
         expect(harness.release).not.toHaveBeenCalled()
         expect(invoke).not.toHaveBeenCalled()
     })

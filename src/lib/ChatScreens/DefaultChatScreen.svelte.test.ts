@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get, writable } from 'svelte/store'
 import { language } from 'src/lang'
-import { DBState, onboardingModalStore, ScriptDisplayRebuildPointer } from 'src/ts/stores.svelte'
+import { DBState, onboardingModalStore, ScriptDisplayRebuildPointer, ScrollToMessageStore } from 'src/ts/stores.svelte'
 import { createConversationSummaryStubFromChat } from 'src/ts/storage/conversationResidency'
 import { attachHistoryWindow } from 'src/ts/process/historyWindowIndex'
 import type { Chat } from 'src/ts/storage/database.svelte'
@@ -15,6 +15,8 @@ import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, type GenerationEndRecord } from 'src/ts/process/generationEnd'
 import { ActiveConversationSession, ConversationSessionInactiveError } from 'src/ts/storage/activeConversationSession'
 import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator'
+import { createMetadataOnlySelectedConversation } from 'src/ts/storage/selectedConversationLifecycle'
+import { captureChatMessageTarget } from 'src/ts/chatMessageUi'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 import { RISU_APP_INTERNAL_DRAG_TYPE } from 'src/ts/dragTypes'
@@ -22,8 +24,8 @@ import { RISU_APP_INTERNAL_DRAG_TYPE } from 'src/ts/dragTypes'
 const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
     bounded: false, native: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
     historyLimit: false, targetCaptures: 0, openWindow: vi.fn(), notify: vi.fn(async () => {}), scope: { finish: vi.fn(), release: vi.fn() }, createScope: vi.fn(),
-    translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
-    viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
+    translate: vi.fn(), acquireRevision: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
+    viewport: { jumpTo: vi.fn(async (_index: number) => true), jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
     nativeInputAvailable: false, nativeInput: vi.fn(), runtime: 'web' as 'web' | 'tauri',
 }))
@@ -53,6 +55,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
     getPersistentDataRuntime: () => ({
         captureSelectedConversationTarget: () => mocks.bounded || mocks.native || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
+        store: { acquireRevision: mocks.acquireRevision },
         acknowledgeGenerationCompletion: async () => {},
         getStorageAuthorityEpoch: () => 1,
         captureSelectedConversationAuthority: () => ({ totalMessages: 1500 }),
@@ -192,6 +195,64 @@ it('shows the scroll buttons for a while after the chat scrolls and runs each mo
     mocks.chatsProps.onScrollMove()
     await domSettled()
     expect(nav.classList.contains('invisible')).toBe(false)
+})
+
+/** A message of a chat that is loaded whole, and the return of that chat to its window. */
+function sessionTarget() {
+    mocks.bounded = true
+    const character = DBState.db.characters[0]
+    character.chats = [
+        { id: 'chat', message: [{ role: 'user', data: 'Question', chatId: 'question' }, { role: 'char', data: 'Answer', chatId: 'answer' }] },
+        { id: 'other', message: [{ role: 'char', data: 'Elsewhere', chatId: 'elsewhere' }] },
+    ] as any
+    const conversation = character.chats[0]
+    const session = mocks.session = new ActiveConversationSession({ characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1 })
+    const target = captureChatMessageTarget({
+        absoluteIndex: 1, captureCurrent: () => ({ character, conversation }), getCurrentSession: () => session,
+    })
+    expect(target?.kind).toBe('session')
+    mocks.viewport.jumpTo.mockClear()
+    return { target, end() {
+        session.invalidate()
+        mocks.session = null
+        character.chats[0] = createMetadataOnlySelectedConversation(conversation)
+    } }
+}
+const windowOf = (messages: any[]) => ({ revision: 1, release: async () => {}, readConversationWindow: async ({ conversationId, anchorMessageId }: any) => {
+    const startIndex = messages.findIndex(message => message.chatId === anchorMessageId)
+    return startIndex < 0 ? null : { revision: 1, value: { characterId: 'character', conversationId, startIndex, endIndex: startIndex + 1, messages: [messages[startIndex]] } }
+} })
+
+it('goes to a bookmarked message by its ID when the whole chat was let go before the jump, or tells that it is gone', async () => {
+    const { target, end } = sessionTarget()
+    end()
+    mocks.acquireRevision.mockResolvedValue(windowOf([{ chatId: 'new' }, { chatId: 'question' }, { chatId: 'answer' }]))
+    ScrollToMessageStore.set(target)
+    await vi.waitFor(() => expect(mocks.viewport.jumpTo.mock.calls.map(([index]) => index)).toEqual([2]))
+    await domSettled()
+    expect(mocks.error).not.toHaveBeenCalled()
+
+    mocks.acquireRevision.mockResolvedValue(windowOf([]))
+    ScrollToMessageStore.set(target)
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith(language.bookmarkActionFailed))
+    expect(mocks.viewport.jumpTo).toHaveBeenCalledOnce()
+})
+
+it.each(['before', 'during'])('leaves a chat opened %s the jump to a bookmarked message alone', async (moment) => {
+    const { target, end } = sessionTarget()
+    const openOther = () => {
+        end()
+        DBState.db.characters[0].chatPage = 1
+        mocks.target = { ...mocks.target, conversationId: 'other', navigationGeneration: 2 }
+    }
+    mocks.acquireRevision.mockResolvedValue(windowOf([{ chatId: 'answer' }]))
+    if (moment === 'before') openOther()
+    else mocks.viewport.jumpTo.mockImplementationOnce(async () => { openOther(); return false })
+    ScrollToMessageStore.set(target)
+    await domSettled()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(mocks.viewport.jumpTo).toHaveBeenCalledTimes(moment === 'before' ? 0 : 1)
+    expect(mocks.error).not.toHaveBeenCalled()
 })
 
 it('keeps the scroll buttons hidden while the chat menu is open', async () => {

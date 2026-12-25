@@ -67,7 +67,6 @@ const DATABASE_VERSION = 1
 const DATABASE_SCHEMA_ID = 'risunest-persistent-data-v1'
 const MESSAGE_PAGE_SIZE = 128
 const SNAPSHOT_LEASE_TTL_MS = 24 * 60 * 60 * 1000
-const CURRENT_REVISION_ATTEMPTS = 3
 const MAX_INDEX_VALUE = Number.MAX_SAFE_INTEGER
 // Add every generation-scoped record family here so lease COW and cleanup cannot omit it.
 const INDEXED_GENERATION_STORE_NAMES = [
@@ -1186,17 +1185,6 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         } as Database
         await transactionDone(transaction)
         return projectSelectionIndexes(result)
-    }
-
-    /** Another tab can commit between the two steps, so a few newer revisions are followed. */
-    async acquireCurrentRevision(): Promise<PersistentRevisionLease> {
-        for (let attempt = 1; ; attempt++) {
-            try {
-                return await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                if (!(error instanceof RevisionConflictError) || attempt >= CURRENT_REVISION_ATTEMPTS) throw error
-            }
-        }
     }
 
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {

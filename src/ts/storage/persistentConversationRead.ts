@@ -1,6 +1,8 @@
 import { safeStructuredClone } from '../safeStructuredClone'
 import {
     CONVERSATION_RANGE_MAX_LIMIT,
+    readCurrentRevision,
+    RevisionConflictError,
     type CharacterDetail,
     type ConversationWindow,
     type DataRevision,
@@ -12,6 +14,8 @@ import {
     releasePersistentRevisionLease,
     withPersistentRevisionLease,
 } from './persistentRecordIterator'
+
+const REVISION_ACQUIRE_ATTEMPTS = 3
 
 export class PersistentConversationReadCancelledError extends Error {
     constructor() {
@@ -81,22 +85,36 @@ export async function acquireCurrentPersistentRevision(
     generation: number,
     signal?: AbortSignal,
 ): Promise<PersistentRevisionLease> {
-    assertCurrent(dependencies, generation, signal)
-    const lease = await dependencies.store.acquireCurrentRevision()
-    try {
+    for (let attempt = 0; attempt < REVISION_ACQUIRE_ATTEMPTS; attempt++) {
         assertCurrent(dependencies, generation, signal)
-    } catch (error) {
+        const revision = await readCurrentRevision(dependencies.store)
+        assertCurrent(dependencies, generation, signal)
         try {
-            await releasePersistentRevisionLease(lease)
-        } catch (releaseError) {
-            console.error(
-                'Persistent conversation revision release failed after current-read validation failed',
-                releaseError,
-            )
+            const lease = await dependencies.store.acquireRevision(revision)
+            try {
+                assertCurrent(dependencies, generation, signal)
+            } catch (error) {
+                try {
+                    await releasePersistentRevisionLease(lease)
+                } catch (releaseError) {
+                    console.error(
+                        'Persistent conversation revision release failed after current-read validation failed',
+                        releaseError,
+                    )
+                }
+                throw error
+            }
+            return lease
+        } catch (error) {
+            if (
+                !(error instanceof RevisionConflictError) ||
+                attempt === REVISION_ACQUIRE_ATTEMPTS - 1
+            ) {
+                throw error
+            }
         }
-        throw error
     }
-    return lease
+    throw new Error('Unable to acquire persistent revision')
 }
 
 export async function readPinnedSelectedConversationWindow(

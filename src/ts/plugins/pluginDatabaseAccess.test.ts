@@ -2168,25 +2168,33 @@ describe('plugin database access', () => {
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(2)
     })
 
-    it('copies the settings of a scalable character snapshot again when a commit lands before its pin', async () => {
+    it('retries a scalable character snapshot when current revision acquisition races a commit', async () => {
         const harness = createHarness()
+        const stale = {
+            username: 'Stale',
+            characters: [{ type: 'character', chaId: 'stale', name: 'Stale', chats: [] }],
+        } as unknown as Database
         const current = {
             username: 'Current',
             characters: [{ type: 'character', chaId: 'current', name: 'Current', chats: [] }],
         } as unknown as Database
-        harness.pinnedDatabases.push(current, current)
+        harness.pinnedDatabases.push(stale, current)
         vi.mocked(harness.store.readRevision)
             .mockResolvedValueOnce(4)
             .mockResolvedValueOnce(5)
-        const acquirePinnedReader = vi.mocked(harness.store.acquireRevision).getMockImplementation()!
-        harness.store.acquireCurrentRevision = vi.fn(async () => {
-            const reader = await acquirePinnedReader(5)
-            harness.compatibilityDatabase.username = 'Edit after pinning'
-            return reader
-        }).mockImplementationOnce(async () => {
-            harness.compatibilityDatabase.username = 'Edit at revision 5'
-            return acquirePinnedReader(5)
-        })
+        const acquireRevision = vi.mocked(harness.store.acquireRevision)
+        const acquirePinnedReader = acquireRevision.getMockImplementation()!
+        acquireRevision
+            .mockImplementationOnce(async () => {
+                harness.pinnedDatabases.shift()
+                harness.compatibilityDatabase.username = 'Edit at revision 5'
+                throw new RevisionConflictError(4, 5)
+            })
+            .mockImplementationOnce(async (revision) => {
+                const reader = await acquirePinnedReader(revision)
+                harness.compatibilityDatabase.username = 'Edit after pinning'
+                return reader
+            })
 
         await expect(harness.access.getDatabaseSnapshot(
             ['characters', 'username'],
@@ -2195,24 +2203,22 @@ describe('plugin database access', () => {
             characters: current.characters,
             username: 'Edit at revision 5',
         })
-        expect(harness.releasedLeases.map((release) => release.mock.calls.length)).toEqual([1, 1])
+        expect(acquireRevision.mock.calls.map(([revision]) => revision)).toEqual([4, 5])
+        expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(1)
     })
 
-    it('reads a scalable character snapshot beside a send that stores between any two calls', async () => {
+    it('bounds scalable character snapshot revision acquisition retries', async () => {
         const harness = createHarness()
-        const database = makeFullObjectDatabase()
-        harness.pinnedDatabases.push(database, database, database)
-        const acquirePinnedReader = vi.mocked(harness.store.acquireRevision).getMockImplementation()!
-        let head = 4
-        vi.mocked(harness.store.readRevision).mockImplementation(async () => head++)
-        vi.mocked(harness.store.acquireRevision).mockImplementation(async (revision) => { throw new RevisionConflictError(revision, head) })
-        harness.store.acquireCurrentRevision = () => acquirePinnedReader(head++)
+        vi.mocked(harness.store.readRevision).mockResolvedValue(4)
+        vi.mocked(harness.store.acquireRevision).mockRejectedValue(
+            new RevisionConflictError(4, 5),
+        )
 
         await expect(harness.access.getDatabaseSnapshot(
-            ['characters', 'username'],
-            ['characters', 'username'],
-        )).resolves.toMatchObject({ characters: database.characters.map(({ chaId }) => ({ chaId })), username: 'Live user' })
-        expect(harness.releasedLeases.map((release) => release.mock.calls.length)).toEqual([1, 1, 1])
+            ['characters'],
+            ['characters'],
+        )).rejects.toBeInstanceOf(RevisionConflictError)
+        expect(harness.store.acquireRevision).toHaveBeenCalledTimes(3)
     })
 
     it('does not retain pinned character results between calls', async () => {

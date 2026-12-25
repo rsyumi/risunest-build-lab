@@ -534,7 +534,7 @@ export async function loadData() {
                 : undefined,
             conflict: {
                 resolve: async ({ remote, syncedAt }) => {
-                    const lease = await runtime.store.acquireCurrentRevision()
+                    const lease = await runtime.store.acquireRevision(runtime.revision)
                     const summary = await withPersistentRevisionLease(
                         lease,
                         (reader) => summarizePinnedSyncConflict(reader, remote),
