@@ -8,12 +8,11 @@ pub(super) fn refused(error: &StoreError) -> bool {
 }
 
 // The texts of a reply's own response variants, which a reroll keeps beside those of earlier replies.
-fn offered_variants<'a>(record: &Record, row: &'a Value) -> Vec<(&'a Value, String)> {
+fn offered_variants(record: &Record, row: &Value) -> Vec<String> {
     let candidates = row["responseVariants"]["candidates"].as_array().map(Vec::as_slice).unwrap_or_default();
     (0..).map_while(|index| {
         let id = format!("{}:{index}", record.message_id);
-        let message = &candidates.iter().find(|candidate| candidate["id"] == id.as_str())?["messages"][0];
-        Some((message, message["data"].as_str()?.to_owned()))
+        candidates.iter().find(|candidate| candidate["id"] == id.as_str())?["messages"][0]["data"].as_str().map(str::to_owned)
     }).collect()
 }
 
@@ -73,21 +72,17 @@ impl PersistentStore {
         let tool_calls = if writes_calls { self.generation_offered_calls(record, &commit)? }
             else { saved.as_ref().map(|saved| saved.info.tool_calls.clone()).unwrap_or_default() };
         let streams = record.preparation.as_ref().is_some_and(|preparation| preparation.streaming);
-        let (results, variants): (Vec<&Value>, Vec<String>) = if streams { Default::default() } else { offered_variants(record, row).into_iter().unzip() };
-        let reason = |message: &Value| message["generationInfo"]["stopReason"].as_str().map(str::to_owned);
-        let mut finish: Vec<_> = if results.is_empty() { vec![reason(row)] } else { results.into_iter().map(reason).collect() };
-        if finish.iter().all(Option::is_none) { finish.clear(); }
         let mut partial = StreamPartial {
             sequence: u64::MAX,
             text: Cow::Borrowed(text),
             info: Cow::Owned(OutputInfo { model: info["model"].as_str().unwrap_or_default().into(), input_tokens: count("inputTokens"),
                 output_tokens: count("outputTokens"), max_context: count("maxContext"),
                 stage3: info["stageTiming"]["stage3"].as_u64().unwrap_or(0), stage4_started: None,
-                prompt_info: Some(row["promptInfo"].clone()).filter(Value::is_object), tool_calls, finish,
+                prompt_info: Some(row["promptInfo"].clone()).filter(Value::is_object), tool_calls, finish: Vec::new(),
                 token_breakdown: Some(info["tokenBreakdown"].clone()).filter(Value::is_object) }),
             choices: if streams { None } else {
                 let role = serde_json::from_value(row["role"].clone()).unwrap_or(MessageRole::Char);
-                Some(SavedChoices { role, variants: Cow::Owned(variants) })
+                Some(SavedChoices { role, variants: Cow::Owned(offered_variants(record, row)) })
             },
             prepared_inlays: saved.as_ref().and_then(|saved| saved.prepared_inlays.clone()),
             graph: saved.and_then(|saved| saved.graph),
@@ -98,7 +93,6 @@ impl PersistentStore {
                 // The text of a stored commit always fits alone.
                 let info = partial.info.to_mut();
                 (info.model, info.prompt_info, info.tool_calls) = (String::new(), None, Vec::new());
-                info.finish.truncate(1);
                 if let Some(choices) = &mut partial.choices { choices.variants = Cow::Owned(Vec::new()); }
                 partial.graph = None;
                 write_stream_partial(device, &key, &partial)
