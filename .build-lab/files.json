@@ -34695,8 +34695,8 @@
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 11881,
-      "sha256": "03e5795ddd26f1919b729a864d7768747dccdf64d8065373619094c59c9d17ba"
+      "bytes": 11394,
+      "sha256": "7b7c349a15bd26e3b4bfc09537258f7dfc7360819591eeb9c142d1ec8ac75134"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -34725,14 +34725,14 @@
     {
       "path": "tests/native/app-run/apple/phone.mjs",
       "mode": "100644",
-      "bytes": 7945,
-      "sha256": "e7e876b1907e16bc59e1e1c659c049acd12484f614bdc39faa3af22f9630222c"
+      "bytes": 7477,
+      "sha256": "d2e7741fb27911c5fb81e416aef3211bf1a7cb79a02483224c3a54b69973827f"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 106835,
-      "sha256": "c81c953424b50ace411ca941cb636fb6be25f888debfa31ae912a601438c86ea"
+      "bytes": 107598,
+      "sha256": "eddfd1cb2237f8b2c005fef0f3f293ed1699c3a70776db378f044793f3ff9efc"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",
@@ -34779,8 +34779,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 12334,
-      "sha256": "8aa7246324956d89e49baad6d3189022095a182af20cfa5d637a4e63cc5194d9"
+      "bytes": 12371,
+      "sha256": "763612f828139ceb98cd4c3df78b90e70ddd6922137fcc7e0966270f4b40f848"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",

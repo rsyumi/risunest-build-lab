@@ -704,7 +704,17 @@ const sends = [
         // The store is ahead of the page now, so a click may have to read again.
         const back = Date.now()
         const mark = s.mark()
-        if (native) await s.at('long', 'long-a')
+        let answer
+        if (native) {
+            // Between the end of the reply and the release of its send the app answers with the notice, and the person presses again.
+            await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
+            answer = await until(() => s.app.evaluate(notice => {
+                if (__appRun.all('button[data-risu-chat-idx]').some(element => __appRun.text(element).includes('Two thousand'))) return 'opened'
+                return __appRun.modals().some(modal => __appRun.text(modal).includes(notice)) && 'notice'
+            }, 'Wait until the current response finishes.'), 'the character or the notice that it has to wait')
+            if (answer === 'notice') await s.idle()
+            await s.at('long', 'long-a')
+        }
         const opening = s.app.ipc.slice(mark).filter(({ command }) => /^pds_(read_character|query_conversations|read_conversation_metadata)$/.test(command))
             .map(({ command, at }) => `${command} after ${at - back} ms`)
         await s.idle()
@@ -718,7 +728,7 @@ const sends = [
         if (!native) return { notice, closed: request.closed }
         const after = await held(s, 'A')
         holdsLittle(s, after, 'after the reply')
-        return { closed: request.closed, opening, loadingMs, there, after }
+        return { closed: request.closed, answer, opening, loadingMs, there, after }
     }],
     ['2.18 another long chat is opened beside a reply, then edited and answered', async s => {
         // The TypeScript route keeps the chat open until its reply has ended.
