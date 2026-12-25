@@ -249,7 +249,7 @@ impl PersistentStore {
         let revision = self.revision()?;
         #[cfg(test)]
         BEFORE_SCRIPT_SNAPSHOT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-        let (_, lease) = snapshot::acquire_revision(&self.database_path, revision, Arc::clone(&self.active_readers))?;
+        let (_, lease) = snapshot::acquire_revision(&self.database_path, Some(revision), Arc::clone(&self.active_readers))?;
         if lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
         let db = &lease.connection;
         let stored = query::read_conversation_selection(db, &target.character_id, &target.conversation_id, &lease.target,
