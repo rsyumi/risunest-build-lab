@@ -407,7 +407,7 @@ pub(crate) enum NativeFileJobStartRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         portrait_rendition: Option<portrait_rendition::PortraitRenditionDescriptor>,
         destination: Option<String>,
-        expected_revision: i64,
+        lease: Option<String>,
         character_id: String,
         #[serde(default)]
         container: CharacterCharxContainer,
@@ -420,7 +420,7 @@ pub(crate) enum NativeFileJobStartRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         portrait_rendition: Option<portrait_rendition::PortraitRenditionDescriptor>,
         destination: Option<String>,
-        expected_revision: i64,
+        lease: Option<String>,
         character_id: String,
         format: CharacterCardExportFormat,
         #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
@@ -430,19 +430,20 @@ pub(crate) enum NativeFileJobStartRequest {
     ExportTranslatorPreset { destination: Option<String>, preset: Value },
     PreparePresetImport { source: JobSource, display_name: String, format: Option<preset_codec::PresetImportFormat> },
     ExportPreset {
-        destination: Option<String>, expected_revision: i64,
+        destination: Option<String>,
         preset_index: u64, preset_id: String, format: preset_export::PresetFormat,
         #[serde(default)] compatibility_source_path: Option<String>,
     },
     ExportRisuModule {
         destination: Option<String>,
-        expected_revision: i64,
         module_index: u64,
+        module_id: String,
     },
     ExportModuleCharx {
         destination: Option<String>,
-        expected_revision: i64,
+        lease: Option<String>,
         module_index: u64,
+        module_id: String,
         #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
         card: Option<Value>,
         #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
@@ -2005,7 +2006,7 @@ impl NativeFileJobState {
             NativeFileJobStartRequest::ExportCharacterCharx {
                 portrait_rendition,
                 destination,
-                expected_revision,
+                lease,
                 character_id,
                 container,
                 card,
@@ -2031,7 +2032,7 @@ impl NativeFileJobState {
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                        store.prepare_risu_save_export(expected_revision)
+                        store.prepare_record_export(lease.as_deref())
                     })
                     .map_err(native_store_error)?;
                 NativeFileJobTask::ExportCharacterCharx {
@@ -2046,7 +2047,7 @@ impl NativeFileJobState {
             NativeFileJobStartRequest::ExportCharacterCard {
                 portrait_rendition,
                 destination,
-                expected_revision,
+                lease,
                 character_id,
                 format,
                 metadata,
@@ -2070,7 +2071,7 @@ impl NativeFileJobState {
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                        store.prepare_risu_save_export(expected_revision)
+                        store.prepare_record_export(lease.as_deref())
                     })
                     .map_err(native_store_error)?;
                 NativeFileJobTask::ExportCharacterCard {
@@ -2113,21 +2114,21 @@ impl NativeFileJobState {
                 };
                 NativeFileJobTask::PreparePresetImport { opened_source, source, display_name, format }
             }
-            NativeFileJobStartRequest::ExportPreset { destination, expected_revision, preset_index, preset_id, format, compatibility_source_path } => {
+            NativeFileJobStartRequest::ExportPreset { destination, preset_index, preset_id, format, compatibility_source_path } => {
                 if preset_id.is_empty() || preset_id.len() > 512 {
                     return Err(NativeJobError::new("invalid-input", "preset export requires a bounded preset ID"));
                 }
                 let destination = destination.map(PathBuf::from);
                 if let Some(path) = destination.as_deref() { validate_desktop_destination(path)?; }
                 let prepared = crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                    store.prepare_risu_save_export(expected_revision)
+                    store.prepare_record_export(None)
                 }).map_err(native_store_error)?;
                 NativeFileJobTask::ExportPreset { destination, preset_index, preset_id, format, prepared, compatibility_source_path: compatibility_source_path.map(PathBuf::from) }
             }
             NativeFileJobStartRequest::ExportRisuModule {
                 destination,
-                expected_revision,
                 module_index,
+                module_id,
             } => {
                 let destination = destination.map(PathBuf::from);
                 if let Some(destination) = destination.as_deref() {
@@ -2135,19 +2136,21 @@ impl NativeFileJobState {
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                        store.prepare_risu_save_export(expected_revision)
+                        store.prepare_record_export(None)
                     })
                     .map_err(native_store_error)?;
                 NativeFileJobTask::ExportRisuModule {
                     destination,
                     module_index,
+                    module_id,
                     prepared,
                 }
             }
             NativeFileJobStartRequest::ExportModuleCharx {
                 destination,
-                expected_revision,
+                lease,
                 module_index,
+                module_id,
                 card,
                 module,
             } => {
@@ -2161,12 +2164,13 @@ impl NativeFileJobState {
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                        store.prepare_risu_save_export(expected_revision)
+                        store.prepare_record_export(lease.as_deref())
                     })
                     .map_err(native_store_error)?;
                 NativeFileJobTask::ExportModuleCharx {
                     destination,
                     module_index,
+                    module_id,
                     metadata,
                     prepared,
                 }
@@ -3057,10 +3061,12 @@ impl NativeFileJobState {
                     NativeFileJobTask::ExportRisuModule {
                         destination,
                         module_index,
+                        module_id,
                         prepared,
                     } => risum_export::export_risu_module(
                         prepared,
                         module_index,
+                        &module_id,
                         &owned_directory,
                         &root.join("handoffs"),
                         destination.as_deref(),
@@ -3069,11 +3075,13 @@ impl NativeFileJobState {
                     NativeFileJobTask::ExportModuleCharx {
                         destination,
                         module_index,
+                        module_id,
                         metadata,
                         prepared,
                     } => character_charx_export::export_module_charx(
                         prepared,
                         module_index,
+                        &module_id,
                         metadata,
                         &owned_directory,
                         &root.join("handoffs"),
@@ -3558,11 +3566,13 @@ enum NativeFileJobTask {
     ExportRisuModule {
         destination: Option<PathBuf>,
         module_index: u64,
+        module_id: String,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
     ExportModuleCharx {
         destination: Option<PathBuf>,
         module_index: u64,
+        module_id: String,
         metadata: Option<(Value, Value)>,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
@@ -10261,7 +10271,6 @@ mod tests {
         let plain_shape = json!({
             "kind": "export-character-charx",
             "destination": null,
-            "expectedRevision": 7,
             "characterId": "character-7",
             "card": {"spec": "chara_card_v3"},
             "module": {}
@@ -10271,6 +10280,7 @@ mod tests {
             plain,
             NativeFileJobStartRequest::ExportCharacterCharx {
                 portrait_rendition: None,
+                lease: None,
                 container: CharacterCharxContainer::PlainCharx,
                 ..
             }
@@ -10281,14 +10291,14 @@ mod tests {
                 "kind": "export-character-charx",
                 "container": "appended-charx-jpeg",
                 "destination": null,
-                "expectedRevision": 8,
+                "lease": "snapshot-8",
                 "characterId": "character-8"
             }),
             json!({
                 "kind": "export-character-card",
                 "format": "json-card",
                 "destination": null,
-                "expectedRevision": 9,
+                "lease": "snapshot-9",
                 "characterId": "character-9",
                 "metadata": {"spec": "chara_card_v3", "spec_version": "3.0"}
             }),
@@ -10296,15 +10306,14 @@ mod tests {
                 "kind": "export-character-card",
                 "format": "png-card",
                 "destination": "C:\\chosen\\character.png",
-                "expectedRevision": 10,
                 "characterId": "character-10",
                 "metadata": {"spec": "chara_card_v3", "spec_version": "3.0"}
             }),
             json!({
                 "kind": "export-risu-module",
                 "destination": null,
-                "expectedRevision": 11,
-                "moduleIndex": 3
+                "moduleIndex": 3,
+                "moduleId": "module-3"
             }),
             json!({
                 "kind": "export-dataset",
@@ -10314,14 +10323,14 @@ mod tests {
             json!({
                 "kind": "export-module-charx",
                 "destination": null,
-                "expectedRevision": 13,
-                "moduleIndex": 1
+                "lease": "snapshot-13",
+                "moduleIndex": 1,
+                "moduleId": "module-1"
             }),
             json!({
                 "kind": "export-character-card",
                 "format": "png-card-v2",
                 "destination": null,
-                "expectedRevision": 14,
                 "characterId": "character-14"
             }),
         ];
@@ -10358,12 +10367,12 @@ mod tests {
             NativeFileJobStartRequest::ExportCharacterCharx {
                 portrait_rendition: None,
                 destination: None,
-                expected_revision: 8,
+                lease: Some(lease),
                 character_id,
                 container: CharacterCharxContainer::AppendedCharxJpeg,
                 card: None,
                 module: None,
-            } if character_id == "character-8"
+            } if character_id == "character-8" && lease == "snapshot-8"
         ));
         let json_card: NativeFileJobStartRequest =
             serde_json::from_value(cases[1].clone()).unwrap();
@@ -10372,11 +10381,11 @@ mod tests {
             NativeFileJobStartRequest::ExportCharacterCard {
                 portrait_rendition: None,
                 destination: None,
-                expected_revision: 9,
+                lease: Some(lease),
                 character_id,
                 format: CharacterCardExportFormat::JsonCard,
                 metadata,
-            } if character_id == "character-9"
+            } if character_id == "character-9" && lease == "snapshot-9"
                 && metadata == Some(json!({"spec": "chara_card_v3", "spec_version": "3.0"}))
         ));
         let png_card: NativeFileJobStartRequest = serde_json::from_value(cases[2].clone()).unwrap();
@@ -10385,7 +10394,7 @@ mod tests {
             NativeFileJobStartRequest::ExportCharacterCard {
                 portrait_rendition: None,
                 destination: Some(destination),
-                expected_revision: 10,
+                lease: None,
                 character_id,
                 format: CharacterCardExportFormat::PngCard,
                 metadata,
@@ -10397,7 +10406,7 @@ mod tests {
         assert!(matches!(
             png_v2,
             NativeFileJobStartRequest::ExportCharacterCard {
-                portrait_rendition: None, destination: None, expected_revision: 14, character_id,
+                portrait_rendition: None, destination: None, lease: None, character_id,
                 format: CharacterCardExportFormat::PngCardV2, metadata: None,
             } if character_id == "character-14"
         ));
@@ -10406,9 +10415,9 @@ mod tests {
             risum,
             NativeFileJobStartRequest::ExportRisuModule {
                 destination: None,
-                expected_revision: 11,
                 module_index: 3,
-            }
+                module_id,
+            } if module_id == "module-3"
         ));
         let dataset: NativeFileJobStartRequest = serde_json::from_value(cases[4].clone()).unwrap();
         assert!(matches!(
@@ -10422,15 +10431,15 @@ mod tests {
         assert!(matches!(
             serde_json::from_value::<NativeFileJobStartRequest>(module_charx.clone()).unwrap(),
             NativeFileJobStartRequest::ExportModuleCharx {
-                expected_revision: 13, module_index: 1, card: None, module: None, ..
-            }
+                lease: Some(lease), module_index: 1, module_id, card: None, module: None, ..
+            } if lease == "snapshot-13" && module_id == "module-1"
         ));
         module_charx["card"] = json!({"spec": "chara_card_v3"});
         module_charx["module"] = json!({"assets": []});
         assert!(matches!(
             serde_json::from_value::<NativeFileJobStartRequest>(module_charx).unwrap(),
             NativeFileJobStartRequest::ExportModuleCharx {
-                expected_revision: 13, module_index: 1, card: Some(card), module: Some(module), ..
+                module_index: 1, card: Some(card), module: Some(module), ..
             } if card == json!({"spec": "chara_card_v3"}) && module == json!({"assets": []})
         ));
 
@@ -10454,6 +10463,73 @@ mod tests {
             serde_json::to_value(JobKind::ExportDataset).unwrap(),
             json!("export-dataset")
         );
+    }
+
+    #[test]
+    fn record_exports_read_the_moved_store_and_refuse_a_record_that_is_gone() {
+        use crate::persistent_store::{PersistentStore, PreparedRisuSaveExport};
+        type Task = fn(PreparedRisuSaveExport, Option<PathBuf>) -> NativeFileJobTask;
+        fn card(format: CharacterCardExportFormat, prepared: PreparedRisuSaveExport, destination: Option<PathBuf>) -> NativeFileJobTask {
+            NativeFileJobTask::ExportCharacterCard {
+                portrait_rendition: None, destination, character_id: "chosen".into(), format, metadata: None, prepared,
+            }
+        }
+        let kinds: [(&str, Task); 7] = [
+            ("card.json", |prepared, destination| card(CharacterCardExportFormat::JsonCard, prepared, destination)),
+            ("card.png", |prepared, destination| card(CharacterCardExportFormat::PngCard, prepared, destination)),
+            ("card-v2.png", |prepared, destination| card(CharacterCardExportFormat::PngCardV2, prepared, destination)),
+            ("card.charx", |prepared, destination| NativeFileJobTask::ExportCharacterCharx {
+                portrait_rendition: None, destination, character_id: "chosen".into(), metadata: None,
+                container: CharacterCharxContainer::PlainCharx, prepared,
+            }),
+            ("module.risum", |prepared, destination| NativeFileJobTask::ExportRisuModule {
+                destination, module_index: 0, module_id: "chosen".into(), prepared,
+            }),
+            ("module.charx", |prepared, destination| NativeFileJobTask::ExportModuleCharx {
+                destination, module_index: 0, module_id: "chosen".into(), metadata: None, prepared,
+            }),
+            ("preset.json", |prepared, destination| NativeFileJobTask::ExportPreset {
+                destination, preset_index: 0, preset_id: "chosen".into(), format: preset_export::PresetFormat::Json, prepared,
+                compatibility_source_path: None,
+            }),
+        ];
+        let directory = TempDir::new().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        // The module and the preset of `id` take the place of the ones before.
+        let write = |store: &mut PersistentStore, id: &str, name: &str| {
+            let stage = store.replace_begin().unwrap().staging_id;
+            store.replace_put_root(&stage, &json!({"modules": [{"id": id, "name": name, "description": ""}]})).unwrap();
+            store.replace_put_presets(&stage, &[json!({"id": id, "name": name})]).unwrap();
+            store.replace_add_characters(&stage, &[json!({
+                "type": "character", "chaId": id, "name": name, "image": "", "globalLore": [], "ccAssets": [],
+                "additionalAssets": [], "emotionImages": [], "triggerscript": [], "customscript": [], "chats": [],
+            })]).unwrap();
+            store.replace_commit(&stage, None).unwrap().revision
+        };
+        write(&mut store, "chosen", "When the export was chosen");
+        for (file, task) in &kinds {
+            let current = write(&mut store, "chosen", "Moved on");
+            let destination = directory.path().join(file);
+            let task = task(store.prepare_record_export(None).unwrap(), Some(destination.clone()));
+            let status = wait_for_content_job(&state, &state.spawn(task, false).unwrap().job_id);
+            assert_eq!(status.state, JobState::Succeeded, "{file}: {status:?}");
+            assert_eq!(status.result.unwrap().revision, current, "{file}");
+            if file.ends_with(".json") {
+                let written: Value = serde_json::from_slice(&fs::read(&destination).unwrap()).unwrap();
+                assert_eq!(written.pointer("/data/name").unwrap_or(&written["name"]), "Moved on", "{file}");
+            }
+        }
+        write(&mut store, "another", "Took the place");
+        for (file, task) in &kinds {
+            let destination = directory.path().join(file);
+            let previous = fs::read(&destination).unwrap();
+            let task = task(store.prepare_record_export(None).unwrap(), Some(destination.clone()));
+            let status = wait_for_content_job(&state, &state.spawn(task, false).unwrap().job_id);
+            assert_eq!(status.state, JobState::Failed, "{file}: {status:?}");
+            assert_eq!(status.error.unwrap().code, "invalid-input", "{file}");
+            assert!(fs::read(&destination).unwrap() == previous, "{file}");
+        }
     }
 
     #[test]

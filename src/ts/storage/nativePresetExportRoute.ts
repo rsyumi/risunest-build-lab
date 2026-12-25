@@ -3,6 +3,7 @@ import { isTauriDesktop, isTauriAndroid, isTauriIOS } from '../platform'
 import { downloadDir, join } from '@tauri-apps/api/path'
 import { normalizeDownloadFileName } from '../downloadFileName'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
+import { withPersistentRevisionLease } from './persistentRecordIterator'
 import { readPersistentPresetBody } from './presetWorkingSetOperations'
 import { NativeFileJobError, runNativePresetExport, type NativeFileJobOptions, type NativePresetExportInput } from './nativeFileJobs'
 import { runNativeContentExport, type NativeContentExportPickerDependencies } from './nativeContentExportPicker'
@@ -10,7 +11,7 @@ import type { botPreset } from './database.svelte'
 
 interface NativePresetExportDependencies extends NativeContentExportPickerDependencies {
     chooseDestination(name: string, format: 'json' | 'risup'): Promise<string | null>
-    readPreset(index: number, revision: number): Promise<botPreset>
+    readPreset(index: number): Promise<botPreset>
     runExport: typeof runNativePresetExport
     stage(bytes: Uint8Array, signal?: AbortSignal): Promise<{ path: string; release(): Promise<void> }>
 }
@@ -21,7 +22,10 @@ const productionDependencies: NativePresetExportDependencies = {
     isIOS: () => isTauriIOS,
     runtime: getPersistentDataRuntime,
     chooseDestination: async name => join(await downloadDir(), name),
-    readPreset: (index, revision) => readPersistentPresetBody(getPersistentDataRuntime().store, revision, index),
+    readPreset: async index => withPersistentRevisionLease(
+        await getPersistentDataRuntime().store.acquireCurrentRevision(),
+        reader => readPersistentPresetBody(reader, reader.revision, index),
+    ),
     runExport: runNativePresetExport,
     stage: stageNativeDownload,
 }
@@ -53,33 +57,29 @@ export async function exportNativePresetFromPicker(
         input.assertIdentity()
         const presetId = input.preset.id
         if (typeof presetId !== 'string' || !presetId) throw new Error('Native preset export requires a stable identity')
-        const pinned = await dependencies.readPreset(input.presetIndex, flow.expectedRevision)
-        input.assertIdentity()
-        if (pinned.id !== presetId) throw new Error('Preset identity changed while pinning its revision')
-        const data = redactPresetForExport(pinned)
-        selectedData = data
         const request: NativePresetExportInput = {
-            presetIndex: input.presetIndex, presetId, expectedRevision: flow.expectedRevision,
-            destination: flow.destination, format: input.format,
+            presetIndex: input.presetIndex, presetId, destination: flow.destination, format: input.format,
         }
         try {
             await dependencies.runExport(request, options)
         } catch (error) {
             if (!(error instanceof NativeFileJobError) || error.code !== 'native-preset-export-declined') throw error
             input.assertIdentity()
-            if (dependencies.runtime().revision !== flow.expectedRevision) throw new Error('Preset revision changed before compatibility export')
-            const bytes = await input.encodeFallback(data)
+            const pinned = await dependencies.readPreset(input.presetIndex)
+            input.assertIdentity()
+            if (pinned.id !== presetId) throw new Error('Preset identity changed before compatibility export')
+            selectedData = redactPresetForExport(pinned)
+            const bytes = await input.encodeFallback(selectedData)
             options.signal?.throwIfAborted()
             const staged = await dependencies.stage(bytes, options.signal)
             try {
                 input.assertIdentity()
-                if (dependencies.runtime().revision !== flow.expectedRevision) throw new Error('Preset revision changed before compatibility export')
                 await dependencies.runExport({ ...request, compatibilitySourcePath: staged.path }, options)
             } finally {
                 await staged.release().catch(error => console.error('Preset export cleanup failed', error))
             }
         }
-        return { data, published: true }
+        return { data: selectedData, published: true }
     }).catch(error => {
         if (!options.signal?.aborted && error instanceof DOMException && error.name === 'AbortError') {
             return { data: selectedData, published: false }

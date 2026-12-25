@@ -4,7 +4,6 @@ import type {
     CharacterSummary,
     ConversationSummary,
     DataRevision,
-    PersistentDataStore,
     PersistentRevisionLease,
 } from './persistentDataStore'
 import type { ScopedRevisionReader } from './storeSelectors'
@@ -71,17 +70,13 @@ export async function withPersistentRevisionLease<T, Lease extends Pick<Persiste
 }
 
 export async function readPinnedCharacterDetail(
-    store: Pick<PersistentDataStore, 'acquireRevision'>,
+    reader: Pick<PersistentRevisionLease, 'revision' | 'readCharacter'>,
     characterId: string,
-    revision: DataRevision,
 ): Promise<CharacterDetail> {
-    const lease = await store.acquireRevision(revision)
-    return withPersistentRevisionLease(lease, async (reader) => {
-        const found = await reader.readCharacter(characterId)
-        if (!found) throw new Error(`Character ${characterId} is missing from revision ${revision}`)
-        assertPinnedRevision(revision, found.revision, `Character ${characterId}`)
-        return found.value
-    })
+    const found = await reader.readCharacter(characterId)
+    if (!found) throw new Error(`Character ${characterId} is missing from revision ${reader.revision}`)
+    assertPinnedRevision(reader.revision, found.revision, `Character ${characterId}`)
+    return found.value
 }
 
 export async function* iterateCharacterSummaries(
