@@ -167,6 +167,12 @@ export const templated = () => character('templated', 'Templated', [
 ], { customscript: [{ comment: 'window', type: 'editdisplay', in: '\\[\\[window\\]\\]', flag: 'g', ableFlag: true,
     out: 'of {{arraylength::{{userhistory}}}}: {{#each {{userhistory}} as item}}{{#when::{{endswith::{{dictelement::{{slot::item}}::chatId}}::98}}::is::1}}({{dictelement::{{slot::item}}::chatId}}){{/when}}{{/each}} of {{arraylength::{{history}}}}' }] })
 
+/** The messages with a bookmark in the long chat of `marked`, by their index. */
+export const marks = [30, 1200, 2500, 3700, 4700]
+/** A chat of 5,000 messages with bookmarks far from each other and from both ends. */
+export const marked = () => character('marked', 'Marked', [chat('marked-long', 'Marked long', longChat('U', 5000),
+    { bookmarks: marks.map(index => `u-${index}`), bookmarkNames: Object.fromEntries(marks.map(index => [`u-${index}`, `Mark ${index}`])) })])
+
 /** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters. */
 export function library(origin, { root = {}, preset = {}, more = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }

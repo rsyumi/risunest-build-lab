@@ -56,7 +56,7 @@ async function runGroup(route, group) {
     const app = target ? new AndroidApp({ target, apk: binary, output: directory, display: group.display, origin: () => session.provider.origin })
         : values.device ? new SimulatorApp(options) : new DesktopApp(options)
     if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
-    const session = new (values.device ? PhoneSession : Session)(app, route)
+    const session = new (values.device ? PhoneSession : group.session ?? Session)(app, route)
     if (target) session.narrow = group.display === 'phone'
     session.spans = []
     try {
