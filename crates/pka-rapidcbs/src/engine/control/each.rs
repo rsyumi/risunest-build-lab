@@ -4,7 +4,7 @@ use std::ops::Range;
 use super::trim_indent_into;
 use crate::engine::state::{Frame, State};
 use crate::error::Result;
-use crate::jsimpl::json::{self, Item};
+use crate::jsimpl::json::{Item, List};
 use crate::jsimpl::{JsStr, JsString, Replacer};
 
 pub(super) fn close<'eng>(
@@ -23,8 +23,6 @@ pub(super) fn close<'eng>(
 		state.buf.clear_tag(start);
 		return inject(state, frame, 0..0);
 	};
-	let items =
-		json::parse(list).unwrap_or_else(|| list.split("§").map(Item::from).collect());
 	let template = if keep {
 		Cow::Borrowed(body)
 	} else {
@@ -37,8 +35,8 @@ pub(super) fn close<'eng>(
 	slot.push_str("}}");
 	let replacer = Replacer::new(&template, &slot);
 	let mut text = JsString::new();
-	for item in &items {
-		let item: &JsStr = match item {
+	for item in List::parse(list) {
+		let item: &JsStr = match &item {
 			Item::Str(s) => s,
 			_ => {
 				text.clear();
