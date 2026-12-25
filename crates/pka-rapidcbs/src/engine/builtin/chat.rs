@@ -88,12 +88,9 @@ pub(super) fn messageunixtimearray(
 	let Some(mut items) = ItemsWriter::new(out, limit) else {
 		return Some(Eval::Over);
 	};
-	let mut time = JsString::new();
 	for at in ctx.first_loaded()..len {
 		// `String(time ?? 0)`
-		time.clear();
-		ctx.push_msg_time(at, &mut time)?;
-		if items.push_str(&time).is_none() {
+		if items.push_num(ctx.get_msg_time(at)?.unwrap_or(0.0)).is_none() {
 			return Some(Eval::Over);
 		}
 	}
@@ -109,7 +106,7 @@ fn before<'a>(
 	// no index: search from last message
 	let end = end.unwrap_or(len);
 	// `end` past the list: Risu throws
-	if end > len && !ctx.clamps_search() {
+	if end > len {
 		return None;
 	}
 	let text = match ctx.get_last_msg(JsStr::from_str(role), end) {

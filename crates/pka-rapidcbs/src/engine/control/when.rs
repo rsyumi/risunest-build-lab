@@ -96,23 +96,11 @@ pub(super) fn eval(ctx: &mut dyn Context, rest: &JsStr) -> Block {
 	// `None` is JS `undefined`
 	let bit = |b: bool| Some(JsStr::from_str(if b { "1" } else { "0" }));
 	let float = |s: Option<&JsStr>| s.map_or(f64::NAN, jsimpl::parse_float);
-	// the parts are read from the last one: their ends take less memory than the parts
-	let mut ends: Vec<u32> = Vec::new();
-	let mut end = 0;
-	for part in rest.split("::") {
-		end += part.len();
-		ends.push(end as u32);
-		end += 2; // skip `::`
-	}
-	let mut pop = || {
-		let end = ends.pop()? as usize;
-		let start = ends.last().map_or(0, |&end| end as usize + 2);
-		Some(&rest[start..end])
-	};
-	let mut cond = pop();
+	let mut stack: Vec<Option<&JsStr>> = rest.split("::").map(Some).collect();
 	let (mut keep, mut legacy) = (false, false);
-	while let Some(op) = pop() {
-		cond = match op.as_str() {
+	while stack.len() > 1 {
+		let cond = stack.pop().flatten();
+		let value = match stack.pop().flatten().and_then(JsStr::as_str) {
 			Some("not") => bit(!is_truthy(cond)),
 			Some("keep") => {
 				(keep, legacy) = (true, false);
@@ -122,24 +110,25 @@ pub(super) fn eval(ctx: &mut dyn Context, rest: &JsStr) -> Block {
 				(keep, legacy) = (false, true);
 				cond
 			}
-			Some("and") => bit(is_truthy(cond) & is_truthy(pop())),
-			Some("or") => bit(is_truthy(cond) | is_truthy(pop())),
-			Some("is") => bit(cond == pop()),
-			Some("isnot") => bit(cond != pop()),
-			Some(">") => bit(float(pop()) > float(cond)),
-			Some("<") => bit(float(pop()) < float(cond)),
-			Some(">=") => bit(float(pop()) >= float(cond)),
-			Some("<=") => bit(float(pop()) <= float(cond)),
+			Some("and") => bit(is_truthy(cond) & is_truthy(stack.pop().flatten())),
+			Some("or") => bit(is_truthy(cond) | is_truthy(stack.pop().flatten())),
+			Some("is") => bit(cond == stack.pop().flatten()),
+			Some("isnot") => bit(cond != stack.pop().flatten()),
+			Some(">") => bit(float(stack.pop().flatten()) > float(cond)),
+			Some("<") => bit(float(stack.pop().flatten()) < float(cond)),
+			Some(">=") => bit(float(stack.pop().flatten()) >= float(cond)),
+			Some("<=") => bit(float(stack.pop().flatten()) <= float(cond)),
 			Some("var") => bit(is_truthy(local(ctx, cond))),
 			Some("toggle") => bit(is_truthy(toggle(ctx, cond))),
-			Some("vis") => bit(local(ctx, pop()) == cond),
-			Some("visnot") => bit(local(ctx, pop()) != cond),
-			Some("tis") => bit(toggle(ctx, pop()) == cond),
-			Some("tisnot") => bit(toggle(ctx, pop()) != cond),
+			Some("vis") => bit(local(ctx, stack.pop().flatten()) == cond),
+			Some("visnot") => bit(local(ctx, stack.pop().flatten()) != cond),
+			Some("tis") => bit(toggle(ctx, stack.pop().flatten()) == cond),
+			Some("tisnot") => bit(toggle(ctx, stack.pop().flatten()) != cond),
 			_ => bit(is_truthy(cond)),
 		};
+		stack.push(value);
 	}
-	let truthy = is_truthy(cond);
+	let truthy = is_truthy(stack[0]);
 	match (legacy, truthy) {
 		(true, true) => Block::Parse,
 		(true, false) => Block::Ignore,
