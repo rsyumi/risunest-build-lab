@@ -1803,6 +1803,8 @@ describe('live display script ordering', () => {
         if (fails) {
             Object.assign(mocks.database, { dynamicAssets: true, dynamicAssetsEditDisplay: true })
             f.char.additionalAssets = [['portrait', 'portrait.png', 'png']]
+            // Asset names are embedded once a tag names none of them.
+            f.char.customscript.push({ ...makeScript('^x', '{{img::portrat}}'), type: 'editdisplay' })
             mocks.state.onHypaAddText = () => { throw new Error('No embedding model') }
         }
         try {

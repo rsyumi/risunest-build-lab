@@ -444,7 +444,7 @@ it('makes a reactive caller track the settings the TS stages track', async () =>
     }
     selection.runtime = 'web'
     expect(await trackedSettings('{{img::a}}', character)).toEqual(['assetWidth', 'hideAllImages', 'legacyMediaFindings', 'assetMaxDifference'])
-    expect(await trackedSettings('plain', null)).toEqual([])
+    expect(await trackedSettings('plain', null)).toEqual(['hideAllImages'])
 })
 
 it('keeps the first live display result when a translation cache lookup misses', async () => {

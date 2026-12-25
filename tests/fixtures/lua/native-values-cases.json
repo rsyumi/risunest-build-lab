@@ -46,7 +46,7 @@
     {
       "name": "single raw projection",
       "source": "function run(id) return getChatMain(id,0) end",
-      "expected": "{\"role\":\"user\",\"data\":\"first\",\"time\":0}"
+      "expected": "{\"role\":\"user\",\"data\":\"first\",\"time\":0,\"chatId\":\"one\"}"
     },
     {
       "name": "full raw projection",

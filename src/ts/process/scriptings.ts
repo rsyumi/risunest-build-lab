@@ -1356,7 +1356,6 @@ export async function runScripted(code:string, arg:{
                 return ''
             })
 
-            console.log('Running Lua code:', code)
             if(ScriptingEngineState.type === 'lua'){
                 await initializeLuaScript(ScriptingEngineState, code, luaCallbacks, functionTimeout,
                     mode === 'output' || arg.userStarted === true, arg.signal)

@@ -142,12 +142,13 @@ impl Writer {
     fn row(&mut self, row: &Value, full: bool, depth: usize) -> Result<()> {
         if row.is_null() { return Err(Error::HistoryCoercion); }
         self.visit(depth)?;
-        let keys = if full { &["role", "data", "chatId"][..] } else { &["role", "data"][..] };
+        let keys = ["role", "data", "chatId"];
         let fields = 1 + keys.iter().filter(|key| row.get(**key).is_some()).count();
         self.children(fields * 2, depth + 1)?;
         self.push("{")?;
         let mut comma = false;
-        for key in keys {
+        // `getFullChat` names the ID before the time, the other readers after it.
+        for key in &keys[..if full { 3 } else { 2 }] {
             if let Some(value) = row.get(*key) {
                 if comma { self.push(",")?; } comma = true;
                 self.key(key, depth + 1)?; self.push(":")?; self.value(value, depth + 1)?;
@@ -158,6 +159,9 @@ impl Writer {
         match row.get("time") {
             None | Some(Value::Null) => { self.visit(depth + 1)?; self.push("0")?; }
             Some(value) => self.value(value, depth + 1)?,
+        }
+        if let Some(id) = row.get("chatId").filter(|_| !full) {
+            self.push(",")?; self.key("chatId", depth + 1)?; self.push(":")?; self.value(id, depth + 1)?;
         }
         self.push("}")
     }
