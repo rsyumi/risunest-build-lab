@@ -89,6 +89,9 @@ jobs:
       - name: CBS crate
         if: ${{ !cancelled() }}
         run: python ../control/scripts/rust-gate.py exec --job core --label cbs --kind cargo -- cargo test --manifest-path crates/cbs-experimental/Cargo.toml --locked
+      - name: CBS engine
+        if: ${{ !cancelled() && hashFiles('source/crates/pka-rapidcbs/Cargo.toml') != '' }}
+        run: python ../control/scripts/rust-gate.py exec --job core --label 'cbs engine' --kind cargo -- cargo test --manifest-path crates/pka-rapidcbs/Cargo.toml --locked
       - name: Locked app and harness manifests
         if: ${{ !cancelled() }}
         run: |
@@ -130,7 +133,7 @@ jobs:
           "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
           "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
       - name: CBS native harness
-        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'cbs harness' --kind cargo -- cargo test --manifest-path benchmarks/rust-cbs/native/Cargo.toml --locked
+        run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'cbs harness' --kind plain -- cargo test --manifest-path benchmarks/rust-cbs/native/Cargo.toml --locked
       - name: Lua crate
         if: ${{ !cancelled() }}
         run: python ../control/scripts/rust-gate.py exec --job native-harness --label 'lua crate' --kind cargo -- cargo test --manifest-path crates/native-lua-experimental/Cargo.toml --locked

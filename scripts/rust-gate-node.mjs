@@ -14,10 +14,10 @@ for (let index = 0; index < args.length; index += 2) {
   else if (args[index] === "--skip") skipped.push(value);
   else throw new Error(`unknown argument ${args[index]}`);
 }
-const { discoverNodeTestEntries, nodeTestExceptions, selectNodeTests } = await import(
+const { discoverNodeTestEntries, discoverTestEntries, nodeTestExceptions, selectNodeTests } = await import(
   pathToFileURL(resolve(root, "tests/suiteOwnership.mjs")).href
 );
-const files = await discoverNodeTestEntries(root, false);
+const files = await (discoverNodeTestEntries ? discoverNodeTestEntries(root, false) : discoverTestEntries(root, "tests"));
 for (const path of nodeTestExceptions) {
   await access(resolve(root, path));
   if (!files.includes(path)) files.push(path);
