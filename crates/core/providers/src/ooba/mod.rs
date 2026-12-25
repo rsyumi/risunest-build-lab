@@ -126,8 +126,6 @@ pub struct OobaBuffered {
     pub result: OobaOutcome,
     /// Set when the outcome is a failure.
     pub failure: Option<ProviderFailure>,
-    /// `finishReason`. Mancer reports none.
-    pub finish: Option<Text>,
 }
 
 /// `language.errors.httpError + JSON.stringify(res.data)` for a reply that is not `ok`.
@@ -139,5 +137,5 @@ fn http_failure(classified: &Classified<'_>, http_error: &Text, budget: &Budget)
         (_, Some(message)) => Some(bound_message(message, budget)?),
         (_, None) => Some(bound_message(&text, budget)?),
     };
-    Ok(OobaBuffered { result: OobaOutcome::Fail(text), failure: Some(buffered_failure(classified.category.clone(), classified.status, message)), finish: None })
+    Ok(OobaBuffered { result: OobaOutcome::Fail(text), failure: Some(buffered_failure(classified.category.clone(), classified.status, message)) })
 }

@@ -206,11 +206,6 @@ impl ReadyConfig {
         if let Self::Compatible { provider, .. } = self { provider.return_tools(offered); }
     }
 
-    /// Names the chat of a send or its preview. No other request belongs to one.
-    pub(in crate::native_generation) fn set_chat(&mut self, conversation: &serde_json::Value) {
-        if let Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } = self { config.set_chat(conversation["id"].as_str()); }
-    }
-
     /// Whether the model has tools it fails a request for, as `multiGen` does.
     pub(in crate::native_generation) fn rejects_tools(&self) -> bool {
         matches!(self, Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } if config.rejects_tools())
@@ -441,11 +436,8 @@ impl ReadyOllama {
         }
     }
 
-    pub(in crate::native_generation) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, (mut config, mut fallbacks): (ReadyConfig, Fallbacks), status: Status,
+    pub(in crate::native_generation) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, (config, fallbacks): (ReadyConfig, Fallbacks), status: Status,
         mut snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
-        for config in std::iter::once(&mut config).chain(fallbacks.remaining.iter_mut().map(|target| &mut target.config)) {
-            config.set_chat(&snapshot.history.conversation);
-        }
         let streaming = config.is_streaming();
         if !config.checks_bans() && !fallbacks.checks_bans() { lifecycle.stop_watching_bans(); }
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
@@ -471,17 +463,6 @@ impl ReadyOllama {
     #[cfg(test)]
     pub(in crate::native_generation) fn attach_tools_with(&mut self, registry: McpOwner, rng: Box<dyn ir::rng::Rng + Send>) {
         self.tools = Some(SendTools { registry, rng, alerts: None });
-    }
-    /// The finish reasons of the active target's first reply, without the rest of the send.
-    #[cfg(test)]
-    pub(in crate::native_generation) async fn first_finish_reasons(&mut self) -> Vec<Option<String>> {
-        let ReadyConfig::Compatible { provider, messages, .. } = &mut self.config else { panic!("expected a compatible provider") };
-        let limits = OwnerLimits::production();
-        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-        let mut sink = openai_transport::tests::Sink::default();
-        let (outcome, _, _) = provider.generate_with_tools(std::mem::take(messages), None, None, limits.transport, &context, &mut sink).await;
-        assert!(matches!(outcome.settlement, transport::Settlement::Normal), "{outcome:?}");
-        outcome.last_accepted.expect("a reply").finish.to_vec()
     }
     #[cfg(test)]
     pub(in crate::native_generation) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }

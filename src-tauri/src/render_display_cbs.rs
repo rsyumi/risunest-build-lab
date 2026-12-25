@@ -460,7 +460,7 @@ impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
 }
 
 impl<R: Rng + Send> Calculator for &mut DisplayCbs<R> {
-    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&mut self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
         self.processor.calc_string(expression, budget)
     }
 }
