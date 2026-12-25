@@ -2263,13 +2263,15 @@ fn the_owned_run_serves_start_trigger_lua() {
     assert_eq!(prepare_ollama_owned(&alone).result.map(|_| ()), Err(PreparationError::Invalid("cbs-declined:screenwidth".into())));
     let (_after, after) = snapshot_of(vec![lua("function onStart(id) end"), prompt("{{screenwidth}}")]);
     assert_eq!(prepare_ollama_owned(&after).result.map(|_| ()), Err(PreparationError::Invalid("cbs-declined:screenwidth".into())));
-    // The owned run's `editRequest` batch passes the prompt through `json.lua` as TS does with no listener, so a lone
-    // surrogate in the prompt reaches the request as three U+FFFD.
-    let (_lone, lone) = snapshot_of(vec![lua("function onStart(id) end"), prompt("<{{u::d800}}>")]);
-    assert_eq!(admitted(&lone), Ok(()));
-    let prepared = prepare_ollama(&lone);
-    assert!(prepared.as_ref().is_ok_and(|prepared| prepared.messages.iter()
-        .any(|message| message.content == "<\u{FFFD}\u{FFFD}\u{FFFD}>")), "{prepared:?}");
+    // With no `editRequest` listener registered, the prompt is not passed through `json.lua`, so a lone surrogate reaches
+    // the message as one U+FFFD. A registered listener gets the prompt through `json.lua`, which makes it three.
+    for (code, content) in [("function onStart(id) end", "<\u{FFFD}>"),
+        ("listenEdit('editRequest', function(id, value) return value end)", "<\u{FFFD}\u{FFFD}\u{FFFD}>")] {
+        let (_lone, lone) = snapshot_of(vec![lua(code), prompt("<{{u::d800}}>")]);
+        assert_eq!(admitted(&lone), Ok(()), "{code}");
+        let prepared = prepare_ollama(&lone);
+        assert!(prepared.as_ref().is_ok_and(|prepared| prepared.messages.iter().any(|message| message.content == content)), "{code}: {prepared:?}");
+    }
 }
 
 // A card whose start triggers write `before` and then run `body` in `onStart`, over the stored `scriptstate`.
