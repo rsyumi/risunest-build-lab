@@ -50,7 +50,6 @@ const mocks = vi.hoisted(() => ({
     downloadFile: vi.fn(),
     desktopExport: false,
     authorityEpoch: 0,
-    exportRevision: 0,
     chooseExportDestination: vi.fn<() => Promise<string | null>>(),
     chooseImportSource: vi.fn<() => Promise<string | null>>(),
     readNativeFile: vi.fn<(path: string) => Promise<Uint8Array>>(),
@@ -154,7 +153,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
         if (!mocks.desktopExport) return mocks.unexpectedNativeRuntimeAccess()
         if (mocks.duplicateRuntime) return mocks.duplicateRuntime
         return {
-            get revision() { return mocks.exportRevision },
+            revision: 0,
             flushPendingData: mocks.flushPendingData,
             store: { readLibraryIdentity: mocks.readLibraryIdentity },
             capturePersistentMutationToken: mocks.capturePersistentMutationToken,
@@ -2789,7 +2788,7 @@ describe('chat list operations', () => {
         expect(mocks.alertNormal).not.toHaveBeenCalled()
     })
 
-    const exportOutcomes = ['published', 'picker cancelled', 'library replaced', 'revision conflict', 'job cancelled'] as const
+    const exportOutcomes = ['published', 'picker cancelled', 'library replaced', 'chat removed', 'job cancelled'] as const
     const exportCases = (['json', 'txt', 'html', 'all'] as const).flatMap(scope => exportOutcomes.map(outcome => ({
         scope, outcome, userName: scope === 'txt' ? 'Active at TXT choice' : scope === 'html' ? 'Active at HTML choice' : undefined,
     })))
@@ -2805,11 +2804,12 @@ describe('chat list operations', () => {
             mocks.database.characters.push(other)
             mocks.desktopExport = true
             mocks.authorityEpoch = 2
-            mocks.exportRevision = 11
+            let flushed = false
+            let startedAfterFlush = false
             const destination = deferred<string | null>()
             const singleText = scope === 'txt' || scope === 'html'
             const path = singleText ? `C:\\synthetic\\chat.${scope}` : 'C:\\synthetic\\chats.json'
-            const conflict = 'Synthetic export revision changed'
+            const removed = 'pinned conversation does not exist'
             const jobId = 'synthetic-all-chats'
             const status: NativeFileJobStatus = {
                 jobId,
@@ -2823,13 +2823,16 @@ describe('chat list operations', () => {
                 },
             }
             mocks.chooseExportDestination.mockReturnValueOnce(destination.promise)
-            mocks.flushPendingData.mockImplementationOnce(async () => { mocks.exportRevision = 12 })
+            mocks.flushPendingData.mockImplementationOnce(async () => { flushed = true })
             mocks.nativeInvoke.mockImplementation(async command => {
-                if (command === 'native_file_job_start') return { jobId }
+                if (command === 'native_file_job_start') {
+                    startedAfterFlush = flushed
+                    return { jobId }
+                }
                 if (command === 'native_file_job_forget') return true
                 if (command !== 'native_file_job_status') throw new Error(`Unexpected native command: ${command}`)
-                if (outcome === 'revision conflict') {
-                    return { ...status, state: 'failed', result: undefined, error: { code: 'revision-conflict', message: conflict } }
+                if (outcome === 'chat removed') {
+                    return { ...status, state: 'failed', result: undefined, error: { code: 'invalid-input', message: removed } }
                 }
                 if (outcome === 'job cancelled') return { ...status, state: 'cancelled', result: undefined }
                 return status
@@ -2891,13 +2894,14 @@ describe('chat list operations', () => {
             expect(other.chats[other.chatPage].id).toBe('chat-b')
             expect(mocks.database.characters[get(selectedCharID)]).toBe(other)
             if (outcome !== 'picker cancelled' && outcome !== 'library replaced') {
+                expect(startedAfterFlush).toBe(true)
+                // The job pins what is current when it starts, so the request names no revision.
                 expect(mocks.nativeInvoke).toHaveBeenCalledWith('native_file_job_start', {
                     request: {
                         kind: { json: 'export-chat', txt: 'export-chat-txt', html: 'export-chat-html', all: 'export-all-chats' }[scope],
                         characterId: clicked.chaId,
                         ...(isSingle ? { conversationId: 'chat-a' } : {}),
                         ...(singleText ? { userName: String(userName) } : {}),
-                        expectedRevision: 12,
                         destination: path,
                     },
                 })
@@ -2911,13 +2915,14 @@ describe('chat list operations', () => {
                 expect(open).toBe(outcome !== 'picker cancelled')
                 if (outcome === 'published') expect(terminal?.state).toBe('succeeded')
                 if (outcome === 'job cancelled') expect(terminal?.state).toBe('cancelled')
-                if (outcome === 'library replaced' || outcome === 'revision conflict') {
+                if (outcome === 'library replaced') {
                     expect(terminal).toMatchObject({
                         state: 'failed',
                         reason: language.risuNest.importDialog.reasonExportRevisionConflict,
-                        details: expect.stringContaining(outcome === 'library replaced' ? language.risuSaveRevisionConflict : conflict),
+                        details: expect.stringContaining(language.risuSaveRevisionConflict),
                     })
                 }
+                if (outcome === 'chat removed') expect(terminal).toMatchObject({ state: 'failed', details: expect.stringContaining(removed) })
             } else if (outcome === 'published') {
                 expect(mocks.alertNormal).toHaveBeenCalledWith(language.successExport)
                 expect(mocks.alertError).not.toHaveBeenCalled()
@@ -2925,7 +2930,7 @@ describe('chat list operations', () => {
                 expect(mocks.alertNormal).not.toHaveBeenCalled()
                 if (outcome === 'picker cancelled' || outcome === 'job cancelled') expect(mocks.alertError).not.toHaveBeenCalled()
                 if (outcome === 'library replaced') expect(mocks.alertError).toHaveBeenCalledWith(new Error(language.risuSaveRevisionConflict))
-                if (outcome === 'revision conflict') expect(mocks.alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'revision-conflict', message: conflict }))
+                if (outcome === 'chat removed') expect(mocks.alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-input', message: removed }))
             }
         },
     )

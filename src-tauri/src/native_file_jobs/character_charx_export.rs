@@ -45,6 +45,7 @@ enum CharxSource<'a> {
     },
     RootModule {
         index: u64,
+        id: &'a str,
         metadata: Option<(Value, Value)>,
     },
 }
@@ -142,6 +143,7 @@ fn derive_module_charx_metadata(
 pub(super) fn export_module_charx(
     prepared: PreparedRisuSaveExport,
     module_index: u64,
+    module_id: &str,
     metadata: Option<(Value, Value)>,
     owned_directory: &Path,
     handoff_directory: &Path,
@@ -150,7 +152,7 @@ pub(super) fn export_module_charx(
 ) -> Result<JobResultSummary, NativeJobError> {
     export_charx_with_release(
         prepared,
-        CharxSource::RootModule { index: module_index, metadata },
+        CharxSource::RootModule { index: module_index, id: module_id, metadata },
         CharacterCharxContainer::PlainCharx,
         owned_directory,
         handoff_directory,
@@ -268,9 +270,9 @@ where
             validate_module_overlay(&character, &card, &module)?;
             (character, projected.additional_asset_entries, card, module)
         }
-        CharxSource::RootModule { index, metadata } => {
+        CharxSource::RootModule { index, id, metadata } => {
             let projected = export::projected_root_module(
-                &reader.connection, &prepared.snapshots_dir, &reader.target, index,
+                &reader.connection, &prepared.snapshots_dir, &reader.target, index, id,
             )
             .map_err(store_error)?;
             let mut value = projected.value;
@@ -1469,6 +1471,7 @@ mod tests {
         let result = export_module_charx(
             store.prepare_risu_save_export(revision).unwrap(),
             1,
+            "selected-module",
             None,
             &owned,
             &directory.path().join("handoffs"),
@@ -1550,7 +1553,7 @@ mod tests {
             let owned = directory.path().join("outbound");
             fs::create_dir(&owned).unwrap();
             let mut export = |metadata| export_module_charx(
-                store.prepare_risu_save_export(revision).unwrap(), 0, metadata, &owned, &directory.path().join("handoffs"),
+                store.prepare_risu_save_export(revision).unwrap(), 0, case["module"]["id"].as_str().unwrap(), metadata, &owned, &directory.path().join("handoffs"),
                 Some(&destination), &JobRegistry::default().create(JobKind::ExportModuleCharx).unwrap(),
             );
             if case["decline"].is_null() {
@@ -1603,7 +1606,7 @@ mod tests {
 
         let error = export_module_charx(
             store.prepare_risu_save_export(revision).unwrap(),
-            0, None, &owned, &handoffs, Some(&destination), &create_job(),
+            0, "large-module", None, &owned, &handoffs, Some(&destination), &create_job(),
         ).unwrap_err();
         assert_eq!(error.code, "native-module-export-declined");
         assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
@@ -1619,7 +1622,7 @@ mod tests {
         wrong_card["data"]["assets"][0]["uri"] = json!("assets/unrelated.bin");
         let error = export_module_charx(
             store.prepare_risu_save_export(revision).unwrap(),
-            0, Some((wrong_card, overlay.clone())), &owned, &handoffs, Some(&destination), &create_job(),
+            0, "large-module", Some((wrong_card, overlay.clone())), &owned, &handoffs, Some(&destination), &create_job(),
         ).unwrap_err();
         assert_eq!(error.code, "invalid-input");
         assert_eq!(fs::read(&destination).unwrap(), b"existing archive");
@@ -1629,7 +1632,7 @@ mod tests {
         fs::create_dir(&cancelled_owned).unwrap();
         let error = export_charx_with_release(
             store.prepare_risu_save_export(revision).unwrap(),
-            CharxSource::RootModule { index: 0, metadata: Some((small_card.clone(), overlay.clone())) },
+            CharxSource::RootModule { index: 0, id: "large-module", metadata: Some((small_card.clone(), overlay.clone())) },
             CharacterCharxContainer::PlainCharx,
             &cancelled_owned,
             &handoffs,
@@ -1649,7 +1652,7 @@ mod tests {
         card["data"]["creator_notes"] = root["modules"][0]["description"].clone();
         let result = export_module_charx(
             store.prepare_risu_save_export(revision).unwrap(),
-            0, Some((card, overlay)), &owned, &handoffs, Some(&destination), &create_job(),
+            0, "large-module", Some((card, overlay)), &owned, &handoffs, Some(&destination), &create_job(),
         ).unwrap();
         assert_eq!(result.revision, revision);
         {
@@ -1663,15 +1666,6 @@ mod tests {
         }
         assert_eq!(store.revision().unwrap(), revision);
         assert!(store.list_asset_aliases(None).unwrap().value.is_empty());
-
-        let next = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&next, &json!({"modules": []})).unwrap();
-        store.replace_put_presets(&next, &[]).unwrap();
-        let current = store.replace_commit(&next, Some(revision)).unwrap().revision;
-        assert!(matches!(
-            store.prepare_risu_save_export(revision).err().unwrap(),
-            StoreError::RevisionConflict { expected, actual } if expected == revision && actual == current
-        ));
     }
 
     #[test]
@@ -2156,17 +2150,6 @@ mod tests {
         assert_eq!(error.code, "payload-too-large");
         assert_eq!(error.item_kind.as_deref(), Some("card"));
         assert_eq!(bounded_jpeg_portrait(b"invalid", 1024, &job).unwrap_err().code, "invalid-input");
-    }
-
-    #[test]
-    fn stale_character_revision_is_rejected_before_a_job_can_publish() {
-        let mut fixture = fixture();
-        let error = fixture
-            .store
-            .prepare_risu_save_export(fixture.revision + 1)
-            .err()
-            .unwrap();
-        assert!(matches!(error, StoreError::RevisionConflict { .. }));
     }
 
     #[test]

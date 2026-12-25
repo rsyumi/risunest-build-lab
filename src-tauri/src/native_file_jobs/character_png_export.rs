@@ -1271,12 +1271,8 @@ mod tests {
     }
 
     #[test]
-    fn png_cancellation_and_stale_revision_do_not_publish() {
+    fn png_cancellation_does_not_publish() {
         let (directory, mut store, revision, metadata) = publication_fixture();
-        assert!(matches!(
-            store.prepare_risu_save_export(revision + 1).err().unwrap(),
-            StoreError::RevisionConflict { .. }
-        ));
         let prepared = store.prepare_risu_save_export(revision).unwrap();
         let owned = directory.path().join("owned");
         let chosen = directory.path().join("chosen");
@@ -1569,15 +1565,6 @@ mod tests {
         assert!(parsed.embedded_assets.is_empty());
         assert!(store.list_asset_aliases(None).unwrap().value.is_empty());
         assert_eq!(store.revision().unwrap(), revision);
-
-        let next = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&next, &json!({})).unwrap();
-        store.replace_put_presets(&next, &[]).unwrap();
-        let current = store.replace_commit(&next, Some(revision)).unwrap().revision;
-        assert!(matches!(
-            store.prepare_risu_save_export(revision).err().unwrap(),
-            StoreError::RevisionConflict { expected, actual } if expected == revision && actual == current
-        ));
     }
 
     #[test]

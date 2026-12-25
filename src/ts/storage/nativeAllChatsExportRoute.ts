@@ -38,7 +38,6 @@ export async function exportNativeAllChatsFromPicker(
                 characterId,
                 ...scope,
                 destination: flow.destination,
-                expectedRevision: flow.expectedRevision,
             }, options)
         })
         return Boolean(result)

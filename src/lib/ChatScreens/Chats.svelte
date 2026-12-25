@@ -3602,6 +3602,7 @@
         }
         pendingJump = jump
         cancelStaleRowMountWaiters()
+        let rowsPin: ConversationSourcePin | null = null
         try {
             while (currentPendingJump() === jump) {
                 const generation = jump.generation
@@ -3616,13 +3617,17 @@
                         0,
                         index - Math.min(VIEWPORT_OVERSCAN, budget - 1),
                     )
+                    const limit = Math.min(budget, totalMessages - startIndex)
                     const controller = new AbortController()
                     const loadKey = `jump:${generation}`
                     sourceLoads.set(loadKey, controller)
                     try {
+                        // The rows on the screen still count for the source, which would drop the target for them.
+                        rowsPin?.release()
+                        rowsPin = source.acquireRangePin(startIndex, startIndex + limit, 'viewport')
                         await source.ensureRange({
                             startIndex,
-                            limit: Math.min(budget, totalMessages - startIndex),
+                            limit,
                             reason: 'jump',
                             signal: controller.signal,
                         })
@@ -3711,6 +3716,7 @@
             return false
         } finally {
             if (pendingJump === jump) pendingJump = null
+            rowsPin?.release()
         }
     }
 
