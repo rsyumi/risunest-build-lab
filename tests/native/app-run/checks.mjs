@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
-import { charxModule, pngCard, pngChunks, risupPreset } from './files.mjs'
-import { distant, emotions, farBookmarks, feeling, hookPlugin, kept, keptModule, localToolModule, notePlugin, pictures, pixel, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
+import { emotions, feeling, hookPlugin, localToolModule, notePlugin, pixel, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -80,7 +79,7 @@ async function withHistoryLimit(s, run) {
     await setHistoryLimit(s, true)
     try { return await run() } finally { await setHistoryLimit(s, false) }
 }
-async function openSettings(s, page = 'Chat Bot') {
+export async function openSettings(s, page = 'Chat Bot') {
     await s.openSidebar()
     await s.app.evaluate(() => {
         if (!document.querySelector('.menu-popup')) __appRun.click('button.menu-toggle')
@@ -105,7 +104,7 @@ async function leaveSettings(s) {
     }
     await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 0), 'the closed settings')
 }
-async function closeSettings(s) {
+export async function closeSettings(s) {
     await leaveSettings(s)
     await until(() => s.app.evaluate(() => __appRun.all('textarea.text-input-area').length === 1), 'the chat behind the settings')
     await s.closeSidebar()
@@ -173,15 +172,15 @@ const scrollDown = s => until(async () => {
 }, 'the end of the chat', 120_000)
 
 /** The drawn messages with their distance from the upper edge of the chat, the nearest first. */
-const places = s => s.app.evaluate(() => {
+export const places = s => s.app.evaluate(() => {
     const { top: edge, bottom: end } = document.querySelector('.default-chat-screen').getBoundingClientRect()
     return __appRun.all('[data-chat-index]').filter(element => element.querySelector('.chattext') && !element.querySelector('[data-chat-index]'))
         .map(element => ({ index: Number(element.dataset.chatIndex), rect: element.getBoundingClientRect() }))
         .map(({ index, rect: { top, bottom } }) => ({ index, top: Math.round(top - edge), visible: bottom > edge && top < end }))
         .sort((a, b) => Math.abs(a.top) - Math.abs(b.top))
 })
-const atEnd = s => s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -2)
-const jump = (s, end) => s.app.evaluate(child => document.querySelector(`[data-chat-scroll-nav] button:${child}-child`).click(), end)
+export const atEnd = s => s.app.evaluate(() => document.querySelector('.default-chat-screen').scrollTop > -2)
+export const jump = (s, end) => s.app.evaluate(child => document.querySelector(`[data-chat-scroll-nav] button:${child}-child`).click(), end)
 
 const start = [
     ['1.1 the app starts on the seeded library', async s => ({
@@ -301,7 +300,7 @@ async function loaded(s) {
 }
 
 /** Rows of a chat that was just opened, and the page-out after a reply, can still be under way. */
-async function atRest(s) {
+export async function atRest(s) {
     const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
     await until(() => Date.now() - (s.app.ipc.findLast(working)?.at ?? 0) > 1_000, 'the page at rest')
 }
@@ -1829,235 +1828,6 @@ const hypa = origin => ({
 
 const presetRegex = [{ comment: 'preset', type: 'editdisplay', in: '\\[\\[preset\\]\\]', out: 'of the preset', flag: 'g', ableFlag: true }]
 
-/**
- * Runs `act` while a reply still arrives, on the page of the sidebar that `open` shows before the send. The reply ends
- * stored as it was sent, and what `act` asked of the app was not refused.
- */
-async function besideStream(s, label, act, open) {
-    await s.at('kept', 'kept-chat')
-    await open?.()
-    const { message: before } = await s.conversation('kept', 'kept-chat')
-    const question = `Question ${before.length} beside an export.`
-    const plan = { parts: words(label, 600), delayMs: 250 }
-    const from = s.main().length, mark = s.mark()
-    s.plans.push(plan)
-    await s.submit(question)
-    const request = await s.request(from)
-    await s.shown(label)
-    const parts = [request.sent]
-    const done = s.expect()
-    let result
-    try {
-        result = await act({ before, question })
-        parts.push(request.sent)
-        assert.ok(parts[1] > parts[0] && !request.finished && !request.closed, 'the reply still arrives after the export')
-    } finally { plan.delayMs = 0 }
-    await s.idle()
-    const { message } = await s.stored('kept', 'kept-chat', value => value.length === before.length + 2 && last(value).data.trim() === plan.parts.join('').trim(), 'the whole reply')
-    unchanged(message.slice(0, -1), [...before, { ...message.at(-2), data: question }])
-    await done()
-    const refused = s.app.ipc.slice(mark).filter(({ answer }) => answer === 'error').map(({ command, result: reason }) => ({ command, reason }))
-    // The page asks for a revision and writes a commit again when a commit of the reply came first.
-    const raced = refused.filter(({ command, reason }) => /^pds_(acquire_revision|commit)$/.test(command) && reason?.code === 'revision-conflict')
-    assert.deepEqual(refused.filter(call => !raced.includes(call)), [])
-    return { ...result, parts: parts.join(' to '), raced: raced.length, counts: (await s.ranOnRoute(mark)).counts }
-}
-
-/** The file that the app writes for what `start` presses on the screen. It goes away again. */
-async function exported(s, { start, picks = true, ended, button }) {
-    const from = s.mark()
-    await start()
-    if (picks) await s.app.saveDialog()
-    await s.dialog(ended, button && (() => s.choose(button)), 60_000)
-    const calls = s.app.ipc.slice(from).filter(({ command, args }) => command === 'native_file_job_start' && args.request.destination)
-    assert.equal(calls.length, 1, `one export: ${JSON.stringify(calls.map(({ args }) => args.request.kind))}`)
-    const { kind, destination } = calls[0].args.request
-    const bytes = readFileSync(destination)
-    rmSync(destination)
-    return { bytes, file: { kind, name: basename(destination).replace(/\d/g, '0'), bytes: bytes.length } }
-}
-
-/** Presses a button of the dialog that shows this text. Another dialog can lie under it. */
-const chooseIn = (s, text, label) => s.app.evaluate((value, name) => __appRun.clickText(name, __appRun.modals().filter(modal => __appRun.text(modal).includes(value)).at(-1)), text, label)
-
-const exportedChat = (s, format) => exported(s, {
-    ended: 'Successfuly exported', button: 'OK',
-    start: async () => {
-        await s.app.evaluate(() => {
-            const rows = __appRun.all('button[data-risu-chat-idx]').filter(element => __appRun.text(element).includes('Kept chat'))
-            if (rows.length !== 1) throw new Error(`${rows.length} rows of the chat`)
-            rows[0].querySelector('[role="button"][aria-label="Chat Options"]').click()
-        })
-        await s.dialog('Export', () => s.choose('Export'))
-        await s.dialog(`Export as ${format}`, () => s.choose(`Export as ${format}`))
-    },
-})
-
-const sidebarTab = (s, name) => s.app.evaluate(value => __appRun.clickText(value, document.querySelector('.risu-sidebar-tabs')), name)
-/** The settings of the character open only before a reply starts. They stay open while it arrives. */
-const characterPage = (s, icon) => async () => {
-    await sidebarTab(s, 'Character')
-    await until(() => s.app.evaluate(() => __appRun.all('.risu-charconfig-tabs').length === 1), 'the settings of the character')
-    await s.do('click', `.risu-charconfig-tabs button:has(> svg.lucide-${icon})`)
-}
-
-const exportedCard = (s, format) => exported(s, {
-    ended: 'Export completed.', button: 'Close',
-    start: async () => {
-        await s.do('clickText', 'Export Character')
-        await s.dialog('Character Card V3', () => s.choose('Character Card V3'))
-        await until(() => s.app.evaluate(value => {
-            const select = __appRun.modals().flatMap(modal => __appRun.all('select', modal))[0]
-            if (!select) return false
-            select.value = value
-            select.dispatchEvent(new Event('change', { bubbles: true }))
-            return select.value === value
-        }, format), 'the format of the card')
-        await s.choose('Export')
-    },
-})
-const isKept = ({ spec, data }) => assert.deepEqual([spec, data.name, data.description, data.first_mes],
-    ['chara_card_v3', 'Keeper', 'Keeper speaks plainly.', 'Greeting of Keeper.'])
-
-const exports = [
-    ['13.1 a chat is exported as JSON while its reply arrives', s => besideStream(s, 'BESIDEJSON', async ({ before, question }) => {
-        const { bytes, file } = await exportedChat(s, 'JSON')
-        const { type, data } = JSON.parse(bytes.toString('utf8'))
-        assert.equal(type, 'risuChat')
-        // The reply is in the file once it is whole.
-        assert.deepEqual(data.message.map(value => value.data), [...before.map(value => value.data), question])
-        return { file }
-    })],
-    ['13.2 a chat is exported as text while its reply arrives', s => besideStream(s, 'BESIDETEXT', async ({ before, question }) => {
-        const { bytes, file } = await exportedChat(s, 'TXT')
-        const text = bytes.toString('utf8')
-        let at = 0
-        for (const { data } of [...before, { data: question }]) {
-            at = text.indexOf(data, at)
-            assert.ok(at >= 0, `the text has ${data.slice(0, 40)}`)
-            at += data.length
-        }
-        assert.ok(!text.includes('BESIDETEXT'), 'the reply that still arrives is not in the text')
-        return { file }
-    })],
-    ['13.3 a character is exported as a JSON card while a reply arrives', s => besideStream(s, 'BESIDECARD', async () => {
-        const { bytes, file } = await exportedCard(s, 'json')
-        isKept(JSON.parse(bytes.toString('utf8')))
-        await sidebarTab(s, 'Chat')
-        return { file }
-    }, characterPage(s, 'share-2'))],
-    ['13.4 a character is exported as a PNG card while a reply arrives', s => besideStream(s, 'BESIDEPNG', async () => {
-        const { bytes, file } = await exportedCard(s, 'png')
-        isKept(pngCard(bytes))
-        const image = value => pngChunks(value).filter(({ type }) => type !== 'tEXt').map(({ type, data }) => [type, data.toString('hex')])
-        assert.deepEqual(image(bytes), image(Buffer.from(pictures.portrait.data, 'base64')), 'the portrait of the character')
-        await sidebarTab(s, 'Chat')
-        return { file }
-    }, characterPage(s, 'share-2'))],
-    ['13.5 the open preset is exported while a reply arrives', s => besideStream(s, 'BESIDEPRESET', async () => {
-        await openSettings(s)
-        await s.do('clickText', 'Change')
-        const { bytes, file } = await exported(s, {
-            picks: false, ended: 'Successfuly exported', button: 'OK',
-            start: async () => {
-                await until(() => s.app.evaluate(() => __appRun.all('button[title="Preset actions"]').length === 1), 'the preset in the list')
-                await s.do('click', 'button[title="Preset actions"]')
-                await s.choose('Export')
-                await s.dialog('Risupreset', () => chooseIn(s, 'Risupreset', 'Risupreset'))
-                await chooseIn(s, 'Risupreset', 'Export')
-            },
-        })
-        await s.app.evaluate(() => __appRun.modals().at(-1).querySelector('button[title="Cancel"]').click())
-        await s.noDialog()
-        await closeSettings(s)
-        const { name, mainPrompt, proxyKey } = await risupPreset(bytes)
-        assert.deepEqual([name, mainPrompt, proxyKey], ['Synthetic preset', 'Synthetic main prompt.', ''])
-        return { file }
-    })],
-    ['13.6 a module is exported while a reply arrives', s => besideStream(s, 'BESIDEMODULE', async () => {
-        await openSettings(s, 'Modules')
-        const { bytes, file } = await exported(s, {
-            ended: 'Export completed.', button: 'Close',
-            start: async () => {
-                await s.do('click', 'button:has(> svg.lucide-share-2)')
-                await s.dialog('RisuM (Legacy)', () => s.choose('CharX (Recommended)'))
-            },
-        })
-        await closeSettings(s)
-        const { card, module } = charxModule(bytes)
-        assert.equal(card.data.name, keptModule.name)
-        assert.deepEqual(module.lorebook.map(({ comment, content }) => [comment, content]), keptModule.lorebook.map(({ comment, content }) => [comment, content]))
-        return { file }
-    })],
-    ['13.7 a picture of the gallery is saved while a reply arrives', s => besideStream(s, 'BESIDEPICTURE', async () => {
-        await s.app.evaluate(() => __appRun.clickText('Gallery', document.querySelector('.risu-charconfig-tabs').parentElement))
-        await until(() => s.app.evaluate(() => __appRun.all('.asset-tabs button').length === 3), 'the gallery')
-        await s.do('click', '.asset-tabs button:nth-child(2)')
-        await until(() => s.app.evaluate(() => __appRun.all('[data-gallery-index]').map(element => element.ariaLabel).join() === 'glad'), 'the picture')
-        await s.do('click', '[data-gallery-index]')
-        await until(() => s.app.evaluate(() => __appRun.all('.viewer').length === 1), 'the open picture')
-        const { bytes, file } = await exported(s, { ended: 'The file was saved.', start: () => s.do('clickText', 'Download') })
-        assert.equal(bytes.toString('base64'), pictures.glad.data)
-        await s.do('click', '.viewer button[aria-label="Close"]')
-        await s.do('click', '.asset-close')
-        await s.noDialog()
-        await sidebarTab(s, 'Chat')
-        return { file }
-    }, characterPage(s, 'smile'))],
-]
-
-/** How often the jumps through a long chat are repeated. */
-const jumps = Number(process.env.APP_RUN_JUMPS ?? 3)
-/** Goes from the end of the long chat to a message, which stays at the upper edge while the rows around it get their heights. */
-async function jumpFar(s, index, text, go) {
-    await jump(s, 'last')
-    await s.shown(token('V', 3999))
-    await until(() => atEnd(s), 'the end of the chat')
-    await atRest(s)
-    await s.do('watchMarks')
-    const from = Date.now()
-    await go()
-    const seen = async () => (await places(s)).find(row => row.index === index && row.visible && Math.abs(row.top) < 10)
-    const nearest = async () => JSON.stringify((await places(s)).slice(0, 4))
-    await until(seen, `message ${index} at the upper edge`, 10_000).catch(async error => { throw new Error(`${error.message}: ${await nearest()}`) })
-    const ms = Date.now() - from
-    await atRest(s)
-    const rest = await seen()
-    assert.ok(rest, `message ${index} stays at the upper edge: ${await nearest()}`)
-    assert.equal(await s.do('count', text), 1)
-    return { index, ms, top: rest.top, marked: await s.do('marked') }
-}
-
-const far = [
-    ['14.1 the first message from the end of a long chat', async s => {
-        await s.at('distant', 'distant-long')
-        const rounds = []
-        for (let round = 0; round < jumps; round++) {
-            rounds.push(await jumpFar(s, -1, 'Greeting of Distant.', () => jump(s, 'first')))
-            assert.ok((await places(s)).some(({ index, visible }) => index === 0 && visible), 'the first message is below the greeting')
-        }
-        return { rounds: rounds.map(({ ms, top }) => `${ms} ms ${top}`) }
-    }],
-    ['14.2 bookmarks far from the end of a long chat', async s => {
-        await s.at('distant', 'distant-long')
-        const rounds = []
-        for (let round = 0; round < jumps; round++) {
-            const index = farBookmarks[round % farBookmarks.length]
-            const result = await jumpFar(s, index, token('V', index), async () => {
-                await s.do('click', 'button:has(> svg.lucide-bookmark-check)')
-                await until(() => s.app.evaluate(name => {
-                    const found = __appRun.all('[role="button"]').filter(element => __appRun.text(element).replace(/\s/g, '') === name)
-                    found[0]?.querySelector('button[title="Go to Chat"]').click()
-                    return found.length === 1
-                }, `#${index}Mark${index}`), 'the bookmark in the list')
-            })
-            assert.deepEqual(result.marked, [index], 'the frame around the message of the bookmark')
-            rounds.push(result)
-        }
-        return { rounds: rounds.map(({ index, ms, top }) => `${index}: ${ms} ms ${top}`) }
-    }],
-]
-
 /** Each group runs on a library of its own. `short` marks what also runs with the native routes off. */
 export const groups = [
     { id: 'send', short: true, options: () => ({ root: { requestInfoInsideChat: true } }), checks: [...start, ...sends] },
@@ -2077,6 +1847,4 @@ export const groups = [
     { id: 'receive', checks: receives },
     { id: 'writes', options: () => ({ root: { plugins: [notePlugin] }, more: [feeling()] }), checks: writes },
     { id: 'memory', options: origin => ({ root: hypa(origin), preset: { maxContext: 1200 } }), checks: memory },
-    { id: 'exports', options: () => ({ root: { modules: [keptModule] }, more: [kept()], stored: Object.values(pictures) }), checks: exports },
-    { id: 'far', options: () => ({ more: [distant()] }), checks: far },
 ]

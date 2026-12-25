@@ -34,7 +34,7 @@ export function installPageTools() {
         return found[0]
     }
     const rowText = element => element.querySelector('.chattext')?.innerText.trim() ?? ''
-    let frames, builds, scripts, screen, marks
+    let frames, builds, scripts, screen
     const loading = () => all('[data-chat-initial-loading], .inset-0.z-30 > .loading-progress').length > 0
     globalThis.__appRun = {
         visible, text, all, dialogs, failures, modals,
@@ -132,21 +132,6 @@ export function installPageTools() {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
             return { spans: scripts.spans, shown: [...scripts.shown].map(Number).sort((a, b) => a - b) }
         },
-        /** Records on every frame which messages have the frame that a jump draws around its target. */
-        watchMarks() {
-            if (marks) marks.stop = true
-            const run = marks = { stop: false, shown: new Set() }
-            const tick = () => {
-                if (run.stop) return
-                for (const element of all('.default-chat-screen .ring-2.ring-blue-500')) {
-                    const row = element.closest('[data-chat-index]') ?? element.querySelector('[data-chat-index]')
-                    run.shown.add(Number(row?.dataset.chatIndex))
-                }
-                requestAnimationFrame(tick)
-            }
-            tick()
-        },
-        marked() { marks.stop = true; return [...marks.shown] },
         /** Counts how often the content of each message on the screen before this index is built again. */
         watchRows(end) {
             builds?.observer.disconnect()
