@@ -11,16 +11,15 @@ import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
 import { restoreArchivedCharacterWithConfirmation } from "./storage/characterArchive";
-import { checkNullish, findCharacterbyId, getUserName, selectSingleFile, fileAccept } from "./util";
+import { checkNullish, findCharacterbyId, getUserName, selectMultipleFile, selectSingleFile, mapSelectedFiles, fileAccept } from "./util";
 import { v4 as uuidv4, v4 } from 'uuid';
 import { DBState, MobileGUIStack, MobileSideBar, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
-import { renderSafeMarkdown } from "./text/textService";
-import { parseMarkdownSafe } from "./text/webParser";
+import { parseMarkdownSafe } from "./parser/parser.svelte";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened, watchForSend } from "./process/generationState";
+import { doingChat } from "./process/index.svelte";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -29,15 +28,12 @@ import {
     captureSelectedConversationTarget,
     commitCharacterAddition,
     deactivateActiveWorkingSet,
-    deletePersistentCharacters,
+    deletePersistentCharacter,
     editWindowedChatList,
     fencePersistentNavigation,
     flushPendingData,
     getPersistentNavigationGeneration,
-    getPersistentStorageAuthorityEpoch,
     getSelectedConversationMode,
-    isCharacterGenerating,
-    mutateCharacterDetailFields,
     mutatePersistentCharacterDetail,
     readPersistentCompleteCharacter,
     readPersistentConversation,
@@ -49,7 +45,7 @@ import { isConversationSummaryStub } from './storage/conversationResidency'
 import { isMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import { open } from './storage/fileSelection'
 import { readFile, open as openFile } from '@tauri-apps/plugin-fs'
-import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from './platform'
+import { isTauriDesktop } from './platform'
 import { getPersistentDataStore } from './storage/persistentDataStoreFactory'
 import type { CharacterDetail } from './storage/persistentDataStore'
 import {
@@ -57,18 +53,13 @@ import {
     selectCharacterImageFile,
 } from './storage/characterImageFileRoute'
 import { importNativeJpegAsset } from './storage/nativeJpegAssetImport'
-import { NativeFileJobError } from './storage/nativeFileJobs'
 import { runContentImport } from './storage/contentImportOperation'
-import { selectStoredAssets } from './storage/nativeAssetSelection'
-import { captureStorageAuthority } from './storage/storageAuthorityCheck'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
-import { beginNavigationActivity, navigationSettled, takeBackNavigation, trackClosing } from './ui/navigationActivity'
+import { beginNavigationActivity, takeBackNavigation, trackClosing } from './ui/navigationActivity'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
-import { duplicateNativeChat } from './storage/nativeChatDuplicate'
-import { isCharacterBeingRemoved, trackCharacterRemoval } from './characterRemovals.svelte'
 
 export async function commitDetachedCharacter(
     character: character,
@@ -164,7 +155,6 @@ export async function getCharImage(loc:string, type:'plain'|'css'|'contain'|'lgc
 export async function selectCharImg(charIndex:number, check?: (character: CharacterDetail) => void) {
     const characterId = DBState.db.characters[charIndex]?.chaId
     if (!characterId) return
-    const checkAuthority = captureStorageAuthority()
     await selectCharacterImageFile(characterId, {
         isTauriDesktop,
         chooseDesktopPath: async () => {
@@ -196,13 +186,11 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
         chooseLegacyFile: async () => selectSingleFile(imageAliases, { image: true }),
         nativeImport: input => runContentImport(input.displayName, {}, options => importNativeJpegAsset(input, {
             ...options,
-            beforeStart: async () => {
-                checkAuthority()
-                if (!check) return
+            beforeStart: check ? async () => {
                 const current = await getPersistentDataStore().readCharacter(characterId)
                 if (!current) throw new Error('Character is unavailable')
                 check(current.value)
-            },
+            } : undefined,
         })),
         legacyImport: async (img) => {
             const type = imageFormatFromBytes(img)?.ext
@@ -231,10 +219,8 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
             } catch (error) {
                 console.error(error)
             }
-            checkAuthority()
             const imgp = await saveImage(img)
-            checkAuthority()
-            await mutateCharacterDetailFields(characterId, 'select-character-image', ({ character }) => {
+            await mutatePersistentCharacterDetail(characterId, 'select-character-image', ({ character }) => {
                 check?.(character)
                 archiveCurrentCharacterImage(character)
                 character.image = imgp
@@ -272,15 +258,19 @@ export const addingEmotion = writable(false)
 export async function addCharEmotion(charId:number) {
     const characterId = DBState.db.characters[charId]?.chaId
     if (!characterId || get(addingEmotion)) return
-    const checkAuthority = captureStorageAuthority()
     addingEmotion.set(true)
     try {
-        const images = await selectStoredAssets(imageAliases, { image: true })
+        const failures: string[] = []
+        const selected = await selectMultipleFile(imageAliases, { image: true, failures })
+        if (!selected?.length) return
+        const images: [string, string][] = []
+        await mapSelectedFiles(selected, async f => {
+            const imgp = await saveImage(f.data)
+            images.push([stripImageExtension(f.name), imgp])
+        }, failures)
         if (!images.length) return
-        checkAuthority()
-        await mutateCharacterDetailFields(characterId, 'add-character-emotions', ({ character }) => {
-            character.emotionImages ??= []
-            for (const { name, key } of images) character.emotionImages.push([stripImageExtension(name), key])
+        await mutatePersistentCharacterDetail(characterId, 'add-character-emotions', ({ character }) => {
+            character.emotionImages.push(...images)
         })
     } finally {
         addingEmotion.set(false)
@@ -323,14 +313,6 @@ function hideNameInExportedHtml(html: string, name: string) {
 }
 
 export async function exportChat(page:number){
-    const clickedCharacter = isTauri ? DBState.db.characters[get(selectedCharID)] : undefined
-    const clickedChatId = clickedCharacter?.chats[page]?.id
-    const clickedCharacterId = clickedCharacter?.chaId
-    const clickedCharacterName = clickedCharacter?.name
-    const authorityEpoch = isTauri ? getPersistentStorageAuthorityEpoch() : undefined
-    const fileName = (characterName: string, date: string, extension: string) =>
-        `${characterName}_${date}_chat`.replace(/[<>:"/\\|?*.,]/g, "") + extension
-
     // Translating every message can take long, so it holds the background task until the save step.
     let translation: MobileBackgroundTask | Promise<MobileBackgroundTask> | undefined
     const endTranslation = async () => {
@@ -342,74 +324,8 @@ export async function exportChat(page:number){
         let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
-        const plainText = mode === '1'
-        if ((mode === '0' || plainText) && authorityEpoch !== undefined) {
-            if (!clickedCharacterId || !clickedChatId || clickedCharacterName === undefined) {
-                throw new Error('Chat was not found')
-            }
-            const suggestedName = fileName(clickedCharacterName, new Date().toJSON(), plainText ? '.txt' : '.json')
-            const userName = plainText ? getUserName() : undefined
-            const scope = plainText
-                ? {
-                    format: 'txt' as const,
-                    conversationId: clickedChatId,
-                    userName: chatDisplayName(userName),
-                }
-                : { conversationId: clickedChatId }
-            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
-            if (await exportNativeAllChatsFromPicker(clickedCharacterId, suggestedName, authorityEpoch, scope)) {
-                alertNormal(language.successExport)
-            }
-            return
-        }
-        const nativeHtml = mode === '2' && authorityEpoch !== undefined && (isTauriDesktop || isTauriAndroid || isTauriIOS)
-        const htmlUserName = nativeHtml ? chatDisplayName(getUserName()) : ''
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
         const anonymous = (mode === '2' || mode === '3') ? ((await alertSelect([language.includePersonaName, language.hidePersonaName])) === '1') : false
-        const htmlChatParse = async (v: string, characterName: string, signal?: AbortSignal) => {
-            v = isTauri ? (await renderSafeMarkdown([v]))[0] : parseMarkdownSafe(v)
-
-            if(doTranslate){
-                // The managed file operation already holds the mobile background task.
-                if (!nativeHtml) translation ??= beginMobileBackgroundTask('export', undefined, true)
-                // Translation can return new markup, so it gets the same filter as parseMarkdownSafe.
-                const translated = await translateHTML(v, false, '', -1, false, undefined, signal)
-                signal?.throwIfAborted()
-                v = DOMPurify.sanitize(translated, exportedChatSanitizeConfig)
-            }
-
-            if(anonymous){
-                v = hideNameInExportedHtml(v, characterName)
-            }
-
-            return v
-        }
-
-        if (nativeHtml) {
-            if (!clickedCharacterId || !clickedChatId || clickedCharacterName === undefined) {
-                throw new Error('Chat was not found')
-            }
-            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
-            const suggestedName = fileName(clickedCharacterName, new Date().toJSON(), '.html')
-            const checkAuthority = () => {
-                if (getPersistentStorageAuthorityEpoch() !== authorityEpoch) {
-                    throw new NativeFileJobError('revision-conflict', language.risuSaveRevisionConflict)
-                }
-            }
-            await exportNativeAllChatsFromPicker(clickedCharacterId, suggestedName, authorityEpoch, {
-                format: 'html',
-                conversationId: clickedChatId,
-                userName: anonymous ? '×××' : htmlUserName,
-                async render(data, characterName, _index, _total, signal) {
-                    checkAuthority()
-                    const html = await htmlChatParse(data, characterName, signal)
-                    checkAuthority()
-                    return html
-                },
-            })
-            return
-        }
-
         const selectedID = get(selectedCharID)
         const db = DBState.db
         const char = db.characters[selectedID]
@@ -419,6 +335,21 @@ export async function exportChat(page:number){
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
         const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
+        const htmlChatParse = async (v:string) => {
+            v = parseMarkdownSafe(v)
+
+            if(doTranslate){
+                translation ??= beginMobileBackgroundTask('export', undefined, true)
+                // Translation can return new markup, so it gets the same filter as parseMarkdownSafe.
+                v = DOMPurify.sanitize(await translateHTML(v, false, '', -1), exportedChatSanitizeConfig)
+            }
+
+            if(anonymous){
+                v = hideNameInExportedHtml(v, char.name)
+            }
+
+            return v
+        }
 
         if(mode === '0'){
             let folders = []
@@ -432,7 +363,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            saved = await downloadFile(fileName(char.name, date, '.json'), stringl)
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.json', stringl)
     
         }
         else if(mode === '2'){
@@ -445,7 +376,7 @@ export async function exportChat(page:number){
                 const name = v.saying ? findCharacterbyId(v.saying).name : v.role === 'char' ? char.name : anonymous ? '×××' : getUserName()
                 chatContentHTML += `<div class="chat">
                     <h2>${escapeHtmlText(name)}</h2>
-                    <div>${await htmlChatParse(v.data, char.name)}</div>
+                    <div>${await htmlChatParse(v.data)}</div>
                 </div>`
             }
 
@@ -491,7 +422,7 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(greeting, char.name)}</div>
+                                <div>${await htmlChatParse(greeting)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
@@ -503,7 +434,7 @@ export async function exportChat(page:number){
 
 
             await endTranslation()
-            saved = await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -515,7 +446,7 @@ export async function exportChat(page:number){
                 const name = v.saying ? findCharacterbyId(v.saying).name : v.role === 'char' ? char.name : anonymous ? '×××' : getUserName()
                 chatContentHTML += `<tr>
                     <td>${escapeHtmlText(name)}</td>
-                    <td>${await htmlChatParse(v.data, char.name)}</td>
+                    <td>${await htmlChatParse(v.data)}</td>
                 </tr>`
             }
 
@@ -527,7 +458,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(greeting, char.name)}</td>
+                        <td>${await htmlChatParse(greeting)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -535,7 +466,7 @@ export async function exportChat(page:number){
             `
 
             await endTranslation()
-            offerHtmlClipboardExport(template, fileName(char.name, date, '.html'), {
+            offerHtmlClipboardExport(template, `${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.html', {
                 present: value => alertStore.set(value),
                 download: downloadFile,
                 success: copied => alertNormal(copied ? language.clipboardSuccess : language.successExport),
@@ -558,7 +489,7 @@ export async function exportChat(page:number){
 
             stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            saved = await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(`${char.name}_${date}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "") + '.txt', Buffer.from(stringl, 'utf-8'))
 
         }
         if (saved) alertNormal(language.successExport)
@@ -570,58 +501,12 @@ export async function exportChat(page:number){
     }
 }
 
-function chatDisplayName(value: unknown): string {
-    return value !== null && typeof value === 'object' ? '' : String(value)
-}
-
 export async function importChat(){
+    const dat =await selectSingleFile(['json','jsonl','txt','html'])
+    if(!dat){
+        return
+    }
     try {
-        const extensions = ['json', 'jsonl', 'txt', 'html']
-        let dat: { name: string; data: Uint8Array } | null
-        if (isTauri) {
-            const selected = DBState.db.characters[get(selectedCharID)]
-            if (!selected) return
-            const characterId = selected.chaId
-            const authorityEpoch = getPersistentStorageAuthorityEpoch()
-            const navigationGeneration = getPersistentNavigationGeneration()
-            const conversationId = selected.chats[selected.chatPage ?? 0]?.id
-            const targetIsCurrent = (epoch = authorityEpoch, generation = navigationGeneration) => {
-                const current = DBState.db.characters[get(selectedCharID)]
-                return current?.chaId === characterId && current.chats[current.chatPage ?? 0]?.id === conversationId &&
-                    getPersistentStorageAuthorityEpoch() === epoch && getPersistentNavigationGeneration() === generation
-            }
-            const canImport = () => {
-                if (!targetIsCurrent()) return false
-                if (!get(doingChat)) return true
-                alertToast(language.navigationBlockedWhileGenerating)
-                return false
-            }
-            const { importNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsImportRoute')
-            const picked = await importNativeAllChatsFromPicker(characterId, extensions, canImport, () => ({
-                userName: chatDisplayName(getUserName()),
-                characterName: chatDisplayName(DBState.db.characters[get(selectedCharID)].name),
-            }))
-            if (!picked) return
-            if (picked.kind === 'empty') {
-                alertError(language.errors.noData)
-                return
-            }
-            if (picked.kind === 'jsonl') {
-                // Installing the projection invalidates navigation once. Open only after releasing its write fence.
-                if (!targetIsCurrent(picked.authorityEpoch, navigationGeneration + 1) || get(doingChat)) return
-                if (await changeChatTo(picked.conversationId)) alertNormal(language.successImport)
-                return
-            }
-            if (picked.kind === 'imported') {
-                alertNormal(language.successImport)
-                return
-            }
-            if (!targetIsCurrent()) return
-            dat = picked
-        } else {
-            dat = await selectSingleFile(extensions)
-        }
-        if (!dat) return
         const selectedID = get(selectedCharID)
         const characterId = DBState.db.characters[selectedID].chaId
 
@@ -762,11 +647,11 @@ export async function importChat(){
             }
         }
         else if(dat.name.endsWith('html')){
-            const doc = new DOMParser().parseFromString(new TextDecoder().decode(dat.data), 'text/html')
-            const chat = doc.querySelector('.idat')?.textContent
-            const json = chat ? JSON.parse(chat) : null
-            if (Array.isArray(json?.message) && typeof json.note === 'string' &&
-                typeof json.name === 'string' && Array.isArray(json.localLore)) {
+            const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString('utf-8'), 'text/html')
+            const chat = doc.querySelector('.idat').textContent
+            const json = JSON.parse(chat)
+            if(Array.isArray(json?.message) && typeof json.note === 'string' &&
+                typeof json.name === 'string' && Array.isArray(json.localLore)){
                 json.id = v4()
                 const imported = await editSelectedChatList(characterId, 'import-chat', (character) => {
                     character.chats.unshift(json)
@@ -790,23 +675,11 @@ export async function exportAllChats() {
         const selectedID = get(selectedCharID)
         const db = getDatabase()
         const selected = db.characters[selectedID]
-        if (!selected) throw new Error('Character was not found')
-        const fileName = (name: string) => {
-            const date = new Date().toISOString().replace(/[:.]/g, "-")
-            return `${name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json'
-        }
-        if (isTauri) {
-            const characterId = selected.chaId
-            const suggestedName = fileName(selected.name)
-            const authorityEpoch = getPersistentStorageAuthorityEpoch()
-            const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
-            if (await exportNativeAllChatsFromPicker(characterId, suggestedName, authorityEpoch)) {
-                alertNormal(language.successExport)
-            }
-            return
-        }
-        const char = await readPersistentCompleteCharacter(selected.chaId, 'export-all-chats')
+        const char = selected
+            ? await readPersistentCompleteCharacter(selected.chaId, 'export-all-chats')
+            : null
         if (!char) throw new Error('Character was not found')
+        const date = new Date().toISOString().replace(/[:.]/g, "-")
         const allChats = char.chats.map((chat) => exportedChat(db.authorNotePresets, chat))
         const allFolders = char.chatFolders
         const stringl = Buffer.from(JSON.stringify({
@@ -815,7 +688,8 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        if (await downloadFile(fileName(char.name), stringl)) alertNormal(language.successExport)
+        const saved = await downloadFile(`${char.name}_all_chats_${date}`.replace(/[<>:"/\\|?*.,]/g, "") + '.json', stringl)
+        if (saved) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }
@@ -1061,87 +935,36 @@ export async function removeChar(identifier:string|number,name:string, type:'nor
         })).confirmed) return
     }
     const outcome = await removeConfirmedCharacter(targetId, type)
-    if (outcome === 'blocked' && !blockedByGeneration()) alertToast(language.risuNest.catalog.removalBlocked)
+    if (outcome === 'blocked') blockedByGeneration()
 }
 
 /**
- * Removes a character without asking, closing it first when it is open. Opening or removing another
- * character meanwhile does not take the removal back. Resolves 'blocked' when the character is open
- * and cannot be closed or a reply is generated in it, and 'missing' when no such character is stored;
- * nothing is removed in either case.
+ * Removes a character without asking, closing the open character first. Resolves
+ * 'blocked' when the open character cannot be closed and 'missing' when no such
+ * character is stored; nothing is removed in either case.
  */
-export function removeConfirmedCharacter(
+export async function removeConfirmedCharacter(
     targetId: string,
     type: 'normal'|'permanent'|'permanentForce',
     onTrash?: (from: OrderSlot) => void,
 ): Promise<'removed' | 'missing' | 'blocked'> {
-    return trackCharacterRemoval([targetId], async () => {
-        const removed = await removeStoredCharacters([targetId], type, onTrash)
-        return removed === 'blocked' ? removed : removed ? 'removed' : 'missing'
-    })
-}
-
-/**
- * Permanently deletes at most 128 characters in one commit, as `removeConfirmedCharacter` does one.
- * Resolves how many of them were stored.
- */
-export function deleteConfirmedCharacters(targetIds: readonly string[]): Promise<number | 'blocked'> {
-    return trackCharacterRemoval(targetIds, () => removeStoredCharacters(targetIds, 'permanent'))
-}
-
-/** The character a removal closed, the mobile panel it had open and the navigation closing it began. */
-interface ClosedForRemoval {
-    characterId: string
-    panel: number
-    generation: number
-}
-
-let removalClosing: Promise<unknown> = Promise.resolve()
-
-/**
- * Closes the open character when a removal of `targetIds` covers it, and leaves any other one open,
- * which resolves null. A navigation started while it closes takes the closing back, so what is open
- * is looked at again once that navigation has settled. One removal closes at a time, or two of the
- * same character would keep taking each other's closing back.
- */
-function closeForRemoval(targetIds: readonly string[]): Promise<ClosedForRemoval | null | 'blocked'> {
-    const closing = removalClosing.then(async () => {
-        while (true) {
-            await navigationSettled()
-            if (targetIds.some(isCharacterGenerating)) return 'blocked'
-            const characterId = getDatabase().characters[get(selectedCharID)]?.chaId
-            if (characterId === undefined || !targetIds.includes(characterId)) return null
-            const panel = get(MobileSideBar)
-            const deactivated = deactivateActiveWorkingSet()
-            const generation = getPersistentNavigationGeneration()
-            if (await deactivated) return { characterId, panel, generation }
-            if (getPersistentNavigationGeneration() === generation) return 'blocked'
-        }
-    })
-    removalClosing = closing.catch(() => {})
-    return closing
-}
-
-async function removeStoredCharacters(
-    targetIds: readonly string[],
-    type: 'normal'|'permanent'|'permanentForce',
-    onTrash?: (from: OrderSlot) => void,
-): Promise<number | 'blocked'> {
-    const [targetId] = targetIds
-    const targetTrashTime = getDatabase().characters.find(
+    const liveDatabase = getDatabase()
+    const selected = liveDatabase.characters[get(selectedCharID)]
+    const targetTrashTime = liveDatabase.characters.find(
         (character) => character.chaId === targetId,
     )?.trashTime
-    const closed = await closeForRemoval(targetIds)
-    if (closed === 'blocked') return closed
+    const selectedCharacterId = selected?.chaId ?? null
+    const previousPanel = get(MobileSideBar)
+    if (!await deactivateActiveWorkingSet()) return 'blocked'
+    const deactivatedGeneration = getPersistentNavigationGeneration()
     // Releasing the selected character clears the selection, so an empty
     // selection still belongs to this removal unless navigation moved on.
     const restoreSelectionAfterFailedMutation = async () => {
-        if (!closed) return
-        const { characterId: selectedCharacterId, panel: previousPanel } = closed
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
+            !selectedCharacterId ||
             (currentSelectedId !== selectedCharacterId && currentSelectedId !== null) ||
-            getPersistentNavigationGeneration() !== closed.generation
+            getPersistentNavigationGeneration() !== deactivatedGeneration
         ) return
         const beforeActivationGeneration = getPersistentNavigationGeneration()
         let restored = false
@@ -1170,36 +993,32 @@ async function removeStoredCharacters(
         }
     }
     const clearSelectionAfterCommittedReplacement = async () => {
-        if (!closed) return
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
-            getPersistentNavigationGeneration() !== closed.generation ||
-            (currentSelectedId !== closed.characterId && currentSelectedId !== null)
+            getPersistentNavigationGeneration() !== deactivatedGeneration ||
+            (currentSelectedId !== selectedCharacterId && currentSelectedId !== null)
         ) return
         if (!await deactivateActiveWorkingSet()) return
         selectedCharID.set(-1)
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
     const clearSelectionAfterCommittedDetail = () => {
-        if (!closed) return
         const currentSelectedId = DBState.db.characters[get(selectedCharID)]?.chaId ?? null
         if (
-            getPersistentNavigationGeneration() !== closed.generation ||
-            (currentSelectedId !== closed.characterId && currentSelectedId !== null)
+            getPersistentNavigationGeneration() !== deactivatedGeneration ||
+            (currentSelectedId !== selectedCharacterId && currentSelectedId !== null)
         ) return
         selectedCharID.set(-1)
         reconcilePersistentActiveCharacterIds(DBState.db, null)
     }
-    let removed = 0
+    let changed = false
     let from: OrderSlot | undefined
     try {
         if (type === 'normal') {
-            removed = Number(await mutatePersistentCharacterDetail(
+            changed = await mutatePersistentCharacterDetail(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
-                    // A retried write runs this again.
-                    from = undefined
                     if (onTrash) {
                         if (character.trashTime !== undefined) return
                         from = trashCharacterFromOrder(root, targetId, DBState.db.characters)
@@ -1208,16 +1027,16 @@ async function removeStoredCharacters(
                     character.trashTime = Date.now()
                 },
                 { characterOrder: true },
-            ))
+            )
         } else {
-            removed = await deletePersistentCharacters(
-                targetIds,
+            changed = await deletePersistentCharacter(
+                targetId,
                 'character-removal',
             )
         }
     } catch (error) {
         const locallyCommitted = type !== 'normal' && !DBState.db.characters.some(
-            (character) => targetIds.includes(character.chaId),
+            (character) => character.chaId === targetId,
         )
         const locallyTrashed = type === 'normal' && DBState.db.characters.some(
             (character) => (
@@ -1235,18 +1054,18 @@ async function removeStoredCharacters(
         }
         throw error
     }
-    if (!removed || (onTrash && !from)) {
+    if (!changed || (onTrash && !from)) {
         await restoreSelectionAfterFailedMutation()
-        return 0
+        return 'missing'
     }
     if (type !== 'normal') {
-        void forgetDisplayRecovery((target) => targetIds.includes(target.characterId))
+        void forgetDisplayRecovery((target) => target.characterId === targetId)
         await clearSelectionAfterCommittedReplacement()
     } else {
         clearSelectionAfterCommittedDetail()
     }
     if (from) onTrash?.(from)
-    return removed
+    return 'removed'
 }
 
 export async function addCharacter(arg:{
@@ -1258,17 +1077,13 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await trackClosing(deactivateActiveWorkingSet())) {
-                blockedByGeneration()
-                return
-            }
+            if (!await trackClosing(deactivateActiveWorkingSet())) return
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
             return
         }
         reseter();
-        const sendStarted = watchForSend()
         let addedCharacterId: string | null = null
         switch(r){
             case 'createfromScratch':
@@ -1284,7 +1099,7 @@ export async function addCharacter(arg:{
             const currentIndex = getDatabase().characters.findIndex(
                 (character) => character.chaId === addedCharacterId,
             )
-            await changeChar(currentIndex, { sendStarted })
+            await changeChar(currentIndex)
         }
     } catch (error) {
         alertError(error)
@@ -1309,11 +1124,8 @@ export async function changeChar(index: number, arg:{
     // change is saved with the activation. Selecting the character already
     // open skips it.
     normalize?:(character: character)=>character,
-    // Of an action that opens the character as its last step, from the beginning of that action.
-    sendStarted?:()=>boolean,
 } = {}): Promise<boolean> {
     const reseter = arg.reseter ?? (() => {})
-    const sendStarted = arg.sendStarted ?? watchForSend()
     const target = DBState.db.characters?.[index]
     const chaId = target?.chaId
     // Reactivating the open character would reload it and reset the chat view.
@@ -1322,20 +1134,13 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
-        // The fence would orphan a response that closes navigation, which refuses to leave by itself.
-        takeBackNavigation('character', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
+        // The fence would orphan a running response, which refuses to leave by itself.
+        takeBackNavigation('character', () => { if (!get(doingChat)) fencePersistentNavigation() })
         reseter()
         return true
     }
-    if (sendStarted() || (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration())) {
-        blockedByGeneration()
-        return false
-    }
+    if (blockedByGeneration()) return false
     if(!chaId) return false
-    if (isCharacterBeingRemoved(chaId)) {
-        alertToast(language.risuNest.catalog.removing)
-        return false
-    }
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
         return false
@@ -1343,23 +1148,17 @@ export async function changeChar(index: number, arg:{
     const restoreNavigationGeneration = fencePersistentNavigation()
     const activity = beginNavigationActivity('character')
     const isRestoreCurrent = () =>
-        activity.isCurrent() && !sendStarted() &&
+        activity.isCurrent() &&
         getPersistentNavigationGeneration() === restoreNavigationGeneration
     try {
         reseter()
         await yieldToUi()
-        if (!await navigationReopened(isRestoreCurrent)) {
-            if (isRestoreCurrent()) blockedByGeneration()
-            return false
-        }
-        let ownNavigationGeneration = restoreNavigationGeneration
-        const isActivationCurrent = () =>
-            activity.isCurrent() && !sendStarted() && getPersistentNavigationGeneration() === ownNavigationGeneration
-        let exhausted = false
+        if (!isRestoreCurrent()) return false
+        if (!isRestoreCurrent()) return false
+        let expectedNavigationGeneration = restoreNavigationGeneration + 1
+        let exhaustedGeneration: number | undefined
         const activationOptions = {
-            onNavigation: (generation: number) => { ownNavigationGeneration = generation },
-            sendStarted,
-            onRetryExhausted: () => { exhausted = true },
+            onRetryExhausted: (generation: number) => { exhaustedGeneration = generation },
             normalize: (candidate: character) => {
                 const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
                     updateInteraction: true,
@@ -1368,11 +1167,15 @@ export async function changeChar(index: number, arg:{
             },
         }
         let activated = await activateCharacter(chaId, activationOptions)
-        if (!activated && !exhausted && await navigationReopened(isActivationCurrent)) {
+        if (!activated && exhaustedGeneration === undefined) {
+            if (!activity.isCurrent() || getPersistentNavigationGeneration() !== expectedNavigationGeneration) return false
+            expectedNavigationGeneration += 1
             activated = await activateCharacter(chaId, activationOptions)
         }
         if (!activated) {
-            if (isActivationCurrent()) alertToast(language.characterSelectionFailed)
+            if (activity.isCurrent() && getPersistentNavigationGeneration() === (exhaustedGeneration ?? expectedNavigationGeneration)) {
+                alertToast(language.characterSelectionFailed)
+            }
             return false
         }
         if (!activity.isCurrent()) return false
@@ -1408,8 +1211,7 @@ export async function editSelectedChatList(
         return current?.chaId === characterId ? current : null
     }
     if (!resolveCharacter() || blockedByGeneration()) return false
-    const sendStarted = watchForSend()
-    const windowed = await editWindowedSelectedChatList(characterId, reason, resolveCharacter, edit, sendStarted)
+    const windowed = await editWindowedSelectedChatList(characterId, reason, resolveCharacter, edit)
     if (windowed !== 'unsupported') return windowed
     if (blockedByGeneration()) return false
     const target = captureSelectedConversationTarget()
@@ -1444,7 +1246,7 @@ export async function editSelectedChatList(
                 throw error
             }
         }
-        return nextId === null ? true : await changeChatTo(nextId, sendStarted)
+        return nextId === null ? true : await changeChatTo(nextId)
     } finally {
         lease?.release()
     }
@@ -1455,7 +1257,6 @@ async function editWindowedSelectedChatList(
     reason: string,
     resolveCharacter: () => character | null,
     edit: (character: character) => string | null | false,
-    sendStarted: () => boolean,
 ): Promise<boolean | 'unsupported'> {
     const initial = captureSelectedConversationTarget()
     if (
@@ -1486,7 +1287,7 @@ async function editWindowedSelectedChatList(
     if (result.kind === 'unsupported') return 'unsupported'
     if (result.kind === 'refused') return false
     if (!(await flush())) return false
-    return result.nextId === null ? true : await changeChatTo(result.nextId, sendStarted)
+    return result.nextId === null ? true : await changeChatTo(result.nextId)
 }
 
 export async function addNewChat(character: character): Promise<boolean> {
@@ -1509,25 +1310,8 @@ export async function addNewChat(character: character): Promise<boolean> {
 }
 
 export async function duplicateChat(characterId: string, chatId: string): Promise<boolean> {
-    const selected = () => getDatabase().characters[get(selectedCharID)]
-    const character = selected()
-    if (character?.chaId !== characterId) return false
-    if (isTauri) {
-        if (get(doingChat)) {
-            alertToast(language.navigationBlockedWhileGenerating)
-            return false
-        }
-        const activeChatId = character.chats[character.chatPage ?? 0]?.id
-        try {
-            return await duplicateNativeChat(characterId, chatId, activeChatId, () => {
-                const current = selected()
-                return current?.chaId === characterId && current.chats[current.chatPage ?? 0]?.id === activeChatId && !get(doingChat)
-            }, changeChatTo)
-        } catch (error) {
-            if (!(error instanceof PersistentMutationFencedError)) alertError(error)
-            return false
-        }
-    }
+    const selectedBeforeRead = getDatabase().characters[get(selectedCharID)]?.chaId
+    if (selectedBeforeRead !== characterId) return false
     const source = await readPersistentConversation(characterId, chatId, 'duplicate-chat')
     if (!source) return false
     return editSelectedChatList(characterId, 'duplicate-chat', (character) => {
@@ -1544,14 +1328,13 @@ export async function duplicateChat(characterId: string, chatId: string): Promis
 
 export async function removeChat(character: character, chatId: string): Promise<boolean> {
     const chats = character.chats
-    if(!chats.some((chat) => chat.id === chatId) || blockedByGeneration()) return false
+    if(!chats.some((chat) => chat.id === chatId)) return false
     const selectedChatId = chats[character.chatPage]?.id
     if (selectedChatId === chatId) {
         // Leave the chat first so the removal never targets the selected conversation.
         const survivingId = chats.find((candidate) => candidate.id !== chatId)?.id
         if (!survivingId) return false
-        const sendStarted = watchForSend()
-        if (!(await changeChatTo(survivingId, sendStarted)) && !(await changeChatTo(survivingId, sendStarted))) return false
+        if (!(await changeChatTo(survivingId)) && !(await changeChatTo(survivingId))) return false
     }
     const removed = await editSelectedChatList(character.chaId, 'remove-chat', (current) => {
         const removeIndex = current.chats.findIndex((chat) => chat.id === chatId)

@@ -78,8 +78,7 @@
         }
     })
 
-    // Null for a text the tokenizer cannot read.
-    let tokens = $state<Record<'mainPrompt' | 'jailbreak' | 'globalNote', number | null>>({
+    let tokens = $state({
         mainPrompt: 0,
         jailbreak: 0,
         globalNote: 0,
@@ -92,10 +91,9 @@
     let { goPromptTemplate = () => {} }: Props = $props();
 
     async function loadTokenize(){
-        const count = (text: string) => tokenizeAccurate(text, true, DBState.db).catch(() => null)
-        tokens.mainPrompt = await count(DBState.db.mainPrompt)
-        tokens.jailbreak = await count(DBState.db.jailbreak)
-        tokens.globalNote = await count(DBState.db.globalNote)
+        tokens.mainPrompt = await tokenizeAccurate(DBState.db.mainPrompt, true, DBState.db)
+        tokens.jailbreak = await tokenizeAccurate(DBState.db.jailbreak, true, DBState.db)
+        tokens.globalNote = await tokenizeAccurate(DBState.db.globalNote, true, DBState.db)
     }
 
     $effect.pre(() => {
@@ -789,13 +787,13 @@
     {#if !DBState.db.promptTemplate}
         <span class="text-textcolor">{language.mainPrompt} <Help key="mainprompt"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.mainPrompt}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt ?? '?'} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.mainPrompt} {language.tokens}</span>
         <span class="text-textcolor">{language.jailbreakPrompt} <Help key="jailbreak"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.jailbreak}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak ?? '?'} {language.tokens}</span>
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.jailbreak} {language.tokens}</span>
         <span class="text-textcolor">{language.globalNote} <Help key="globalNote"/></span>
         <TextAreaInput fullwidth autocomplete="off" height={"32"} bind:value={DBState.db.globalNote}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote ?? '?'} {language.tokens}</span>  
+        <span class="text-textcolor2 mb-6 text-sm mt-2">{tokens.globalNote} {language.tokens}</span>  
         <span class="text-textcolor mb-2 mt-4">{language.formatingOrder} <Help key="formatOrder"/></span>
         <DropList bind:list={DBState.db.formatingOrder} />
         <div class="flex items-center mt-4">

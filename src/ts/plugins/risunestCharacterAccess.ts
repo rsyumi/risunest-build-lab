@@ -116,13 +116,11 @@ const productionCharacterStore: RisunestCharacterStore = {
         if (current && catalog.isArchivedCharacter(current)) return { status: 'rejected', reason: 'archived' }
         if (id === '§playground' || current?.trashTime !== undefined) return { status: 'not-found' }
         let from: OrderSlot | undefined
-        if (isOpen(id) || runtime.isCharacterGenerating(id)) {
+        if (isOpen(id)) {
             const outcome = await characters.removeConfirmedCharacter(id, 'normal', slot => { from = slot })
             if (outcome === 'blocked') return { status: 'rejected', reason: 'busy' }
         } else {
             await runtime.mutatePersistentCharacterDetail(id, 'character-removal', ({ root, character }) => {
-                // A retried write runs this again.
-                from = undefined
                 if (character.trashTime !== undefined) return
                 from = trashCharacterFromOrder(root, id, database().characters)
                 if (from) character.trashTime = Date.now()
@@ -141,7 +139,6 @@ const productionCharacterStore: RisunestCharacterStore = {
             at = characterSlot(repairCharacterOrder(database().characterOrder, activeCharacterIds(database().characters)), id)
         } else {
             await runtime.mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
-                at = undefined
                 if (character.trashTime === undefined) return
                 const active = activeCharacterIds(database().characters).filter(activeId => activeId !== id)
                 root.characterOrder = repairCharacterOrder(root.characterOrder ?? [], active)
