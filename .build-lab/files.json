@@ -33735,8 +33735,8 @@
     {
       "path": "tests/fixtures/rust-core/providers/tools/responses.expected.json",
       "mode": "100644",
-      "bytes": 252713,
-      "sha256": "3cc33a61542cc3861a9508fe4f50a4e1382089736d93fbb7120efc374aba73bb"
+      "bytes": 257207,
+      "sha256": "5eeb05582c99a75aa25f9f854f81f2d108df788f20dd5bb10682f35f8e32089b"
     },
     {
       "path": "tests/fixtures/rust-core/providers/web-llm/requests.cases.json",
