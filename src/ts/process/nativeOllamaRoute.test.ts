@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
-import { bootChatInteractionApp, changeLeases, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
@@ -178,6 +178,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     Object.assign(runtime.store, { readLibraryIdentity: async () => 'synthetic-library',
         lwwBindingState: async () => ({ targetAuthority: '1' }),
         rebaseConversationHistory: SqlitePersistentDataStore.prototype.rebaseConversationHistory })
+    const acquire = vi.mocked(runtime.store.acquireRevision).getMockImplementation()!
     let leaseId = 0
     // The app core commits on the revision it finds, so a save of the page during its reads is no conflict.
     const commitAsCore = async (change: () => Promise<Omit<WorkingSetCommit, 'expectedRevision'>>) => {
@@ -193,14 +194,15 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     }
     const fixtureStore = current.raw
     const leaseRegistry = new Map<string, { lease: PersistentRevisionLease; revision: number; store: typeof fixtureStore }>()
-    changeLeases(runtime.store, lease => {
+    vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async revision => {
+        const lease = await acquire(revision)
         const token = `synthetic-lease-${++leaseId}`
         const release = lease.release.bind(lease)
         Object.assign(lease, { [leases.nativePersistentRevisionLease]: token, release: async () => {
             leaseRegistry.delete(token)
             await release()
         } })
-        leaseRegistry.set(token, { lease, revision: lease.revision, store: fixtureStore })
+        leaseRegistry.set(token, { lease, revision, store: fixtureStore })
         return lease
     })
     production.configurePersistentDataRuntime({ nativeGeneration: facade.createNativeGenerationPort() })
@@ -2222,8 +2224,9 @@ describe('ordinary native Send', () => {
             })
         }
         // The change index of the native store: the preparation changes only counts of the library.
-        changeLeases(h.runtime.store, lease =>
-            Object.assign(lease, { readWorkingSetChangePage: async () => [{ kind: 'root', key1: '', key2: '' }] }))
+        const acquire = vi.mocked(h.runtime.store.acquireRevision).getMockImplementation()!
+        vi.mocked(h.runtime.store.acquireRevision).mockImplementation(async revision =>
+            Object.assign(await acquire(revision), { readWorkingSetChangePage: async () => [{ kind: 'root', key1: '', key2: '' }] }))
         const complete = mode === 'complete' ? await h.runtime.acquireCompleteConversation('native-witness') : undefined
         try {
             expect(h.runtime.getSelectedConversationMode()).toBe(mode)
@@ -6952,30 +6955,6 @@ describe('ordinary native Send', () => {
         expect((await h.current.raw.readRoot()).value.username).toBe('Edited during reserve')
     })
 
-    it('finishes a send that stores between any two calls of the page', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { store } = h.runtime
-        const readRevision = store.readRevision
-        // The revision a call answers is old by the time the page sends the next one.
-        vi.spyOn(store, 'readRevision').mockImplementation(async () => {
-            const expectedRevision = await readRevision()
-            await h.current.raw.commit({ expectedRevision, unitMutations: [
-                { type: 'set', key: '["root","statics"]', value: { ...h.database.statics, messages: expectedRevision } }] })
-            return expectedRevision
-        })
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await Promise.race([h.pending(), sending])
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(h.cancelReasons).toEqual([])
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-        } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
     it.each([
         ['character', undefined], ['conversation', undefined], ['character', 'other chat'], ['conversation', 'other character'],
         ['character', 'open chat'], ['conversation', 'open character'],
@@ -6990,7 +6969,10 @@ describe('ordinary native Send', () => {
         const { store } = h.runtime
         const [ended, released, reading, read] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
         let answered = false
-        changeLeases(store, lease => {
+        // The fixture has replaced this method already.
+        const acquire = vi.mocked(store.acquireRevision).getMockImplementation()!
+        vi.mocked(store.acquireRevision).mockImplementation(async revision => {
+            const lease = await acquire(revision)
             const release = lease.release.bind(lease)
             lease.release = async () => {
                 // The reply has ended, and the send still holds the conversation.

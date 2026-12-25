@@ -40,6 +40,7 @@ import {
     type ScopedRevisionReader,
 } from '../storage/storeSelectors'
 import {
+    acquireCurrentRevisionWithRetry,
     assertPinnedRevision,
     iterateUnarchivedPinnedCharacterSummaries,
     iteratePinnedCharacters,
@@ -297,7 +298,6 @@ export type PluginDatabaseSnapshotChunk = PluginSnapshotChunk
 
 // A whole-database read takes these keys from their own records, never from the root.
 const RECORD_DATABASE_KEYS = new Set(['characters', 'botPresets', 'pluginCustomStorage'])
-const SETTINGS_COPY_ATTEMPTS = 3
 
 function isRootCollection(key: string): key is RootMemberField {
     return Object.hasOwn(ROOT_MEMBER_IDENTITIES, key) && ROOT_MEMBER_IDENTITIES[key as RootMemberField] !== null
@@ -1084,19 +1084,21 @@ export function createPluginDatabaseAccess(
     // persona in their persisted form.
     const acquireDatabaseReader = async (rootKeys: string[]) => {
         const keys = rootKeys.filter((key) => !isRootCollection(key))
-        for (let attempt = 1; ; attempt++) {
-            const revision = await readCurrentRevision(dependencies.store)
+        let settings!: Map<string, unknown>
+        const reader = await acquireCurrentRevisionReader(() => {
             const database = dependencies.getCompatibilityDatabase() as unknown as Record<string, unknown>
-            const settings = new Map(keys.map((key) => [key, dependencies.snapshot(database[key])]))
-            const reader = await acquireCurrentRevisionReader()
-            // A commit between the copy and the pin can hold newer settings, so they are copied again.
-            // Beside a send that keeps storing, the last copy stands.
-            if (reader.revision === revision || attempt >= SETTINGS_COPY_ATTEMPTS) return { reader, settings }
-            await releasePersistentRevisionLease(reader).catch(() => undefined)
-        }
+            settings = new Map(keys.map((key) => [key, dependencies.snapshot(database[key])]))
+        })
+        return { reader, settings }
     }
-    const acquireCurrentRevisionReader = async (): Promise<ScopedRevisionLease> => {
-        const reader = readingShownDefaults(await dependencies.store.acquireCurrentRevision())
+    const acquireCurrentRevisionReader = async (beforePin?: () => void): Promise<ScopedRevisionLease> => {
+        const reader = await acquireCurrentRevisionWithRetry(
+            (revision) => {
+                beforePin?.()
+                return acquirePin(revision)
+            },
+            () => readCurrentRevision(dependencies.store),
+        )
         try {
             const selected = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : null
             if (dependencies.getLiveRuntime && selected && selected.storeRevision === reader.revision) {
@@ -2327,7 +2329,8 @@ export function createProductionPluginChatOutputProjector(
             count = view?.totalMessages ?? 0
             chat = snapshot(effective ? { ...owner.chat, message: [] } : owner?.chat ?? input.liveConversation)
             if (!effective) {
-                lease = await persistentStore.acquireCurrentRevision()
+                lease = await acquireCurrentRevisionWithRetry(
+                    revision => persistentStore.acquireRevision(revision), () => readCurrentRevision(persistentStore))
                 break
             }
             try {

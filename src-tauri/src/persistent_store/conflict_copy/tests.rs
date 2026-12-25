@@ -471,7 +471,7 @@ fn renderer_copy_commands_require_current_leases_but_replay_after_reset() {
         let read = |lease| commands::read_conflict_copy_source(handle.clone(), lease, "source".into(), "selected".into());
         assert!(matches!(read(request.source.lease.clone()).await, Err(StoreError::SnapshotReleased)));
         commands::pds_release_revision(app.state(), request.source.lease.clone()).unwrap();
-        let acquired = commands::pds_acquire_revision(app.state(), Some(request.expected_revision), Some("copy-page".into())).unwrap();
+        let acquired = commands::pds_acquire_revision(app.state(), request.expected_revision, Some("copy-page".into())).unwrap();
         request.source = read(acquired.lease.clone()).await.unwrap();
         assert_eq!(request.source.lease, acquired.lease);
         assert_eq!(request.source.message_count, 3);
@@ -484,14 +484,14 @@ fn renderer_copy_commands_require_current_leases_but_replay_after_reset() {
         assert_eq!(chat.value["message"][1]["data"], "local edit");
 
         let verify = |lease| commands::verify_conflict_copy_target(handle.clone(), lease, request.clone());
-        let target = commands::pds_acquire_revision(app.state(), Some(expected), Some("copy-page".into())).unwrap();
+        let target = commands::pds_acquire_revision(app.state(), expected, Some("copy-page".into())).unwrap();
         verify(target.lease).await.unwrap();
-        let foreign = commands::pds_acquire_revision(app.state(), Some(expected), None).unwrap();
+        let foreign = commands::pds_acquire_revision(app.state(), expected, None).unwrap();
         assert_eq!(verify(foreign.lease).await, Err(StoreError::SnapshotReleased));
 
         // The outgoing page still has a live snapshot until the reset drains it.
         state.claim_renderer_document("next-page").unwrap();
-        let next = commands::pds_acquire_revision(app.state(), Some(expected), Some("next-page".into())).unwrap();
+        let next = commands::pds_acquire_revision(app.state(), expected, Some("next-page".into())).unwrap();
         assert_eq!(verify(next.lease).await, Err(conflict(CopyConflict::SourceHistory)));
         assert!(matches!(read(acquired.lease).await, Err(StoreError::SnapshotReleased)));
         assert_eq!(commands::hydrate_conflict_copy(handle.clone(), request.clone(), "stale".into()).await,

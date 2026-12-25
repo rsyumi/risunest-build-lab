@@ -10,7 +10,7 @@ import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
-import { releasePersistentRevisionLease } from '../storage/persistentRecordIterator'
+import { acquireCurrentRevisionWithRetry, releasePersistentRevisionLease } from '../storage/persistentRecordIterator'
 import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from '../storage/nativePersistentExport'
 import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
@@ -535,7 +535,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const proof = async (live?: AbortSignal) => {
         live?.throwIfAborted()
         if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
-        const current = await store.acquireCurrentRevision()
+        const current = await acquireCurrentRevisionWithRetry(
+            revision => store.acquireRevision(revision),
+            () => store.readRevision(),
+        )
         try {
             return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
                 witness: witness!, original: leaseDto(original!), current: leaseDto(current),

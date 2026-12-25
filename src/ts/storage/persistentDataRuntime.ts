@@ -625,10 +625,10 @@ export interface PersistentDataRuntime {
         mutate: PersistentCharacterDetailMutation<Order>,
         options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
-    deletePersistentCharacter(
-        characterId: string,
+    deletePersistentCharacters(
+        characterIds: readonly string[],
         reason: string,
-    ): Promise<boolean>
+    ): Promise<number>
     replacePersistentCompleteCharacter(
         characterId: string,
         reason: string,
@@ -1124,10 +1124,15 @@ export function createPersistentDataRuntime(
         }
     }
     const acquireNativeAdoptionLease = async (minimum: DataRevision): Promise<PersistentRevisionLease> => {
-        const lease = await dependencies.store.acquireCurrentRevision()
-        if (lease.revision >= minimum) return lease
-        releaseLease(lease)
-        throw new RevisionConflictError(minimum, lease.revision)
+        let revision = Math.max(minimum, await readCurrentRevision(dependencies.store))
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await dependencies.store.acquireRevision(revision)
+            } catch (error) {
+                if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision || attempt >= 7) throw error
+                revision = error.actualRevision
+            }
+        }
     }
     /** Puts the target's unsaved message edits onto the committed history in the projection's own turn. */
     const planTargetMessages = async (
@@ -3937,11 +3942,13 @@ export function createPersistentDataRuntime(
             // The coordinator writes a windowed selection by unit where it can project the committed units.
             return dependencies.state.captureWorkingSetDatabase ? commit() : withCompleteCharacter(characterId, commit)
         },
-        deletePersistentCharacter: (characterId, reason) =>
-            withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
-                characterId,
-                reason,
-            )),
+        deletePersistentCharacters: (characterIds, reason) => {
+            const selectedId = workingSet.captureSelectedConversationTarget()?.characterId
+            const remove = () => coordinator.deletePersistentCharacters(characterIds, reason)
+            return selectedId !== undefined && characterIds.includes(selectedId)
+                ? withCompleteCharacter(selectedId, remove)
+                : remove()
+        },
         replacePersistentCompleteCharacter: (
             characterId,
             reason,

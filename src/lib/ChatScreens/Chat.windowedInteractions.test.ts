@@ -6,7 +6,6 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
 import type { Message } from 'src/ts/storage/database.svelte'
-import type { PersistentRevisionLease } from 'src/ts/storage/persistentDataStore'
 import { nativeReceiveEvidence, nativeReceiveIpc } from 'src/ts/storage/nativeReceive.testSupport'
 import { imageFixture } from '../../../tests/support/imageFixtures'
 import {
@@ -1924,14 +1923,13 @@ it.each([
     const { overlay } = runtime.captureSelectedConversationAuthority()!
     const installed = deferred()
     const finish = deferred()
-    const { acquireRevision, acquireCurrentRevision } = store
+    // The fixture spies on this method already, and a second spy would replace the first.
+    const acquire = store.acquireRevision
     let opening = false
-    const holding = async (acquired: Promise<PersistentRevisionLease>) => {
+    store.acquireRevision = async (revision) => {
         const forEditor = opening
-        const before = overlay!.revision
-        const lease = await acquired
-        const { revision } = lease
-        const newer = before < revision
+        const newer = overlay!.revision < revision
+        const lease = await acquire.call(store, revision)
         let reads = 0
         return Object.assign(Object.create(lease), {
             async readConversationWindow(query: Parameters<typeof lease.readConversationWindow>[0]) {
@@ -1948,8 +1946,6 @@ it.each([
             },
         })
     }
-    store.acquireRevision = (revision) => holding(acquireRevision(revision))
-    store.acquireCurrentRevision = () => holding(acquireCurrentRevision())
     const preparations = vi.spyOn(runtime, 'captureWindowedMessageMutation')
     opening = true
     editButton()!.click()
@@ -1958,7 +1954,7 @@ it.each([
     await preparations.mock.results[0].value.catch(() => null)
     finish.resolve()
     await moving
-    Object.assign(store, { acquireRevision, acquireCurrentRevision })
+    store.acquireRevision = acquire
 
     await vi.waitFor(() => expect(editor()).not.toBeNull())
     editor()!.value = 'typed text'

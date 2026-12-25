@@ -2750,8 +2750,8 @@ describe('SaveCoordinator', () => {
         })
         coordinator.initialize(1, database)
 
-        const deletion = coordinator.deletePersistentCharacter(
-            'char-a',
+        const deletion = coordinator.deletePersistentCharacters(
+            ['char-a'],
             'pending-delete',
         )
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
@@ -2763,7 +2763,7 @@ describe('SaveCoordinator', () => {
         )
         firstCommit.resolve()
 
-        await expect(deletion).resolves.toBe(true)
+        await expect(deletion).resolves.toBe(1)
         await expect(upsert).resolves.toBe(true)
 
         expect(commit).toHaveBeenCalledTimes(2)
@@ -2805,8 +2805,8 @@ describe('SaveCoordinator', () => {
             })
             coordinator.initialize(1)
 
-            await expect(coordinator.deletePersistentCharacter(
-                'char-a',
+            await expect(coordinator.deletePersistentCharacters(
+                ['char-a'],
                 `failed-delete-${failure}`,
             )).rejects.toThrow()
 
@@ -2838,10 +2838,10 @@ describe('SaveCoordinator', () => {
         })
         coordinator.initialize(1)
 
-        await expect(coordinator.deletePersistentCharacter(
-            'char-a',
+        await expect(coordinator.deletePersistentCharacters(
+            ['char-a'],
             'transient-release-delete',
-        )).resolves.toBe(true)
+        )).resolves.toBe(1)
 
         expect(lease.release).toHaveBeenCalledTimes(2)
         expect(commit).toHaveBeenCalledOnce()
@@ -2866,8 +2866,8 @@ describe('SaveCoordinator', () => {
         })
         coordinator.initialize(1)
 
-        await expect(coordinator.deletePersistentCharacter(
-            'char-a',
+        await expect(coordinator.deletePersistentCharacters(
+            ['char-a'],
             'failed-read-and-release-delete',
         )).rejects.toBe(primaryError)
 
