@@ -24393,8 +24393,8 @@
     {
       "path": "src/ts/plugins/pluginDatabaseAccess.ts",
       "mode": "100644",
-      "bytes": 131940,
-      "sha256": "98b5672bbf4356706f5ff5ec485ef257a7cc16936b4f17f3217ee158c4bf2b91"
+      "bytes": 133495,
+      "sha256": "89b4d7a1bee4597ea206ddf27f4fd2119d5dd8e6aacf55f1010c0662c33a1805"
     },
     {
       "path": "src/ts/plugins/pluginDatabasePatch.test.ts",
@@ -24405,8 +24405,8 @@
     {
       "path": "src/ts/plugins/pluginDatabasePatch.ts",
       "mode": "100644",
-      "bytes": 22964,
-      "sha256": "c63d7b52618a6b08dd77bcae1871ac4f3ad5b40eddb4a25f43c0a89ef03a467b"
+      "bytes": 23381,
+      "sha256": "37b2383f7536cbf201a02261669b32a907ee13984983616a96789f8f56f53a9a"
     },
     {
       "path": "src/ts/plugins/pluginDeviceKeyspace.test.ts",
@@ -29013,8 +29013,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 244928,
-      "sha256": "9d16dc2e73de0c1d05f23b34b0c3579339f3e2df2a7caedc759deb54fd6fc3b3"
+      "bytes": 247725,
+      "sha256": "8f972d65f055a474f4a2cef91a2f116c57be8fc295dc14935dc88250efa1e4e4"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
@@ -29037,8 +29037,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 249130,
-      "sha256": "53f00bfc002f755e1c5033d6d195619fa99f2622e7f1f03bd4b51da39e872231"
+      "bytes": 250378,
+      "sha256": "2e794281bc315c2178b6cfb3cda6858f2eb8e3af0d64569416e22e115e403e33"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
