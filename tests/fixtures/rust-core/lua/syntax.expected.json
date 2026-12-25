@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/plugins/risunestLuaSyntaxCheck.ts": "fe23827080baa332ffc9936a571f96d3ea6daac7bccc4725acf2359bbf51bf07",
     "src/ts/process/luaScriptLines.ts": "200aad67acf8a6e062b843dbd101497be87e01602592aff9f922f530d8dd90cf",
-    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
+    "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e"
   },
   "node": "v24.12.0",
@@ -480,7 +480,7 @@
       "id": "quoted-position",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:92: x]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:96: x]==]'",
         "line": 1
       }
     },
@@ -496,7 +496,7 @@
       "id": "quoted-position-padded",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:92]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:96]==]'",
         "line": 1
       }
     },
@@ -504,7 +504,7 @@
       "id": "quoted-label",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296]==]'",
         "line": 1
       }
     },
@@ -512,7 +512,7 @@
       "id": "quoted-label-large",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 9007199254740784]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 9007199254740788]==]'",
         "line": 1
       }
     },
@@ -536,7 +536,7 @@
       "id": "quoted-break",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[break outside loop at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[break outside loop at line 296]==]'",
         "line": 1
       }
     },
@@ -544,7 +544,7 @@
       "id": "quoted-goto",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[<goto skip> at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[<goto skip> at line 296]==]'",
         "line": 1
       }
     },
@@ -552,7 +552,7 @@
       "id": "quoted-goto-literal",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[for <goto> at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[for <goto> at line 296]==]'",
         "line": 1
       }
     },
@@ -568,7 +568,7 @@
       "id": "quoted-limit",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[(limit is 5) in function at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[(limit is 5) in function at line 296]==]'",
         "line": 1
       }
     },
@@ -576,7 +576,7 @@
       "id": "quoted-long-string",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long string (starting at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long string (starting at line 296]==]'",
         "line": 1
       }
     },
@@ -584,7 +584,7 @@
       "id": "quoted-long-comment",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long comment (starting at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long comment (starting at line 296]==]'",
         "line": 1
       }
     },
@@ -592,7 +592,7 @@
       "id": "quoted-close",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[ expected (to close 'end' at line 292]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[ expected (to close 'end' at line 296]==]'",
         "line": 1
       }
     },
@@ -608,7 +608,7 @@
       "id": "quoted-several",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 292 break outside loop at line 293 at line 502]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296 break outside loop at line 297 at line 502]==]'",
         "line": 1
       }
     },
@@ -616,7 +616,7 @@
       "id": "quoted-adjacent",
       "result": {
         "ok": false,
-        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 292already defined on line 293]==]'",
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296already defined on line 297]==]'",
         "line": 1
       }
     },
