@@ -4035,8 +4035,8 @@ async function runChatsExport({ name, driver, fixture, exportFile, restart }) {
     assert.equal(job.requestKind, requestKind)
     assert.equal(job.characterId, character.chaId)
     assert.equal(job.conversationId, target?.id)
-    assert.ok(Number.isSafeInteger(job.terminal.revision) && job.terminal.revision > 0)
-    const requestKeys = ['characterId', 'destination', 'kind']
+    assert.ok(Number.isSafeInteger(job.expectedRevision) && job.expectedRevision > 0)
+    const requestKeys = ['characterId', 'destination', 'expectedRevision', 'kind']
     if (single) requestKeys.push('conversationId')
     if (txt) {
         requestKeys.push('userName')
@@ -4046,7 +4046,7 @@ async function runChatsExport({ name, driver, fixture, exportFile, restart }) {
     const bytes = exportFile.read()
     const hash = sha256(bytes)
     assert.deepEqual(job.terminal, {
-        state: 'succeeded', kind: 'export-all-chats', revision: job.terminal.revision, sourceBytes: bytes.length,
+        state: 'succeeded', kind: 'export-all-chats', revision: job.expectedRevision, sourceBytes: bytes.length,
         sourceSha256: hash, characterCount: 1, presetCount: 0, hasHandoff: false,
     })
     if (txt) assert.deepEqual(bytes, singleChatTxtBytes, 'The saved UTF-8 transcript preserves speakers and raw line breaks')

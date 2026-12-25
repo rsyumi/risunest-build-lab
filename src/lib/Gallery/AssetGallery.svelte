@@ -12,7 +12,8 @@
     import { alertActionConfirm, alertError, alertToast } from 'src/ts/alert'
     import { commitPreparedUnitIntent, mutateCharacterDetailFields, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
     import { captureStorageAuthority } from 'src/ts/storage/storageAuthorityCheck'
-    import type { ScopedRevisionReader } from 'src/ts/storage/storeSelectors'
+    import type { ScopedRevisionLease } from 'src/ts/storage/storeSelectors'
+    import { releasePersistentRevisionLease } from 'src/ts/storage/persistentRecordIterator'
     import { getPersistentDataStore } from 'src/ts/storage/persistentDataStoreFactory'
     import { modalNavigation } from 'src/ts/ui/modalNavigation'
     import { galleryText, galleryFormat } from 'src/ts/gallery/strings'
@@ -268,8 +269,11 @@
             progressTitle = archive ? text.zipTitle : text.download
             downloadAbort = new AbortController()
             downloading = true
-            const captureEntries = async (reader: ScopedRevisionReader) => {
-                const current = await readPinnedAssetOwner(reader, owner)
+            let exportLease: ScopedRevisionLease | undefined
+            const captureEntries = async (revision: number) => {
+                if (exportLease) { await releasePersistentRevisionLease(exportLease); exportLease = undefined }
+                exportLease = await getPersistentDataStore().acquireRevision(revision)
+                const current = await readPinnedAssetOwner(exportLease, owner)
                 if (wholeOwner) entries = sections.flatMap(value => Array.from(assetGalleryItems(owner, current, value)))
                 else assertAssetSnapshots(owner, current, entries)
                 return entries.map(entry => ({ key: entry.key, name: entry.portrait ? text.currentIcon : entry.name, section: text[entry.section] }))
@@ -282,6 +286,7 @@
                 }
             } finally {
                 progress = null; downloadAbort = undefined; downloading = false
+                if (exportLease) await releasePersistentRevisionLease(exportLease)
             }
         })
     }

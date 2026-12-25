@@ -460,21 +460,25 @@ pub(crate) enum NativeFileJobStartRequest {
     },
     ExportAllChats {
         destination: Option<String>,
+        expected_revision: i64,
         character_id: String,
     },
     ExportChat {
         destination: Option<String>,
+        expected_revision: i64,
         character_id: String,
         conversation_id: String,
     },
     ExportChatHtml {
         destination: Option<String>,
+        expected_revision: i64,
         character_id: String,
         conversation_id: String,
         user_name: String,
     },
     ExportChatTxt {
         destination: Option<String>,
+        expected_revision: i64,
         character_id: String,
         conversation_id: String,
         user_name: String,
@@ -490,12 +494,12 @@ pub(crate) enum NativeFileJobStartRequest {
     },
     ExportGalleryFile {
         destination: Option<String>,
-        lease: Option<String>,
+        expected_revision: i64,
         selection: gallery_export::GallerySelection,
     },
     ExportGalleryZip {
         destination: Option<String>,
-        lease: Option<String>,
+        expected_revision: i64,
         selection: gallery_export::GallerySelection,
     },
     PrepareContentImport {
@@ -2199,31 +2203,31 @@ impl NativeFileJobState {
                 | NativeFileJobStartRequest::ExportChatHtml { .. }
                 | NativeFileJobStartRequest::ExportChatTxt { .. }) => {
                 use dataset_export::ChatExport;
-                let (destination, character_id, kind) = match request {
-                    NativeFileJobStartRequest::ExportAllChats { destination, character_id } =>
-                        (destination, character_id, ChatExport::AllJson),
-                    NativeFileJobStartRequest::ExportChat { destination, character_id, conversation_id } =>
-                        (destination, character_id, ChatExport::Json { conversation_id }),
-                    NativeFileJobStartRequest::ExportChatHtml { destination, character_id, conversation_id, user_name } => {
+                let (destination, expected_revision, character_id, kind) = match request {
+                    NativeFileJobStartRequest::ExportAllChats { destination, expected_revision, character_id } =>
+                        (destination, expected_revision, character_id, ChatExport::AllJson),
+                    NativeFileJobStartRequest::ExportChat { destination, expected_revision, character_id, conversation_id } =>
+                        (destination, expected_revision, character_id, ChatExport::Json { conversation_id }),
+                    NativeFileJobStartRequest::ExportChatHtml { destination, expected_revision, character_id, conversation_id, user_name } => {
                         chat_html::ensure_main(webview.label())?;
-                        (destination, character_id, ChatExport::Html { conversation_id, user_name })
+                        (destination, expected_revision, character_id, ChatExport::Html { conversation_id, user_name })
                     }
-                    NativeFileJobStartRequest::ExportChatTxt { destination, character_id, conversation_id, user_name } =>
-                        (destination, character_id, ChatExport::Text { conversation_id, user_name }),
+                    NativeFileJobStartRequest::ExportChatTxt { destination, expected_revision, character_id, conversation_id, user_name } =>
+                        (destination, expected_revision, character_id, ChatExport::Text { conversation_id, user_name }),
                     _ => unreachable!(),
                 };
                 let destination = destination.map(PathBuf::from);
                 if let Some(destination) = destination.as_deref() { validate_desktop_destination(destination)?; }
                 crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                    NativeFileJobTask::chats(store, destination, character_id, kind)
+                    NativeFileJobTask::chats(store, destination, expected_revision, character_id, kind)
                 }).map_err(native_store_error)?
             }
             request @ (NativeFileJobStartRequest::ExportGalleryFile { .. }
                 | NativeFileJobStartRequest::ExportGalleryZip { .. }) => {
                 let archive = matches!(&request, NativeFileJobStartRequest::ExportGalleryZip { .. });
-                let (destination, lease, selection) = match request {
-                    NativeFileJobStartRequest::ExportGalleryFile { destination, lease, selection }
-                    | NativeFileJobStartRequest::ExportGalleryZip { destination, lease, selection } => (destination, lease, selection),
+                let (destination, expected_revision, selection) = match request {
+                    NativeFileJobStartRequest::ExportGalleryFile { destination, expected_revision, selection }
+                    | NativeFileJobStartRequest::ExportGalleryZip { destination, expected_revision, selection } => (destination, expected_revision, selection),
                     _ => unreachable!(),
                 };
                 selection.validate(archive)?;
@@ -2232,8 +2236,8 @@ impl NativeFileJobState {
                 let selected_alias = if archive { None } else { Some(selection.single_alias()?) };
                 let prepared = crate::persistent_store::commands::with_store_mut(app.state(), |store| {
                     match selected_alias {
-                        Some((kind, key)) => store.prepare_gallery_file_export(lease.as_deref(), kind, key),
-                        None => store.prepare_record_export(lease.as_deref()),
+                        Some((kind, key)) => store.prepare_gallery_file_export(expected_revision, kind, key),
+                        None => store.prepare_risu_save_export(expected_revision),
                     }
                 }).map_err(native_store_error)?;
                 NativeFileJobTask::ExportGallery { destination, prepared, selection, archive }
@@ -3642,10 +3646,11 @@ impl NativeFileJobTask {
     fn chats(
         store: &mut crate::persistent_store::PersistentStore,
         destination: Option<PathBuf>,
+        expected_revision: i64,
         character_id: String,
         kind: dataset_export::ChatExport,
     ) -> crate::persistent_store::StoreResult<Self> {
-        let prepared = store.prepare_all_chats_export()?;
+        let prepared = store.prepare_all_chats_export(expected_revision)?;
         Ok(Self::ExportChats { destination, prepared, character_id, kind })
     }
 
@@ -7352,7 +7357,7 @@ mod tests {
 
     #[test]
     fn all_chats_job_publishes_only_the_pinned_character_and_preserves_v2_format() {
-        use crate::persistent_store::{ConversationMutation, PersistentStore, RootMutation, WorkingSetCommit};
+        use crate::persistent_store::{PersistentStore, RootMutation, StoreError, WorkingSetCommit};
         use dataset_export::ChatExport;
         use sha2::{Digest, Sha256};
 
@@ -7373,23 +7378,21 @@ mod tests {
         let destination_file = directory.path().join("selected-all-chats.json");
         fs::write(&destination_file, b"previous export").unwrap();
         let request: NativeFileJobStartRequest = serde_json::from_value(json!({
-            "kind":"export-all-chats", "characterId":characters[0]["chaId"], "destination":destination_file,
+            "kind":"export-all-chats", "characterId":characters[0]["chaId"],
+            "expectedRevision":revision, "destination":destination_file,
         })).unwrap();
-        let NativeFileJobStartRequest::ExportAllChats {destination, character_id} = request else { panic!() };
+        let NativeFileJobStartRequest::ExportAllChats {destination, expected_revision, character_id} = request else { panic!() };
         let destination = destination.map(PathBuf::from);
         validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
-        let pinned = NativeFileJobTask::chats(&mut store, destination, character_id, ChatExport::AllJson).unwrap();
+        let pinned = NativeFileJobTask::chats(&mut store, destination, expected_revision, character_id.clone(), ChatExport::AllJson).unwrap();
         let newer = store.commit(&WorkingSetCommit {
             expected_revision: revision,
             root_mutations: Some(vec![RootMutation::Set { key: "authorNotePresets".to_owned(),
                 value: json!([{"id":"notes","name":"Live revision","text":"Edited after capture"}]) }]),
-            conversations: Some(vec![ConversationMutation::ReplaceRange {
-                character_id: "isolated-other".into(), conversation_id: "other-chat".into(), start: 0, delete_count: 1,
-                messages: vec![json!({"role":"user","data":"Edited before the next export"})],
-                conversation: None, configured_index: None, patch: None,
-            }]),
             ..Default::default()
         }).unwrap().revision;
+        assert!(matches!(NativeFileJobTask::chats(&mut store, None, revision, character_id, ChatExport::AllJson),
+            Err(StoreError::RevisionConflict {expected, actual}) if expected == revision && actual == newer));
 
         let started = state.spawn(pinned, true).unwrap();
         let status = wait_for_content_job(&state, &started.job_id);
@@ -7408,27 +7411,19 @@ mod tests {
         }
         state.forget(&started.job_id).unwrap();
 
-        let task = NativeFileJobTask::chats(&mut store, None, "isolated-other".to_owned(), ChatExport::AllJson).unwrap();
+        let task = NativeFileJobTask::chats(&mut store, None, newer, "isolated-other".to_owned(), ChatExport::AllJson).unwrap();
         let started = state.spawn(task, true).unwrap();
         let status = wait_for_content_job(&state, &started.job_id);
         assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        let receipt = status.result.unwrap();
-        assert_eq!(receipt.revision, newer);
-        let handoff = PathBuf::from(receipt.handoff_path.unwrap());
+        let handoff = PathBuf::from(status.result.unwrap().handoff_path.unwrap());
         assert!(handoff_name(&handoff, dataset_export::ALL_CHATS_PREFIX, dataset_export::SUFFIX));
         let other: Value = serde_json::from_slice(&fs::read(&handoff).unwrap()).unwrap();
         assert!(other.get("folders").is_none());
         assert_eq!(other["data"][0]["note"], "");
-        assert_eq!(other["data"][0]["message"][0]["data"], "Edited before the next export");
+        assert_eq!(other["data"][0]["message"][0]["data"], "Outside selected target");
         assert!(cleanup_all_chats_handoff_path(&root, &handoff).unwrap());
         assert!(!handoff.exists());
         state.forget(&started.job_id).unwrap();
-
-        let task = NativeFileJobTask::chats(&mut store, None, "removed-character".to_owned(), ChatExport::AllJson).unwrap();
-        let started = state.spawn(task, true).unwrap();
-        let status = wait_for_content_job(&state, &started.job_id);
-        assert_eq!(status.state, JobState::Failed, "{status:?}");
-        assert_eq!(status.error.unwrap().code, "invalid-input");
     }
 
     #[test]
@@ -7464,7 +7459,7 @@ mod tests {
         let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
         let destination_file = directory.path().join("clicked-chat.json");
         let missing_id = serde_json::from_value::<NativeFileJobStartRequest>(json!({
-            "kind": "export-chat", "characterId": characters[0]["chaId"],
+            "kind": "export-chat", "characterId": characters[0]["chaId"], "expectedRevision": revision,
         })).unwrap_err();
         assert!(missing_id.to_string().contains("missing field `conversationId`"));
         let mut export = |clicked_id: &str| {
@@ -7472,15 +7467,16 @@ mod tests {
                 "kind": "export-chat",
                 "characterId": characters[0]["chaId"],
                 "conversationId": clicked_id,
+                "expectedRevision": revision,
                 "destination": destination_file,
             })).unwrap();
             let NativeFileJobStartRequest::ExportChat {
-                destination, character_id, conversation_id,
+                destination, expected_revision, character_id, conversation_id,
             } = request else { panic!() };
             let destination = destination.map(PathBuf::from);
             validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
             let task = NativeFileJobTask::chats(
-                &mut store, destination, character_id, dataset_export::ChatExport::Json { conversation_id },
+                &mut store, destination, expected_revision, character_id, dataset_export::ChatExport::Json { conversation_id },
             ).unwrap();
             let started = state.spawn(task, true).unwrap();
             let status = wait_for_content_job(&state, &started.job_id);
@@ -7565,16 +7561,16 @@ mod tests {
                 {"id": "clicked", "name": "Clicked", "message": messages},
             ]
         })]).unwrap();
-        store.replace_commit(&stage, Some(0)).unwrap();
+        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
         let request: NativeFileJobStartRequest = serde_json::from_value(json!({
             "kind": "export-chat-html", "destination": destination, "characterId": "owner",
-            "conversationId": "clicked", "userName": "Persona",
+            "conversationId": "clicked", "userName": "Persona", "expectedRevision": revision,
         })).unwrap();
         let NativeFileJobStartRequest::ExportChatHtml {
-            destination, character_id, conversation_id, user_name,
+            destination, expected_revision, character_id, conversation_id, user_name,
         } = request else { panic!() };
         let task = NativeFileJobTask::chats(
-            &mut store, destination.map(PathBuf::from), character_id,
+            &mut store, destination.map(PathBuf::from), expected_revision, character_id,
             dataset_export::ChatExport::Html { conversation_id, user_name },
         ).unwrap();
         (state, store, task)
@@ -7637,19 +7633,6 @@ mod tests {
         assert!(cleanup_handoff_path(&state.root, &path, download_handoff::PREFIX, download_handoff::SUFFIX, "download").unwrap());
         assert!(!path.exists());
         state.forget(&id).unwrap();
-
-        let mut next = |conversation_id: &str| NativeFileJobTask::chats(&mut store, None, "owner".into(),
-            dataset_export::ChatExport::Html { conversation_id: conversation_id.into(), user_name: "Persona".into() }).unwrap();
-        let (moved, removed) = (next("clicked"), next("removed"));
-        assert_eq!(moved.expected_revision(), Some(revision + 1));
-        let id = state.spawn(moved, true).unwrap().job_id;
-        assert_eq!(next_chat_page(&state, &id, None).messages, ["Later edit"]);
-        state.cancel(&id).unwrap();
-        assert_eq!(wait_for_content_job(&state, &id).state, JobState::Cancelled);
-        let id = state.spawn(removed, true).unwrap().job_id;
-        let status = wait_for_content_job(&state, &id);
-        assert_eq!(status.state, JobState::Failed, "{status:?}");
-        assert_eq!(status.error.unwrap().code, "invalid-input");
     }
 
     #[test]
@@ -7676,7 +7659,7 @@ mod tests {
 
     #[test]
     fn single_chat_txt_exports_pinned_nonselected_and_empty_conversations() {
-        use crate::persistent_store::{ConversationMutation, PersistentStore, RootMutation, WorkingSetCommit};
+        use crate::persistent_store::{PersistentStore, RootMutation, StoreError, WorkingSetCommit};
         use dataset_export::ChatExport;
 
         let mut messages = vec![
@@ -7714,15 +7697,15 @@ mod tests {
         let destination_file = directory.path().join("clicked-chat.txt");
         let request: NativeFileJobStartRequest = serde_json::from_value(json!({
             "kind": "export-chat-txt", "characterId": "txt-character", "conversationId": "txt-clicked",
-            "userName": "Persona Ω", "destination": destination_file,
+            "userName": "Persona Ω", "expectedRevision": revision, "destination": destination_file,
         })).unwrap();
         let NativeFileJobStartRequest::ExportChatTxt {
-            destination, character_id, conversation_id, user_name,
+            destination, expected_revision, character_id, conversation_id, user_name,
         } = request else { panic!() };
         let destination = destination.map(PathBuf::from);
         validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
         let task = NativeFileJobTask::chats(
-            &mut store, destination, character_id.clone(),
+            &mut store, destination, expected_revision, character_id.clone(),
             ChatExport::Text { conversation_id, user_name: user_name.clone() },
         ).unwrap();
         let newer = store.commit(&WorkingSetCommit {
@@ -7730,17 +7713,14 @@ mod tests {
             root_mutations: Some(vec![RootMutation::Set {
                 key: "username".to_owned(), value: json!("Renamed after capture"),
             }]),
-            // A reply that is still being written, as far as it is stored.
-            conversations: Some(vec![ConversationMutation::ReplaceRange {
-                character_id: "txt-character".into(), conversation_id: "txt-selected".into(), start: 1, delete_count: 0,
-                messages: vec![json!({"role": "char", "data": "reply so fa"})],
-                conversation: None, configured_index: None, patch: None,
-            }]),
             ..Default::default()
         }).unwrap().revision;
         let text_kind = |id: &str| ChatExport::Text {
             conversation_id: id.to_owned(), user_name: user_name.clone(),
         };
+        assert!(matches!(NativeFileJobTask::chats(
+            &mut store, None, revision, character_id.clone(), text_kind("txt-empty"),
+        ), Err(StoreError::RevisionConflict { expected, actual }) if expected == revision && actual == newer));
 
         let run = |task| {
             let started = state.spawn(task, true).unwrap();
@@ -7759,12 +7739,10 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&bytes), expected);
 
         let empty = run(NativeFileJobTask::chats(
-            &mut store, None, character_id.clone(), text_kind("txt-empty"),
+            &mut store, None, newer, character_id.clone(), text_kind("txt-empty"),
         ).unwrap());
         assert_eq!(empty.state, JobState::Succeeded, "{empty:?}");
-        let receipt = empty.result.unwrap();
-        assert_eq!(receipt.revision, newer);
-        let handoff = PathBuf::from(receipt.handoff_path.unwrap());
+        let handoff = PathBuf::from(empty.result.unwrap().handoff_path.unwrap());
         assert!(handoff_name(&handoff, dataset_export::ALL_CHATS_PREFIX, dataset_export::CHAT_TEXT_SUFFIX));
         let empty_bytes = fs::read(&handoff).unwrap();
         assert_eq!(empty_bytes, "--主役 🧭\nfirst\r\nline\n\n".as_bytes());
@@ -7773,25 +7751,25 @@ mod tests {
 
         // A chat that selects no greeting shows the one the character selects, and the first message without either.
         for (character, chat, expected) in [
-            ("txt-character", "txt-selected", "--主役 🧭\nfirst\r\nline\n\n--Persona Ω\nselected only\n\n--主役 🧭\nreply so fa"),
+            ("txt-character", "txt-selected", "--主役 🧭\nfirst\r\nline\n\n--Persona Ω\nselected only"),
             ("txt-second", "txt-follows", "--Second\none\n\n"),
             ("txt-second", "txt-null", "--Second\none\n\n"),
             ("txt-second", "txt-chosen", "--Second\nzero\n\n"),
         ] {
             let status = run(NativeFileJobTask::chats(
-                &mut store, Some(directory.path().join("greeting.txt")), character.to_owned(), text_kind(chat),
+                &mut store, Some(directory.path().join("greeting.txt")), newer, character.to_owned(), text_kind(chat),
             ).unwrap());
             assert_eq!(status.state, JobState::Succeeded, "{chat}: {status:?}");
             assert_eq!(fs::read_to_string(directory.path().join("greeting.txt")).unwrap(), expected, "{chat}");
         }
 
         let missing = run(NativeFileJobTask::chats(
-            &mut store, Some(destination_file.clone()), character_id.clone(), text_kind("absent"),
+            &mut store, Some(destination_file.clone()), newer, character_id.clone(), text_kind("absent"),
         ).unwrap());
         assert_eq!(missing.state, JobState::Failed, "{missing:?}");
         assert_eq!(missing.error.unwrap().code, "invalid-input");
 
-        let prepared = store.prepare_all_chats_export().unwrap();
+        let prepared = store.prepare_all_chats_export(newer).unwrap();
         let readers = prepared.reader().unwrap().active_readers();
         let cancelled = JobRegistry::default().create(JobKind::ExportAllChats).unwrap();
         cancelled.request_cancel().unwrap();

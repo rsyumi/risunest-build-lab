@@ -809,6 +809,7 @@ export type NativeChatExportScope =
 export type NativeAllChatsExportInput = NativeChatExportScope & {
     characterId: string
     destination: NativeCharacterCharxExportDestination
+    expectedRevision: number
 }
 
 export type NativeCharacterCharxExportDestination =
@@ -3347,6 +3348,7 @@ export function runNativeAllChatsExport(
                     : { kind: 'export-all-chats' }),
             ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
             characterId: input.characterId,
+            expectedRevision: input.expectedRevision,
         }),
     }, jobOptions, dependencies).catch(error => { throw renderFailure ?? error })
 }
@@ -4642,7 +4644,7 @@ export async function runNativeOfficialAssetPublication(
 
 export interface NativeGalleryExportInput {
     destination: NativeCharacterCharxExportDestination
-    lease?: string
+    expectedRevision: number
     archive: boolean
     selection: {kind: 'asset'; entries: {key: string; name: string; section: string}[]}
         | {kind: 'inlay'; keys: string[]}
@@ -4662,7 +4664,7 @@ export function runNativeGalleryExport(
         prepareRequest: () => ({
             kind: input.archive ? 'export-gallery-zip' : 'export-gallery-file',
             ...(input.destination.type === 'desktopPath' ? {destination: input.destination.path} : {}),
-            ...(input.lease === undefined ? {} : { lease: input.lease }),
+            expectedRevision: input.expectedRevision,
             selection: input.selection,
         }),
     }, options, dependencies)

@@ -37,7 +37,7 @@ test('stock notification capture is scoped to the synthetic run', async () => {
 })
 
 test('all-chats export records only the opted-in job and omits native paths', async () => {
-    const request = { kind: 'export-all-chats', characterId: 'synthetic-owner', destination: 'owned.json' }
+    const request = { kind: 'export-all-chats', characterId: 'synthetic-owner', expectedRevision: 3, destination: 'owned.json' }
     const result = { revision: 3, sourceBytes: 44, sourceSha256: 'a'.repeat(64), characterCount: 1,
         presetCount: 0, handoffPath: 'private-handoff.json' }
     const terminal = { kind: 'export-all-chats', state: 'succeeded', result }
@@ -52,8 +52,8 @@ test('all-chats export records only the opted-in job and omits native paths', as
     assert.equal(witness.snapshot().allChatsExports[0].terminal, null)
     assert.equal(await witness.invoke('native_file_job_status', { jobId: 'own-job' }), terminal)
     assert.deepEqual(witness.end().allChatsExports, [{
-        characterId: 'synthetic-owner', requestKind: 'export-all-chats',
-        keys: ['characterId', 'destination', 'kind'],
+        characterId: 'synthetic-owner', requestKind: 'export-all-chats', expectedRevision: 3,
+        keys: ['characterId', 'destination', 'expectedRevision', 'kind'],
         jobId: 'own-job', terminal: { kind: 'export-all-chats', state: 'succeeded', revision: 3, sourceBytes: 44,
             sourceSha256: 'a'.repeat(64), characterCount: 1, presetCount: 0, hasHandoff: true },
     }])
@@ -63,7 +63,7 @@ test('all-chats export records only the opted-in job and omits native paths', as
     const [single] = witness.end().allChatsExports
     assert.equal(single.requestKind, 'export-chat')
     assert.equal(single.conversationId, 'unselected-chat')
-    assert.deepEqual(single.keys, ['characterId', 'conversationId', 'destination', 'kind'])
+    assert.deepEqual(single.keys, ['characterId', 'conversationId', 'destination', 'expectedRevision', 'kind'])
     assert.equal(Object.hasOwn(single, 'destination'), false)
     witness.begin({ captureAllChatsExport: true })
     await witness.invoke('native_file_job_start', { request: { ...request, kind: 'export-chat-txt',
@@ -73,7 +73,7 @@ test('all-chats export records only the opted-in job and omits native paths', as
     assert.equal(txt.requestKind, 'export-chat-txt')
     assert.equal(txt.conversationId, 'unselected-chat')
     assert.equal(txt.userName, 'Synthetic speaker')
-    assert.deepEqual(txt.keys, ['characterId', 'conversationId', 'destination', 'kind', 'userName'])
+    assert.deepEqual(txt.keys, ['characterId', 'conversationId', 'destination', 'expectedRevision', 'kind', 'userName'])
 })
 
 test('all-chats import distinguishes a native source descriptor and compatibility byte reads', async () => {

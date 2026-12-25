@@ -1609,7 +1609,7 @@ describe('native file jobs', () => {
         const single = html || kind === 'export-chat-txt'
         const extension = html ? 'html' : kind === 'export-chat-txt' ? 'txt' : 'json'
         const handoffPath = `C:\\app\\native-file-jobs\\handoffs\\${prefix}-123e4567-e89b-42d3-a456-426614174007.${html ? 'bin' : extension}`
-        const input = { destination: { type, suggestedName: `synthetic.${extension}` } }
+        const input = { destination: { type, suggestedName: `synthetic.${extension}` }, expectedRevision: 45 }
         const characterId = 'synthetic-owner'
         const txt = { conversationId: 'synthetic-chat', userName: type === 'iosFiles' ? '\uD800' : '' }
         const scope = html ? { format: 'html' as const, ...txt, render: async (text: string) => text }
@@ -1658,7 +1658,7 @@ describe('native file jobs', () => {
             copyToIOSFiles: type === 'iosFiles' ? publish : async () => { throw new Error('Unexpected iOS publication') },
         }
         const result = await (kind === 'export-dataset'
-            ? runNativeDatasetExport({ ...input, expectedRevision: 45 }, options, dependencies)
+            ? runNativeDatasetExport(input, options, dependencies)
             : runNativeAllChatsExport({ ...input, characterId, ...scope }, options, dependencies))
         if (type === 'androidSaf') {
             expect(picker.bridge.reserveExport).toHaveBeenCalledWith(
@@ -1675,7 +1675,7 @@ describe('native file jobs', () => {
         expect(calls).toEqual([
             [
                 'native_file_job_start',
-                { request: { kind, ...(kind === 'export-dataset' ? { expectedRevision: 45 } : { characterId }), ...(single ? expectedTxt : {}) } },
+                { request: { kind, expectedRevision: 45, ...(kind === 'export-dataset' ? {} : { characterId }), ...(single ? expectedTxt : {}) } },
             ],
             ['native_file_job_status', { jobId: 'synthetic-export' }],
             [cleanupCommand, { path: handoffPath }],
@@ -1707,7 +1707,7 @@ describe('native file jobs', () => {
         })
         const result = runNativeAllChatsExport({
             format: 'html', characterId: 'owner', conversationId: 'chat', userName: 'User',
-            destination: { type: 'desktopPath', path: 'synthetic.html' },
+            expectedRevision: 2, destination: { type: 'desktopPath', path: 'synthetic.html' },
             render(_data, _name, _index, _total, signal) {
                 rendererSignal = signal
                 entered()
@@ -5568,7 +5568,6 @@ it.each([
     let published = false
     let cleaned = false
     const selection = {kind: 'inlay' as const, keys: ['selected-inlay']}
-    const pin = archive ? {lease: 'snapshot-42'} : {}
     const publish = async (request: {sourcePath: string; suggestedName: string}) => {
         expect(request.sourcePath).toBe(handoffPath)
         expect(request.suggestedName).toBe(suggestedName)
@@ -5579,7 +5578,7 @@ it.each([
         isTauri: () => true,
         invoke: async (command, args) => {
             if (command === 'native_file_job_start') {
-                expect(args?.request).toEqual(editor ? {kind, format: 'regex', sourcePath} : {kind, ...pin, selection})
+                expect(args?.request).toEqual(editor ? {kind, format: 'regex', sourcePath} : {kind, expectedRevision: 42, selection})
                 return {jobId: 'gallery'}
             }
             if (command === 'native_file_job_status') return {jobId: 'gallery', kind, state: 'succeeded', phase: 'complete',
@@ -5597,7 +5596,7 @@ it.each([
     }
     const result = editor
         ? await runNativeEditorJsonExport({destination, format: 'regex', sourcePath}, {}, dependencies)
-        : await runNativeGalleryExport({destination, ...pin, archive, selection}, {}, dependencies)
+        : await runNativeGalleryExport({destination, expectedRevision: 42, archive, selection}, {}, dependencies)
     expect(published).toBe(true)
     expect(cleaned).toBe(true)
     expect(result.handoffPath).toBeUndefined()
@@ -5607,15 +5606,18 @@ it('neither reopens nor releases an Android destination its caller reserved', as
     const picker = androidSafReservationFixture()
     const reservation = await picker.reserve('photo.png', 'download')
     const input = {destination: {type: 'androidSaf' as const, suggestedName: 'photo.png', reservation},
-        archive: false, selection: {kind: 'inlay' as const, keys: ['selected-inlay']}}
+        expectedRevision: 42, archive: false, selection: {kind: 'inlay' as const, keys: ['selected-inlay']}}
     const dependencies = {
         isTauri: () => true,
-        invoke: async () => { throw new Error('synthetic start failure') },
+        invoke: async () => { throw new Error('expected data revision 42, but current revision is 43') },
         wait: async () => {},
         reserveAndroidDestination: picker.reserve,
         copyToAndroidSaf: async () => { throw new Error('A failed export publishes nothing') },
     }
-    await expect(runNativeGalleryExport(input, {}, dependencies)).rejects.toThrow('synthetic start failure')
+    // A gallery retry after a revision conflict publishes to the destination the user already picked.
+    for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(runNativeGalleryExport(input, {}, dependencies)).rejects.toThrow('current revision is 43')
+    }
     expect(picker.bridge.reserveExport).toHaveBeenCalledOnce()
     expect(picker.bridge.releaseExport).not.toHaveBeenCalled()
 })
