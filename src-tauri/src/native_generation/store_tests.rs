@@ -272,7 +272,7 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
     let mut whole = stored_rows(&store);
     whole.splice(*start as usize..(start + delete_count) as usize, messages.iter().cloned());
     let reply = whole.iter().find(|row| row["data"] == "The whole reply.").unwrap_or_else(|| panic!("{kind}"));
-    assert_eq!(reply.get("generationInfo").is_some(), !silent && kind != "continue", "{kind}");
+    assert_eq!(reply.get("generationInfo").is_some(), !silent, "{kind}");
     (directory, store, intents, owner, request, whole)
 }
 
