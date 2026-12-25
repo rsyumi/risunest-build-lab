@@ -3,7 +3,7 @@ import type { PluginStorageValueCursor } from "../storage/persistentDataStore"
 import { reconcilePluginListUpdate } from './pluginListUpdate'
 import { getGenerationOutputPhase, type GenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
 import { alignRerollStart, rerollAfterPluginRanges, rerollProtectedIndexes } from '../responseVariants'
-import { planGenerationSetterRanges } from './generationSetterMessages'
+import { planGenerationSetterRanges, planStoredSetterRanges } from './generationSetterMessages'
 import { bindPluginAdmissionMessages, getPluginMessageBaseline, getPluginReadToken, intentConversation, pluginMessageDigest, type PluginFieldIntent, type PluginMessageFingerprints, type PluginReadKind, type PluginReadPositionProof } from './pluginReadBaselines'
 import { cloneConversationMetadata, ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { applyGenerationConversationRanges, readGenerationConversation } from './generationConversationOwner'
@@ -11,9 +11,10 @@ import { captureGenerationPublicWrite } from '../process/generationRequestPhase'
 import type { RisuPlugin } from "./plugins.svelte"
 import type { Chat, Database } from '../storage/database.svelte'
 import type { ConversationViewportSource, PersistentConversationWindowReader } from '../conversationViewportSource'
-import type {
-    CompleteConversationLease,
-    SelectedConversationTarget,
+import {
+    isSameSelectedConversationTarget,
+    type CompleteConversationLease,
+    type SelectedConversationTarget,
 } from '../storage/activeWorkingSet.svelte'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { PersistentDataRuntime, PersistentUnitIntentProjectionObserver } from '../storage/persistentDataRuntime'
@@ -714,6 +715,22 @@ export function applyPluginDatabaseUpdate(
 export function createPluginDatabaseAccess(
     dependencies: PluginDatabaseAccessDependencies,
 ): PluginDatabaseAccess {
+    type CommitRest = Parameters<PluginDatabaseAccessDependencies['commitPersistentUnitIntent']> extends [unknown, unknown, unknown?, unknown?, ...infer Rest] ? Rest : never
+    /** Returns, by conversation, the stored rows of the lists that were not stored as a whole. */
+    const commitUnitIntent = async (nativeSends: number | undefined, reason: string, { units, wholeMessages }: Changes, ...rest: CommitRest) => {
+        const rows = new Map<string, PluginMessageFingerprints>()
+        await dependencies.commitPersistentUnitIntent(reason, units, [], wholeMessages.map((intent) => ({
+            ...intent, nativeSends,
+            rangesOn: (stored) => {
+                const conversation = JSON.stringify([intent.characterId, intent.conversationId])
+                const plan = planStoredSetterRanges(intent.messages, stored)
+                if (plan) rows.set(conversation, plan.rows)
+                else rows.delete(conversation)
+                return plan && plan.ranges
+            },
+        })), ...rest)
+        return rows
+    }
     const storageObservation = dependencies.storageObservation ?? new PluginStorageObservation(dependencies.owner)
     const storageWriteCheck = (prepare: ReturnType<PluginStorageObservation['captureWrite']>, units: readonly PluginUnitMutation[]) => prepare(units.flatMap(unit => {
         const [kind, owner, key] = JSON.parse(unit.key) as string[]
@@ -759,6 +776,8 @@ export function createPluginDatabaseAccess(
         const turn = new Promise<void>(resolve => { finish = resolve })
         for (const target of targets) saveTurns.set(target, turn)
         return {
+            /** The call counts as made beside a native send that ends before the write is stored. */
+            nativeSends: dependencies.getLiveRuntime?.().markNativeGenerations(),
             ready: previous.size ? Promise.all(previous).then(() => {}) : null,
             finish() {
                 for (const target of targets) if (saveTurns.get(target) === turn) saveTurns.delete(target)
@@ -909,6 +928,14 @@ export function createPluginDatabaseAccess(
             write.release()
         }
     }
+    // The page's revision, or the present one when another writer, such as a running send, stored a revision the page has not adopted.
+    const acquireAdmissionReader = (): Promise<ScopedRevisionLease> => {
+        const revision = dependencies.getPersistentRevision()
+        return acquirePin(revision).catch(error => {
+            if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
+            return acquireCurrentRevisionReader()
+        })
+    }
     const captureCharacterAdmission = (characterId: string, characterIndex?: number): Promise<unknown> => {
         const live = dependencies.getCompatibilityDatabase().characters?.find(value => value.chaId === characterId)
         const hydratedDetail = Boolean(live && !isWorkingSetCharacterStub(live))
@@ -923,11 +950,8 @@ export function createPluginDatabaseAccess(
             return character
         }
         if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id))) return project(admission)
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = acquirePin(revision)
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
-            assertPinnedRevision(revision, reader.revision, 'Plugin admission')
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             const target = characterIndex === undefined ? { characterId } : await resolvePinnedCharacterTarget(reader, characterIndex)
             if (!target) return {}
@@ -970,11 +994,8 @@ export function createPluginDatabaseAccess(
                 captured.set(character.chaId, dependencies.snapshot(conversation))
             }
         }
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = acquirePin(revision)
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
-            assertPinnedRevision(revision, reader.revision, 'Plugin conversation admission')
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             const target = await resolvePinnedCharacterTarget(reader, characterIndex)
             dependencies.assertPersistentMutationAllowed(authority)
@@ -987,7 +1008,7 @@ export function createPluginDatabaseAccess(
                 const persisted = await reader.readConversation(target.characterId, conversationId)
                 dependencies.assertPersistentMutationAllowed(authority)
                 if (persisted) {
-                    assertPinnedRevision(revision, persisted.revision, 'Plugin conversation admission')
+                    assertPinnedRevision(reader.revision, persisted.revision, 'Plugin conversation admission')
                     conversation = dependencies.snapshot(persisted.value)
                 }
             }
@@ -1004,11 +1025,8 @@ export function createPluginDatabaseAccess(
         const captured = admissionDatabase(submitted) as unknown as Record<string, any>
         const needsPinned = ['characters', 'botPresets', 'pluginCustomStorage'].some(key => Object.hasOwn(submitted, key))
         if (!needsPinned) return Promise.resolve(captured)
-        const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
-        const pin = acquirePin(revision)
-        return pin.then(reader => withPersistentRevisionLease(reader, async reader => {
-            assertPinnedRevision(revision, reader.revision, 'Plugin database admission')
+        return acquireAdmissionReader().then(reader => withPersistentRevisionLease(reader, async reader => {
             dependencies.assertPersistentMutationAllowed(authority)
             if (Object.hasOwn(submitted, 'characters')) {
                 const characters: PluginCompleteCharacter[] = []
@@ -1032,12 +1050,12 @@ export function createPluginDatabaseAccess(
             }
             if (Object.hasOwn(submitted, 'botPresets')) {
                 const catalog = await reader.queryPresets()
-                assertPinnedRevision(revision, catalog.revision, 'Plugin preset admission')
+                assertPinnedRevision(reader.revision, catalog.revision, 'Plugin preset admission')
                 const presets: unknown[] = []
                 for (const item of catalog.items) {
                     const preset = await reader.readPreset(item.id)
                     if (!preset) throw new PluginReadBaselineError('target')
-                    assertPinnedRevision(revision, preset.revision, 'Plugin preset admission')
+                    assertPinnedRevision(reader.revision, preset.revision, 'Plugin preset admission')
                     presets.push(dependencies.snapshot(preset.value))
                 }
                 captured.botPresets = presets
@@ -1149,6 +1167,20 @@ export function createPluginDatabaseAccess(
             selectedTarget,
         )
     }
+    const canWriteWindowedFields = (target: SelectedConversationTarget, changes: Changes): boolean => {
+        if (changes.wholeMessages.length || !dependencies.getLiveRuntime) return false
+        const runtime = dependencies.getLiveRuntime()
+        const current = runtime.captureSelectedConversationTarget()
+        const authority = runtime.captureSelectedConversationAuthority()
+        if (runtime.store !== dependencies.store || !current || !isSameSelectedConversationTarget(target, current) ||
+            !authority?.overlay || authority.characterId !== target.characterId || authority.conversationId !== target.conversationId ||
+            authority.storeRevision !== runtime.revision || authority.overlay.revision !== target.storeRevision) return false
+        // Unit projection patches these fields in place. Membership, ordering and selection changes still need a lease.
+        return changes.units.every(unit => {
+            const [kind, owner, field] = JSON.parse(unit.key) as string[]
+            return owner === target.characterId && (kind === 'conversation' || (kind === 'character' && field !== 'chatPage'))
+        })
+    }
     const captureSelectedCallBoundary = () => {
         const authorityEpoch = dependencies.getStorageAuthorityEpoch()
         dependencies.assertPersistentMutationAllowed(authorityEpoch)
@@ -1194,21 +1226,33 @@ export function createPluginDatabaseAccess(
         dependencies.invalidateActiveConversationSession?.()
     }
 
-    /** The part that went into the streaming conversation is stored even when the rest fails. Returns the rest. */
-    const acceptRouted = (
+    /** Changes of a conversation whose list was not stored as a whole. Returns the rest. */
+    const acceptRows = (
         saved: ReturnType<typeof saveBaseline>, intents: readonly PluginFieldIntent[],
-        target: SelectedConversationTarget, rows: PluginMessageFingerprints | undefined,
+        conversation: string, rows: PluginMessageFingerprints | undefined,
     ) => {
-        const conversation = JSON.stringify([target.characterId, target.conversationId])
         const inConversation = (intent: PluginFieldIntent) =>
             saved.kind === 'conversation' || intentConversation(intent, saved.kind, saved.characterId) === conversation
         saved.accept(intents.filter(inConversation), rows)
         return intents.filter(intent => !inConversation(intent))
     }
+    /** The part that went into the streaming conversation is stored even when the rest fails. Returns the rest. */
+    const acceptRouted = (
+        saved: ReturnType<typeof saveBaseline>, intents: readonly PluginFieldIntent[],
+        target: SelectedConversationTarget, rows: PluginMessageFingerprints | undefined,
+    ) => acceptRows(saved, intents, JSON.stringify([target.characterId, target.conversationId]), rows)
+    const acceptCommitted = (
+        saved: ReturnType<typeof saveBaseline>, intents: readonly PluginFieldIntent[],
+        rows: Awaited<ReturnType<typeof commitUnitIntent>>,
+    ) => {
+        let rest = intents
+        for (const [conversation, stored] of rows) rest = acceptRows(saved, rest, conversation, stored)
+        saved.accept(rest)
+    }
     const commitScopedChanges = async (
         reason: string, boundary: ReturnType<typeof captureSelectedCallBoundary>,
         target: PluginResolvedCharacterTarget | PluginResolvedConversationTarget, changes: Changes,
-        intents: readonly PluginFieldIntent[], saved: ReturnType<typeof saveBaseline>,
+        intents: readonly PluginFieldIntent[], saved: ReturnType<typeof saveBaseline>, nativeSends: number | undefined,
         context: PluginFullObjectCallContext, reserved: GenerationOutputWrite | null,
         publicWrite?: ReturnType<typeof captureGenerationPublicWrite>,
     ) => {
@@ -1220,19 +1264,20 @@ export function createPluginDatabaseAccess(
             reserved?.assertIntervalOwner()
         }
         for (;;) {
-            const selected = recaptureSelectedTarget(boundary)
-            const current = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : selected
+            const current = dependencies.getLiveRuntime ? dependencies.captureSelectedConversationTarget() : recaptureSelectedTarget(boundary)
             const scoped = current?.characterId === target.characterId &&
                 (conversationId === undefined || current.conversationId === conversationId) ? current : null
             const routed = await routeGeneratingWrite(reason, scoped, changes, assertCurrent, reserved)
             if (routed) {
                 const rest = acceptRouted(saved, intents, scoped!, routed.rows)
                 if (changes.units.length || changes.wholeMessages.length)
-                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, undefined,
-                        { saveFailed: routed.saveFailed, validate: assertCurrent, committed() {} })
-                saved.accept(rest)
+                    acceptCommitted(saved, rest, await commitUnitIntent(nativeSends, reason, changes, undefined,
+                        { saveFailed: routed.saveFailed, validate: assertCurrent, committed() {} }))
+                else saved.accept(rest)
                 return true
             }
+            // Routing saves and can adopt a newer revision, so the target is captured after it.
+            const selected = recaptureSelectedTarget(boundary)
             const assertOrdinary = () => {
                 assertCurrent()
                 if (dependencies.getLiveRuntime && scoped && getGenerationOutputPhase(scoped)) throw new PluginOutputPhaseStarted()
@@ -1241,18 +1286,18 @@ export function createPluginDatabaseAccess(
             let redirected = false
             try {
                 assertOrdinary()
-                lease = await acquireSelectedLease(selected, target.characterId, conversationId,
-                    scoped && dependencies.getLiveRuntime ? assertOrdinary : undefined)
+                const windowedFields = selected && scoped && canWriteWindowedFields(selected, changes)
+                if (!windowedFields) {
+                    lease = await acquireSelectedLease(selected, target.characterId, conversationId,
+                        scoped && dependencies.getLiveRuntime ? assertOrdinary : undefined)
+                }
                 assertOrdinary()
                 if (publicWrite && 'conversationId' in target) publicWrite.prepare(target)
-                if (scoped && dependencies.getLiveRuntime) {
-                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite ?? undefined,
-                        { validate: assertOrdinary, committed() {} })
-                } else if (publicWrite) {
-                    await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite)
-                } else await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages)
-                if (!lease) invalidateLeaselessSelectedWrite(target.characterId, conversationId)
-                saved.accept(intents)
+                const rows = scoped && dependencies.getLiveRuntime
+                    ? await commitUnitIntent(nativeSends, reason, changes, publicWrite ?? undefined, { validate: assertOrdinary, committed() {} })
+                    : await commitUnitIntent(nativeSends, reason, changes, ...publicWrite ? [publicWrite] as const : [])
+                if (!lease && !windowedFields) invalidateLeaselessSelectedWrite(target.characterId, conversationId)
+                acceptCommitted(saved, intents, rows)
                 return true
             } catch (error) {
                 if (!(error instanceof PluginOutputPhaseStarted)) throw error
@@ -1416,7 +1461,7 @@ export function createPluginDatabaseAccess(
                 }
                 const changes = pluginUnitIntents(intents, 'character', dependencies.owner, candidate, target.characterId)
                 await commitScopedChanges('plugin-setCharacter', selectedBoundary, target, changes, intents,
-                    saveBaseline(character, candidate, 'character', target.characterId, selectedBoundary.authorityEpoch), context, hold)
+                    saveBaseline(character, candidate, 'character', target.characterId, selectedBoundary.authorityEpoch), turn.nativeSends, context, hold)
             } finally {
                 turn?.finish()
                 hold?.release()
@@ -1454,7 +1499,7 @@ export function createPluginDatabaseAccess(
                 }
                 const changes = pluginUnitIntents(intents, 'character', dependencies.owner, candidate, target.characterId)
                 await commitScopedChanges('plugin-setCharacterToIndex', selectedBoundary, target, changes, intents,
-                    saveBaseline(character, candidate, 'character', target.characterId, selectedBoundary.authorityEpoch), context, hold)
+                    saveBaseline(character, candidate, 'character', target.characterId, selectedBoundary.authorityEpoch), turn.nativeSends, context, hold)
             } finally {
                 turn.finish()
                 hold?.release()
@@ -1497,7 +1542,7 @@ export function createPluginDatabaseAccess(
                     const intents = readBaselines.intent(candidate, 'conversation', conversation, admitted?.conversation ?? {})
                     const changes = pluginUnitIntents(intents, 'conversation', dependencies.owner, candidate, target.characterId, target.conversationId)
                     committed = await commitScopedChanges('plugin-setChatToIndex', selectedBoundary, target, changes, intents,
-                        saveBaseline(chat, candidate, 'conversation', conversation, selectedBoundary.authorityEpoch), context, hold, publicWrite)
+                        saveBaseline(chat, candidate, 'conversation', conversation, selectedBoundary.authorityEpoch), turn.nativeSends, context, hold, publicWrite)
                 } finally {
                     await publicWrite?.finish(committed)
                 }
@@ -1795,12 +1840,12 @@ export function createPluginDatabaseAccess(
                     return routeGeneratingWrite('plugin-setDatabaseLite', target, changes, validate, hold, true).then(async handled => {
                         if (!handled) throw new Error(SYNCHRONOUS_CHARACTER_SET_ERROR)
                         const rest = acceptRouted(saved, intents, target!, handled.rows)
-                        if (changes.units.length) await dependencies.commitPersistentUnitIntent('plugin-setDatabaseLite', changes.units, [], [], undefined, { ...check, saveFailed: handled.saveFailed, validate })
+                        if (changes.units.length) await commitUnitIntent(turn.nativeSends, 'plugin-setDatabaseLite', { units: changes.units, wholeMessages: [] }, undefined, { ...check, saveFailed: handled.saveFailed, validate })
                         saved.accept(rest)
                     })
                 }
-                return dependencies.commitPersistentUnitIntent('plugin-setDatabaseLite', changes.units, [], changes.wholeMessages, undefined, check)
-                    .then(() => saved.accept(intents))
+                return commitUnitIntent(turn.nativeSends, 'plugin-setDatabaseLite', changes, undefined, check)
+                    .then(rows => acceptCommitted(saved, intents, rows))
             }
             const start = () => {
                 if (hasCharacters) {
@@ -1880,6 +1925,7 @@ export function createPluginDatabaseAccess(
                 const saved = saveBaseline(database, detachedSubmission, 'database', 'database', authorityEpoch)
                 let unsaved = intents.filter(intent => intent.path[0] !== 'plugins')
                 let routed: Awaited<ReturnType<typeof routeGeneratingWrite>> = false
+                let rows: Awaited<ReturnType<typeof commitUnitIntent>> = new Map()
                 while (true) {
                     let acceptedIntents = intents
                     let acceptedNames: string[] = []
@@ -1916,7 +1962,7 @@ export function createPluginDatabaseAccess(
                     }
                     if (routed && !changes.units.length && !changes.wholeMessages.length) break
                     try {
-                        await dependencies.commitPersistentUnitIntent('plugin-setDatabase', changes.units, [], changes.wholeMessages, undefined, {
+                        rows = await commitUnitIntent(turn.nativeSends, 'plugin-setDatabase', changes, undefined, {
                             saveFailed: routed ? routed.saveFailed : undefined,
                             // The write can wait behind other saves, so every attempt checks the approvals again.
                             validate: () => {
@@ -1936,7 +1982,7 @@ export function createPluginDatabaseAccess(
                         if (!(error instanceof PluginApprovalOvertakenError || error instanceof PluginOutputPhaseStarted)) throw error
                     }
                 }
-                saved.accept(unsaved)
+                acceptCommitted(saved, unsaved, rows)
                 dependencies.assertPersistentMutationAllowed(authorityEpoch)
             } finally {
                 turn.finish()
