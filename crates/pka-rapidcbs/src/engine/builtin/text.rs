@@ -1,5 +1,5 @@
 use super::{Args, Eval};
-use crate::jsimpl::{self, JsStr, JsString, Replacer, b64};
+use crate::jsimpl::{self, JsStr, JsString, b64};
 
 pub(super) fn cbr(
 	limit: usize,
@@ -45,7 +45,7 @@ pub(super) fn replace(
 ) -> Option<Eval<'static>> {
 	let text = args.next()?;
 	let from = args.next_str();
-	Some(match Replacer::new(text, from).push_within(out, args.next_str(), limit) {
+	Some(match text.push_replace_within(out, from, args.next_str(), limit) {
 		Some(()) => Eval::Scratch,
 		None => Eval::Over,
 	})
