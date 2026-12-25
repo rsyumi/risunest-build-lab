@@ -1,22 +1,22 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
-  "fixtureSha256": "7157d5fcc5932aaed7984890c56cd674e78a9e23e78abb8754a62ecf0fb7bf7a",
+  "fixtureSha256": "3da8005e25d0dd6577e357e7be8601b792f003cb3bb5314731b1a9444b730a48",
   "tsSourceSha256": {
-    "src/ts/characters.ts": "4e6b03eb5261921f9d6a95e8a8f37feb9a250f4fcc67c2c83c3bdbd75f198328",
-    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
+    "src/ts/characters.ts": "6237fd356e9d9784c7aa2521c462ff300b2511429b6db19fab2aeedee8dca1a3",
+    "src/ts/process/generationResponseApplication.ts": "5996e082f936b5abc281f8b12ee874e77f7f4a10976467a958b87f073165911a",
+    "src/ts/process/index.svelte.ts": "1ba8d016cbb58f3794930d1210681a8f8786ff2dfd3410bc2690fa117e9280e5",
+    "src/ts/process/scripts.ts": "c90d387eb73991d1c80b2c151e6b34b9553d5e2fafc060a04dc192c94fa8bf68",
     "src/ts/process/currentChatParserPass.ts": "21a6283828740824e50bbcdc8d83c0be9104162a1f39b8c0e93b78204e0f9dac",
     "src/ts/process/inlayScreen.ts": "8e16bf328c5497380af8406ca4fc11e86570668e9b6117be8bbc552dd252d7e9",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a",
-    "src/ts/responseVariants.ts": "e5c90e55884c60101859774cbf2c3375b41c6e22e81af1aec2fe4e0d70c3779a",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
+    "src/ts/responseVariants.ts": "27192c2bcaf2d857b3ab1e0c90521fc54ebd2fcba550b09fe7b99bd77724e6f6",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/parser/parser.svelte.ts": "5298ea3a8dc0fd01aec43ffea04723e119da24b2984e25d4494f7cf47de2fce8",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d"
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -40,13 +40,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -163,13 +156,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -212,13 +198,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -335,13 +314,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -384,13 +356,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -507,13 +472,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -556,13 +514,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -679,13 +630,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -728,13 +672,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -852,13 +789,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -901,13 +831,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1024,13 +947,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1073,13 +989,6 @@
             "inputTokens": 79,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 42,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1205,13 +1114,6 @@
                   "inputTokens": 79,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 42,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1253,13 +1155,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1409,13 +1304,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1458,13 +1346,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1598,13 +1479,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1647,13 +1521,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1788,13 +1655,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1837,13 +1697,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1969,13 +1822,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2018,13 +1864,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -2157,13 +1996,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2212,13 +2044,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -2351,13 +2176,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2400,13 +2218,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -2530,13 +2341,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2579,13 +2383,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -2709,13 +2506,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2758,13 +2548,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -2890,13 +2673,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -2939,13 +2715,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3062,13 +2831,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3111,13 +2873,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3234,13 +2989,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3283,13 +3031,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3406,13 +3147,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3455,13 +3189,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3578,13 +3305,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3627,14 +3347,6 @@
             "inputTokens": 81,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8,
-              "postEverything": 10
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3760,14 +3472,6 @@
                   "inputTokens": 81,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8,
-                    "postEverything": 10
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3810,14 +3514,6 @@
             "inputTokens": 81,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8,
-              "postEverything": 10
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -3943,14 +3639,6 @@
                   "inputTokens": 81,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8,
-                    "postEverything": 10
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -3993,13 +3681,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -4125,13 +3806,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -4174,13 +3848,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -4297,13 +3964,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -4354,13 +4014,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -4477,13 +4130,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -4541,13 +4187,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -4664,13 +4303,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -4721,13 +4353,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -4844,13 +4469,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -4901,13 +4519,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5020,13 +4631,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5077,13 +4681,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5209,13 +4806,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5266,13 +4856,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5391,13 +4974,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5439,13 +5015,6 @@
             "inputTokens": 77,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 40,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5564,13 +5133,6 @@
                   "inputTokens": 77,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 40,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5612,13 +5174,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5737,13 +5292,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5800,13 +5348,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -5921,13 +5462,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -5984,13 +5518,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6116,13 +5643,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -6164,13 +5684,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6296,13 +5809,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -6344,13 +5850,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6485,13 +5984,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -6544,13 +6036,6 @@
             "inputTokens": 53,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 16,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6646,13 +6131,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6771,13 +6249,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -6816,10 +6287,6 @@
                 "char",
                 "Second option."
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -6831,13 +6298,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -6954,21 +6414,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -6990,21 +6441,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7025,21 +6467,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7082,11 +6515,6 @@
                 "char",
                 "cat three"
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -7098,13 +6526,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -7230,21 +6651,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -7266,21 +6678,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7301,21 +6704,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7336,21 +6730,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7411,10 +6796,6 @@
                 "char",
                 "Other{{setvar::pick::two}}"
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -7426,13 +6807,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -7550,21 +6924,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -7586,21 +6951,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7621,21 +6977,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7674,10 +7021,6 @@
                 "char",
                 "Three"
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -7689,13 +7032,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -7812,21 +7148,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -7848,21 +7175,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7883,21 +7201,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -7936,10 +7245,6 @@
                 "char",
                 "I cry."
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -7951,13 +7256,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8096,21 +7394,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -8132,21 +7421,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -8167,21 +7447,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -8231,10 +7502,6 @@
                 "char",
                 " Second. "
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -8246,13 +7513,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8365,21 +7625,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001"
@@ -8430,12 +7681,6 @@
             "inputTokens": 59,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 6,
-              "chat": 33,
-              "authorNote": 7
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8572,12 +7817,6 @@
             "inputTokens": 58,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 6,
-              "chat": 32,
-              "authorNote": 7
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8699,12 +7938,6 @@
             "inputTokens": 41,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 6,
-              "chat": 15,
-              "authorNote": 7
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8803,12 +8036,6 @@
             "inputTokens": 58,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 6,
-              "chat": 32,
-              "authorNote": 7
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -8924,10 +8151,6 @@
                 "char",
                 "Rerolled two."
               ]
-            ],
-            "finishReasons": [
-              "stop",
-              "stop"
             ]
           },
           "continue": false,
@@ -8939,13 +8162,6 @@
             "inputTokens": 70,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -9059,21 +8275,12 @@
                     "inputTokens": 70,
                     "outputTokens": 64,
                     "maxContext": 4000,
-                    "tokenBreakdown": {
-                      "prompt": 13,
-                      "description": 4,
-                      "persona": 4,
-                      "chat": 43,
-                      "authorNote": 6
-                    },
                     "stageTiming": {
                       "stage1": 0,
                       "stage2": 0,
                       "stage3": 0,
                       "stage4": 0
-                    },
-                    "stopReason": "stop",
-                    "truncated": false
+                    }
                   },
                   "promptInfo": {},
                   "chatId": "00000000-0000-4000-8000-000000000001",
@@ -9095,21 +8302,12 @@
                               "inputTokens": 70,
                               "outputTokens": 64,
                               "maxContext": 4000,
-                              "tokenBreakdown": {
-                                "prompt": 13,
-                                "description": 4,
-                                "persona": 4,
-                                "chat": 43,
-                                "authorNote": 6
-                              },
                               "stageTiming": {
                                 "stage1": 0,
                                 "stage2": 0,
                                 "stage3": 0,
                                 "stage4": 0
-                              },
-                              "stopReason": "stop",
-                              "truncated": false
+                              }
                             },
                             "promptInfo": {},
                             "chatId": "00000000-0000-4000-8000-000000000001"
@@ -9130,21 +8328,12 @@
                               "inputTokens": 70,
                               "outputTokens": 64,
                               "maxContext": 4000,
-                              "tokenBreakdown": {
-                                "prompt": 13,
-                                "description": 4,
-                                "persona": 4,
-                                "chat": 43,
-                                "authorNote": 6
-                              },
                               "stageTiming": {
                                 "stage1": 0,
                                 "stage2": 0,
                                 "stage3": 0,
                                 "stage4": 0
-                              },
-                              "stopReason": "stop",
-                              "truncated": false
+                              }
                             },
                             "promptInfo": {},
                             "chatId": "00000000-0000-4000-8000-000000000001"
@@ -9191,21 +8380,12 @@
                   "inputTokens": 70,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
                     "stage3": 0,
                     "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
+                  }
                 },
                 "promptInfo": {},
                 "chatId": "00000000-0000-4000-8000-000000000001",
@@ -9227,21 +8407,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -9262,21 +8433,12 @@
                             "inputTokens": 70,
                             "outputTokens": 64,
                             "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
                             "stageTiming": {
                               "stage1": 0,
                               "stage2": 0,
                               "stage3": 0,
                               "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
+                            }
                           },
                           "promptInfo": {},
                           "chatId": "00000000-0000-4000-8000-000000000001"
@@ -9318,13 +8480,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -9473,13 +8628,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -9521,13 +8669,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -9658,13 +8799,6 @@
                     "inputTokens": 75,
                     "outputTokens": 64,
                     "maxContext": 4000,
-                    "tokenBreakdown": {
-                      "prompt": 15,
-                      "description": 7,
-                      "persona": 7,
-                      "chat": 38,
-                      "authorNote": 8
-                    },
                     "stageTiming": {
                       "stage1": 0,
                       "stage2": 0,
@@ -9709,13 +8843,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -9757,13 +8884,6 @@
             "inputTokens": 75,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 38,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -9924,13 +9044,6 @@
                   "inputTokens": 75,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 38,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -9972,13 +9085,6 @@
             "inputTokens": 82,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 45,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -10114,13 +9220,6 @@
                     "inputTokens": 82,
                     "outputTokens": 64,
                     "maxContext": 4000,
-                    "tokenBreakdown": {
-                      "prompt": 15,
-                      "description": 7,
-                      "persona": 7,
-                      "chat": 45,
-                      "authorNote": 8
-                    },
                     "stageTiming": {
                       "stage1": 0,
                       "stage2": 0,
@@ -10170,13 +9269,6 @@
                   "inputTokens": 82,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 45,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -10218,13 +9310,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -10357,13 +9442,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -10406,13 +9484,6 @@
             "inputTokens": 64,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 27,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -10515,13 +9586,6 @@
                   "inputTokens": 64,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 27,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -10564,13 +9628,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -10703,13 +9760,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -10752,13 +9802,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -10875,13 +9918,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -10932,13 +9968,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -11070,13 +10099,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -11127,13 +10149,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -11250,13 +10265,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -11307,14 +10315,6 @@
             "inputTokens": 78,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8,
-              "postEverything": 7
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -11431,14 +10431,6 @@
                   "inputTokens": 78,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8,
-                    "postEverything": 7
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -11487,13 +10479,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -11617,13 +10602,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -11690,13 +10668,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -11826,13 +10797,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -11896,13 +10860,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -12034,13 +10991,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -12053,1669 +11003,6 @@
             ],
             "lastMemory": "NewChat"
           }
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "finish-length",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "success",
-            "result": "Cut off in the",
-            "finishReason": "length"
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 70,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Cut off in the",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Cut off in the",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 70,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "length",
-                  "truncated": true
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "finish-hook-throw",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "success",
-            "result": " Cut off in the ",
-            "finishReason": "max_tokens"
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 70,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 1,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "error": "Synthetic hook failure.",
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Cut off in the",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 70,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "max_tokens",
-                  "truncated": true
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [
-          {
-            "hook": 0,
-            "data": "Cut off in the",
-            "reply": {
-              "throw": "Synthetic hook failure."
-            }
-          }
-        ],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "error": "Synthetic hook failure."
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "continue-finish-stop",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "success",
-            "result": " more words.",
-            "finishReason": "stop"
-          },
-          "continue": true,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 83,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 11,
-              "description": 4,
-              "persona": 4,
-              "chat": 50,
-              "authorNote": 5,
-              "postEverything": 9
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix: ",
-                "chatId": "continue-base",
-                "saying": "character",
-                "time": 100
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Prefix:  more words.",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix:  more words.",
-                "chatId": "00000000-0000-4000-8000-000000000001",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 83,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 11,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 50,
-                    "authorNote": 5,
-                    "postEverything": 9
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "stop",
-                  "truncated": false
-                },
-                "promptInfo": {}
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "multiline-finish-each",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "multiline",
-            "result": [
-              [
-                "char",
-                "Cut off in the"
-              ],
-              [
-                "char",
-                "No reason."
-              ],
-              [
-                "char",
-                "Complete."
-              ]
-            ],
-            "finishReasons": [
-              "MAX_TOKENS",
-              null,
-              "stop"
-            ]
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 70,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Complete.",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Cut off in the",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 70,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "MAX_TOKENS",
-                  "truncated": true
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001",
-                "responseVariants": {
-                  "groupId": "00000000-0000-4000-8000-000000000001",
-                  "selectedId": "00000000-0000-4000-8000-000000000001:0",
-                  "candidates": [
-                    {
-                      "id": "00000000-0000-4000-8000-000000000001:0",
-                      "messages": [
-                        {
-                          "role": "char",
-                          "data": "Cut off in the",
-                          "saying": "character",
-                          "time": 1767225600000,
-                          "generationInfo": {
-                            "model": "gpt-5.4",
-                            "generationId": "00000000-0000-4000-8000-000000000001",
-                            "inputTokens": 70,
-                            "outputTokens": 64,
-                            "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
-                            "stageTiming": {
-                              "stage1": 0,
-                              "stage2": 0,
-                              "stage3": 0,
-                              "stage4": 0
-                            },
-                            "stopReason": "MAX_TOKENS",
-                            "truncated": true
-                          },
-                          "promptInfo": {},
-                          "chatId": "00000000-0000-4000-8000-000000000001"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "00000000-0000-4000-8000-000000000001:1",
-                      "messages": [
-                        {
-                          "role": "char",
-                          "data": "No reason.",
-                          "saying": "character",
-                          "time": 1767225600000,
-                          "generationInfo": {
-                            "model": "gpt-5.4",
-                            "generationId": "00000000-0000-4000-8000-000000000001",
-                            "inputTokens": 70,
-                            "outputTokens": 64,
-                            "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
-                            "stageTiming": {
-                              "stage1": 0,
-                              "stage2": 0,
-                              "stage3": 0,
-                              "stage4": 0
-                            }
-                          },
-                          "promptInfo": {},
-                          "chatId": "00000000-0000-4000-8000-000000000001"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "00000000-0000-4000-8000-000000000001:2",
-                      "messages": [
-                        {
-                          "role": "char",
-                          "data": "Complete.",
-                          "saying": "character",
-                          "time": 1767225600000,
-                          "generationInfo": {
-                            "model": "gpt-5.4",
-                            "generationId": "00000000-0000-4000-8000-000000000001",
-                            "inputTokens": 70,
-                            "outputTokens": 64,
-                            "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
-                            "stageTiming": {
-                              "stage1": 0,
-                              "stage2": 0,
-                              "stage3": 0,
-                              "stage4": 0
-                            },
-                            "stopReason": "stop",
-                            "truncated": false
-                          },
-                          "promptInfo": {},
-                          "chatId": "00000000-0000-4000-8000-000000000001"
-                        }
-                      ]
-                    }
-                  ]
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "multiline-finish-first-missing",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "multiline",
-            "result": [
-              [
-                "char",
-                "No reason."
-              ],
-              [
-                "char",
-                "Cut off in the"
-              ]
-            ],
-            "finishReasons": [
-              null,
-              "length"
-            ]
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 70,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Cut off in the",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "No reason.",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 70,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  }
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001",
-                "responseVariants": {
-                  "groupId": "00000000-0000-4000-8000-000000000001",
-                  "selectedId": "00000000-0000-4000-8000-000000000001:0",
-                  "candidates": [
-                    {
-                      "id": "00000000-0000-4000-8000-000000000001:0",
-                      "messages": [
-                        {
-                          "role": "char",
-                          "data": "No reason.",
-                          "saying": "character",
-                          "time": 1767225600000,
-                          "generationInfo": {
-                            "model": "gpt-5.4",
-                            "generationId": "00000000-0000-4000-8000-000000000001",
-                            "inputTokens": 70,
-                            "outputTokens": 64,
-                            "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
-                            "stageTiming": {
-                              "stage1": 0,
-                              "stage2": 0,
-                              "stage3": 0,
-                              "stage4": 0
-                            }
-                          },
-                          "promptInfo": {},
-                          "chatId": "00000000-0000-4000-8000-000000000001"
-                        }
-                      ]
-                    },
-                    {
-                      "id": "00000000-0000-4000-8000-000000000001:1",
-                      "messages": [
-                        {
-                          "role": "char",
-                          "data": "Cut off in the",
-                          "saying": "character",
-                          "time": 1767225600000,
-                          "generationInfo": {
-                            "model": "gpt-5.4",
-                            "generationId": "00000000-0000-4000-8000-000000000001",
-                            "inputTokens": 70,
-                            "outputTokens": 64,
-                            "maxContext": 4000,
-                            "tokenBreakdown": {
-                              "prompt": 13,
-                              "description": 4,
-                              "persona": 4,
-                              "chat": 43,
-                              "authorNote": 6
-                            },
-                            "stageTiming": {
-                              "stage1": 0,
-                              "stage2": 0,
-                              "stage3": 0,
-                              "stage4": 0
-                            },
-                            "stopReason": "length",
-                            "truncated": true
-                          },
-                          "promptInfo": {},
-                          "chatId": "00000000-0000-4000-8000-000000000001"
-                        }
-                      ]
-                    }
-                  ]
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "stream-finish-length",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "streaming"
-          },
-          "continue": false,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 70,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 13,
-              "description": 4,
-              "persona": 4,
-              "chat": 43,
-              "authorNote": 6
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": "Cut off in the",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a",
-                "futureMessage": {
-                  "preserve": true
-                }
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Cut off in the",
-                "saying": "character",
-                "time": 1767225600000,
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 70,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 13,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 43,
-                    "authorNote": 6
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "length",
-                  "truncated": true
-                },
-                "promptInfo": {},
-                "chatId": "00000000-0000-4000-8000-000000000001"
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "stream": {
-          "raw": [
-            "Cut off in the"
-          ],
-          "published": [
-            {
-              "index": 3,
-              "output": "Cut off in the"
-            }
-          ],
-          "finishReason": "length"
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "stream-continue",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "streaming"
-          },
-          "continue": true,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "Ollama Local synthetic-model",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 76,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix:",
-                "chatId": "continue-base",
-                "saying": "character",
-                "time": 100,
-                "promptInfo": {
-                  "promptName": "Earlier"
-                },
-                "generationInfo": {
-                  "model": "earlier-model",
-                  "generationId": "earlier",
-                  "stopReason": "length",
-                  "truncated": true
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": " more words.",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix: more words.",
-                "chatId": "continue-base",
-                "saying": "character",
-                "time": 100,
-                "promptInfo": {},
-                "generationInfo": {
-                  "model": "Ollama Local synthetic-model",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 76,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  }
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "stream": {
-          "raw": [
-            " more",
-            " more words."
-          ],
-          "published": [
-            {
-              "index": 3,
-              "output": "Prefix: more"
-            },
-            {
-              "index": 3,
-              "output": "Prefix: more words."
-            }
-          ]
-        },
-        "hooks": [],
-        "listenerCalls": 0,
-        "emotions": null,
-        "send": {
-          "returned": true
-        },
-        "alerts": [],
-        "requests": 1
-      }
-    },
-    {
-      "id": "stream-continue-finish",
-      "result": {
-        "entry": {
-          "response": {
-            "type": "streaming"
-          },
-          "continue": true,
-          "generationId": "00000000-0000-4000-8000-000000000001",
-          "saying": "character",
-          "generationInfo": {
-            "model": "gpt-5.4",
-            "generationId": "00000000-0000-4000-8000-000000000001",
-            "inputTokens": 83,
-            "outputTokens": 64,
-            "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 11,
-              "description": 4,
-              "persona": 4,
-              "chat": 50,
-              "authorNote": 5,
-              "postEverything": 9
-            },
-            "stageTiming": {
-              "stage1": 0,
-              "stage2": 0,
-              "stage3": 0,
-              "stage4": 0
-            }
-          },
-          "promptInfo": {},
-          "character": {
-            "chaId": "character",
-            "name": "Synthetic character",
-            "type": "character",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [
-              "Alternate greeting."
-            ],
-            "emotionImages": [],
-            "inlayViewScreen": null,
-            "viewScreen": "none",
-            "customscript": [],
-            "triggerscript": []
-          },
-          "presetRegex": [],
-          "settings": {
-            "removeIncompleteResponse": false,
-            "ttsAutoSpeech": false
-          },
-          "plugins": {
-            "editoutput": 0,
-            "chatOutput": 0
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix:",
-                "chatId": "continue-base",
-                "saying": "character",
-                "time": 100,
-                "promptInfo": {
-                  "promptName": "Earlier"
-                },
-                "generationInfo": {
-                  "model": "earlier-model",
-                  "generationId": "earlier",
-                  "stopReason": "length",
-                  "truncated": true
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "exit": {
-          "application": {
-            "result": " more words in the",
-            "emoChanged": false,
-            "resendChat": false
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "Synthetic author note.",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "preserve": "value"
-            },
-            "futureConversation": {
-              "preserve": true
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": " First question. ",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": " Second question. ",
-                "chatId": "message-c"
-              },
-              {
-                "role": "char",
-                "data": "Prefix: more words in the",
-                "chatId": "continue-base",
-                "saying": "character",
-                "time": 100,
-                "promptInfo": {},
-                "generationInfo": {
-                  "model": "gpt-5.4",
-                  "generationId": "00000000-0000-4000-8000-000000000001",
-                  "inputTokens": 83,
-                  "outputTokens": 64,
-                  "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 11,
-                    "description": 4,
-                    "persona": 4,
-                    "chat": 50,
-                    "authorNote": 5,
-                    "postEverything": 9
-                  },
-                  "stageTiming": {
-                    "stage1": 0,
-                    "stage2": 0,
-                    "stage3": 0,
-                    "stage4": 0
-                  },
-                  "stopReason": "max_output_tokens",
-                  "truncated": true
-                }
-              }
-            ],
-            "lastMemory": "NewChat"
-          }
-        },
-        "stream": {
-          "raw": [
-            " more words in the"
-          ],
-          "published": [
-            {
-              "index": 3,
-              "output": "Prefix: more words in the"
-            }
-          ],
-          "finishReason": "max_output_tokens"
         },
         "hooks": [],
         "listenerCalls": 0,

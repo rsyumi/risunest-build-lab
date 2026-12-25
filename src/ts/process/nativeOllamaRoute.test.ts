@@ -9522,8 +9522,7 @@ describe('failures that a send reports as an error response', () => {
             h.database.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted', 'gpt4o'] }
             h.options.failure = reportedReplies[0].failure
         }
-        const counts = { model: 'custom-synthetic-model', inputTokens: 45, outputTokens: 64, maxContext: 4096,
-            ...(streaming && { tokenBreakdown: { prompt: 15, chat: 30 } }) }
+        const counts = { model: 'custom-synthetic-model', inputTokens: 45, outputTokens: 64, maxContext: 4096 }
         h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, returnedFailure: true }
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: streaming })
         await h.pending()

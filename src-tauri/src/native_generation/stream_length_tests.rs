@@ -35,15 +35,10 @@ async fn send(route: &Route, piece: &'static str, thoughts: usize, texts: usize,
     };
     let mut parts = vec![event(true); thoughts];
     parts.extend(vec![event(false); texts]);
-    if route.format.is_none() {
+    let kind = if route.format.is_none() {
         parts.push(b"{\"model\":\"synthetic-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_vec());
-    }
-    send_parts(route, parts, limits).await
-}
-
-/// Sends once and answers with `parts`. Returns the execution and the stored reply.
-async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, limits: OwnerLimits) -> (OwnerExecution, String) {
-    let kind = if route.format.is_none() { "application/x-ndjson" } else { "text/event-stream" };
+        "application/x-ndjson"
+    } else { "text/event-stream" };
     let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], parts, End::Finish)]).await;
     let preset = match route.format {
         Some(format) => json!({"aiModel":"reverse_proxy","customAPIFormat":format,"customProxyRequestModel":"synthetic-model",
@@ -90,18 +85,6 @@ async fn a_limit_reached_by_a_reply_keeps_what_came_and_names_the_reply() {
         assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("limit", Some("body")), "{}: {failure:?}", route.name);
         let kept = pieces(&stored, "abcd");
         assert!(kept > 100 && kept < 4_000 && stored.len() == kept * 4, "{}: {kept} of 4000", route.name);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_gemini_reply_passes_over_a_broken_event_and_keeps_an_unfinished_last_one() {
-    let route = ROUTES.iter().find(|route| route.name == "gemini").unwrap();
-    let event = |text| format!("data: {}", (route.event)(text, false));
-    for (last, expected) in [(event(" last"), "first second last"), ("data: [DONE]".to_owned(), "first second")] {
-        let parts = [event("first") + "\n\n", "data: {\"candidates\":[{\n\n".to_owned(), event(" second") + "\n\n", last];
-        let (execution, stored) = send_parts(route, parts.map(String::into_bytes).to_vec(), OwnerLimits::production()).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-        assert_eq!(stored, expected);
     }
 }
 

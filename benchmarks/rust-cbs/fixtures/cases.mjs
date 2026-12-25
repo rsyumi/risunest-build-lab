@@ -6,7 +6,7 @@
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
 // - refusal names the reason the native engine must refuse with (the case is a host-read control);
 // - native is the text the native engine returns where the product throws or shows a member of a JavaScript prototype;
-// - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
+// - hostlessRefusal applies only without an arithmetic host;
 // - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
 // - steps chains checkpoints: each step replaces a literal in the previous output and parses it
@@ -250,7 +250,7 @@ function families() {
     add('prototype-temp-' + i, text, i === 1 ? {} : { native: '' });
   for (const [i, text] of ['{{dictelement::{}::constructor}}', '{{dictelement::{"a":1}::__proto__}}', '{{element::{"a":1}::constructor}}',
     '{{dictelement::{"a":1}::hasOwnProperty}}', '{{dictelement::[1]::map}}', '{{dictelement::"s"::charAt}}', '{{dictelement::1::toFixed}}'].entries())
-    add('prototype-property-' + i, text, { native: 'null' });
+    add('prototype-property-' + i, text, i === 2 ? { native: 'function Object() { [native code] }' } : {});
   // Own properties, and prototype members that only decide truthiness.
   for (const [i, text] of ['{{#when::toggle::valueOf}}x{{/when}}', '{{dictelement::[1]::length}}', '{{dictelement::"s"::length}}', '{{dictelement::"s"::0}}',
     '{{objectassert::{}::toString::x}}', '{{arrayelement::[1]::map}}', '{{objectassert::[1]::length::x}}'].entries()) add('own-property-' + i, text);

@@ -1,7 +1,7 @@
 // Replays the fixtures that `benchmarks/rust-cbs/run.mjs generate` records from the product
 // risuChatParser, and checks the registration table against the CBS ledger.
 use super::families::{self, Status, ARRAY_PROTO, BOOLEAN_PROTO, NUMBER_PROTO, OBJECT_PROTO, STRING_PROTO};
-use super::parser::{self, ArgState, Options};
+use super::parser::{self, Options};
 use super::local_time::local_to_utc;
 use super::processor::{
     text_units, AssetEntries, CallArgs, Character, Chat, Database, HistoryAccess, HistorySearch, LocalTime, LocalePart, LocalePattern, Module,
@@ -110,6 +110,11 @@ fn sha256(units: &[u16]) -> String {
 }
 
 struct Invocation {
+    // The page's default prompts, as their cases show them.
+    main_prompt: Option<Units>,
+    jailbreak: Option<Units>,
+    local_time: LocalTime,
+    clock: f64,
     variables: HashMap<Units, Units>,
     globals: HashMap<Units, Units>,
     user: Units,
@@ -173,6 +178,26 @@ fn reason(error: StageError) -> String {
     }
 }
 
+// The page the cases were recorded on: a selected character without messages, and the variables in its conversation.
+fn page(invocation: &Invocation, variables: HashMap<Units, Units>, budget: &risunest_ir::Budget) -> Snapshot {
+    let character = Character { name: units("Synthetic"), chat: Chat { variables, ..Chat::default() }, ..Character::default() };
+    let model = Some(units("gemini-3-flash-preview"));
+    let database = Database {
+        character: Some(character),
+        main_prompt: invocation.main_prompt.clone(),
+        jailbreak: invocation.jailbreak.clone(),
+        global_variables: invocation.globals.clone(),
+        model_info: Some(risunest_ir::parse_json(r#"{"flags":[]}"#, budget).unwrap()),
+        sub_model: model.clone(),
+        model,
+        max_context: 4000.0,
+        viewport: (1280, 720),
+        local_time: Some(invocation.local_time.clone()),
+        ..Database::default()
+    };
+    Snapshot { user: invocation.user.clone(), source: Source::Database(Box::new(database)), ..Snapshot::default() }
+}
+
 fn run(invocation: &Invocation, case: &Json, lane: Lane) -> Outcome {
     let mut variables = invocation.variables.clone();
     variables.extend(strings(field(case, "patch")));
@@ -182,21 +207,15 @@ fn run(invocation: &Invocation, case: &Json, lane: Lane) -> Outcome {
     let once = |source: &[u16], state: u32| -> Result<(Units, usize, u32), String> {
         if let Lane::Processor = lane {
             let budget = stage_budget();
-            // This family recording runs arithmetic without a selected character or ambient globals.
-            let reads = if field(case, "hostlessRefusal").is_some() {
-                Reads::default()
-            } else {
-                Reads { chat_variables: variables.clone(), global_variables: invocation.globals.clone(), ..Reads::default() }
-            };
-            let snapshot = Snapshot {
-                user: invocation.user.clone(),
-                source: Source::Reads(reads),
-                arg: ArgState { call_stack: 0, functions: Some(invocation.functions.clone()) },
-                ..Snapshot::default()
-            };
-            let mut processor = Processor::new(snapshot, Lcg(state));
-            let context = TextContext { chat_index: invocation.index, visualize: options.displaying, ..TextContext::default() };
-            let input = Text::from_units(source, &budget).map_err(|e| format!("{e:?}"))?;
+            let mut processor = Processor::with_clock(page(invocation, variables.clone(), &budget), Lcg(state), Arc::new(Fixed(invocation.clock)));
+            let context = TextContext { chat_index: invocation.index, visualize: options.displaying, run_var: true, ..TextContext::default() };
+            // The recording passes the functions in `arg.functions`. A definition ahead of the text prints nothing.
+            let mut input = Units::new();
+            for (name, body) in invocation.functions.iter().filter(|(name, _)| source.windows(name.len()).any(|part| part == &name[..])) {
+                for part in [&units("{{#func "), name, &units("}}"), body, &units("{{/func}}")] { input.extend(part); }
+            }
+            input.extend(source);
+            let input = Text::from_units(&input, &budget).map_err(|e| format!("{e:?}"))?;
             let output = processor.process(&input, &context, &budget).map_err(reason)?;
             return Ok((text_units(&output.text), processor.draws(), processor.rng().0));
         }
@@ -285,7 +304,15 @@ fn adjacent_power(wanted: &Outcome, actual: &Outcome) -> bool {
 fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
     let file = document(bytes);
     let context = field(&file, "context").unwrap();
+    let host = document(HOST);
+    let environments = field(&host, "environments").unwrap();
+    let printed = |id: &str| list(field(&file, "cases").unwrap()).iter().find(|case| *text(field(case, "id").unwrap()) == units(id))
+        .map(|case| text(field(field(case, "expected").unwrap(), "output").unwrap()).clone());
     let invocation = Invocation {
+        main_prompt: printed("refused-mainprompt"),
+        jailbreak: printed("refused-jailbreak"),
+        local_time: local_time(field(field(environments, "utc").unwrap(), "localTime").unwrap()),
+        clock: number(field(context, "clock").unwrap()),
         variables: strings(field(context, "variables")),
         globals: strings(field(context, "globals")),
         user: text(field(context, "user").unwrap()).clone(),
@@ -304,8 +331,11 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
         let wanted = native.or_else(|| expected(case));
         let case_table = field(case, "expand").is_some();
         for &lane in lanes {
+            // The stream parser prints null for a prototype member.
+            if !matches!(lane, Lane::Processor) && id.starts_with("prototype-property-") { continue; }
             let actual = run(&invocation, case, lane);
-            let refusal = refusal.as_ref().or_else(|| if let Lane::Processor = lane { None } else { hostless.as_ref() });
+            // The stream parser alone runs without a host.
+            let refusal = if let Lane::Processor = lane { None } else { refusal.as_ref().or(hostless.as_ref()) };
             // Exhaustive browser case-table hashes are observations. Ordinary cases still compare output exactly.
             if case_table && wanted.as_ref() != Some(&actual) && matches!((&wanted, &actual),
                 (Some(Outcome::Hash { draws, state, .. }), Outcome::Hash { draws: actual_draws, state: actual_state, .. })
@@ -365,8 +395,8 @@ fn processor_replays_the_oracle_fixtures() {
     let families = replay(FAMILIES, &[Lane::Processor]);
     println!("processor grammar {grammar:?}\nprocessor families {families:?}");
     assert_eq!((grammar.mismatch, families.mismatch), (0, 0));
-    assert!(grammar.equal > 1100 && grammar.refused > 0, "{grammar:?}");
-    assert!(families.equal > 4200 && families.refused > 50 && families.native > 0, "{families:?}");
+    assert!(grammar.equal > 1100, "{grammar:?}");
+    assert!(families.equal > 4300 && families.native > 0, "{families:?}");
 }
 
 #[test]

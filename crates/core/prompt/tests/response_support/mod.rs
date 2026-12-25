@@ -126,7 +126,7 @@ impl ScopedTextProcessor for LiteralCbs {
 }
 
 impl risunest_cbs_experimental::cbs::processor::Calculator for LiteralCbs {
-    fn calc_string(&self, _: &[u16], _: &Budget) -> Result<Option<Text>, StageError> {
+    fn calc_string(&mut self, _: &[u16], _: &Budget) -> Result<Option<Text>, StageError> {
         Err(StageError::Unsupported(Cow::Borrowed("calculation")))
     }
 }
@@ -229,21 +229,11 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
         generation_id: id("generationId"), saying: id("saying"),
         generation_info: copy(field(entry, "generationInfo", budget).unwrap(), budget),
         prompt_info: copy(field(entry, "promptInfo", budget).unwrap(), budget),
-        finish_reasons: finish_reasons(field(entry, "response", budget).unwrap(), budget),
         settings: ResponseSettings {
             remove_incomplete_response: flag(field(settings, "removeIncompleteResponse", budget)),
         },
     };
     Inputs { input, scripts, hooks: count("editoutput"), emotions, lua_listeners, name, scriptstate }
-}
-
-/// `finishReason` or `finishReasons` of a recorded response.
-fn finish_reasons(response: &Value, budget: &Budget) -> Vec<Option<Text>> {
-    let reason = |value: &Value| match value { Value::Text(reason) => Some(reason.copy(budget).unwrap()), _ => None };
-    match field(response, "finishReasons", budget) {
-        Some(Value::Array(reasons)) => reasons.as_slice().iter().map(reason).collect(),
-        _ => field(response, "finishReason", budget).map(reason).into_iter().collect(),
-    }
 }
 
 /// The stages over the real regex runner and the literal CBS.

@@ -3,20 +3,20 @@
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
   "fixtureSha256": "4e53f95ea7933059bb79d62509cbeaf2c2387d215a926731a60f05de266e8321",
   "tsSourceSha256": {
-    "src/ts/characters.ts": "4e6b03eb5261921f9d6a95e8a8f37feb9a250f4fcc67c2c83c3bdbd75f198328",
-    "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
-    "src/ts/process/currentChatParserPass.ts": "21a6283828740824e50bbcdc8d83c0be9104162a1f39b8c0e93b78204e0f9dac",
+    "src/ts/characters.ts": "e370654b81bd837c8033831fdd1a8b910acaa9c5a5b1ac9aeff06d0b3d39551f",
+    "src/ts/process/generationResponseApplication.ts": "fe0b877eff523b749d0393fc8ddd2e992d3d91eb9135296dfa4a94b7e2541506",
+    "src/ts/process/index.svelte.ts": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6",
+    "src/ts/process/scripts.ts": "6c96afb41e0e400f2e95211b2840ce18ca5fddc06b4c157383043f646670c86b",
+    "src/ts/process/currentChatParserPass.ts": "cf5581341a145538fe093a68b21fcb28545a4ae76dbc9c6b7cb29d3a6f69e148",
     "src/ts/process/inlayScreen.ts": "8e16bf328c5497380af8406ca4fc11e86570668e9b6117be8bbc552dd252d7e9",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
-    "src/ts/process/generationConversationOperation.ts": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a",
-    "src/ts/responseVariants.ts": "e5c90e55884c60101859774cbf2c3375b41c6e22e81af1aec2fe4e0d70c3779a",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/parser/parser.svelte.ts": "f914a62356eeb6b1f46e12a490e40f65955cc50432e965bb36556e68d8d61efe",
-    "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d"
+    "src/ts/process/generationConversationOperation.ts": "2aa027e3e7420ee92321e8d7bc8e689dd348946f47c84efdc6f775fae591b762",
+    "src/ts/responseVariants.ts": "1a96cb31fb5f7b7bd33cfa9c37f934621732452c72f62252de614c6062472ece",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
+    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -40,13 +40,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -163,13 +156,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -212,13 +198,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -335,13 +314,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -384,13 +356,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -507,13 +472,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -556,13 +514,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -679,13 +630,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -728,13 +672,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -851,13 +788,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -908,13 +838,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1027,13 +950,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1095,13 +1011,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1235,13 +1144,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1358,13 +1260,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1422,13 +1317,6 @@
             "inputTokens": 71,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 34,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1545,13 +1433,6 @@
                   "inputTokens": 71,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 34,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1602,13 +1483,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1729,13 +1603,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
@@ -1777,13 +1644,6 @@
             "inputTokens": 76,
             "outputTokens": 64,
             "maxContext": 4000,
-            "tokenBreakdown": {
-              "prompt": 15,
-              "description": 7,
-              "persona": 7,
-              "chat": 39,
-              "authorNote": 8
-            },
             "stageTiming": {
               "stage1": 0,
               "stage2": 0,
@@ -1908,13 +1768,6 @@
                   "inputTokens": 76,
                   "outputTokens": 64,
                   "maxContext": 4000,
-                  "tokenBreakdown": {
-                    "prompt": 15,
-                    "description": 7,
-                    "persona": 7,
-                    "chat": 39,
-                    "authorNote": 8
-                  },
                   "stageTiming": {
                     "stage1": 0,
                     "stage2": 0,
