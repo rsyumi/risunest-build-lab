@@ -4,6 +4,7 @@
 
 pub mod attempts;
 pub mod built;
+pub(crate) mod event_stream;
 pub mod js;
 pub mod jsprop;
 pub mod owner;

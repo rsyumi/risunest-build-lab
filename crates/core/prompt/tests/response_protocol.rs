@@ -213,7 +213,7 @@ fn streamed_output_cbs_reads_previous_text_at_the_transient_reply_slot() {
     let rows = values(field(stage.conversation(), "message", &budget).unwrap());
     assert_eq!(rows.len(), 2);
     assert_eq!(json(&rows[0], &budget), r#"{"role":"char","data":"Earlier","chatId":"shared"}"#);
-    assert_eq!(json(&rows[1], &budget), r#"{"role":"user","data":"Base Previous preview / 1008 / 1008","chatId":"shared","time":17}"#);
+    assert_eq!(json(&rows[1], &budget), r#"{"role":"user","data":"Base Previous preview / 1008 / 1008","chatId":"shared","time":17,"generationInfo":{"generationId":"generation"},"promptInfo":{}}"#);
 }
 
 #[test]
