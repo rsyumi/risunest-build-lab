@@ -693,44 +693,6 @@ async fn system_only_format_throw_stops_aux_before_dispatch_or_fallback() {
 }
 
 #[tokio::test]
-async fn a_plugin_failure_that_refuses_a_retry_is_returned_from_the_first_call() {
-    let settings = json!({"subModel":"pluginmodel:::synthetic","requestRetrys":1});
-    for no_retry in [true, false] {
-        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-        let mut request = page_request("refused", intent.target.expected_revision, "submodel",
-            &json!([{"role":"user","content":"Hi"}]), &json!({}));
-        let mut capture = plugin_capture("provider");
-        capture.replacer_before_request = 0;
-        capture.replacer_after_request = 0;
-        request.host.plugins = Some(capture);
-        let registration = super::Registration::start("refused", request.needs_host()).unwrap();
-        let prepared = request.capture(&mut store, AGENT).unwrap().ok().unwrap();
-        let port = registration.plugin_port.as_ref().unwrap();
-        let answers = async {
-            let consumer = uuid::Uuid::new_v4();
-            for _ in 0..if no_retry { 1 } else { 2 } {
-                let next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
-                let HostExchange::Call { id, .. } = next else { panic!("expected a provider call, got {next:?}") };
-                let mut value = json!({"kind":"fail","value":"invalid request"});
-                if no_retry { value["noRetry"] = json!(true); }
-                let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()})).unwrap();
-                port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
-            }
-            // Another call would wait here for an answer.
-            let next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await;
-            panic!("the provider was called again: {next:?}");
-        };
-        let result = tokio::select! { biased;
-            result = prepared.execute(&registration.cancel, Some(port.clone())) => json!(result),
-            () = answers => unreachable!(),
-        };
-        let mut expected = json!({"type":"fail","result":"invalid request","model":"pluginmodel:::synthetic"});
-        if no_retry { expected["noRetry"] = json!(true); }
-        assert_eq!(result, expected);
-    }
-}
-
-#[tokio::test]
 async fn web_requests_block_plugin_models_without_offering_the_call() {
     let settings = json!({"subModel":"pluginmodel:::synthetic","requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));

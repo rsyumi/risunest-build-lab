@@ -283,7 +283,7 @@
       ]
     },
     {
-      "id": "data-without-space",
+      "id": "data-without-space-ignored",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1124,7 +1124,7 @@
       ]
     },
     {
-      "id": "malformed-json-is-passed-over",
+      "id": "malformed-json-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1158,7 +1158,7 @@
       ]
     },
     {
-      "id": "event-split-mid-key",
+      "id": "malformed-last-line-is-retried",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1192,7 +1192,7 @@
       ]
     },
     {
-      "id": "data-null-is-passed-over",
+      "id": "data-null-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1263,7 +1263,7 @@
       ]
     },
     {
-      "id": "empty-data-line-is-passed-over",
+      "id": "empty-data-line-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1378,7 +1378,7 @@
       ]
     },
     {
-      "id": "parts-number-is-passed-over",
+      "id": "parts-number-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1409,7 +1409,7 @@
       ]
     },
     {
-      "id": "parts-object-is-passed-over",
+      "id": "parts-object-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1440,7 +1440,7 @@
       ]
     },
     {
-      "id": "parts-true-is-passed-over",
+      "id": "parts-true-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1471,7 +1471,7 @@
       ]
     },
     {
-      "id": "part-null-is-passed-over",
+      "id": "part-null-ends-the-snapshots",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "stream": true,
@@ -1640,217 +1640,6 @@
       ],
       "declines": "part-text-not-text",
       "terminal": true
-    },
-    {
-      "id": "events-one-newline-apart",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}]}\ndata: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}]}\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"C\"}]}}]}\n"
-            },
-            {
-              "utf8": "data: [DONE]\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "event-over-several-data-lines",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":\ndata: {\"parts\":[{\"text\":\"A\"}]}}]}\n"
-            },
-            {
-              "utf8": "\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}]}\n\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "comments-between-chunks",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": ": keepalive\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}]}\n\n"
-            },
-            {
-              "utf8": ": keepalive\n\n"
-            },
-            {
-              "utf8": "event: ping\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}]}\n\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "done-line-alone",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: [DONE]\n\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "malformed-json-and-a-readable-event-in-one-chunk",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: {\"candidates\":[{\n\ndata: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}]}\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}]}\n\ndata: {oops}\n\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "parts-before-a-broken-part-come-with-the-next-event",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}]}\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"B\"},{\"text\":\"C\",\"thought\":true},null]}}]}\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"D\"}]}}]}\n\n"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "parts-before-a-broken-part-of-the-last-event-are-lost",
-      "model": "gemini-2.5-pro",
-      "clock": "2026-01-02T03:04:05Z",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "replies": [
-        {
-          "chunks": [
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\"}]}}]}\n\n"
-            },
-            {
-              "utf8": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"B\"},null]}}]}\n\n"
-            }
-          ]
-        }
-      ]
     },
     {
       "id": "usage-metadata",

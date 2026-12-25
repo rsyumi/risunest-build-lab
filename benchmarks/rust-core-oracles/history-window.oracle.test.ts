@@ -4,7 +4,9 @@ import { resolve } from 'node:path'
 import { beforeAll, expect, it, vi } from 'vitest'
 import type { Chat, Message, character } from '../../src/ts/storage/database.svelte'
 import { DBState } from '../../src/ts/stores.svelte'
-import { selectHistoryWindow, type HistoryWindowReader } from '../../src/ts/process/historyWindowSelection'
+import { planHistoryWindowHypaV3, selectHistoryWindow, type HistoryWindowReader } from '../../src/ts/process/historyWindowSelection'
+import { planSummaryAwarePromptMetadata } from '../../src/ts/process/summaryAwarePromptHistory'
+import type { ConversationMessageMetadata } from '../../src/ts/storage/persistentDataStore'
 import { admitHistoryWindow } from '../../src/ts/process/historyWindowGeneration'
 import {
     attachHistoryWindow,
@@ -111,6 +113,27 @@ it('selects the window that selectHistoryWindow selects', async () => {
     expect(pinned('multiplier-fraction-above').start).toBe(9)
     expect(pinned('extend-crosses-marker')).toMatchObject({ start: 60, endedAtAllBefore: true })
     expect(settleOracle(set, results, { generator, tsSources: ['src/ts/process/historyWindowSelection.ts'] })).toMatch(/written|matched/)
+})
+
+type SummariesCase = OracleCase & { messages: (string | [string, true | 'allBefore'])[]; summaries: string[][]; preserve: boolean }
+
+it('reaches the summarized message that the summary plans reach', () => {
+    const set = readOracleCases<SummariesCase>('history-window', 'summaries')
+    const results = set.cases.map((entry) => {
+        const messages = entry.messages.map((row, index) => ({
+            index, chatId: typeof row === 'string' ? row : row[0], ...(typeof row === 'string' ? {} : { disabled: row[1] }), parserInert: true,
+        })) as unknown as ConversationMessageMetadata[]
+        const conversation = { hypaV3Data: { summaries: entry.summaries.map(chatMemos => ({ text: 'Stored.', chatMemos, isImportant: false })) } } as unknown as Chat
+        const decision = planSummaryAwarePromptMetadata(conversation, messages, entry.preserve)
+        return {
+            ...planHistoryWindowHypaV3(conversation, messages, entry.preserve),
+            tail: decision.route === 'summary-aware' ? [decision.plan.bodyStartIndex, decision.plan.boundaryMemo] : null,
+        }
+    })
+    expect(results[set.cases.findIndex((entry) => entry.id === 'later-summaries-deleted')]).toMatchObject({ extendTo: 1, tail: [2, 'b'] })
+    expect(settleOracle(set, results, { generator, tsSources: [
+        'src/ts/process/historyWindowSelection.ts', 'src/ts/process/summaryAwarePromptHistory.ts',
+    ] })).toMatch(/written|matched/)
 })
 
 type ModeCase = OracleCase & {

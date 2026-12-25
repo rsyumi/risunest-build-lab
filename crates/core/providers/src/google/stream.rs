@@ -1,10 +1,9 @@
-//! The event-stream reader of `requestGoogle` (`getTranStream` and the display part of `wrapToolStream`). A read of the
-//! body enqueues one value when it completes an event that can be read. An event that cannot be read is passed over, and
-//! `[DONE]` ends the text. A response that asks for tools is declined unless the session was opened for the tool loop;
-//! one that carries a thought signature to save is declined.
+//! The event-stream reader of `requestGoogle` (`getTranStream` and the display part of `wrapToolStream`,
+//! `google.ts:1000-1330`), including its replay of the whole buffer on every chunk: a line that cannot be read, or the
+//! `[DONE]` line, drops the chunk's snapshot and every later one. A response that asks for tools is declined unless the
+//! session was opened for the tool loop; one that carries a thought signature to save is declined.
 
 use super::BuildError;
-use crate::common::event_stream::EventReader;
 use crate::common::js::{self, J};
 use crate::common::jsprop::{nullish, read, read_optional, truthy, Thrown};
 use crate::common::jsprop::stringify;
@@ -19,37 +18,24 @@ pub struct StreamMeta {
     pub model_status: Option<String>,
 }
 
-/// `readed` and `toolCallsData`.
 #[derive(Default)]
 struct State {
     content: Vec<u16>,
-    /// `readed.__thoughts + readed.__last_thought`, and where the last one starts.
     thoughts: Vec<u16>,
     last_thought: Option<usize>,
+    saw_text: bool,
+    empty_text_parts: usize,
     meta: StreamMeta,
     /// `readed.__modelStatus` was assigned before `readed.__usageMetadata`.
     status_first: bool,
+    /// `JSON.parse(readed.__tool_calls)`.
     calls: Vec<J>,
     /// `readed.__sign_text` and `readed.__sign_function`.
     sign_text: Option<J>,
     sign_function: Option<J>,
 }
 
-/// The part of the state in the value that was enqueued last. An event that breaks off leaves what it had added for the
-/// next value.
-#[derive(Default)]
-struct Shown {
-    content: usize,
-    thoughts: usize,
-    last_thought: Option<usize>,
-    meta: StreamMeta,
-    status_first: bool,
-    calls: usize,
-    sign_text: Option<J>,
-    sign_function: Option<J>,
-}
-
-/// What `wrapToolStream` reads from the last value when the body ends.
+/// What `wrapToolStream` reads from the last value when the body ends (`google.ts:1098-1110`).
 #[derive(Debug)]
 pub(crate) struct StreamRound {
     /// `value["0"]`.
@@ -61,26 +47,44 @@ pub(crate) struct StreamRound {
     pub sign_function: Option<J>,
 }
 
+/// What reading one line does to the chunk.
+enum Flow { Continue, Drop }
+
 pub struct StreamSession {
     decoder: Utf8Decoder,
-    reader: EventReader,
-    /// `[DONE]` or the end of the body was read.
-    done: bool,
+    line: Vec<u16>,
+    line_bytes: usize,
     state: State,
-    shown: Option<Shown>,
+    // A valid unterminated line is visible immediately, but the next chunk can still invalidate it.
+    preview: State,
+    visible_content: usize,
+    visible_thoughts: usize,
+    visible_last_thought: Option<usize>,
+    visible_empty_text_parts: usize,
+    new_empty_text: bool,
+    /// A complete line failed: every later chunk fails in the same place.
+    poisoned: bool,
     stream_thoughts: bool,
     extract: Option<Text>,
     save_signatures: bool,
+    last_meta: Option<StreamMeta>,
     /// Function calls are collected for the tool loop instead of declined.
     rounds: bool,
+    visible_calls: usize,
+    visible_sign_text: Option<J>,
+    visible_sign_function: Option<J>,
+    visible_status_first: bool,
 }
 
 impl StreamSession {
     /// `stream_thoughts` is `db.streamGeminiThoughts`; `save_signatures` is `arg.saveSignatures`, which declines a
     /// signature on a text part.
     pub fn new(stream_thoughts: bool, save_signatures: bool) -> Self {
-        Self { decoder: Utf8Decoder::new(), reader: EventReader::new(), done: false, state: State::default(), shown: None,
-            stream_thoughts, extract: None, save_signatures, rounds: false }
+        Self { decoder: Utf8Decoder::new(), line: Vec::new(), line_bytes: 0, state: State::default(),
+            preview: State::default(), visible_content: 0, visible_thoughts: 0, visible_last_thought: None,
+            visible_empty_text_parts: 0, new_empty_text: false,
+            poisoned: false, stream_thoughts, extract: None, save_signatures, last_meta: None,
+            rounds: false, visible_calls: 0, visible_sign_text: None, visible_sign_function: None, visible_status_first: false }
     }
 
     /// Use the same resolved key for every snapshot of this response.
@@ -89,13 +93,11 @@ impl StreamSession {
         self
     }
 
-    fn shown_content(&self) -> &[u16] { &self.state.content[..self.shown.as_ref().map_or(0, |shown| shown.content)] }
-
-    fn shown_thoughts(&self) -> &[u16] { &self.state.thoughts[..self.shown.as_ref().map_or(0, |shown| shown.thoughts)] }
-
     // wrapToolStream extracts only the cumulative answer, before adding thoughts and tool history.
     fn content(&self, budget: &Budget) -> Result<Text, Error> {
-        let text = Text::from_units(self.shown_content(), budget)?;
+        let mut units = self.state.content[..self.visible_content].to_vec();
+        units.extend_from_slice(&self.preview.content);
+        let text = Text::from_units(&units, budget)?;
         match &self.extract {
             Some(key) => extract_json_text(&text, key, budget),
             None => Ok(text),
@@ -108,120 +110,146 @@ impl StreamSession {
     }
 
     /// Blank chunks and SSE comments alone must not add a separator to a published tool prefix.
-    pub(crate) fn has_value(&self) -> bool { self.shown.is_some() }
+    pub(crate) fn has_value(&self) -> bool {
+        self.visible_empty_text_parts != 0 || self.has_update()
+    }
+
+    pub(crate) fn has_update(&self) -> bool {
+        self.new_empty_text || self.visible_content != 0 || self.visible_thoughts != 0 || self.visible_calls != 0
+            || self.preview.saw_text || !self.preview.calls.is_empty() || self.last_meta.is_some()
+    }
 
     /// The last value the TypeScript transform enqueued, as the tool loop reads it.
     pub(crate) fn round(&self, budget: &Budget) -> Result<StreamRound, Error> {
-        let shown = self.shown.as_ref();
-        let sign = |value: Option<&J>| value.map(|value| js::clone_j(value, budget)).transpose();
+        let join = |base: &[u16], tail: &[u16]| { let mut all = base.to_vec(); all.extend_from_slice(tail); Text::from_units(&all, budget) };
+        let calls = self.state.calls[..self.visible_calls].iter().chain(&self.preview.calls).map(|call| js::clone_j(call, budget)).collect::<Result<_, _>>()?;
+        let sign = |preview: &Option<J>, visible: &Option<J>| preview.as_ref().or(visible.as_ref()).map(|value| js::clone_j(value, budget)).transpose();
         Ok(StreamRound {
             content: self.content(budget)?,
-            thoughts: Text::from_units(self.shown_thoughts(), budget)?,
-            calls: self.state.calls[..shown.map_or(0, |shown| shown.calls)].iter().map(|call| js::clone_j(call, budget)).collect::<Result<_, _>>()?,
-            sign_text: sign(shown.and_then(|shown| shown.sign_text.as_ref()))?,
-            sign_function: sign(shown.and_then(|shown| shown.sign_function.as_ref()))?,
+            thoughts: join(&self.state.thoughts[..self.visible_thoughts], &self.preview.thoughts)?,
+            calls,
+            sign_text: sign(&self.preview.sign_text, &self.visible_sign_text)?,
+            sign_function: sign(&self.preview.sign_function, &self.visible_sign_function)?,
         })
     }
 
     /// The `meta_gemini_stream` payload for the interceptors, once the body has ended.
-    pub fn finish(self) -> Option<StreamMeta> {
-        self.shown.map(|shown| shown.meta).filter(|meta| meta.usage_metadata.is_some() || meta.model_status.is_some())
-    }
+    pub fn finish(self) -> Option<StreamMeta> { self.last_meta }
 
     /// `initStreamState(lastValue)`, which `wrapToolStream` passes to the `meta_gemini_stream` interceptors when the body
-    /// ends without a function call, in the key order of that object.
+    /// ends without a function call (`google.ts:1099-1100,1278-1285`), in the key order of that object.
     pub fn last_value(&self, budget: &Budget) -> Result<Value, Error> {
-        let empty = Shown::default();
-        let shown = self.shown.as_ref().unwrap_or(&empty);
-        let thoughts = self.shown_thoughts();
-        let (earlier, last) = thoughts.split_at(shown.last_thought.unwrap_or(thoughts.len()));
+        let mut thoughts = self.state.thoughts[..self.visible_thoughts].to_vec();
+        let split = if self.preview.saw_text { thoughts.len() + self.preview.last_thought.unwrap_or(self.preview.thoughts.len()) }
+            else { self.visible_last_thought.unwrap_or(thoughts.len()) };
+        thoughts.extend_from_slice(&self.preview.thoughts);
         let text = |units: &[u16]| Text::from_units(units, budget).map(Value::Text);
-        let sign = |value: &Option<J>| match value {
+        let sign = |preview: &Option<J>, visible: &Option<J>| match preview.as_ref().or(visible.as_ref()) {
             Some(value) => wire::to_value(value, budget),
             None => text(&[]),
         };
         let mut fields = vec![
             ("0", Value::Text(self.content(budget)?)),
-            ("__sign_text", sign(&shown.sign_text)?),
-            ("__sign_function", sign(&shown.sign_function)?),
-            ("__last_thought", text(last)?),
-            ("__thoughts", text(earlier)?),
+            ("__sign_text", sign(&self.preview.sign_text, &self.visible_sign_text)?),
+            ("__sign_function", sign(&self.preview.sign_function, &self.visible_sign_function)?),
+            ("__last_thought", text(&thoughts[split..])?),
+            ("__thoughts", text(&thoughts[..split])?),
             ("__tool_calls", text(&js::utf16("[]")[..])?),
         ];
-        let usage = shown.meta.usage_metadata.as_ref().map(|json| ("__usageMetadata", json));
-        let status = shown.meta.model_status.as_ref().map(|json| ("__modelStatus", json));
-        let ordered = if shown.status_first { [status, usage] } else { [usage, status] };
-        for (name, json) in ordered.into_iter().flatten() { fields.push((name, Value::Text(Text::from_str(json, budget)?))); }
+        let meta = self.last_meta.clone().unwrap_or_default();
+        let usage = meta.usage_metadata.map(|json| ("__usageMetadata", json));
+        let status = meta.model_status.map(|json| ("__modelStatus", json));
+        let ordered = if self.visible_status_first { [status, usage] } else { [usage, status] };
+        for (name, json) in ordered.into_iter().flatten() { fields.push((name, Value::Text(Text::from_str(&json, budget)?))); }
         let mut value = Value::Object(OwnedVec::new(budget)?);
         for (name, field) in fields { value.define(Text::from_str(name, budget)?, field, budget)?; }
         Ok(value)
     }
 
-    /// The last value the TypeScript wrapper enqueued.
+    /// The last value the TypeScript transform enqueued, even if a later chunk was dropped.
     pub fn snapshot(&self, budget: &Budget) -> Result<Text, Error> {
         let mut out = Vec::new();
-        let thoughts = self.shown_thoughts();
-        let last = self.shown.as_ref().and_then(|shown| shown.last_thought).filter(|_| self.stream_thoughts);
-        let (closed, open) = thoughts.split_at(last.unwrap_or(thoughts.len()));
-        if !closed.is_empty() {
-            out.extend(js::utf16("<Thoughts>\n\n")); out.extend(closed); out.extend(js::utf16("\n\n</Thoughts>\n\n"));
+        let base = &self.state.thoughts[..self.visible_thoughts];
+        let tail = &self.preview.thoughts;
+        if self.stream_thoughts {
+            let (base_split, tail_split) = if self.preview.saw_text {
+                (base.len(), self.preview.last_thought.unwrap_or(tail.len()))
+            } else { (self.visible_last_thought.unwrap_or(base.len()), 0) };
+            if base_split + tail_split != 0 {
+                out.extend(js::utf16("<Thoughts>\n\n")); out.extend(&base[..base_split]); out.extend(&tail[..tail_split]);
+                out.extend(js::utf16("\n\n</Thoughts>\n\n"));
+            }
+            if base_split != base.len() || tail_split != tail.len() {
+                out.extend(&base[base_split..]); out.extend(&tail[tail_split..]); out.extend(js::utf16("\n\n"));
+            }
+        } else if !base.is_empty() || !tail.is_empty() {
+            out.extend(js::utf16("<Thoughts>\n\n")); out.extend(base); out.extend(tail); out.extend(js::utf16("\n\n</Thoughts>\n\n"));
         }
-        if !open.is_empty() { out.extend(open); out.extend(js::utf16("\n\n")); }
-        if self.extract.is_some() { out.extend(self.content(budget)?.units()); } else { out.extend(self.shown_content()); }
+        if self.extract.is_some() {
+            out.extend(self.content(budget)?.units());
+        } else {
+            out.extend(&self.state.content[..self.visible_content]);
+            out.extend(&self.preview.content);
+        }
         Text::from_units(&out, budget)
     }
 
-    /// `applyStreamData`: whether the event could be read. What an exception interrupts stays in the state.
-    fn apply(&mut self, data: &Text, max_units: usize, budget: &Budget) -> Result<bool, BuildError> {
-        if data.trim(budget)?.equals_ascii(b"[DONE]") {
-            self.done = true;
-            return Ok(true);
-        }
-        let parsed = match json::parse_text(data, budget) {
+    fn apply(state: &mut State, line: &[u16], save_signatures: bool, rounds: bool, max_units: usize, budget: &Budget) -> Result<Flow, BuildError> {
+        if !line.starts_with(&js::utf16("data: ")) { return Ok(Flow::Continue); }
+        // An object that is not closed yet is no JSON, which each chunk of a long line would find out by reading it all.
+        let ends_open = |unit: u16| unit != u16::from(b'}') && unit != 0xfeff && !char::from_u32(unit.into()).is_some_and(char::is_whitespace);
+        if line.get(6) == Some(&u16::from(b'{')) && line.last().is_some_and(|&unit| ends_open(unit)) { return Ok(Flow::Drop); }
+        let trimmed = Text::from_units(&line[6..], budget)?.trim(budget)?;
+        if trimmed.equals_ascii(b"[DONE]") { return Ok(Flow::Drop); }
+        let source = String::from_utf16_lossy(&js::units(&trimmed));
+        let parsed = match json::parse(&source, budget) {
             Ok(value) => value,
-            Err(Error::Syntax { .. }) => return Ok(false),
+            Err(Error::Syntax { .. }) => return Ok(Flow::Drop),
             Err(other) => return Err(other.into()),
         };
         let data = js::from_value(&parsed, budget)?;
-        let state = &mut self.state;
+        // Any exception inside the `try` drops the chunk.
         let chain = (|| -> Result<Option<&J>, Thrown> {
             let candidates = read(Some(&data), "candidates")?;
             let first = read_optional(candidates, "0")?;
             let content = read_optional(first, "content")?;
             read_optional(content, "parts")
         })();
-        let Ok(parts) = chain else { return Ok(false) };
+        let Ok(parts) = chain else { return Ok(Flow::Drop) };
         if truthy(parts) {
             let list: &[J] = match parts {
                 Some(J::Arr(items)) => items,
                 // `for (const part of "text")` visits characters, none of which has a member.
                 Some(J::Str(_)) => &[],
-                _ => return Ok(false),
+                _ => return Ok(Flow::Drop),
             };
             for part in list {
-                if nullish(Some(part)) { return Ok(false); }
-                let Ok(text) = read(Some(part), "text") else { return Ok(false) };
+                if nullish(Some(part)) { return Ok(Flow::Drop); }
+                let Ok(text) = read(Some(part), "text") else { return Ok(Flow::Drop) };
                 if truthy(text) {
                     let Some(J::Str(shown)) = text else { return Err(BuildError::Unsupported("part-text-not-text")) };
                     let thought = read(Some(part), "thought").map(|value| truthy(value)).unwrap_or(false);
                     if state.content.len() + state.thoughts.len() + shown.len_units() > max_units {
                         return Err(Error::Limit("stream-output-units").into());
                     }
+                    state.saw_text = true;
                     state.last_thought = thought.then_some(state.thoughts.len());
                     if thought { state.thoughts.extend(shown.units()); } else { state.content.extend(shown.units()); }
                     let signature = read(Some(part), "thoughtSignature").unwrap_or(None);
-                    if truthy(signature) && self.save_signatures {
+                    if truthy(signature) && save_signatures {
                         return Err(BuildError::Unsupported("signature-response"));
                     }
                     if truthy(signature) { state.sign_text = signature.map(|value| js::clone_j(value, budget)).transpose()?; }
+                } else if matches!(text, Some(J::Str(_))) {
+                    state.empty_text_parts += 1;
                 }
                 let call = read(Some(part), "functionCall").unwrap_or(None);
                 if truthy(call) {
-                    if !self.rounds { return Err(BuildError::Unsupported("tool-round")); }
+                    if !rounds { return Err(BuildError::Unsupported("tool-round")); }
                     state.calls.push(js::json_round_trip(js::clone_j(call.expect("truthy"), budget)?));
                     let signature = read(Some(part), "thoughtSignature").unwrap_or(None);
                     if truthy(signature) {
-                        if self.save_signatures { return Err(BuildError::Unsupported("signature-response")); }
+                        if save_signatures { return Err(BuildError::Unsupported("signature-response")); }
                         state.sign_function = signature.map(|value| js::clone_j(value, budget)).transpose()?;
                     }
                 }
@@ -234,40 +262,61 @@ impl StreamSession {
             state.status_first |= state.meta.usage_metadata.is_none() && state.meta.model_status.is_none();
             state.meta.model_status = Some(String::from_utf16_lossy(&js::units(&stringify(status.expect("truthy"), budget)?)));
         }
-        Ok(true)
+        Ok(Flow::Continue)
     }
 
-    fn enqueue(&mut self, budget: &Budget) -> Result<(), Error> {
-        let sign = |value: &Option<J>| value.as_ref().map(|value| js::clone_j(value, budget)).transpose();
-        let state = &self.state;
-        self.shown = Some(Shown { content: state.content.len(), thoughts: state.thoughts.len(), last_thought: state.last_thought,
-            meta: state.meta.clone(), status_first: state.status_first, calls: state.calls.len(),
-            sign_text: sign(&state.sign_text)?, sign_function: sign(&state.sign_function)? });
-        Ok(())
+    /// One chunk of the body. The decoder keeps incomplete UTF-8 until the next chunk.
+    /// A dropped chunk returns no snapshot.
+    pub fn feed(&mut self, chunk: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
+        if self.push(chunk, budget.limits().max_json_bytes, budget.limits().max_text_units, budget)? {
+            Ok(Some(self.snapshot(budget)?))
+        } else { Ok(None) }
     }
 
-    fn read(&mut self, chunk: &[u8], last: bool, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
-        if self.done { return Ok(false); }
-        let text = self.decoder.decode(chunk, last, budget)?;
-        let mut updated = false;
-        for data in self.reader.read(&text, last, budget)? {
-            updated |= self.apply(&data, max_output_units, budget)?;
-            if self.done { break; }
+    /// Consume one network chunk without copying the cumulative text until the sink is ready.
+    pub fn push(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
+        if self.poisoned { return Ok(false); }
+        let decoded = self.decoder.decode(chunk, false, budget)?;
+        for ch in decoded.as_unicode().expect("the network decoder emits Unicode").chars() {
+            if ch == '\n' {
+                if let Flow::Drop = Self::apply(&mut self.state, &self.line, self.save_signatures, self.rounds, max_output_units, budget)? {
+                    self.poisoned = true;
+                    self.line.clear();
+                    return Ok(false);
+                }
+                self.line.clear();
+                self.line_bytes = 0;
+            } else {
+                self.line_bytes += ch.len_utf8();
+                if self.line_bytes > max_line_bytes { return Err(Error::Limit("stream-line-bytes").into()); }
+                self.line.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+            }
         }
-        self.done |= last;
-        if updated { self.enqueue(budget)?; }
-        Ok(updated)
-    }
-
-    /// Consume one network chunk without copying the cumulative text until the sink is ready: whether there is a new
-    /// [`Self::snapshot`].
-    pub fn push(&mut self, chunk: &[u8], max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
-        self.read(chunk, false, max_output_units, budget)
-    }
-
-    /// The body ended, which completes an unfinished event: whether there is a new [`Self::snapshot`].
-    pub fn end(&mut self, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
-        self.read(&[], true, max_output_units, budget)
+        let mut preview = State::default();
+        let remaining = max_output_units.checked_sub(self.state.content.len() + self.state.thoughts.len())
+            .ok_or(Error::Limit("stream-output-units"))?;
+        if let Flow::Drop = Self::apply(&mut preview, &self.line, self.save_signatures, self.rounds, remaining, budget)? { return Ok(false); }
+        self.visible_calls = self.state.calls.len();
+        self.visible_sign_text = self.state.sign_text.as_ref().map(|value| js::clone_j(value, budget)).transpose()?;
+        self.visible_sign_function = self.state.sign_function.as_ref().map(|value| js::clone_j(value, budget)).transpose()?;
+        self.visible_content = self.state.content.len();
+        self.visible_thoughts = self.state.thoughts.len();
+        self.visible_last_thought = self.state.last_thought;
+        // A line first seen as a preview is parsed again when its newline arrives.
+        let empty_text_parts = self.state.empty_text_parts + preview.empty_text_parts;
+        self.new_empty_text = empty_text_parts > self.visible_empty_text_parts;
+        self.visible_empty_text_parts = empty_text_parts;
+        // The earlier lines of the buffer created the keys first.
+        let status_first = |state: &State| state.meta.usage_metadata.is_none() || state.status_first;
+        let seen = self.state.meta.usage_metadata.is_some() || self.state.meta.model_status.is_some();
+        self.visible_status_first = if seen { status_first(&self.state) } else { status_first(&preview) };
+        let meta = StreamMeta {
+            usage_metadata: preview.meta.usage_metadata.take().or_else(|| self.state.meta.usage_metadata.clone()),
+            model_status: preview.meta.model_status.take().or_else(|| self.state.meta.model_status.clone()),
+        };
+        if meta.usage_metadata.is_some() || meta.model_status.is_some() { self.last_meta = Some(meta); }
+        self.preview = preview;
+        Ok(true)
     }
 }
 
@@ -276,34 +325,27 @@ mod tests {
     use super::*;
     use risunest_ir::Limits;
 
-    const EVENT: &[u8] = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"A\"}]}}]}\n\n";
-
-    fn budget(max_json_bytes: usize) -> Budget {
-        Budget::new(Limits { max_owned_bytes: 2 * 1024 * 1024, max_json_bytes, max_text_units: 4096,
-            max_values: 4096, max_depth: 16, max_work: 1024 * 1024 }, Default::default()).unwrap()
-    }
-
     #[test]
-    fn a_stream_keeps_its_text_and_is_bounded() {
-        let long = budget(64 * 1024);
+    fn stream_preserves_last_visible_tail_and_bounds_unfinished_lines() {
+        let budget = Budget::new(Limits { max_owned_bytes: 2 * 1024 * 1024, max_json_bytes: 64 * 1024, max_text_units: 4096,
+            max_values: 4096, max_depth: 16, max_work: 1024 * 1024 }, Default::default()).unwrap();
         let mut session = StreamSession::new(false, false);
-        for _ in 0..16 { assert!(session.push(EVENT, 16, &long).unwrap()); }
-        assert!(matches!(session.push(EVENT, 16, &long), Err(BuildError::Budget(Error::Limit("stream-output-units")))));
-        assert_eq!(session.snapshot(&long).unwrap().as_unicode(), Some("AAAAAAAAAAAAAAAA"));
-
-        let short = budget(4);
-        assert!(matches!(StreamSession::new(false, false).push(b"data:", 16, &short), Err(BuildError::Budget(Error::Limit("stream-line-bytes")))));
-    }
-
-    #[test]
-    fn the_end_of_the_body_completes_the_last_event_once() {
-        let budget = budget(64 * 1024);
-        let mut session = StreamSession::new(false, false);
-        let unfinished = EVENT.strip_suffix(b"\n\n").unwrap();
-        assert!(!session.push(unfinished, 16, &budget).unwrap());
-        assert_eq!((session.has_value(), session.snapshot(&budget).unwrap().as_unicode()), (false, Some("")));
-        assert!(session.end(16, &budget).unwrap());
-        assert!(!session.end(16, &budget).unwrap());
+        let event = br#"data: {"candidates":[{"content":{"parts":[{"text":"A"}]}}]}"#;
+        assert!(session.push(event, 128, 16, &budget).unwrap());
+        assert!(!session.push(b"x\n", 128, 16, &budget).unwrap());
+        assert!(!session.push(event, 128, 16, &budget).unwrap());
         assert_eq!(session.snapshot(&budget).unwrap().as_unicode(), Some("A"));
+
+        let mut session = StreamSession::new(false, false);
+        for _ in 0..16 {
+            session.push(event, 128, 16, &budget).unwrap();
+            session.push(b"\n", 128, 16, &budget).unwrap();
+        }
+        assert!(matches!(session.push(event, 128, 16, &budget), Err(BuildError::Budget(Error::Limit("stream-output-units")))));
+        assert_eq!(session.snapshot(&budget).unwrap().as_unicode(), Some("AAAAAAAAAAAAAAAA"));
+
+        let mut session = StreamSession::new(false, false);
+        session.push(b": ", 4, 16, &budget).unwrap();
+        assert!(matches!(session.push("한".as_bytes(), 4, 16, &budget), Err(BuildError::Budget(Error::Limit("stream-line-bytes")))));
     }
 }

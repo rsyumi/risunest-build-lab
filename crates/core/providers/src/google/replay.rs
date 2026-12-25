@@ -420,7 +420,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
 }
 
-const STREAM_CASES: usize = 76;
+const STREAM_CASES: usize = 69;
 const STREAM_DECLINED: [&str; 5] = ["text-number-declines", "text-after-text-object-declines", "function-call-after-text-declines", "function-call-first-declines", "signature-with-setting-declines"];
 
 #[test]
@@ -474,14 +474,10 @@ fn streams_match_the_typescript_snapshots() {
         let mut session = StreamSession::new(prepared.settings.stream_gemini_thoughts, prepared.settings.save_signatures).with_extract(ctx.extract);
         let mut snapshots = Vec::new();
         let mut stopped = None;
-        for chunk in replies[attempt].need("chunks").list().iter().map(Some).chain([None]) {
-            let read = match chunk {
-                Some(chunk) => session.push(&chunk_bytes(chunk), usize::MAX, &b),
-                None => session.end(usize::MAX, &b),
-            };
-            match read {
-                Ok(true) => snapshots.push(s(&session.snapshot(&b).unwrap())),
-                Ok(false) => {}
+        for chunk in replies[attempt].need("chunks").list() {
+            match session.feed(&chunk_bytes(chunk), &b) {
+                Ok(Some(text)) => snapshots.push(s(&text)),
+                Ok(None) => {}
                 Err(error) => { stopped = Some(error); break; }
             }
         }

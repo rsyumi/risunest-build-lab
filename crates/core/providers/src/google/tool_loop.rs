@@ -63,8 +63,6 @@ enum State {
     Body { status: u16 },
     Reading,
     Showing,
-    /// The end of the body completed one more value.
-    Ending,
     Closing,
     Done,
 }
@@ -76,6 +74,8 @@ pub struct GoogleToolLoop {
     reply_filter: ReplyFilter,
     stream: bool,
     session: StreamSession,
+    /// A call-only round can publish an empty prefix when tool usage is not remembered.
+    follow_up: bool,
     /// `prefix` of the stream wrapper.
     prefix: Text,
     /// Each buffered round whose follow-up is in flight, with its result so far and attempt count, innermost last.
@@ -125,7 +125,7 @@ impl GoogleToolLoop {
     pub fn new(request: BuiltRequest, mut options: GoogleLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
         options.context.aborted = false;
         let session = options.session(budget)?;
-        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, session, prefix: s("", budget)?,
+        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, session, follow_up: false, prefix: s("", budget)?,
             waiting: Vec::new(), meta: Vec::new(), image_events: Vec::new(), next_image_id: None, state: State::Idle })
     }
 
@@ -154,20 +154,12 @@ impl GoogleToolLoop {
     }
 
     /// Advance the current reader without copying the answer until the sink is ready.
-    pub fn push_stream(&mut self, chunk: &[u8], max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
+    pub fn push_stream(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
         if !matches!(self.state, State::Reading) { return Err(out_of_order()); }
-        self.session.push(chunk, self.remaining(max_output_units), budget)
-    }
-
-    /// The body ended, which can complete one more value: whether it did. [`Reply::Ended`] follows.
-    pub fn end_stream(&mut self, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
-        if !matches!(self.state, State::Reading) { return Err(out_of_order()); }
-        self.session.end(self.remaining(max_output_units), budget)
-    }
-
-    fn remaining(&self, max_output_units: usize) -> usize {
         let prefix = self.prefix.len_units();
-        if prefix == 0 { max_output_units } else { max_output_units.saturating_sub(prefix + 2) }
+        let remaining = if prefix == 0 { max_output_units } else { max_output_units.saturating_sub(prefix + 2) };
+        let pushed = self.session.push(chunk, max_line_bytes, remaining, budget)?;
+        Ok(pushed && (!self.follow_up || self.session.has_update()))
     }
 
     /// Keep the accepted prefix alone until the new reader has produced a value.
@@ -253,21 +245,14 @@ impl ToolLoop for GoogleToolLoop {
             },
             (State::Reading, Reply::Chunk(chunk)) => {
                 self.state = State::Reading;
-                if !self.push_stream(chunk, budget.limits().max_text_units, budget)? {
+                if !self.push_stream(chunk, budget.limits().max_json_bytes, budget.limits().max_text_units, budget)? {
                     return Ok(Step::Read);
                 }
                 let shown = self.stream_snapshot(budget)?;
                 self.state = State::Showing;
                 Ok(Step::Show(shown))
             }
-            (State::Reading, Reply::Ended) => {
-                self.state = State::Reading;
-                if !self.end_stream(budget.limits().max_text_units, budget)? { return self.ended(budget); }
-                let shown = self.stream_snapshot(budget)?;
-                self.state = State::Ending;
-                Ok(Step::Show(shown))
-            }
-            (State::Ending, Reply::Ack) => self.ended(budget),
+            (State::Reading, Reply::Ended) => self.ended(budget),
             (State::Showing, Reply::Ack) => { self.state = State::Reading; Ok(Step::Read) }
             (State::Closing, Reply::Ack) => Ok(Step::Done(Outcome::Closed)),
             _ => Err(out_of_order()),
@@ -425,13 +410,13 @@ impl GoogleToolLoop {
         self.waiting.pop();
         // Only calls delivered by the new reader can start another round.
         self.session = self.options.session(budget)?;
+        self.follow_up = true;
         self.state = State::Showing;
         Ok(Step::Show(self.prefix.copy(budget)?))
     }
 
     /// The body ended: the stream closes, or the calls of its last value run.
     fn ended(&mut self, budget: &Budget) -> Result<Step, BuildError> {
-        self.state = State::Done;
         let mut last = self.session.round(budget)?;
         if last.calls.is_empty() { return Ok(Step::Done(Outcome::Closed)); }
         for call in &mut last.calls { self.reply_filter.json(call, budget)?; }

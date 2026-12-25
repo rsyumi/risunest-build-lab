@@ -1581,10 +1581,7 @@ async fn custom_api_streamed_continue_keeps_the_user_target_across_an_automatic_
         assert_eq!(status.continued_message_id.as_deref(), Some("target"));
         let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(proof.output_message_id.as_deref(), Some("target"));
-        let messages = harness.messages();
-        assert!(messages[0]["generationInfo"]["generationId"].is_string() && messages[0]["generationInfo"]["generationId"] != "target");
-        assert_eq!(messages, [json!({"role":"user","data":expected,"chatId":"target","time":42,
-            "generationInfo":messages[0]["generationInfo"],"promptInfo":{}})]);
+        assert_eq!(harness.messages(), [json!({"role":"user","data":expected,"chatId":"target","time":42})]);
         let wire = serde_json::to_value(&status).unwrap();
         assert_eq!(wire["speech"], json!([{"text":" more","streamed":true}]));
         if index == 0 {
