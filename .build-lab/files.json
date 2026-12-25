@@ -3003,8 +3003,8 @@
     {
       "path": "crates/cbs-experimental/src/cbs/processor.rs",
       "mode": "100644",
-      "bytes": 80758,
-      "sha256": "38fdbca4cd78ad8a9ff0be2254c0f7c87336e69203fcfaa878674b8f13876a75"
+      "bytes": 80821,
+      "sha256": "353cdbc63047e5b566f6daf3415aaa90f1100e8068f3d742235509c3e6217583"
     },
     {
       "path": "crates/cbs-experimental/src/cbs/program.rs",

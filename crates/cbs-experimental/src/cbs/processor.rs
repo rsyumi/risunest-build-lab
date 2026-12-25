@@ -1347,7 +1347,8 @@ mod tests {
             format!("{{{{#each [\"{long}\"] as x}}}}{}{{{{/each}}}}", "{{slot::x}}".repeat(slots)),
             format!("{{{{#func f}}}}{}{{{{/func}}}}{{{{call::f::{long}}}}}", "{{arg::1}}".repeat(slots)),
         ] {
-            assert_eq!(process(&mut p, &source, &TextContext::default(), &b), Err(StageError::Limit("text-units".into())), "{}", &source[..12]);
+            let input = Text::from_str(&source, &b).unwrap();
+            assert_eq!(p.process(&input, &TextContext::default(), &b).unwrap_err(), StageError::Limit("text-units".into()), "{}", &source[..12]);
         }
         // Texts inserted one after another stop before the last one is read.
         let mut p = Processor::new(database(), Tape::new(Vec::new()));
