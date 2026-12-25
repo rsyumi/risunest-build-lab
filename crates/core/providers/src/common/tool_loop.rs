@@ -89,8 +89,6 @@ pub trait ToolLoop {
     fn read_chunk(&mut self, _chunk: &[u8], _budget: &Budget) -> Result<bool, BuildError> { Err(out_of_order()) }
     /// The caller's text as of the last chunk read.
     fn stream_text(&self, _budget: &Budget) -> Result<Text, BuildError> { Err(out_of_order()) }
-    /// Why the model ended each result of a finished loop, in the order of the results; empty when the family reports none.
-    fn finish_reasons(&self) -> Vec<Option<&Text>> { Vec::new() }
     /// The request a [`Step::Send`] sends.
     fn spec(&self) -> &HttpRequestSpec;
     /// The caller's `abortSignal` fired. Replies read from now on see `abortSignal.aborted`.

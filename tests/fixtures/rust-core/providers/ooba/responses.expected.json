@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-ooba.oracle.test.ts",
-  "fixtureSha256": "44ce6e8afd3b8fdea7bb4639682166f695cbbc5dfee8af3c5cfe797490a651b5",
+  "fixtureSha256": "b7744f5b4ab210ffdff2f6bdd52108321b6f20f77c4d4bf4d230cd2f757a5937",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
-    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/request.ts": "4db75f1ebbb43f141b1da2e0dcedede0a541b132fcc306721c0e1505aeaf9d93",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
     "src/ts/process/prompt.ts": "c5b45855b0a498fa24200cfb072c9f65963133021e024d12138725939da250a3",
-    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028"
   },
   "node": "v24.12.0",
@@ -1218,144 +1218,6 @@
         "outcome": {
           "type": "fail",
           "result": "Error: error in request:\"TypeError: fetch failed\""
-        }
-      }
-    },
-    {
-      "id": "ooba-finish-reason-length",
-      "result": {
-        "httpError": "Error: error in request:",
-        "names": {
-          "char": "Aria",
-          "user": "Mina"
-        },
-        "model": {
-          "id": "ooba",
-          "internalID": "ooba",
-          "format": 13,
-          "flags": [
-            "hasFirstSystemPrompt"
-          ],
-          "parameters": [],
-          "endpoint": null
-        },
-        "prompts": [
-          "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
-        ],
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}"
-        },
-        "requests": [
-          {
-            "url": "https://ooba.example.test/v1/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9}"
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "Cut off",
-          "finishReason": "length"
-        }
-      }
-    },
-    {
-      "id": "ooba-finish-reason-null",
-      "result": {
-        "httpError": "Error: error in request:",
-        "names": {
-          "char": "Aria",
-          "user": "Mina"
-        },
-        "model": {
-          "id": "ooba",
-          "internalID": "ooba",
-          "format": 13,
-          "flags": [
-            "hasFirstSystemPrompt"
-          ],
-          "parameters": [],
-          "endpoint": null
-        },
-        "prompts": [
-          "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
-        ],
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://ooba.example.test/v1/completions\",\"body\":{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9},\"headers\":{}}"
-        },
-        "requests": [
-          {
-            "url": "https://ooba.example.test/v1/completions",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"prompt\":\"<|im_start|>system\\nBe brief.<|im_end|>\\n<|im_start|>user\\nHello<|im_end|>\\n<|im_start|>assistant\\n\",\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"logit_bias\":{},\"max_tokens\":300,\"stop\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"temperature\":0.8,\"top_p\":0.9}"
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "Cut off",
-          "finishReason": null
-        }
-      }
-    },
-    {
-      "id": "legacy-finish-reason-ignored",
-      "result": {
-        "httpError": "Error: error in request:",
-        "names": {
-          "char": "Aria",
-          "user": "Mina"
-        },
-        "model": {
-          "id": "mancer",
-          "internalID": "mancer",
-          "format": 11,
-          "flags": [
-            "hasFirstSystemPrompt"
-          ],
-          "parameters": [],
-          "endpoint": null
-        },
-        "prompts": [
-          "<|im_start|>system\nYou are a narrator.<|im_end|>\n<|im_start|>user\nOpen the door.<|im_end|>\n<|im_start|>assistant\nThe door creaks open.<|im_end|>\n<|im_start|>user\nWalk in.<|im_end|>\n<|im_start|>assistant\n"
-        ],
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://ooba.example.test/api/v1/generate\",\"body\":{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>system\\nYou are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"},\"headers\":{\"X-API-KEY\":\"sk-synthetic-mancer\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://ooba.example.test/api/v1/generate",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "X-API-KEY",
-                "sk-synthetic-mancer"
-              ]
-            ],
-            "body": "{\"max_new_tokens\":300,\"do_sample\":true,\"temperature\":0.8,\"top_p\":0.9,\"typical_p\":1,\"repetition_penalty\":1.15,\"encoder_repetition_penalty\":1,\"top_k\":20,\"min_length\":0,\"no_repeat_ngram_size\":0,\"num_beams\":1,\"penalty_alpha\":0,\"length_penalty\":1,\"early_stopping\":false,\"truncation_length\":300,\"ban_eos_token\":false,\"stopping_strings\":[\"GPT4 User\",\"</s>\",\"<|end\",\"<|im_end\",\"### Input:\",\"Mina:\",\"user:\",\"<<user>>\",\"### user\",\"USER:\",\"<<USER>>\",\"### USER\",\"User:\",\"<<User>>\",\"### User\",\"human:\",\"<<human>>\",\"### human\",\"HUMAN:\",\"<<HUMAN>>\",\"### HUMAN\",\"Human:\",\"<<Human>>\",\"### Human\",\"input:\",\"<<input>>\",\"### input\",\"INPUT:\",\"<<INPUT>>\",\"### INPUT\",\"Input:\",\"<<Input>>\",\"### Input\",\"inst:\",\"<<inst>>\",\"### inst\",\"INST:\",\"<<INST>>\",\"### INST\",\"Inst:\",\"<<Inst>>\",\"### Inst\",\"instruction:\",\"<<instruction>>\",\"### instruction\",\"INSTRUCTION:\",\"<<INSTRUCTION>>\",\"### INSTRUCTION\",\"Instruction:\",\"<<Instruction>>\",\"### Instruction\"],\"seed\":-1,\"add_bos_token\":true,\"topP\":0.9,\"prompt\":\"<|im_start|>system\\nYou are a narrator.<|im_end|>\\n<|im_start|>user\\nOpen the door.<|im_end|>\\n<|im_start|>assistant\\nThe door creaks open.<|im_end|>\\n<|im_start|>user\\nWalk in.<|im_end|>\\n<|im_start|>assistant\\n\"}"
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "Cut off"
         }
       }
     }

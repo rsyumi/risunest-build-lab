@@ -6,7 +6,7 @@
 // `checkNewFormat` use). `defaults` runs `normalizeDatabaseDefaults` on `database`, on the web unless `tauri` is set.
 // `new-format` runs `checkNewFormat(database, {now})`, and `persistence` runs `prepareDatabaseForPersistence(database)`
 // with `Date.now()` at `now`. `oldPrompt` (`main` or `jailbreak`) sets `mainPrompt` to that old default prompt before
-// the run, and `answers` answers the confirmations of a dialog in order. `decline` names the `Unsupported` the Rust port
+// the run, or with `suggestion` sets `autoSuggestPrompt` of the root and of each preset that has one, and `answers` answers the confirmations of a dialog in order. `decline` names the `Unsupported` the Rust port
 // must answer instead of a result. `full` and `compat` are the databases of the RisuSave set's `external-full` and
 // `external-compat` cases.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -129,6 +129,21 @@ defaults('defaults-hotkeys-merge', { hotkeys: [{ key: 'x', action: 'reroll' }, '
 defaults('defaults-hotkeys-scroll-off', { enableScrollToActiveChar: false, hotkeys: [{ key: 'x', action: 'scrollToActiveChar' }, 7] })
 defaults('defaults-hotkeys-falsy', { hotkeys: 0, enableScrollToActiveChar: false })
 defaults('defaults-fallback-models', { fallbackModels: { otherAx: [0, null, ''], memory: [''], extra: [], model: ['', 'a', ''], translate: ['t'], emotion: [] } })
+defaults('defaults-fallback-models-partial', { fallbackModels: { model: [], extra: [], memory: null } })
+defaults('defaults-fallback-models-array', { fallbackModels: ['a'] })
+defaults('defaults-seperate-models-partial', { seperateModels: { translate: 'gpt4o', memory: null, model: 'kept' } })
+defaults('defaults-seperate-maps-array', { seperateModels: [], seperateParameters: ['a'] })
+defaults('defaults-seperate-maps-odd', { seperateModels: 'gpt4o', seperateParameters: 5 })
+defaults('defaults-suggestion-prompt-old', {
+    botPresets: [{ name: 'old', autoSuggestPrompt: '' }, { name: 'none' }, { name: 'null', autoSuggestPrompt: null }],
+}, { oldPrompt: 'suggestion' })
+defaults('defaults-suggestion-prompt-own', { autoSuggestPrompt: 'Suggest.', botPresets: [{ autoSuggestPrompt: 'Suggest too.' }] })
+defaults('defaults-model-input-typed', { nanogptRequestModel: 'typed/model', openrouterRequestModel: 'typed/model' })
+defaults('defaults-model-input-listed', { nanogptRequestModel: 'listed/model', nanogptRequestModelName: 'Listed' })
+defaults('defaults-model-input-kept', {
+    nanogptRequestModel: 'm', nanogptInputMode: 'list', openrouterInputMode: 'manual', openrouterRequestModelName: 'Named',
+    radiusScale: 0, requestLocation: 'us',
+})
 defaults('defaults-chat-load-pages', { chatLoadInitialPages: '12.7', chatLoadAdditionalPages: true })
 defaults('defaults-chat-load-pages-array', { chatLoadInitialPages: [40], chatLoadAdditionalPages: 0.5 })
 defaults('defaults-chat-load-pages-hex', { chatLoadInitialPages: '0x10', chatLoadAdditionalPages: {} })
@@ -170,7 +185,6 @@ defaults('defaults-nai-settings-number', { NAIsettings: 5 }, { decline: 'NAIsett
 defaults('defaults-google-string', { google: 'g' }, { decline: 'google' })
 defaults('defaults-prompt-settings-array', { promptSettings: [] }, { decline: 'promptSettings' })
 defaults('defaults-custom-text-theme-number', { customTextTheme: 1 }, { decline: 'customTextTheme' })
-defaults('defaults-seperate-parameters-string', { seperateParameters: 's' }, { decline: 'seperateParameters' })
 defaults('defaults-presets-string', { botPresets: 'ab' }, { decline: 'botPresets' })
 defaults('defaults-preset-null', { botPresets: [null] }, { decline: 'botPresets' })
 defaults('defaults-preset-array', { botPresets: [[]] }, { decline: 'botPresets' })
@@ -179,8 +193,8 @@ defaults('defaults-hypa-v3-presets-number', { hypaV3Presets: 5 }, { decline: 'hy
 defaults('defaults-hypa-v3-preset-null', { hypaV3Presets: [null] }, { decline: 'hypaV3Presets' })
 defaults('defaults-hotkeys-object', { hotkeys: {} }, { decline: 'hotkeys' })
 defaults('defaults-hotkey-null', { hotkeys: [null] }, { decline: 'hotkeys' })
-defaults('defaults-fallback-models-partial', { fallbackModels: { model: [] } }, { decline: 'fallbackModels' })
-defaults('defaults-fallback-models-array', { fallbackModels: [] }, { decline: 'fallbackModels' })
+defaults('defaults-fallback-models-string', { fallbackModels: 'ab' }, { decline: 'fallbackModels' })
+defaults('defaults-fallback-models-member-string', { fallbackModels: { memory: 'ab' } }, { decline: 'fallbackModels' })
 defaults('defaults-chat-load-pages-to-string', { chatLoadInitialPages: { toString: 1 } }, { decline: 'toPrimitive' })
 defaults('defaults-plugins-string', { plugins: 'ab' }, { decline: 'plugins' })
 defaults('defaults-characters-string', { characters: 'ab' }, { decline: 'characters' })

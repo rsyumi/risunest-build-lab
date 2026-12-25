@@ -9,6 +9,7 @@ export { localModels }
 type Reply =
     | { scored: [text: string | null, score: number | null][] }
     | { vectors: (number[] | null)[] }
+    | 'prepared'
     | { failed: { message: string, thrownText: boolean } }
     | 'cancelled'
 
@@ -40,14 +41,18 @@ export class HypaProcesser {
 
     async getEmbeds(input: string[] | string, inputType: 'query' | 'document' = 'query'): Promise<VectorArray[]> {
         const reply = await this.ask({ texts: input, purpose: inputType })
-        if (!('vectors' in reply)) throw new Error('Invalid native embedding reply')
+        if (reply === 'prepared' || !('vectors' in reply)) throw new Error('Invalid native embedding reply')
         const local = Object.hasOwn(localModels.models, this.model)
         return reply.vectors.map(vector => local && vector ? Float32Array.from(vector) : vector)
     }
 
-    /** The next search embeds the texts the cache does not hold. */
+    /** Embeds the texts into the cache, which every search of them reads. A failure adds none. */
     async addText(texts: string[]) {
-        this.documents.push(...texts)
+        if (!texts.length) return
+        const added = [...texts]
+        const reply = await this.ask({ documents: added })
+        if (reply !== 'prepared') throw new Error('Invalid native embedding reply')
+        this.documents = this.documents.concat(added)
     }
 
     async similaritySearch(query: string) {
@@ -56,7 +61,7 @@ export class HypaProcesser {
 
     async similaritySearchScored(query: string): Promise<[string, number][]> {
         const reply = await this.ask({ documents: this.documents, query })
-        if (!('scored' in reply)) throw new Error('Invalid native embedding reply')
+        if (reply === 'prepared' || !('scored' in reply)) throw new Error('Invalid native embedding reply')
         return reply.scored.map(([text, score]) => [text ?? undefined, score ?? NaN])
     }
 
@@ -64,7 +69,7 @@ export class HypaProcesser {
         return query1.reduce((dot, value, index) => dot + value * query2[index], 0)
     }
 
-    private async ask(input: { documents: string[], query: string } | { texts: string[] | string, purpose: string }) {
+    private async ask(input: { documents: string[], query?: string } | { texts: string[] | string, purpose: string }) {
         const { signal } = this
         signal?.throwIfAborted()
         const db = getDatabase()
@@ -80,7 +85,7 @@ export class HypaProcesser {
             const reply = await invoke<Reply>('native_embedding_search', { request: { operation, settings, input: JSON.stringify(input) } })
             signal?.throwIfAborted()
             if (reply === 'cancelled') throw host.failure() ?? new Error('Embedding was cancelled')
-            if ('failed' in reply) throw reply.failed.thrownText ? reply.failed.message : new Error(reply.failed.message)
+            if (reply !== 'prepared' && 'failed' in reply) throw reply.failed.thrownText ? reply.failed.message : new Error(reply.failed.message)
             return reply
         } finally {
             host.stop()
