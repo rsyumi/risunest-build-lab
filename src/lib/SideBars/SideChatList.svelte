@@ -4,7 +4,7 @@
     import type Sortable from 'sortablejs';
     import { DownloadIcon, PencilIcon, HardDriveUploadIcon, MenuIcon, TrashIcon, SplitIcon, FolderPlusIcon, BookmarkCheckIcon, MaximizeIcon, MinimizeIcon } from "@lucide/svelte";
 
-    import type { character } from "src/ts/storage/database.svelte";
+    import type { character, ChatFolder } from "src/ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { selectedCharID } from "src/ts/stores.svelte";
 
@@ -23,9 +23,11 @@
     import Toggles from "./Toggles.svelte";
     import ModuleScopeButton from "./ModuleScopeButton.svelte";
     import { changeChatTo } from "src/ts/globalApi.svelte";
+    import { doingChat } from "src/ts/process/generationState";
     import { isWorkingSetCharacterStub } from "src/ts/storage/workingSetCatalog";
     import { indexSideChatListRows, moveDroppedChatToFolderTop, orderChatsByDroppedRows, orderFoldersByDroppedIds, type DroppedChatRow } from "./sideChatListRows";
     import { chatListExpansion } from "./chatListExpansion.svelte";
+    import { foldAfterReply, hasPendingFolds, isFolded } from "./chatFolderFolds.svelte";
 
     interface Props {
         chara: character;
@@ -76,6 +78,13 @@
             update(folder)
             return null
         })
+    }
+
+    function toggleFolder(folder: ChatFolder) {
+        const folded = !isFolded(chara.chaId, folder)
+        // The list takes no edit during a reply.
+        if ($doingChat || hasPendingFolds(chara.chaId)) foldAfterReply(chara.chaId, folder.id, folded)
+        else void editFolder(chara.chaId, folder.id, (current) => { current.folded = folded })
     }
 
     function renameChat(characterId: string, chatId: string, name: string) {
@@ -383,9 +392,7 @@
                 <!-- folder header -->
                 <button data-risu-chat-folder-header
                     onclick={() => {
-                        if(!editMode) {
-                            void editFolder(chara.chaId, folder.id, (current) => { current.folded = !current.folded })
-                        }
+                        if(!editMode) toggleFolder(folder)
                     }}
                     class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
                     class:bg-red-900={folder.color === 'red'}
@@ -461,7 +468,7 @@
                 </button>
                 <!-- chats in folder -->
                 <!-- An empty folder keeps no child element, so its whole area takes a dropped chat. -->
-                <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {folder.folded ? 'hidden' : ''}">
+                <div data-risu-chat-empty-label={language.editorText.empty} class="risu-chat flex flex-col w-full text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md {isFolded(chara.chaId, folder) ? 'hidden' : ''}">
                     {#each folderRow.chats as chat (chat.id)}
                     {@const chatIndex = chat.index}
                     <button data-risu-chat-idx={chatIndex} onclick={async () => {
