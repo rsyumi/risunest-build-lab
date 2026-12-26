@@ -436,7 +436,8 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
 // The page serves the provider and a handler of its text side by side, so the provider goes on and can end first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
-    for (ends, expected) in [(true, "first second (edited)"), (false, "first second")] {
+    for (outcome, phase, expected) in [("end", Phase::Completed, "first second (edited)"), ("error", Phase::Failed, "first second (edited)"),
+        ("stop", Phase::Cancelled, "first second")] {
         let (harness, mut host) = setup_plugin(true, json!({}));
         host["plugins"]["editOutput"] = json!(1);
         let ticket = reserve(&harness, host).await;
@@ -451,13 +452,14 @@ async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
         assert_eq!(edit["text"], "first");
         let next = send(2, true, json!({"kind":"delta","value":" second"})).await.unwrap();
         assert!(matches!(next, HostExchange::More), "the provider waits for the handler: {next:?}");
-        if ends {
+        if outcome != "stop" {
             let edited = async {
                 // The end is there before the handler is.
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 exchange(false, Some(id), Some(answer(script, 0, false, json!("first (edited)")))).await.unwrap()
             };
-            let (last, receipt) = tokio::join!(send(3, false, json!({"kind":"end"})), edited);
+            let end = if outcome == "end" { json!({"kind":"end"}) } else { json!({"kind":"error","value":"stream error"}) };
+            let (last, receipt) = tokio::join!(send(3, false, end), edited);
             assert!(matches!(receipt, HostExchange::Idle), "{receipt:?}");
             let (script, edit) = call(last.unwrap(), "script");
             assert_eq!(edit["text"], "first second");
@@ -470,8 +472,8 @@ async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
         }
         bounded(execute).await.unwrap().unwrap();
         let status = harness.settled(&ticket).await;
-        assert_eq!(status.phase, if ends { Phase::Completed } else { Phase::Cancelled }, "{:?}", status.failure);
-        assert_eq!(harness.messages().last().unwrap()["data"], expected);
+        assert_eq!(status.phase, phase, "{outcome}: {:?}", status.failure);
+        assert_eq!(harness.messages().last().unwrap()["data"], expected, "{outcome}");
     }
 }
 

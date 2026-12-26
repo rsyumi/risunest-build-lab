@@ -153,16 +153,16 @@ async fn send_past_a_handler(route: &Route, wait: u32, stop: bool, continued: bo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_text_that_arrives_while_an_output_handler_works_is_stored_for_every_provider() {
     // A handler that is slow answers for all the text of a chat that was left. One that does not end leaves it as it came.
-    for (wait, stop, continued, expected) in [
-        (1_000, true, false, (Phase::Cancelled, "One, two. three. (edited)")),
-        (4_500, true, false, (Phase::Cancelled, "One, two. three.")),
-        (4_500, true, true, (Phase::Cancelled, "Zero, One, two. three.")),
-        (1_000, false, false, (Phase::Completed, "One, two. three. (edited)")),
+    for (wait, stop, continued, ended, expected) in [
+        (1_000, true, false, Phase::Cancelled, "One, two. three. (edited)"),
+        (4_500, true, false, Phase::Cancelled, "One, two. three."),
+        (4_500, true, true, Phase::Cancelled, "Zero, One, two. three."),
+        (1_000, false, false, Phase::Completed, "One, two. three. (edited)"),
     ] {
         let sends = ROUTES.iter().map(|route| send_past_a_handler(route, wait, stop, continued));
         let stored = futures::future::join_all(sends).await;
         for (route, (phase, text)) in ROUTES.iter().zip(&stored) {
-            assert_eq!((*phase, text.as_str()), expected, "{}, {wait} ms, stop={stop}, continued={continued}", route.name);
+            assert_eq!((phase, text.as_str()), (&ended, expected), "{}, {wait} ms, stop={stop}, continued={continued}", route.name);
         }
     }
 }
