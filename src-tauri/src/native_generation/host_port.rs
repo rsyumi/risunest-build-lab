@@ -882,6 +882,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_observer_of_a_provider_serves_the_script_that_is_left_when_its_stream_ends() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
+        let (id, _) = take(&port, DOCUMENT).await;
+        let delta = HostAnswerPart { chunk: true, ..part(id, 0, true, r#"{"ok":true,"value":"delta"}"#) };
+        step(&port, DOCUMENT, true, Some(id), Some(delta)).await;
+        assert!(matches!(reply.next_chunk().await, Ok((_, true))));
+        let text = |s: &str| Text::from_str(s, &budget).unwrap();
+        let script = port.call_script(HostCall::Script { mode: text("editoutput"), text: text("delta") }, &cancel, &budget, ScriptProgress::default());
+        tokio::pin!(script);
+        started(script.as_mut());
+        {
+            let next = reply.next_chunk();
+            tokio::pin!(next);
+            started(next.as_mut());
+            step(&port, DOCUMENT, true, Some(id), Some(part(id, 1, true, r#"{"ok":true,"value":"end"}"#))).await;
+            assert!(matches!(next.await, Ok((_, false))));
+        }
+        drop(reply);
+        let HostExchange::Call { id: nested, .. } = step(&port, DOCUMENT, false, Some(id), None).await else { panic!("the script is not served"); };
+        assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(part(nested, 0, true, r#"{"ok":true}"#))).await, HostExchange::Idle));
+        assert!(matches!(script.await, HostAnswer::Unchanged));
+        // The next call does not belong to the stream.
+        let next = port.call(call(&budget), &cancel, &budget);
+        tokio::pin!(next);
+        started(next.as_mut());
+        take(&port, DOCUMENT).await;
+    }
+
+    #[tokio::test]
     async fn provider_preview_loses_a_question_if_the_page_leaves_before_acknowledging_it() {
         for pagehide in [true, false] {
             let reset = Arc::new(AtomicBool::new(false));

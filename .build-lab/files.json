@@ -14853,8 +14853,8 @@
     {
       "path": "src-tauri/src/native_generation/host_port.rs",
       "mode": "100644",
-      "bytes": 87262,
-      "sha256": "903c8862e2f9102fad319d76b9264212688d53df06c5ee76532f17e4bf9ec2dd"
+      "bytes": 89099,
+      "sha256": "32eb9b9ea70467e0ae1dbbcbe3d38ea83cf7a869af61c2cb4d1dddc4f29021d1"
     },
     {
       "path": "src-tauri/src/native_generation/host_port/calls.rs",
@@ -15255,8 +15255,8 @@
     {
       "path": "src-tauri/src/native_generation/plugin_provider_tests.rs",
       "mode": "100644",
-      "bytes": 51888,
-      "sha256": "78871c9ff0f377edfdff373d02b7a4b7d551e4f91f37e0613545c06740502724"
+      "bytes": 51557,
+      "sha256": "b48c2e75c26043ab8afeefeab0703dd9bf777076ef2663452a8a69674f8941af"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_transport.rs",

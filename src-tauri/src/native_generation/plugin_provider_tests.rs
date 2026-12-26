@@ -433,8 +433,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
     }
 }
 
-// The page serves the provider and a handler of its text side by side, so the provider goes on and can end first, even
-// before the page has taken the call of the handler.
+// The page serves the provider and a handler of its text side by side, so the provider goes on and can end first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
     for (outcome, phase, expected) in [("end", Phase::Completed, "first second (edited)"), ("error", Phase::Failed, "first second (edited)"),
@@ -450,20 +449,14 @@ async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
         assert!(matches!(send(0, true, json!({"kind":"open"})).await.unwrap(), HostExchange::More));
         assert!(matches!(send(1, true, json!({"kind":"delta","value":"first"})).await.unwrap(), HostExchange::More));
         let reading = tokio::spawn(commands::stream(harness.handle(), ticket.clone(), Some(0.into()), Some(25_000), None));
-        let take = async || {
-            let (script, edit) = call(exchange(false, Some(id), None).await.unwrap(), "script");
-            assert_eq!(edit["text"], "first", "{outcome}");
-            script
-        };
-        let mut script = None;
-        if matches!(outcome, "stop" | "broken") { script = Some(take().await); }
+        let (script, edit) = call(exchange(false, Some(id), None).await.unwrap(), "script");
+        assert_eq!(edit["text"], "first", "{outcome}");
         let next = send(2, true, json!({"kind":"delta","value":" second"})).await.unwrap();
         assert!(matches!(next, HostExchange::More), "the provider waits for the handler: {next:?}");
         if outcome != "stop" {
             let edited = async {
                 // The end is there before the handler is.
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                let script = match script { Some(script) => script, None => take().await };
                 exchange(false, Some(id), Some(answer(script, 0, false, json!("first (edited)")))).await.unwrap()
             };
             let end = match outcome { "end" => json!({"kind":"end"}), "error" => json!({"kind":"error","value":"stream error"}), _ => json!({"kind":"none"}) };
