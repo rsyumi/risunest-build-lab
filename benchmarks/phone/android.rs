@@ -59,6 +59,16 @@ fn base64(text: &str) -> Vec<u8> {
     out
 }
 
+/// `std::io::copy` leaves a pipe and a socket to the kernel, which holds the bytes back here.
+fn pass(from: &mut impl Read, to: &mut impl Write) -> std::io::Result<()> {
+    let mut part = vec![0; 65_536];
+    loop {
+        let read = from.read(&mut part)?;
+        if read == 0 { return Ok(()); }
+        to.write_all(&part[..read])?;
+    }
+}
+
 /// The debugging socket of the app. Only the app's own user may open it, so this program runs once more as that user,
 /// which `run-as` allows for a debuggable app, and passes the bytes on.
 struct Socket { relay: Child, input: Option<ChildStdin>, output: ChildStdout }
@@ -77,8 +87,8 @@ impl Socket {
         let mut socket = UnixStream::connect_addr(&SocketAddr::from_abstract_name(format!("webview_devtools_remote_{pid}"))?)?;
         let (mut input, mut output) = (fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?), fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?));
         let mut sent = socket.try_clone()?;
-        thread::spawn(move || { let _ = std::io::copy(&mut input, &mut sent); std::process::exit(0); });
-        std::io::copy(&mut socket, &mut output).map(|_| ())
+        thread::spawn(move || { let _ = pass(&mut input, &mut sent); std::process::exit(0); });
+        pass(&mut socket, &mut output)
     }
 }
 impl Read for Socket { fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> { self.output.read(data) } }

@@ -1245,8 +1245,8 @@
     {
       "path": "benchmarks/phone/android.rs",
       "mode": "100644",
-      "bytes": 22334,
-      "sha256": "a69f144302194f2bbc2e04ac6fdda3be527d2e8af99e76d8fcafc72b740e0c99"
+      "bytes": 22651,
+      "sha256": "a7b319a9796d7a06a5cc4508d23e4c9d3809eee3da81486b853efc450f6ba24d"
     },
     {
       "path": "benchmarks/phone/page.mjs",
