@@ -236,7 +236,16 @@ impl std::fmt::Debug for Snapshot {
 pub(crate) enum ConsumerStop { Cancelled, Failed }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknown }
-pub(crate) type StreamReady = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+/// What a sink asks of the transport that reads its stream.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StreamDue {
+    /// The sink takes the pending text now.
+    Snapshot,
+    /// Stop waits for text that the scripts have yet to answer for. The body has to end before the rest is offered.
+    Stopping,
+    /// A pass that ran beside the reading ended the reply.
+    Refused(ConsumerStop),
+}
 #[async_trait]
 pub(crate) trait OutputSink: Send {
     // A successful stream start is final even when the body fails before its first snapshot.
@@ -244,14 +253,21 @@ pub(crate) trait OutputSink: Send {
     async fn batch_created(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
-    // Resolves when a paced sink takes the pending batch, also while the body is silent.
-    fn stream_ready(&self) -> Option<StreamReady> {
-        self.stream_ready_at().map(|at| Box::pin(tokio::time::sleep_until(at)) as StreamReady)
+    // Resolves when a paced sink needs its transport, also while the body is silent. `pending` tells whether text came that
+    // the sink has not taken. Dropping this future loses nothing.
+    async fn stream_due(&mut self, pending: bool) -> StreamDue {
+        match self.stream_ready_at().filter(|_| pending) {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+        StreamDue::Snapshot
     }
+    // Takes the pending batch of a paced stream. A sink whose scripts run beside the reading answers before they end.
+    async fn start_pass(&mut self, snapshot: Arc<Snapshot>) -> OfferResult { self.offer(snapshot).await }
     // Whether the last batch was only kept, so that it is still pending for a paced sink.
     fn stream_kept(&self) -> bool { false }
-    // Whether the batch is due because Stop waits for it. The body has to end before it is offered.
-    fn stream_stopping(&self) -> bool { false }
+    // Waits for the scripts that `start_pass` left running. `newest` is text that came after theirs. It is kept, not processed.
+    async fn end_pass(&mut self, _newest: Option<Arc<Snapshot>>) -> OfferResult { OfferResult::Observed }
     async fn credit(&mut self) -> Result<(), ConsumerStop>;
     // Observed is volatile and valid only for a non-terminal offer.
     // Accepted may be returned only after the consumer's own durable receipt.
@@ -293,6 +309,10 @@ fn output_value_units(value: &Value, maximum: usize, budget: &Budget) -> Result<
     visit(value, 0, &mut total, maximum, budget)?;
     Ok(total)
 }
+fn refused(stop: ConsumerStop) -> Failure {
+    match stop { ConsumerStop::Cancelled => Failure::ConsumerCancelled, ConsumerStop::Failed => Failure::Consumer { stage: Stage::Offer } }
+}
+
 // Stream progress spans all tool rounds, including updates waiting for a paced sink.
 enum StreamProgress { Silent, Updated, Previewed }
 
@@ -373,10 +393,7 @@ impl<'a> Delivery<'a> {
     pub(super) fn stream_opened(&mut self) { self.sink.stream_opened(); }
 
     pub(super) async fn batch_created(&mut self) -> Result<(), Failure> {
-        self.sink.batch_created().await.map_err(|error| match error {
-            ConsumerStop::Cancelled => Failure::ConsumerCancelled,
-            ConsumerStop::Failed => Failure::Consumer { stage: Stage::Offer },
-        })
+        self.sink.batch_created().await.map_err(refused)
     }
 
     // Even an empty delta is a new update. Observed previews share a sequence number.
@@ -386,16 +403,52 @@ impl<'a> Delivery<'a> {
 
     pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }
 
-    pub(super) fn stream_ready(&self) -> Option<StreamReady> { self.sink.stream_ready() }
+    /// Reads the next part of a stream with `pull`. Meanwhile the sink takes the `pending` text, as `shown` builds it, whenever
+    /// that is due, and its scripts run beside the reading. `None` says that Stop waits for them: the stream then ends as
+    /// when its provider fails, and [`Self::settle_stream`] has the rest processed.
+    pub(super) async fn read_part<T: Send>(&mut self, pull: impl std::future::Future<Output = T> + Send, pending: &mut bool,
+        limits: TransportLimits, mut shown: impl FnMut() -> Result<Value, Failure> + Send) -> Result<Option<T>, Failure> {
+        tokio::pin!(pull);
+        loop {
+            tokio::select! { biased;
+                due = self.sink.stream_due(*pending) => match due {
+                    StreamDue::Snapshot => {
+                        let snapshot = self.snapshot(shown()?, limits, false, false, None)?;
+                        self.offer(snapshot, true).await?;
+                        *pending = self.sink.stream_kept();
+                        // Kept text can wait for longer than one read may work.
+                        if *pending { next_read(self.budget)?; }
+                    }
+                    StreamDue::Stopping => return Ok(None),
+                    StreamDue::Refused(stop) => return Err(refused(stop)),
+                },
+                part = &mut pull => return Ok(Some(part)),
+            }
+        }
+    }
 
-    /// Whether Stop waits for the pending snapshot. The stream ends as when its provider fails, and then offers it.
-    pub(super) fn stream_stopping(&self) -> bool { self.sink.stream_stopping() }
+    /// Ends the reading of a stream: has the text processed that is still `pending`, and waits for the scripts that run.
+    pub(super) async fn settle_stream(&mut self, pending: Option<Value>, limits: TransportLimits) -> Result<(), Failure> {
+        match pending {
+            Some(value) => self.publish_snapshot(value, limits, false, false).await,
+            None => self.end_pass(None, limits).await,
+        }
+    }
 
-    /// Whether the snapshot just published has to be offered again. It can wait for longer than one read may work.
-    pub(super) fn stream_kept(&self) -> Result<bool, Failure> {
-        let kept = self.sink.stream_kept();
-        if kept { next_read(self.budget)?; }
-        Ok(kept)
+    /// Waits for the scripts that run beside a stream. The text of `newest` is kept for a reply that ends meanwhile, and
+    /// stays pending.
+    pub(super) async fn end_pass(&mut self, newest: Option<Value>, limits: TransportLimits) -> Result<(), Failure> {
+        let newest = newest.map(|value| self.snapshot(value, limits, false, false, None)).transpose()?;
+        let ended = tokio::select! { biased;
+            _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
+            ended = self.sink.end_pass(newest) => ended,
+        };
+        match ended {
+            OfferResult::Rejected(stop) => Err(refused(stop)),
+            OfferResult::Unknown => Err(Failure::DeliveryUnknown),
+            _ if self.cancel.is_cancelled() => Err(Failure::Cancelled),
+            _ => Ok(()),
+        }
     }
 
     pub(super) async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
@@ -414,7 +467,13 @@ impl<'a> Delivery<'a> {
         self.publish_value(Value::Array(lines), limits, true, true, Some(role)).await
     }
 
-    async fn publish_value(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>) -> Result<(), Failure> {
+    async fn publish_value(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>) -> Result<(), Failure> {
+        let snapshot = self.snapshot(value, limits, buffered, terminal, multiline_role)?;
+        self.offer(snapshot, false).await
+    }
+
+    fn snapshot(&self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>)
+        -> Result<Arc<Snapshot>, Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         if let Some(secrets) = &self.output_secrets {
             value = redact_output(value, secrets, self.budget)?;
@@ -429,7 +488,12 @@ impl<'a> Delivery<'a> {
         let reasons = finish.iter().map(|reason| size_of::<Option<String>>() + reason.as_ref().map_or(0, String::len)).sum::<usize>();
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>() + reasons).map_err(|error| at(Stage::Credit, error))?;
         let terminal_repeat = terminal && !buffered && matches!(self.progress, StreamProgress::Previewed);
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role, finish });
+        Ok(Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role, finish }))
+    }
+
+    /// `beside` leaves the scripts of the sink running.
+    async fn offer(&mut self, candidate: Arc<Snapshot>, beside: bool) -> Result<(), Failure> {
+        let terminal = candidate.terminal;
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -441,7 +505,7 @@ impl<'a> Delivery<'a> {
         self.in_flight = Some(candidate.clone());
         let accepted = tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
-            value = self.sink.offer(candidate) => value,
+            value = async { if beside { self.sink.start_pass(candidate).await } else { self.sink.offer(candidate).await } } => value,
         };
         if !terminal && matches!(accepted, OfferResult::Observed | OfferResult::Accepted) {
             self.progress = StreamProgress::Previewed;
@@ -461,7 +525,7 @@ impl<'a> Delivery<'a> {
             }
             OfferResult::Rejected(reason) => {
                 self.in_flight = None;
-                Err(match reason { ConsumerStop::Cancelled => Failure::ConsumerCancelled, ConsumerStop::Failed => Failure::Consumer { stage: Stage::Offer } })
+                Err(refused(reason))
             }
             OfferResult::Unknown => Err(Failure::DeliveryUnknown),
         }
@@ -1070,26 +1134,13 @@ impl CloudFraming {
 async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> {
     let mut state = StreamState::new(delivery.budget)?;
     let mut framing = delivery.cloud.then(CloudFraming::default);
-    let mut pending = None;
-    let paced = delivery.sink.stream_ready_at().is_some();
+    let (mut shown, mut pending) = (state.prefix(), false);
+    let paced = delivery.stream_ready_at().is_some();
+    let (cancel, budget) = (delivery.cancel, delivery.budget);
     loop {
-        next_read(delivery.budget)?;
-        let part = {
-            let pull = body.pull(delivery.cancel);
-            tokio::pin!(pull);
-            loop {
-                let (Some(prefix), Some(ready)) = (pending, pending.and_then(|_| delivery.sink.stream_ready())) else { break pull.await };
-                tokio::select! { biased;
-                    _ = ready => {
-                        if delivery.stream_stopping() { break Err(DecodeError::Cancelled); }
-                        let value = state.output(prefix, delivery.budget)?;
-                        delivery.publish_snapshot(value, limits, false, false).await?;
-                        if !delivery.stream_kept()? { pending = None; }
-                    }
-                    part = &mut pull => break part,
-                }
-            }
-        };
+        next_read(budget)?;
+        let part = delivery.read_part(body.pull(cancel), &mut pending, limits, || state.output(shown, budget)).await?
+            .unwrap_or(Err(DecodeError::Cancelled));
         let result: Result<bool, Failure> = async {
             let part = part?;
             let eof = part.is_none();
@@ -1107,11 +1158,11 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
                 if boundary.is_some() {
                     if let Some(terminal) = state.advance_stream(limits, delivery)? {
                         if terminal { return Ok(true); }
-                        let prefix = state.prefix();
+                        shown = state.prefix();
                         if paced {
-                            pending = Some(prefix);
+                            pending = true;
                         } else {
-                            let value = state.output(prefix, delivery.budget)?;
+                            let value = state.output(shown, budget)?;
                             delivery.publish_snapshot(value, limits, false, false).await?;
                         }
                     }
@@ -1121,7 +1172,8 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
                 if state.line_bytes != 0 {
                     if let Some(terminal) = state.advance_stream(limits, delivery)? {
                         if terminal { return Ok(true); }
-                        pending = Some(state.prefix());
+                        shown = state.prefix();
+                        pending = true;
                     }
                 }
                 return Err(Failure::Sdk { stage: Stage::SdkIterator,
@@ -1138,11 +1190,9 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
             Ok(false) => (),
             Err(error) => {
                 drop(body);
-                if !delivery.cancel.is_cancelled() {
-                    if let Some(prefix) = pending.take() {
-                        let value = state.output(prefix, delivery.budget)?;
-                        delivery.publish_snapshot(value, limits, false, false).await?;
-                    }
+                if !cancel.is_cancelled() {
+                    let rest = pending.then(|| state.output(shown, budget)).transpose()?;
+                    delivery.settle_stream(rest, limits).await?;
                 }
                 return Err(error);
             }

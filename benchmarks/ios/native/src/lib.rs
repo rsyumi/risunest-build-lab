@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 mod network_probe;
 mod legacy_restore_memory;
-mod phone;
 mod schema_upgrade;
 #[cfg(target_os = "ios")]
 mod sidebar_exit_departures;
@@ -157,12 +156,6 @@ fn benchmark_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send
         schema_upgrade::ios_bench_schema_check,
         legacy_restore_memory::ios_bench_peak_rss,
         ios_bench_report,
-        phone::ios_bench_phone_start,
-        phone::ios_bench_phone_say,
-        phone::ios_bench_phone_plan,
-        phone::ios_bench_phone_requests,
-        phone::ios_bench_phone_mark,
-        phone::ios_bench_phone_end,
         ios_bench_sidebar_exit_departures,
         ios_bench_stream_url,
         ios_bench_cloud_key,
