@@ -520,8 +520,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let begin_stream = |latest: Arc<LiveOutput>, checkpoint: bool| {
         let stream = StreamingOutput {
             latest, preview: None, preview_graph: Weak::new(), terminal_repeat: false, lua_edit_output,
-            ready_at: tokio::time::Instant::now(), idle_at: tokio::time::Instant::now(), unread: false, kept: false,
-            pass: None, prefix: Arc::default(),
+            ready_at: tokio::time::Instant::now(), idle_at: tokio::time::Instant::now(), unread: Arc::default(), kept: false,
         };
         // Closing the live output also ends the checkpoint task when the driver is dropped.
         if checkpoint {

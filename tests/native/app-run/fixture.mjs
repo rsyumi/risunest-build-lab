@@ -133,26 +133,6 @@ await Risuai.registerButton({ name: 'Append a note', icon: '', iconType: 'none',
     await Risuai.setChatToIndex(...at, chat)
 })`,
 }
-/** A plugin that edits every reply and never answers for one with ten words or more. */
-export const stalledPlugin = {
-    name: 'app-run-stalls', version: '3.0', enabled: true, arguments: {}, realArg: {}, customLink: [], argMeta: {},
-    script: `//@name app-run-stalls
-//@api 3.0
-await Risuai.addRisuScriptHandler('output', async content => content.includes('word9 ') ? new Promise(() => {}) : content + ' [edited]')`,
-}
-/** A character whose Lua script takes a moment for every reply, and for a stalled one longer than Stop waits. */
-export const edited = () => character('edited', 'Edited', [
-    chat('edited-here', 'Edited here', longChat('W', 20)), chat('edited-beside', 'Edited beside', longChat('X', 20)),
-], { lowLevelAccess: true, triggerscript: [lua(`listenEdit("editOutput", function(id, value)
-    sleep(id, string.find(value, "STALLED") and string.find(value, "word9 ") and 6000 or 400):await()
-    return value .. " [edited]"
-end)`)] })
-/** A character with a closed and an open folder of chats. */
-export const foldered = () => character('foldered', 'Foldered', [
-    chat('foldered-outside', 'Outside', longChat('Y', 20)),
-    chat('foldered-first', 'In the first folder', longChat('I', 4), { folderId: 'folder-first' }),
-    chat('foldered-second', 'In the second folder', longChat('J', 4), { folderId: 'folder-second' }),
-], { chatFolders: [{ id: 'folder-first', name: 'First', color: '', folded: true }, { id: 'folder-second', name: 'Second', color: '', folded: false }] })
 /** A character with an emotion view beside a chat of 2,000 messages. */
 export const feeling = () => character('feeling', 'Feeling', [chat('feeling-long', 'Feeling long', longChat('L', 2000))],
     { viewScreen: 'emotion', emotionImages: Object.entries(emotions), image: 'app-run-portrait.png', ccAssets: [{ type: 'icon', uri: 'app-run-other.png', name: 'other', ext: 'png' }] })

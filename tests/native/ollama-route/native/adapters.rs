@@ -1,6 +1,6 @@
 use super::controller::{Actor, Gate, Kind, ResultKind, Session};
 use crate::native_generation::{
-    ollama_transport::{ConsumerStop, OfferResult, OutputSink, Snapshot, StreamDue},
+    ollama_transport::{ConsumerStop, OfferResult, OutputSink, Snapshot, StreamReady},
     operation::Phase,
     owner::{OwnerExecution, OwnerStore},
 };
@@ -61,10 +61,9 @@ impl<'a> ObservedSink<'a> {
 impl OutputSink for ObservedSink<'_> {
     fn stream_opened(&mut self) { self.inner.stream_opened(); }
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.inner.stream_ready_at() }
-    async fn stream_due(&mut self, pending: bool) -> StreamDue { self.inner.stream_due(pending).await }
-    async fn start_pass(&mut self, snapshot: Arc<Snapshot>) -> OfferResult { self.offered(snapshot, true).await }
+    fn stream_ready(&self) -> Option<StreamReady> { self.inner.stream_ready() }
     fn stream_kept(&self) -> bool { self.inner.stream_kept() }
-    async fn end_pass(&mut self, newest: Option<Arc<Snapshot>>) -> OfferResult { self.inner.end_pass(newest).await }
+    fn stream_stopping(&self) -> bool { self.inner.stream_stopping() }
 
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         let mut call = Call::new(self.session.clone(), Kind::CreditEntered, Kind::CreditDropped);
@@ -78,14 +77,11 @@ impl OutputSink for ObservedSink<'_> {
         });
         result
     }
-    async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult { self.offered(snapshot, false).await }
-}
-impl ObservedSink<'_> {
-    async fn offered(&mut self, snapshot: Arc<Snapshot>, beside: bool) -> OfferResult {
+    async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
         let mut call = Call::new(self.session.clone(), Kind::OfferEntered, Kind::OfferDropped);
         if let Some(session) = &self.session { session.wait(Gate::Offer).await; }
         call.record(Kind::OfferDelegated, None);
-        let result = if beside { self.inner.start_pass(snapshot).await } else { self.inner.offer(snapshot).await };
+        let result = self.inner.offer(snapshot).await;
         call.returned(Kind::OfferForwarded, match result {
             OfferResult::Observed => ResultKind::Ok,
             OfferResult::Accepted => ResultKind::Accepted,

@@ -6,6 +6,8 @@ import { get } from 'svelte/store'
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 vi.mock('../process/modules', () => ({ moduleUpdate: vi.fn() }))
 vi.mock('../process/scripts', () => ({ resetScriptCache: vi.fn() }))
+vi.mock('../../lib/SideBars/Toggles.svelte', () => ({ default: () => {} }))
+vi.mock('../../lib/SideBars/ModuleScopeButton.svelte', () => ({ default: () => {} }))
 
 import { characterFormatUpdate } from '../characters'
 import { selectedCharID, selIdState } from '../stores.svelte'
@@ -3498,4 +3500,92 @@ describe('HypaV3 always-on memory on character switch', () => {
         expect(selIdState.selId).toBe(1)
         expect(getDatabase().characters[1].supaMemory).toBe(false)
     })
+})
+
+describe('review: folders', () => {
+    async function openList(run: (list: any) => Promise<void>) {
+        await withWindowedWriters(async (fixture) => {
+            const { app, reopen, other } = fixture
+            const folder = (id: string, folded: boolean) => ({ id, name: `Folder ${id}`, folded })
+            await app.runtime.commitPreparedUnitIntent('seed-folders', async () => ({
+                unitMutations: [{ key: JSON.stringify(['order', 'conversations', ownerId]), type: 'set',
+                    value: { ids: [selectedId, 'sibling-chat'], folders: [folder('a', false), folder('b', true)] } }],
+                conversations: [],
+            }))
+            const { default: SideChatList } = await import('../../lib/SideBars/SideChatList.svelte')
+            const target = document.createElement('div')
+            document.body.append(target)
+            const { stores, svelte } = app
+            const list = svelte.mount(SideChatList, { target, props: { get chara() { return stores.DBState.db.characters[0] as character } } })
+            svelte.flushSync()
+            const header = (index: number) => target.querySelectorAll<HTMLElement>('[data-risu-chat-folder-header]')[index]
+            const reader = await reopen()
+            const stored = async () => (await reader.readCharacter(ownerId))!.value.chatFolders
+            const shown = () => [...target.querySelectorAll('.risu-chat')].map(node => node.classList.contains('hidden'))
+            try { await run({ ...fixture, header, stored, shown, other, folder, reader }) } finally { await svelte.unmount(list); target.remove() }
+        })
+    }
+    const idle = () => new Promise(resolve => setTimeout(resolve, 400))
+
+    it('review two presses without a reply', async () => {
+        await openList(async ({ header, stored, shown }) => {
+            const out: unknown[] = []
+            for (const gap of [0, 1, 5, 20, 60]) {
+                const before = (await stored())[0].folded
+                header(0).click()
+                if (gap) await new Promise(resolve => setTimeout(resolve, gap))
+                header(0).click()
+                await idle()
+                out.push({ gap, before, after: (await stored())[0].folded, shown: shown()[0] })
+            }
+            console.log('REVIEW two presses', JSON.stringify(out))
+        })
+    }, 60_000)
+
+    it('review presses during a reply while another device writes', async () => {
+        await openList(async ({ app, header, stored, shown, other, folder, reader, saveFailures }) => {
+            app.generation.doingChat.set(true)
+            header(0).click(); header(1).click(); header(1).click(); header(1).click()
+            app.svelte.flushSync()
+            console.log('REVIEW during', JSON.stringify(shown()))
+            const { revision } = await other.readRoot()
+            await other.commit({ expectedRevision: revision, unitMutations: [{ key: JSON.stringify(['order', 'conversations', ownerId]), type: 'set',
+                value: { ids: ['sibling-chat', selectedId], folders: [folder('c', true), { ...folder('b', true), name: 'Renamed' }] } }] })
+            app.generation.doingChat.set(false)
+            await idle(); await idle()
+            const { items } = await reader.queryConversations({ characterId: ownerId, order: 'configured', limit: 10 })
+            console.log('REVIEW elsewhere', JSON.stringify({ stored: await stored(), order: items.map((item: any) => item.id), live: app.getDatabase().characters[0].chatFolders, saveFailures }))
+        })
+    }, 60_000)
+
+    it('review an edit of the list right after the reply', async () => {
+        await openList(async ({ app, header, stored, reader, saveFailures }) => {
+            app.generation.doingChat.set(true)
+            header(0).click()
+            app.generation.doingChat.set(false)
+            const renamed = app.characters.editSelectedChatList(ownerId, 'rename', (character: any) => { character.chatFolders[0].name = 'New name'; character.chats.reverse(); return null })
+            header(1).click()
+            console.log('REVIEW renamed', await renamed)
+            await idle(); await idle()
+            const { items } = await reader.queryConversations({ characterId: ownerId, order: 'configured', limit: 10 })
+            console.log('REVIEW after', JSON.stringify({ stored: await stored(), order: items.map((item: any) => item.id), live: app.getDatabase().characters[0].chatFolders, mode: app.runtime.getSelectedConversationMode(), saveFailures }))
+        })
+    }, 60_000)
+
+    it('review a reply that begins while the folder is stored', async () => {
+        await openList(async ({ app, header, stored, shown, saveFailures }) => {
+            app.generation.doingChat.set(true)
+            header(0).click()
+            app.generation.doingChat.set(false)
+            await Promise.resolve(); await Promise.resolve()
+            const reservation = app.generation.reserveGeneration()
+            await idle()
+            console.log('REVIEW next reply', JSON.stringify({ reserved: !!reservation, shown: shown(), stored: await stored() }))
+            header(0).click(); header(1).click()
+            await idle()
+            reservation?.release()
+            await idle()
+            console.log('REVIEW next reply ended', JSON.stringify({ shown: shown(), stored: await stored(), saveFailures }))
+        })
+    }, 60_000)
 })

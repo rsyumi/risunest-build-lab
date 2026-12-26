@@ -8,7 +8,7 @@ use super::{
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
-    ollama_transport::{self, CapturedOllamaConfig, CloudRequest, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, StreamDue, Think,
+    ollama_transport::{self, CapturedOllamaConfig, CloudRequest, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
         TransportContext, TransportLimits},
     openai_transport,
     operation::StoredHistory,

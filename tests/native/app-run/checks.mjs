@@ -3,10 +3,9 @@ import { readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
-import { isDeepStrictEqual } from 'node:util'
 import { until } from './app.mjs'
 import { charxModule, pngCard, pngChunks, risupPreset } from './files.mjs'
-import { distant, edited, emotions, farBookmarks, feeling, foldered, hookPlugin, kept, keptModule, localToolModule, notePlugin, pictures, pixel, stalledPlugin, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
+import { distant, emotions, farBookmarks, feeling, hookPlugin, kept, keptModule, localToolModule, notePlugin, pictures, pixel, templated, templates, token, tokenPattern, toolModule, translatedChats } from './fixture.mjs'
 import { picture } from './provider.mjs'
 
 export const words = (label, count) => [`${label} `, ...Array.from({ length: count }, (_, index) => `word${index} `), 'end.']
@@ -292,50 +291,6 @@ async function openBeside(s, beside) {
     await until(() => s.opened(last(beside.message)), 'the other chat')
     return loaded(s)
 }
-
-/** Opens another chat of the character once so many words of a long reply are out. No chat reads the reply then. */
-async function leaveReply(s, { question, label, character = 'long', chat = 'long-a', other = 'long-b', after = 0 }) {
-    await s.at(character, chat)
-    const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
-    const from = s.main().length
-    s.plans.push({ parts: words(label, 500), delayMs: 40 })
-    await s.submit(question)
-    const request = await s.request(from)
-    await s.shown(label)
-    await until(() => request.sent >= after, `${after} words of the reply`)
-    return { before, beside, request, loadingMs: await openBeside(s, beside) }
-}
-
-/** The stored part of a reply that did not reach its end holds the words that came in time. */
-function keptPart(message, before, label, older) {
-    unchanged(message, before)
-    const text = last(message).data.trim(), kept = text.split(/\s+/).filter(word => word !== '[edited]')
-    assert.deepEqual(kept.slice(0, 2), [label, 'word0'])
-    assert.ok(kept.length >= older, `${kept.length} words are stored, ${older} had come in time`)
-    assert.ok(!kept.includes('end.'), 'the reply did not end')
-    return { text, kept: kept.length }
-}
-
-/** Stops a reply from another chat. The words of the last second can be on their way, the older ones have to be stored. */
-async function stopBeside(s, reply) {
-    const { character = 'long', chat = 'long-a', other = 'long-b', label } = reply
-    const { before, beside, request, loadingMs } = await leaveReply(s, reply)
-    const older = request.sent
-    await delay(1_000)
-    const done = s.expect()
-    await s.stop()
-    await s.idle(15_000)
-    await done()
-    const { message } = await s.stored(character, chat, value => value.length === before.message.length + 2, 'the partial reply')
-    const { text, kept } = keptPart(message, before.message, label, older)
-    assert.deepEqual(await s.conversation(character, other), beside, 'the other chat stays as it was')
-    await s.openChat(before.name, label)
-    return { edited: text.endsWith('[edited]'), kept, older, sent: request.sent, closed: request.closed, loadingMs }
-}
-
-/** Whether each folder in the list of the chats shows its chats. */
-const openFolders = s => s.app.evaluate(() => __appRun.all('[data-risu-chat-folder-header]')
-    .map(header => __appRun.all('[data-risu-chat-idx]', header.closest('[data-risu-chat-folder-idx]')).length > 0))
 
 /** How long the loading screen of a chat that was opened beside a reply stayed since `watchLoading`. */
 async function loaded(s) {
@@ -869,19 +824,30 @@ const sends = [
     }],
     ['2.25 a reply is stopped from another chat', async s => {
         if (s.route !== 'native') return { skipped: true }
-        return stopBeside(s, { question: 'Question twenty-five.', label: 'STOPBESIDE' })
-    }],
-    ['2.30 a reply is stopped from another chat while a Lua script edits it', async s => {
-        if (s.route !== 'native') return { skipped: true }
-        const chats = { character: 'edited', chat: 'edited-here', other: 'edited-beside' }
-        const slow = await stopBeside(s, { ...chats, question: 'Question for a slow script.', label: 'EDITEDSLOWLY' })
-        assert.ok(slow.edited, 'the script edited the partial reply')
-        // The script began with the first words and works longer than Stop waits for it.
-        const stalled = await stopBeside(s, { ...chats, question: 'Question for a stalled script.', label: 'EDITEDSTALLED', after: 60 })
-        assert.ok(!stalled.edited, 'the partial reply is stored as it came')
-        const { request } = await exchange(s, { character: 'edited', chat: 'edited-here', question: 'After the stalled script.', label: 'EDITEDAFTER',
-            expected: `${words('EDITEDAFTER', 6).join('')} [edited]` })
-        return { slow, stalled, request }
+        await s.at('long', 'long-a')
+        const before = await s.conversation('long', 'long-a'), beside = await s.conversation('long', 'long-b')
+        const from = s.main().length
+        s.plans.push({ parts: words('STOPBESIDE', 500), delayMs: 40 })
+        await s.submit('Question twenty-five.')
+        const request = await s.request(from)
+        await s.shown('STOPBESIDE')
+        const loadingMs = await openBeside(s, beside)
+        // No chat reads the reply now. The words of the last second can be on their way, the older ones have to be stored.
+        const older = request.sent
+        await delay(1_000)
+        const done = s.expect()
+        await s.stop()
+        await s.idle(15_000)
+        await done()
+        const { message } = await s.stored('long', 'long-a', value => value.length === before.message.length + 2, 'the partial reply')
+        const kept = last(message).data.trim().split(' ')
+        assert.deepEqual(kept.slice(0, 2), ['STOPBESIDE', 'word0'])
+        assert.ok(kept.length >= older, `${kept.length} words are stored, ${older} had come a second before the stop`)
+        assert.ok(!kept.includes('end.'), 'the reply was stopped')
+        unchanged(message, before.message)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        await s.openChat(before.name, 'STOPBESIDE')
+        return { kept: kept.length, older, sent: request.sent, closed: request.closed, loadingMs }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
@@ -951,48 +917,6 @@ const sends = [
         assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
         await exchange(s, { question: 'After the close beside.', label: 'AFTERBESIDE' })
         return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data), loadingMs }
-    }],
-    ['2.31 chat folders are opened and closed during a reply and stay so after a restart', async s => {
-        if (s.route !== 'native') return { skipped: true }
-        const folders = async () => (await s.character('foldered')).chatFolders
-        const stored = wanted => until(async () => isDeepStrictEqual((await folders()).map(({ folded }) => !folded), wanted), `the stored folders ${wanted}`)
-        const shown = wanted => until(async () => isDeepStrictEqual(await openFolders(s), wanted), `the folders on the screen ${wanted}`, 5_000)
-        const press = async (index, wanted) => {
-            await s.app.evaluate(value => __appRun.all('[data-risu-chat-folder-header]')[value].click(), index)
-            await shown(wanted)
-        }
-        const beside = async (question, label, act) => {
-            const before = await heldReply(s, question, label, 'foldered', 'foldered-outside')
-            await act()
-            s.provider.release()
-            const { message } = await s.stored('foldered', 'foldered-outside', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
-            unchanged(message, before)
-            await s.idle()
-        }
-        await beside('Question beside the folders.', 'FOLDERSHERE', () => s.inChatList(async () => {
-            await shown([false, true])
-            await press(0, [true, true])
-            await press(0, [false, true])
-            await press(0, [true, true])
-            await press(1, [true, false])
-        }))
-        await stored([true, false])
-        await s.inChatList(() => shown([true, false]))
-        // The list of another character is on the screen when the reply ends.
-        await beside('Question beside another character.', 'FOLDERSAWAY', async () => {
-            await s.inChatList(() => press(1, [true, true]))
-            await s.openCharacter('second', token('C', 29))
-        })
-        await stored([true, true])
-        await s.at('foldered', 'foldered-outside')
-        await s.inChatList(() => shown([true, true]))
-        const before = await folders()
-        const exit = await s.app.restart()
-        await s.ready()
-        assert.deepEqual(await folders(), before)
-        await s.at('foldered', 'foldered-outside')
-        await s.inChatList(() => shown([true, true]))
-        return { exit, folders: before }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
@@ -2099,36 +2023,6 @@ const exports = [['BESIDE', 'while a reply arrives', false], ['STORED', 'as a re
     kinds.map(([what, name, act, open], index) => [`13.${round * kinds.length + index + 1} ${what} ${when}`,
         s => besideStream(s, `${prefix}${name}`, beside => act(s, beside), open?.(s), between)]))
 
-/** The plugin works on the first words of the reply from before its chat is left, and does not come back. */
-const stalled = [
-    ['15.1 a reply is stopped from another chat while a plugin does not answer', async s => {
-        await until(() => s.app.evaluate(() => document.querySelectorAll('iframe[data-risu-plugin-frame]').length === 1), 'the plugin')
-        const expected = label => `${words(label, 6).join('')} [edited]`
-        await exchange(s, { question: 'Question before the stall.', label: 'BEFORESTALL', expected: expected('BEFORESTALL') })
-        const stopped = await stopBeside(s, { question: 'Question for a stalled plugin.', label: 'STOPSTALLED', after: 60 })
-        const { request } = await exchange(s, { question: 'Question after the stall.', label: 'AFTERSTALL', expected: expected('AFTERSTALL') })
-        return { stopped, request }
-    }],
-    ['15.2 the process ends in another chat while a plugin does not answer', async s => {
-        const { before, beside, request } = await leaveReply(s, { question: 'Question before the end.', label: 'KILLEDSTALLED', after: 60 })
-        const older = request.sent
-        // The text is kept once a second and stored every other one.
-        await delay(5_000)
-        const { exited } = s.app, done = s.expect()
-        s.app.kill()
-        await exited
-        s.app.exits.pop()
-        await s.app.launch()
-        await s.ready()
-        await done()
-        const { message } = await s.conversation('long', 'long-a')
-        assert.equal(message.length, before.message.length + 2)
-        const { kept } = keptPart(message, before.message, 'KILLEDSTALLED', older)
-        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
-        return { kept, older, sent: request.sent }
-    }],
-]
-
 /** How often the jumps through a long chat are repeated. */
 const jumps = Number(process.env.APP_RUN_JUMPS ?? 3)
 /** Goes from the end of the long chat to a message, which stays at the upper edge while the rows around it get their heights. */
@@ -2183,7 +2077,7 @@ const far = [
 
 /** Each group runs on a library of its own. `short` marks what also runs with the native routes off. */
 export const groups = [
-    { id: 'send', short: true, options: () => ({ root: { requestInfoInsideChat: true }, more: [edited(), foldered()] }), checks: [...start, ...sends] },
+    { id: 'send', short: true, options: () => ({ root: { requestInfoInsideChat: true } }), checks: [...start, ...sends] },
     { id: 'ollama', short: true, options: () => ({ preset: { aiModel: 'ollama-hosted' } }), checks: ollama },
     { id: 'display', options: () => ({ root: { translator: 'ko', plugins: [notePlugin], presetRegex }, preset: { regex: presetRegex }, more: [templated()] }), checks: display },
     { id: 'translations', options: origin => ({ root: { useStreaming: false, translator: 'ko', autoTranslate: true }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
@@ -2197,7 +2091,6 @@ export const groups = [
         customProxyRequestModel: 'gemini-app-run', outputImageModal: true } }), checks: images },
     { id: 'cards', short: true, options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'] } }), checks: cards },
     { id: 'local', options: () => ({ root: { modules: [localToolModule], enabledModules: ['app-run-tools'] } }), checks: localTools },
-    { id: 'stalled', options: () => ({ root: { plugins: [stalledPlugin] } }), checks: stalled },
     { id: 'receive', checks: receives },
     { id: 'writes', options: () => ({ root: { plugins: [notePlugin] }, more: [feeling()] }), checks: writes },
     { id: 'memory', options: origin => ({ root: hypa(origin), preset: { maxContext: 1200 } }), checks: memory },

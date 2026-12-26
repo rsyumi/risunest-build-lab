@@ -145,9 +145,6 @@ export class Session {
     async openSidebar() {}
     async closeSidebar() {}
 
-    /** Runs something in the list of the chats, which only a phone has to open first. */
-    async inChatList(run) { return run() }
-
     /** Presses a chat in the list, which can still be on its way after another screen. */
     pressChat(name) {
         return until(() => this.app.evaluate(value => {

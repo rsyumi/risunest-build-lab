@@ -1,8 +1,7 @@
 //! Where a reply is offered, stored and settled.
 
 use super::*;
-use std::future::Future;
-use tokio::sync::SetOnce;
+use std::sync::atomic::Ordering;
 
 pub(super) enum Offered { Committed(OutputReceipt), Uncommitted { closed: bool }, Unresolved }
 
@@ -270,25 +269,10 @@ pub(super) struct StreamingOutput {
     // When it is due without one. A send with `editoutput` handlers then keeps the text as it came: they run on demand.
     pub(super) idle_at: tokio::time::Instant,
     // Whether the due snapshot is one that no read waits for.
-    pub(super) unread: bool,
+    pub(super) unread: Arc<AtomicBool>,
     // Whether the last snapshot was only kept, so that a read still has it processed.
     pub(super) kept: bool,
-    pub(super) pass: Option<RunningPass>,
-    // The text a continued row starts with, once the first pass has read it. No other reply has one.
-    pub(super) prefix: Arc<SetOnce<Option<Arc<Text>>>>,
 }
-
-/// A run of the output scripts beside the reading of the stream. There is one at a time.
-pub(super) struct RunningPass {
-    answer: PassAnswer,
-    start: tokio::time::Instant,
-    // Whether the text is only kept for a pass that a read or Stop asks for.
-    kept: bool,
-    // Whether newer text is kept already.
-    overtaken: bool,
-}
-
-type PassAnswer = tokio::sync::oneshot::Receiver<Result<(Option<StreamPreview>, Result<StreamPass, Refusal>), Refusal>>;
 
 enum StreamPass {
     Processed(String, Vec<String>),
@@ -296,20 +280,6 @@ enum StreamPass {
     Withheld(String),
     /// The received text, for handlers that run once a read or Stop asks for it.
     Kept(String),
-}
-
-/// Waits for `answer` of the scripts that started at `start`. An app that ends meanwhile stores the text kept for it, once
-/// that has waited for longer than the text of a stream does otherwise.
-async fn attend<T>(live: &LiveOutput, start: tokio::time::Instant, answer: impl Future<Output = T>) -> T {
-    tokio::pin!(answer);
-    let mut idle = start + STREAM_IDLE_INTERVAL;
-    loop {
-        tokio::select! { biased;
-            answer = &mut answer => return answer,
-            () = live.wait_overdue(idle, idle.max(start + STREAM_CHECKPOINT_INTERVAL)) => live.overdue(),
-        }
-        idle = tokio::time::Instant::now() + STREAM_IDLE_INTERVAL;
-    }
 }
 
 impl StreamingOutput {
@@ -377,8 +347,6 @@ pub(super) fn response_context(result: StoreResult<Option<(super::inputs::Prepar
     }
 }
 
-fn worker_fault() -> Refusal { Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output"))) }
-
 impl CheckpointSink {
     fn accept_reply(&self, publish_stream: bool) {
         let mut registry = registry();
@@ -444,17 +412,8 @@ impl CheckpointSink {
     // The regex and CBS passes can recurse independently of the async transport stack.
     pub(super) async fn response_worker<T: Send + 'static>(&mut self, work: impl FnOnce() -> Result<T, Refusal> + Send + 'static)
         -> Result<T, Refusal> {
-        let start = tokio::time::Instant::now();
-        let answer = self.spawn_response_worker(work)?;
-        match &self.stream {
-            Some(stream) => attend(&stream.latest, start, answer).await,
-            None => answer.await,
-        }.map_err(|_| worker_fault())?
-    }
-
-    fn spawn_response_worker<T: Send + 'static>(&mut self, work: impl FnOnce() -> Result<T, Refusal> + Send + 'static)
-        -> Result<tokio::sync::oneshot::Receiver<Result<T, Refusal>>, Refusal> {
-        let (sender, answer) = tokio::sync::oneshot::channel();
+        let fault = || Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")));
+        let (sender, result) = tokio::sync::oneshot::channel();
         // Even a single buffered reply can checkpoint Lua edits before another listener.
         let (done, wait) = tokio::sync::oneshot::channel::<()>();
         self.worker_done = Some(wait);
@@ -465,8 +424,8 @@ impl CheckpointSink {
                 let _entered = runtime.enter();
                 let _ = sender.send(work());
                 drop(worker_guard);
-            }).map_err(|_| worker_fault())?;
-        Ok(answer)
+            }).map_err(|_| fault())?;
+        result.await.map_err(|_| fault())?
     }
 
     fn refuse(&mut self, error: Refusal) -> OfferResult {
@@ -485,37 +444,15 @@ impl CheckpointSink {
 
     fn handlers(&self) -> bool { self.stream.as_ref().is_some_and(|stream| stream.lua_edit_output) || self.plugin_handlers() }
 
-    fn stopping(&self) -> bool { self.stream.as_ref().is_some_and(|stream| stream.latest.stopping()) }
-
-    /// Keeps `value` beside a pass that still runs on earlier text.
-    fn keep_newest(&mut self, value: &ir::Value, idle: bool) {
-        let plugins = self.plugin_handlers();
-        let Some(stream) = &mut self.stream else { return };
-        stream.kept = true;
-        let Some(prefix) = stream.prefix.get() else { return };
-        // Text that cannot be stored as it came is left to the pass that follows, which says why.
-        if let Ok(text) = owner_response::withheld_text(prefix.as_deref(), value, *self.budget.limits(), &self.cancel, self.max_output_bytes) {
-            stream.latest.keep_newest(text, idle);
-            if let Some(pass) = &mut stream.pass { pass.overtaken = true; }
-            if plugins { stream.latest.leave_pass(!idle); }
-        }
-    }
-
-    /// Starts the output scripts on `snapshot`, whose answer [`Self::take_pass`] publishes. While they still run on earlier
-    /// text, this one is only kept.
-    fn begin_pass(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
+    async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
         let start = tokio::time::Instant::now();
         let (handlers, plugins) = (self.handlers(), self.plugin_handlers());
         let stream = self.stream.as_mut().expect("stream pacing requires live output");
-        if stream.pass.is_some() {
-            stream.idle_at = start + STREAM_IDLE_INTERVAL;
-            self.keep_newest(&snapshot.value, true);
-            return Ok(());
-        }
         let lua_edit_output = stream.lua_edit_output;
-        let unread = std::mem::take(&mut stream.unread);
+        let stopping = stream.latest.stopping();
+        let unread = stream.unread.swap(false, Ordering::Relaxed);
         // Stop has a Lua listener answer for the whole text. The page stops serving its plugins before Stop arrives here.
-        let kept = handlers && if stream.latest.stopping() { plugins } else { unread };
+        let kept = handlers && if stopping { plugins } else { unread };
         // A kept snapshot leaves a published write to the pass that follows it.
         let mut graph = if kept && stream.preview.is_some() { None } else { stream.graph_update(self.tool_calls.as_deref()) };
         let preview = stream.preview.take();
@@ -526,13 +463,7 @@ impl CheckpointSink {
             (response, self.access.clone(), self.owner.clone(), self.host_port.clone(), self.tool_calls.clone())
         });
         let latest = stream.latest.clone();
-        if let Some((response, ..)) = &setup {
-            stream.prefix = Arc::default();
-            if !response.continues() { let _ = stream.prefix.set(None); }
-        }
-        let known = stream.prefix.clone();
-        if !kept { latest.begin_pass(); }
-        let answer = self.spawn_response_worker(move || {
+        let (preview, pass) = self.response_worker(move || {
             let mut preview = match setup {
                 Some((response, access, owner, port, records)) => {
                     let followed = response.followed_preset();
@@ -542,15 +473,9 @@ impl CheckpointSink {
                         if !records.retired_graph(&graph) { tools::GraphMem::overlay(&graph, &mut current); }
                     }
                     match response.preview(current, time, limits, &cancel, port, lua_edit_output)? {
-                        Previewed::Ready(preview) => {
-                            let _ = known.set(preview.shared_prefix());
-                            preview
-                        }
-                        Previewed::Withheld(prefix) => {
-                            let _ = known.set(prefix.clone());
-                            return owner_response::withheld_text(prefix.as_deref(), &snapshot.value, limits, &cancel, maximum)
-                                .map(|text| (None, Ok(StreamPass::Withheld(text))));
-                        }
+                        Previewed::Ready(preview) => preview,
+                        Previewed::Withheld(prefix) => return owner_response::withheld_text(prefix.as_ref(), &snapshot.value, limits, &cancel, maximum)
+                            .map(|text| (None, Ok(StreamPass::Withheld(text)))),
                     }
                 }
                 None => preview.expect("a stream observes through a ready preview"),
@@ -560,34 +485,18 @@ impl CheckpointSink {
                 let text = received(&preview)?;
                 return Ok((Some(preview), Ok(StreamPass::Kept(text))));
             }
-            // What scripts that do not end in time leave to Stop. It does not wait for plugins, which the page stopped serving.
-            match received(&preview) {
-                Ok(text) => latest.keep(text),
-                Err(error) if handlers => return Err(error),
-                Err(_) => {}
-            }
-            if plugins { latest.leave_pass(false); }
+            // What handlers that do not end in time leave to Stop. It does not wait for plugins, which the page stopped serving.
+            if handlers { latest.keep(received(&preview)?, false); }
+            if plugins { latest.processed(); }
             let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
             // A page that is gone costs the scripts, not the rest of the paid stream. The last pass reports it.
             if matches!(&result, Err(Refusal::Failed(failure)) if owner_response::lost_page(failure)) {
                 return received(&preview).map(|text| (None, Ok(StreamPass::Withheld(text))));
             }
             Ok((Some(preview), result.map(|(text, names)| StreamPass::Processed(text, names))))
-        })?;
-        let stream = self.stream.as_mut().expect("stream remained live as its pass started");
-        stream.kept = kept;
-        stream.idle_at = start + STREAM_IDLE_INTERVAL;
-        stream.pass = Some(RunningPass { answer, start, kept, overtaken: false });
-        Ok(())
-    }
-
-    /// Publishes what the running pass answered.
-    fn take_pass(&mut self, answer: <PassAnswer as Future>::Output) -> Result<(), Refusal> {
-        let handlers = self.handlers();
-        let pass = self.stream.as_mut().and_then(|stream| stream.pass.take()).expect("an answer belongs to the running pass");
-        let (preview, answer) = answer.map_err(|_| worker_fault())??;
-        let answer = match answer {
-            Ok(answer) => answer,
+        }).await?;
+        let pass = match pass {
+            Ok(pass) => pass,
             Err(error) => {
                 self.failure_message = preview.and_then(|mut preview| preview.take_message());
                 return Err(error);
@@ -595,94 +504,33 @@ impl CheckpointSink {
         };
         if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         let stream = self.stream.as_mut().expect("stream remained live during its preview");
-        let open = match answer {
+        let open = match pass {
             StreamPass::Processed(text, names) => {
                 let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
                 stream.latest.publish_pass(text, names, &inlays)
             }
             StreamPass::Withheld(text) => stream.latest.withhold(text),
-            StreamPass::Kept(_) if pass.overtaken => true,
-            StreamPass::Kept(text) => stream.latest.keep_newest(text, true),
+            StreamPass::Kept(text) => stream.latest.keep(text, true),
         };
         if !open { return Err(Refusal::Cancelled); }
         stream.preview = preview;
-        let now = tokio::time::Instant::now();
-        let cost = now - pass.start;
-        if !pass.kept {
-            stream.latest.processed();
-            stream.ready_at = pass.start + STREAM_DISPLAY_INTERVAL.max(cost.saturating_mul(2));
-        }
-        stream.idle_at = now + if handlers { STREAM_IDLE_INTERVAL } else { STREAM_IDLE_INTERVAL.max(cost) };
-        Ok(())
-    }
-
-    async fn finish_pass(&mut self) -> Result<(), Refusal> {
-        let Some(stream) = &mut self.stream else { return Ok(()) };
-        let Some(pass) = &mut stream.pass else { return Ok(()) };
-        let answer = attend(&stream.latest, pass.start, &mut pass.answer).await;
-        self.take_pass(answer)
-    }
-
-    /// Waits for the running pass, after which the scripts can start on `newest`. That is kept meanwhile.
-    async fn finish_before(&mut self, newest: &ir::Value) -> Result<(), Refusal> {
-        while let Some(stream) = &mut self.stream {
-            let Some(pass) = &mut stream.pass else { return Ok(()) };
-            if stream.prefix.initialized() {
-                self.keep_newest(newest, false);
-                // Its plugins do not end any more.
-                if self.stopping() && self.plugin_handlers() { return self.hold_stopped(true).await; }
-                return self.finish_pass().await;
-            }
-            // The first pass has yet to read what the continued row starts with.
-            tokio::select! { biased;
-                answer = &mut pass.answer => self.take_pass(answer)?,
-                _ = stream.prefix.wait() => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// After the last pass of a stream or a round. `stopping` tells that the stream ended for a Stop, whose cancel follows.
-    async fn hold_stopped(&mut self, stopping: bool) -> Result<(), Refusal> {
-        let Some(stream) = &self.stream else { return Ok(()) };
+        stream.kept = kept && !stopping;
+        if !stream.kept { stream.latest.processed(); }
         if stopping {
-            // Stop ends the reply with this text. The request is gone, so the reply also ends without it.
-            stream.latest.leave_pass(true);
+            // Stop follows and ends the reply with this text. The request is gone, so the reply also ends without it.
             let _ = tokio::time::timeout(STREAM_STOP_LIMIT, self.cancel.cancelled()).await;
             return Err(Refusal::Cancelled);
         }
-        // Stop can have waited for this pass, and the tools of a finished round follow it.
-        stream.latest.hold_for_cancel(&self.cancel).await;
-        if self.cancel.is_cancelled() { Err(Refusal::Cancelled) } else { Ok(()) }
-    }
-
-    /// Runs the output scripts on `snapshot` once those on earlier text have ended, and waits for them.
-    async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
-        let stopping = self.stopping();
-        self.finish_before(&snapshot.value).await?;
-        self.begin_pass(snapshot)?;
-        self.finish_pass().await?;
-        self.hold_stopped(stopping).await
-    }
-
-    async fn end_running(&mut self, newest: Option<Arc<Snapshot>>) -> Result<(), Refusal> {
-        let Some(snapshot) = newest else {
-            let stopping = self.stopping();
-            self.finish_pass().await?;
-            return self.hold_stopped(stopping).await;
-        };
-        let Some(stream) = &mut self.stream else { return Ok(()) };
-        if stream.pass.is_some() { return self.finish_before(&snapshot.value).await; }
-        stream.unread = true;
-        self.begin_pass(snapshot)?;
-        self.finish_pass().await
-    }
-
-    fn observed(&mut self, result: Result<(), Refusal>) -> OfferResult {
-        match result {
-            Ok(()) => OfferResult::Observed,
-            Err(error) => self.refuse(error),
+        let now = tokio::time::Instant::now();
+        let cost = now - start;
+        if !kept { stream.ready_at = start + STREAM_DISPLAY_INTERVAL.max(cost.saturating_mul(2)); }
+        stream.idle_at = now + if handlers { STREAM_IDLE_INTERVAL } else { STREAM_IDLE_INTERVAL.max(cost) };
+        if !stream.kept {
+            // Stop can have waited for this pass, and the tools of a finished round follow it.
+            stream.latest.hold_for_cancel(&self.cancel).await;
+            if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         }
+        Ok(())
     }
 
     async fn resolve_pending(&mut self) -> OfferResult {
@@ -726,13 +574,6 @@ impl CheckpointSink {
     // Joins a segment left by a dropped offer, then settles an unknown outcome once by exact resolution. An output
     // that did not land is written again.
     pub(super) async fn join(&mut self) {
-        // The transport can fail while the scripts still run on its text.
-        let cancel = self.cancel.clone();
-        let ended = tokio::select! { biased;
-            _ = cancel.cancelled() => Ok(()),
-            ended = self.finish_pass() => ended,
-        };
-        if let Err(error) = ended { self.refuse(error); }
         if let Some(done) = self.worker_done.take() {
             let _ = done.await;
         }
@@ -802,46 +643,15 @@ impl OutputSink for CheckpointSink {
 
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.stream.as_ref().map(|stream| stream.ready_at) }
 
-    async fn stream_due(&mut self, pending: bool) -> StreamDue {
-        loop {
-            let Some(stream) = &mut self.stream else { return std::future::pending().await };
-            let latest = &stream.latest;
-            if pending { latest.arrived(); }
-            let Some(pass) = &mut stream.pass else {
-                if !pending { return std::future::pending().await; }
-                stream.unread = !latest.ready(stream.ready_at, stream.idle_at).await;
-                return if latest.stopping() { StreamDue::Stopping } else { StreamDue::Snapshot };
-            };
-            let answer = tokio::select! { biased;
-                () = latest.wait_stopping() => return StreamDue::Stopping,
-                answer = &mut pass.answer => answer,
-                () = latest.wait_overdue(stream.idle_at, stream.idle_at.max(pass.start + STREAM_CHECKPOINT_INTERVAL)) => {
-                    if pending { return StreamDue::Snapshot; }
-                    latest.overdue();
-                    stream.idle_at = tokio::time::Instant::now() + STREAM_IDLE_INTERVAL;
-                    continue;
-                }
-            };
-            if let Err(error) = self.take_pass(answer) {
-                let OfferResult::Rejected(stop) = self.refuse(error) else { unreachable!("a refusal rejects") };
-                return StreamDue::Refused(stop);
-            }
-        }
-    }
-
-    async fn start_pass(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
-        if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
-        if !self.accepted { self.stream_opened(); }
-        let started = self.begin_pass(snapshot);
-        self.observed(started)
+    fn stream_ready(&self) -> Option<transport::StreamReady> {
+        let stream = self.stream.as_ref()?;
+        let (latest, unread, ready_at, idle_at) = (stream.latest.clone(), stream.unread.clone(), stream.ready_at, stream.idle_at);
+        Some(Box::pin(async move { unread.store(!latest.ready(ready_at, idle_at).await, Ordering::Relaxed) }) as transport::StreamReady)
     }
 
     fn stream_kept(&self) -> bool { self.stream.as_ref().is_some_and(|stream| stream.kept) }
 
-    async fn end_pass(&mut self, newest: Option<Arc<Snapshot>>) -> OfferResult {
-        let ended = self.end_running(newest).await;
-        self.observed(ended)
-    }
+    fn stream_stopping(&self) -> bool { self.stream.as_ref().is_some_and(|stream| stream.latest.stopping()) }
 
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         if self.refusal.is_some() || matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return Err(ConsumerStop::Failed); }
@@ -852,15 +662,13 @@ impl OutputSink for CheckpointSink {
         if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
         if !snapshot.buffered && !self.accepted { self.stream_opened(); }
         if !snapshot.terminal {
-            let observed = self.observe(snapshot).await;
-            return self.observed(observed);
+            return match self.observe(snapshot).await {
+                Ok(()) => OfferResult::Observed,
+                Err(error) => self.refuse(error),
+            };
         }
-        if let Some(stream) = &self.stream {
-            // The last text can arrive together with the end of its stream.
-            stream.latest.arrived();
-            let ended = if snapshot.terminal_repeat && !stream.kept { self.finish_pass().await } else { self.finish_before(&snapshot.value).await };
-            if let Err(error) = ended { return self.refuse(error); }
-        }
+        // The last text can arrive together with the end of its stream.
+        if let Some(stream) = &self.stream { stream.latest.arrived(); }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
         let multiline_role = snapshot.multiline_role;
         let escaped = if snapshot.buffered && multiline_role.is_none() {
@@ -911,7 +719,6 @@ impl OutputSink for CheckpointSink {
             stream.terminal_repeat = snapshot.terminal_repeat && !stream.kept && stream.preview.is_some();
             let graph = stream.graph_update(self.tool_calls.as_deref());
             let replay = stream.preview.take().filter(|_| stream.terminal_repeat).and_then(|preview| preview.into_replay(graph.as_deref()));
-            stream.latest.begin_pass();
             (stream.latest.clone(), stream.latest.newest(), replay, stream.terminal_repeat)
         });
         let (access, receive, owner, port) = (self.access.clone(), self.receive.clone(), self.owner.clone(), self.host_port.clone());
@@ -940,9 +747,9 @@ impl OutputSink for CheckpointSink {
             let live = stream_context.as_ref().map(|(latest, ..)| latest.clone());
             if let Some((latest, _, _, terminal_repeat)) = &stream_context {
                 if !terminal_repeat {
-                    if let Ok(text) = owner_response::received_text(&current, &snapshot.value, limits, &cancel, maximum) { latest.keep(text); }
+                    if let Ok(text) = owner_response::received_text(&current, &snapshot.value, limits, &cancel, maximum) { latest.keep(text, false); }
                 }
-                if *terminal_repeat { latest.processed(); } else if plugins { latest.leave_pass(false); }
+                if plugins || *terminal_repeat { latest.processed(); }
             }
             // A held listener may replace the graph between the snapshot and the first write.
             let pending = std::cell::Cell::new(graph);
@@ -1022,7 +829,7 @@ impl OutputSink for CheckpointSink {
                 tools::GraphMem::prepend(&graph, &mut storage.effects);
             }
             if let Some(live) = &live {
-                if let Some(text) = storage.as_ref().ok().and_then(|storage| storage.text.as_ref()) { live.keep(text.clone()); }
+                if let Some(text) = storage.as_ref().ok().and_then(|storage| storage.text.as_ref()) { live.keep(text.clone(), false); }
                 live.processed();
             }
             Ok((storage, shown, info, inlays.into_inner()))
