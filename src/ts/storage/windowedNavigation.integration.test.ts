@@ -1759,6 +1759,44 @@ describe('selected chat list edits', () => {
         })
     })
 
+    it('stores the folders opened and closed during a reply after it, of the open character and of another one', async () => {
+        await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
+            const { foldAfterReply, hasPendingFolds, isFolded } = await import('../../lib/SideBars/chatFolderFolds.svelte')
+            const { runtime } = app
+            const chats: Record<string, string[]> = { [ownerId]: [selectedId, 'sibling-chat'], 'second-character': ['second-character-chat'] }
+            const folder = (id: string, folded: boolean) => ({ id, name: `Folder ${id}`, folded })
+            await runtime.commitPreparedUnitIntent('seed-folders', async () => ({
+                unitMutations: Object.entries(chats).map(([id, ids]) => ({
+                    key: JSON.stringify(['order', 'conversations', id]), type: 'set', value: { ids, folders: [folder('a', false), folder('b', true)] },
+                })),
+                conversations: [],
+            }))
+            const reader = await reopen()
+            const stored = (id: string) => reader.readCharacter(id).then((detail) => detail!.value.chatFolders)
+            app.generation.doingChat.set(true)
+            for (const id of Object.keys(chats)) {
+                foldAfterReply(id, 'a', true)
+                foldAfterReply(id, 'b', false)
+                foldAfterReply(id, 'gone', true)
+                expect(isFolded(id, folder('a', false))).toBe(true)
+            }
+            await runtime.flushPendingDataLocally('during-reply')
+            expect(await stored(ownerId)).toEqual([folder('a', false), folder('b', true)])
+
+            app.generation.doingChat.set(false)
+            await vi.waitFor(() => expect(Object.keys(chats).some(hasPendingFolds)).toBe(false))
+            for (const [id, ids] of Object.entries(chats)) {
+                expect(await stored(id)).toEqual([folder('a', true), folder('b', false)])
+                const { items } = await reader.queryConversations({ characterId: id, order: 'configured', limit: 10 })
+                expect(items.map((item) => item.id)).toEqual(ids)
+            }
+            expect(app.getDatabase().characters[0].chatFolders).toEqual([folder('a', true), folder('b', false)])
+            expect((await reader.readConversation(ownerId, selectedId))!.value.message).toEqual(history)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(saveFailures).toEqual([])
+        })
+    })
+
     it.each(['windowed', 'complete', 'closed'] as const)('restores a trashed character from the catalog while its conversation is %s', async (state) => {
         await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
             const { recoverCatalogCharacters } = await import('../gui/characterCatalogActions.svelte')
