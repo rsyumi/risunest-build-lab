@@ -305,20 +305,37 @@ async fn a_custom_legacy_ooba_stream_opens_the_configured_socket_without_the_cus
 
 #[tokio::test]
 async fn mancer_stream_stop_keeps_the_text_that_no_display_read() {
-    let (listener, mut harness) = streaming_mancer().await;
-    let before = harness.messages();
-    let (ticket, task, mut socket, _) = open_mancer(&listener, &mut harness, false).await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    socket.send(Message::text(r#"{"event":"text_stream","text":"Partial answer."}"#)).await.unwrap();
-    assert_eq!(&*live_text(&live).await, "Partial answer.");
-    socket.send(Message::text(r#"{"event":"text_stream","text":" The rest."}"#)).await.unwrap();
-    live.wait_for_unread().await;
-    live.stop(false, Duration::from_secs(20)).await;
-    let end = tokio::time::timeout(owner::STREAM_STOP_LIMIT / 2, socket.next()).await.expect("the socket ends before the text is processed");
-    assert!(!matches!(end, Some(Ok(_))), "{end:?}");
-    service::cancel_generation(&mut harness.store, &ticket).unwrap();
-    assert_eq!(phase(&finish(task).await), Phase::Cancelled);
-    assert_eq!(stored_reply(&harness, &before), (json!("Partial answer. The rest."), json!("mancer")));
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    // A handler can still work on the first text.
+    for (handler, expected) in [(false, "Partial answer. The rest."), (true, "Partial answer. The rest. (edited)")] {
+        let (listener, mut database) = streaming_mancer_database().await;
+        if handler {
+            database["characters"][0]["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":r#"
+                listenEdit("editOutput", function(id, value)
+                    if value == "Partial answer." then sleep(id, 1000):await() end
+                    return value .. " (edited)"
+                end)"#}]}]);
+        }
+        let mut harness = setup_database(database);
+        let before = harness.messages();
+        let (ticket, task, mut socket, _) = open_mancer(&listener, &mut harness, false).await;
+        let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+        socket.send(Message::text(r#"{"event":"text_stream","text":"Partial answer."}"#)).await.unwrap();
+        if handler {
+            // A read has the handler start.
+            tokio::spawn({ let live = live.clone(); async move { live.read(Some(0), Duration::from_secs(20), None).await } });
+            live.wait_for_kept().await;
+        } else { assert_eq!(&*live_text(&live).await, "Partial answer."); }
+        socket.send(Message::text(r#"{"event":"text_stream","text":" The rest."}"#)).await.unwrap();
+        live.wait_for_arrival().await;
+        assert_eq!(live.newest().is_none(), handler, "the stream waits for its handler");
+        live.stop(false, Duration::from_secs(20)).await;
+        let end = tokio::time::timeout(owner::STREAM_STOP_LIMIT / 2, socket.next()).await.expect("the socket ends before the text is processed");
+        assert!(!matches!(end, Some(Ok(_))), "{end:?}");
+        service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        assert_eq!(phase(&finish(task).await), Phase::Cancelled);
+        assert_eq!(stored_reply(&harness, &before), (json!(expected), json!("mancer")));
+    }
 }
 
 #[tokio::test]

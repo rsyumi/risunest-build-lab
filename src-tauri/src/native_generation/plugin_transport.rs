@@ -140,11 +140,6 @@ pub(super) fn refuses_retry(failure: &Failure) -> bool {
     matches!(failure, Failure::Provider { detail: Some(REJECTED_FOR_GOOD), .. })
 }
 
-async fn publish(latest: &Text, delivery: &mut Delivery<'_>, limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
-    let text = latest.copy(budget).map_err(request)?;
-    delivery.publish_snapshot(Value::Text(text), limits, false, false).await
-}
-
 async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>) -> Result<(), Failure> {
     let budget = &context.budget;
@@ -154,24 +149,12 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
     };
     let too_long = |length: usize| length >= limits.max_output_value_units;
     if too_long(latest.len_units()) { return Err(Failure::Limit("output-value-units")); }
+    let shown = |latest: &Text| latest.copy(budget).map(Value::Text).map_err(request);
     let mut pending = true;
     loop {
         super::ollama_transport::next_read(budget)?;
-        let unit = {
-            let pull = receive(&mut reply, budget, true);
-            tokio::pin!(pull);
-            loop {
-                let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() else { break pull.await };
-                tokio::select! { biased;
-                    _ = ready => {
-                        if delivery.stream_stopping() { break Err(Failure::Cancelled); }
-                        publish(&latest, delivery, limits, budget).await?;
-                        pending = delivery.stream_kept()?;
-                    }
-                    unit = &mut pull => break unit,
-                }
-            }
-        };
+        let unit = delivery.read_part(receive(&mut reply, budget, true), &mut pending, limits, || shown(&latest)).await?
+            .unwrap_or(Err(Failure::Cancelled));
         let unit = match unit {
             Ok(Unit::Delta(delta)) if too_long(latest.len_units().saturating_add(delta.len_units())) => Err(Failure::Limit("output-value-units")),
             unit => unit,
@@ -184,8 +167,12 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
             }
             Ok(Unit::End) => return delivery.publish_snapshot(Value::Text(latest), limits, false, true).await,
             Err(error) => {
-                drop(reply);
-                if pending && !context.cancel.is_cancelled() { publish(&latest, delivery, limits, budget).await?; }
+                if !context.cancel.is_cancelled() {
+                    // The page stops serving the handlers that still run once their provider is given up.
+                    delivery.end_pass(pending.then(|| shown(&latest)).transpose()?, limits).await?;
+                    drop(reply);
+                    if pending { delivery.publish_snapshot(shown(&latest)?, limits, false, false).await?; }
+                }
                 return Err(error);
             }
             _ => unreachable!(),

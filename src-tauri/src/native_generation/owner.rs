@@ -8,7 +8,7 @@ use super::{
     live_output::{LiveOutput, StreamEmotions},
     mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
-    ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
+    ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, StreamDue, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
     text_template_transport::{self, TextTemplateConfig},
     echo_transport::{self, EchoConfig},

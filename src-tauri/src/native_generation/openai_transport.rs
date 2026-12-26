@@ -707,11 +707,14 @@ fn latest_text<'a>(latest: &'a mut Option<Text>, session: &OpenAiStream<'_>, sta
     Ok(latest.insert(text))
 }
 
+fn shown_value(text: &Text, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
+    let text = text.copy(budget).map_err(|error| transport::at(Stage::Transform, error))?;
+    secrets.output(text, budget).map(Value::Text)
+}
+
 async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
     limits: TransportLimits, budget: &Budget, terminal: bool) -> Result<(), Failure> {
-    let text = text.copy(budget).map_err(|error| transport::at(Stage::Transform, error))?;
-    let text = secrets.output(text, budget)?;
-    delivery.publish_snapshot(Value::Text(text), limits, false, terminal).await
+    delivery.publish_snapshot(shown_value(text, secrets, budget)?, limits, false, terminal).await
 }
 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
@@ -778,19 +781,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
     let result = loop {
         transport::next_read(budget)?;
         let part = {
-            let pull = body.pull(&context.cancel);
-            tokio::pin!(pull);
-            loop {
-                let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() else { break pull.await };
-                tokio::select! { biased;
-                    _ = ready => {
-                        if delivery.stream_stopping() { break Err(DecodeError::Cancelled); }
-                        publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, false).await?;
-                        pending = delivery.stream_kept()?;
-                    }
-                    part = &mut pull => break part,
-                }
-            }
+            let (latest, session, secrets) = (&mut latest, &mut session, &output_secrets);
+            let shown = move || shown_value(latest_text(latest, session, status, budget)?, secrets, budget);
+            delivery.read_part(body.pull(&context.cancel), &mut pending, limits, shown).await?.unwrap_or(Err(DecodeError::Cancelled))
         };
         match part {
             Ok(Some(part)) => match session.push(part.bytes(), status, budget) {
@@ -814,10 +807,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
                             delivery.stream_updated();
                             pending = true;
                         }
-                        if let Some(text) = latest.as_ref().filter(|_| pending) {
-                            publish_streamed(text, &output_secrets, delivery, limits, budget, false).await?;
-                            pending = false;
-                        }
+                        let rest = latest.as_ref().filter(|_| pending).map(|text| shown_value(text, &output_secrets, budget)).transpose()?;
+                        delivery.settle_stream(rest, limits).await?;
+                        pending = false;
                         let Some((next, prefix)) = stream_follow_up(round, config, limits, context, &secrets,
                             &output_secrets, delivery, &mut latest).await? else { break Ok(None) };
                         status = next.status;
@@ -847,10 +839,11 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
         if let Some(text) = terminal { latest = Some(text); }
         return publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, true).await;
     }
-    if pending && !context.cancel.is_cancelled() {
+    if !context.cancel.is_cancelled() {
         // What was received before the failure is kept, whatever that read cost.
         transport::next_read(budget)?;
-        publish_streamed(latest_text(&mut latest, &session, status, budget)?, &output_secrets, delivery, limits, budget, false).await?;
+        let rest = if pending { Some(shown_value(latest_text(&mut latest, &session, status, budget)?, &output_secrets, budget)?) } else { None };
+        delivery.settle_stream(rest, limits).await?;
     }
     result.map(|_| ())
 }

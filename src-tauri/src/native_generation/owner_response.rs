@@ -38,7 +38,7 @@ fn trigger_gate(latest: Arc<LiveOutput>, cancel: Cancellation, id: String, max_b
         let rows = conversation.get(b"message", budget)?.and_then(Value::array).unwrap_or_default();
         let owned = |row: &&Value| matches!(row.get(b"chatId", budget), Ok(Some(Value::Text(value))) if value.as_unicode() == Some(id.as_str()));
         if let Some(Value::Text(data)) = rows.iter().rev().find(owned).map(|row| row.get(b"data", budget)).transpose()?.flatten() {
-            if let Ok(text) = bounded_text(data, budget, max_bytes, "output") { latest.keep(text, false); }
+            if let Ok(text) = bounded_text(data, budget, max_bytes, "output") { latest.keep(text); }
         }
         latest.processed();
         latest.hold_worker(&cancel);
@@ -267,6 +267,9 @@ impl Response {
     }
 
     pub(super) fn message_id(&self) -> &str { &self.message_id }
+
+    /// Whether the reply extends the last row.
+    pub(super) fn continues(&self) -> bool { self.snapshot.mode.is_continue() }
 
     pub(super) fn igp_primary_call(&self, streamed_tail: Option<&str>, hash: &str, budget: &Budget) -> Result<HostCall, Refusal> {
         let message_id = output_text(streamed_tail.unwrap_or(&self.message_id), budget)?;
@@ -568,7 +571,7 @@ impl Response {
             // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
             Err(StageError::Unsupported(_) | StageError::Invalid(_)) =>
                 return Ok(Previewed::Withheld(snapshot.mode.is_continue()
-                    .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
+                    .then(|| continue_base(&snapshot, &budget, "output")).transpose()?.map(Arc::new))),
             Err(error) => return Err(stage_error(error)),
         };
         let runtime = super::rng::RunEntropy::new(&self.draws());
@@ -576,7 +579,7 @@ impl Response {
             snapshot.host.as_ref()).map_err(stage_error)?;
         let (index, prefix) = if snapshot.mode.is_continue() {
             // Scripts see the last publication, but cumulative updates always extend the original data.
-            (snapshot.history.total().checked_sub(1).ok_or_else(missing_output)?, Some(continue_base(&snapshot, &budget, "output")?))
+            (snapshot.history.total().checked_sub(1).ok_or_else(missing_output)?, Some(Arc::new(continue_base(&snapshot, &budget, "output")?)))
         } else {
             let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
                 chat_id: output_text(&self.message_id, &budget)? });
@@ -1496,7 +1499,7 @@ pub(super) struct StreamPreview {
     scripts: super::scripts::ResponseScripts,
     budget: Budget,
     index: usize,
-    prefix: Option<Text>,
+    prefix: Option<Arc<Text>>,
     repeat_back: Option<(Option<usize>, HostReply)>,
     listener: Option<Box<PreviewListener>>,
     // The port and Stop of the sampled `editoutput` handlers each processed snapshot calls.
@@ -1509,7 +1512,9 @@ pub(super) struct StreamPreview {
 impl StreamPreview {
     pub(super) fn take_message(&mut self) -> Option<Vec<u16>> { self.message.take() }
 
-    pub(super) fn prefix(&self) -> Option<&Text> { self.prefix.as_ref() }
+    pub(super) fn prefix(&self) -> Option<&Text> { self.prefix.as_deref() }
+
+    pub(super) fn shared_prefix(&self) -> Option<Arc<Text>> { self.prefix.clone() }
 
     pub(super) fn into_replay(self, graph: Option<&PreparedVariablePlan>) -> Option<StreamReplay> {
         self.listener.and_then(|listener| listener.lua.into_replay(graph))
@@ -1534,9 +1539,9 @@ impl StreamPreview {
             }
         }
         let mut step = response::stream_snapshot_run(&mut self.scripts, cumulative, self.index, self.remove_incomplete_response,
-            self.prefix.as_ref(), budget)
+            self.prefix.as_deref(), budget)
             .map_err(stage_error)?;
-        let previous = previous.or_else(|| self.prefix.as_ref().and_then(Text::as_unicode)).unwrap_or_default();
+        let previous = previous.or_else(|| self.prefix.as_deref().and_then(Text::as_unicode)).unwrap_or_default();
         let mut edited_source = None;
         let mut moved = false;
         let mut restore = false;
@@ -1617,7 +1622,7 @@ fn failed(error: StageError) -> Result<FailureDescriptor, Refusal> {
 pub(super) enum Previewed {
     Ready(StreamPreview),
     /// The text a continued row starts with.
-    Withheld(Option<Text>),
+    Withheld(Option<Arc<Text>>),
 }
 
 pub(super) fn withheld_text(prefix: Option<&Text>, value: &Value, limits: Limits, cancel: &Cancellation, max_bytes: usize) -> Result<String, Refusal> {
