@@ -60,10 +60,8 @@ struct Paused {
 #[derive(Default)]
 struct State {
     paused: Option<Paused>,
-    // A preview can ask one Lua question or invoke a plugin while the provider's stream is open.
+    // A preview can ask one Lua question or invoke a plugin while the provider waits on its next read.
     stream: Option<DecimalU64>,
-    // That stream has ended. The page's observer of the provider still serves the preview that runs.
-    stream_ended: bool,
     script: Option<Call>,
     consumer: Option<Uuid>,
     retired: Vec<Uuid>,
@@ -83,9 +81,6 @@ struct State {
 }
 
 impl State {
-    /// The provider stream whose observer serves the scripts.
-    fn stream(&self) -> Option<DecimalU64> { self.stream.filter(|_| !self.stream_ended || self.script.is_some()) }
-
     fn heard(&mut self) {
         self.seen = Some(Instant::now());
         self.quiet = Duration::ZERO;
@@ -115,7 +110,7 @@ impl State {
     }
 
     fn cancel(&mut self, id: DecimalU64, changed: &Notify) {
-        if (self.stream == Some(id) && !self.stream_ended) || self.script.as_ref().is_some_and(|call| call.id == id) {
+        if self.stream == Some(id) || self.script.as_ref().is_some_and(|call| call.id == id) {
             self.script = None;
             self.stream = None;
             self.paused = None;
@@ -176,7 +171,7 @@ impl State {
                 if received.is_ok() && part.last && part.chunk {
                     let next_index = parts.next;
                     parts.chunk = true;
-                    (self.stream, self.stream_ended) = (Some(part.id), false);
+                    self.stream = Some(part.id);
                     let mut provider = slot.take().expect("delivered provider");
                     let (reply, next) = oneshot::channel();
                     let sender = std::mem::replace(&mut provider.reply, reply);
@@ -199,8 +194,8 @@ impl State {
 
     fn deliver(&mut self, holding: Option<DecimalU64>) -> Option<HostExchange> {
         let call = match holding {
-            None if self.stream().is_none() => self.call.as_mut()?,
-            Some(id) if self.stream() == Some(id) => self.script.as_mut()?,
+            None if self.stream.is_none() => self.call.as_mut()?,
+            Some(id) if self.stream == Some(id) => self.script.as_mut()?,
             _ => return None,
         };
         call.parts.get_or_insert_with(AnswerParts::default);
@@ -279,7 +274,7 @@ impl HostPort {
             ready.as_mut().enable();
             {
                 let state = self.state();
-                let waits = state.call.as_ref().is_some_and(|open| image || open.image) || image && state.stream().is_some();
+                let waits = state.call.as_ref().is_some_and(|open| image || open.image) || image && state.stream.is_some();
                 if state.closed || !waits { return Ok(()); }
             }
             tokio::select! { biased;
@@ -618,8 +613,8 @@ impl HostPort {
         let mut state = self.state();
         // Callbacks outside the reply's own request and MCP clients belong to the original document, even between calls.
         if state.closed || (bound && self.document_lost()) || ((mcp || nested) && !state.retired.is_empty()) { return Err(HostAnswer::Lost); }
-        let nested = state.stream().is_some() && script;
-        let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream().is_some() };
+        let nested = state.stream.is_some() && script;
+        let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
         if busy { return Err(HostAnswer::Invalid); }
         if opened.is_some() && state.dialogs.len() >= MAX_DIALOGS {
             return Err(HostAnswer::Limit);
@@ -664,7 +659,7 @@ impl HostPort {
                 }
                 // The foreground can advance from a replacer or preview before its observation returns.
                 // Release the old wait when a new preview needs the observer, not during an idle request.
-                if observing && state.script.is_some() && state.stream() != holding && state.script.as_ref().map(|call| call.id) != holding {
+                if observing && state.script.is_some() && state.stream != holding && state.script.as_ref().map(|call| call.id) != holding {
                     return Ok(HostExchange::Idle);
                 }
                 if let Some(id) = chunk {
@@ -745,7 +740,7 @@ impl ProviderReply<'_> {
         if !chunk {
             let mut state = self.port.state();
             if state.stream == Some(self.id) {
-                state.stream_ended = true;
+                state.stream = None;
                 self.port.changed.notify_waiters();
             }
         }
@@ -879,38 +874,6 @@ mod tests {
         }
         assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
         assert!(matches!(reply.next_chunk().await, Err(HostAnswer::Lost)));
-    }
-
-    #[tokio::test]
-    async fn the_observer_of_a_provider_serves_the_script_that_is_left_when_its_stream_ends() {
-        let port = HostPort::default();
-        let cancel = Cancellation::new();
-        let budget = budget(&cancel);
-        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
-        let (id, _) = take(&port, DOCUMENT).await;
-        let delta = HostAnswerPart { chunk: true, ..part(id, 0, true, r#"{"ok":true,"value":"delta"}"#) };
-        step(&port, DOCUMENT, true, Some(id), Some(delta)).await;
-        assert!(matches!(reply.next_chunk().await, Ok((_, true))));
-        let text = |s: &str| Text::from_str(s, &budget).unwrap();
-        let script = port.call_script(HostCall::Script { mode: text("editoutput"), text: text("delta") }, &cancel, &budget, ScriptProgress::default());
-        tokio::pin!(script);
-        started(script.as_mut());
-        {
-            let next = reply.next_chunk();
-            tokio::pin!(next);
-            started(next.as_mut());
-            step(&port, DOCUMENT, true, Some(id), Some(part(id, 1, true, r#"{"ok":true,"value":"end"}"#))).await;
-            assert!(matches!(next.await, Ok((_, false))));
-        }
-        drop(reply);
-        let HostExchange::Call { id: nested, .. } = step(&port, DOCUMENT, false, Some(id), None).await else { panic!("the script is not served"); };
-        assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(part(nested, 0, true, r#"{"ok":true}"#))).await, HostExchange::Idle));
-        assert!(matches!(script.await, HostAnswer::Unchanged));
-        // The next call does not belong to the stream.
-        let next = port.call(call(&budget), &cancel, &budget);
-        tokio::pin!(next);
-        started(next.as_mut());
-        take(&port, DOCUMENT).await;
     }
 
     #[tokio::test]
