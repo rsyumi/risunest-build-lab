@@ -65,10 +65,12 @@ pub(super) struct LiveState {
     shown: Option<Arc<str>>,
     /// The received text of a stream whose scripts cannot run yet: stored if the send ends here, never shown.
     withheld: Option<Arc<str>>,
-    /// All received text while `editoutput` handlers have not answered for it, never shown. A Stop of a chat that is not
-    /// on screen stores it, and so does any other end once no read came for a while, which `idle` tells.
+    /// All received text while the scripts have not answered for it, never shown. A Stop of a chat that is not on screen
+    /// stores it, and so does any other end once no read came for a while or the scripts are late, which `idle` tells.
     kept: Option<Arc<str>>,
     idle: bool,
+    /// Whether `kept` has more than the running pass answers for.
+    ahead: bool,
     /// Whether the chat was on screen when the user stopped the reply.
     stopped_on_screen: Option<bool>,
     // Whether the cancel of that Stop is still to come.
@@ -84,10 +86,21 @@ pub(super) struct LiveState {
     reader: u64,
     // Reads waiting for text that is not there yet: the display demand that paces processing.
     waiting: usize,
-    // Whether the stream holds text that no pass has processed.
-    unprocessed: bool,
-    // Whether Stop waits for that text.
+    // Whether the stream holds text that no pass has started on.
+    pending: bool,
+    pass: Pass,
+    // Whether Stop waits for text that the scripts have yet to answer for.
     stopping: bool,
+}
+
+/// The run of the output scripts on the text of a stream.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Pass {
+    #[default]
+    None,
+    Runs,
+    /// It runs, but Stop does not wait for it: the page stops serving plugins first.
+    Left,
 }
 
 impl LiveState {
@@ -96,7 +109,22 @@ impl LiveState {
         self.kept.clone().filter(|_| kept).or_else(|| self.withheld.clone()).or_else(|| self.text.clone())
     }
 
-    fn behind(&self) -> bool { self.unprocessed && !self.frozen }
+    /// Whether Stop has text to wait for.
+    fn unprocessed(&self) -> bool { self.pending || self.pass == Pass::Runs }
+
+    fn behind(&self) -> bool { (self.pending || self.pass != Pass::None) && !self.frozen }
+
+    /// Drops the kept text once the scripts have answered for it.
+    fn answer_kept(&mut self) {
+        if !self.ahead { (self.kept, self.idle) = (None, false); }
+    }
+
+    /// Applies a change that can end the wait of Stop, and answers whether it did.
+    fn advance(&mut self, change: impl FnOnce(&mut Self)) -> bool {
+        let before = self.unprocessed();
+        change(self);
+        before && !self.unprocessed() && self.stopping
+    }
 
     fn received_sequence(&self) -> u64 { self.sequence + self.held_passes }
 
@@ -180,25 +208,51 @@ impl LiveOutput {
             open = !state.frozen;
             open && state.hold(|state| {
                 state.withheld = Some(next.into());
-                (state.kept, state.idle) = (None, false);
+                state.answer_kept();
             })
         });
         open
     }
 
-    /// Keeps text that handlers still have to answer for. `idle` tells that no read came for it.
-    pub(super) fn keep(&self, next: String, idle: bool) -> bool {
+    /// Keeps the text that the running pass works on, until it answers.
+    pub(super) fn keep(&self, next: String) {
+        self.state.send_if_modified(|state| {
+            !state.frozen && !state.ahead && state.hold(|state| state.kept = Some(next.into()))
+        });
+    }
+
+    /// Keeps all text so far, which the pass that may still run does not cover. `idle` tells that no read came for it, or
+    /// that the pass is late.
+    pub(super) fn keep_newest(&self, next: String, idle: bool) -> bool {
         let mut open = true;
         self.state.send_if_modified(|state| {
             open = !state.frozen;
-            if !open { return false; }
-            state.unprocessed = true;
-            state.hold(|state| {
+            open && state.hold(|state| {
                 state.kept = Some(next.into());
                 state.idle |= idle;
+                state.ahead = state.pass != Pass::None;
             })
         });
         open
+    }
+
+    /// Kept text has waited too long for its answer: an app that ends now stores it.
+    pub(super) fn overdue(&self) {
+        self.state.send_if_modified(|state| {
+            !state.frozen && state.kept.is_some() && state.hold(|state| state.idle = true)
+        });
+    }
+
+    /// Resolves when received text has waited too long for its answer: at `late` while a read waits as well, else at `idle`.
+    pub(super) async fn wait_overdue(&self, idle: tokio::time::Instant, late: tokio::time::Instant) {
+        let mut changes = self.state.subscribe();
+        loop {
+            let at = if changes.borrow_and_update().waiting == 0 { idle } else { late };
+            tokio::select! { biased;
+                () = tokio::time::sleep_until(at) => return,
+                _ = changes.changed() => {}
+            }
+        }
     }
 
     fn publish_frame(&self, next: String, shown: Option<String>, names: Vec<String>, inlays: &[String]) -> bool {
@@ -219,7 +273,10 @@ impl LiveOutput {
                 state.prepared_inlays = Some(keys.into());
             }
             // An answer to held text is news to a chat that came back, even if it is the text of an earlier pass.
-            let answered = state.hold(|state| (state.withheld, state.kept, state.idle) = (None, None, false));
+            let answered = state.hold(|state| {
+                state.withheld = None;
+                state.answer_kept();
+            });
             if !changed && !answered && state.text.as_deref() == Some(next.as_str()) && state.shown.as_deref() == shown.as_deref() { return added; }
             state.text = Some(next.into());
             state.shown = shown.map(Into::into);
@@ -319,16 +376,20 @@ impl LiveOutput {
         let mut wait = false;
         self.state.send_if_modified(|state| {
             if state.frozen { return false; }
-            wait = !on_screen && state.unprocessed;
+            wait = !on_screen && state.unprocessed();
             (state.stopping, state.cancelling) = (state.stopping | wait, true);
             state.hold(|state| { state.stopped_on_screen.get_or_insert(on_screen); }) || wait
         });
         if !wait { return; }
-        let _ = tokio::time::timeout(limit, changes.wait_for(|state| state.frozen || !state.unprocessed)).await;
+        let _ = tokio::time::timeout(limit, changes.wait_for(|state| state.frozen || !state.unprocessed())).await;
         self.state.send_modify(|state| state.stopping = false);
     }
 
     pub(super) fn stopping(&self) -> bool { self.state.borrow().stopping }
+
+    pub(super) async fn wait_stopping(&self) {
+        let _ = self.state.subscribe().wait_for(|state| state.stopping).await;
+    }
 
     /// Holds a reply that the user has stopped until its cancel is here, so that nothing more of it starts. Without a
     /// cancel in time the reply goes on, and this does not hold it again.
@@ -344,22 +405,37 @@ impl LiveOutput {
         tokio::runtime::Handle::current().block_on(self.hold_for_cancel(cancel));
     }
 
-    /// Text has arrived that no pass has processed.
+    /// Text has arrived that no pass has started on.
     pub(super) fn arrived(&self) {
         self.state.send_if_modified(|state| {
-            state.unprocessed = true;
+            state.pending = true;
             false
         });
     }
 
+    /// The scripts start on all text so far.
+    pub(super) fn begin_pass(&self) {
+        self.state.send_if_modified(|state| {
+            (state.pending, state.pass, state.ahead) = (false, Pass::Runs, false);
+            false
+        });
+    }
+
+    /// Stop no longer waits for the running pass, as its text is kept. `newest` tells that this holds for all text so far.
+    pub(super) fn leave_pass(&self, newest: bool) {
+        self.state.send_if_modified(|state| state.advance(|state| {
+            state.pending &= !newest;
+            if state.pass == Pass::Runs { state.pass = Pass::Left; }
+        }));
+    }
+
     pub(super) fn processed(&self) {
-        self.state.send_if_modified(|state| std::mem::take(&mut state.unprocessed) && state.stopping);
+        self.state.send_if_modified(|state| state.advance(|state| state.pass = Pass::None));
     }
 
     /// Resolves when a pending snapshot is due: at `paced` while a read waits for text, which answers true, otherwise at
     /// `idle`. For Stop it is due at once, and so it is for a closed output, whose offer sees it closed.
     pub(super) async fn ready(&self, paced: tokio::time::Instant, idle: tokio::time::Instant) -> bool {
-        self.arrived();
         let mut changes = self.state.subscribe();
         loop {
             let (demand, due) = {
@@ -407,8 +483,16 @@ impl LiveOutput {
 
     #[cfg(test)]
     pub(super) async fn wait_for_unread(&self) {
-        let unread = || { let state = self.state.borrow(); state.unprocessed && state.waiting == 0 };
+        let unread = || { let state = self.state.borrow(); state.unprocessed() && state.waiting == 0 };
         while !unread() { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }
+
+    /// Waits for text that no pass has started on.
+    #[cfg(test)]
+    pub(super) async fn wait_for_arrival(&self) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !self.state.borrow().pending { tokio::time::sleep(Duration::from_millis(5)).await; }
+        }).await.expect("text arrives");
     }
 
     #[cfg(test)]
@@ -416,6 +500,13 @@ impl LiveOutput {
         tokio::time::timeout(Duration::from_secs(20), async {
             while self.state.borrow().kept.is_none() { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.expect("text is kept while its handlers run");
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_for_kept_text(&self, text: &str) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.state.borrow().kept.as_deref() != Some(text) { tokio::time::sleep(Duration::from_millis(5)).await; }
+        }).await.expect("the text is kept");
     }
 
     #[cfg(test)]
@@ -487,7 +578,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_replaces_the_text_that_was_held_for_it_even_when_it_repeats_an_earlier_one() {
         let output = live_output();
-        for hold in [LiveOutput::withhold as fn(&LiveOutput, String) -> bool, |output, text| output.keep(text, true)] {
+        for hold in [LiveOutput::withhold as fn(&LiveOutput, String) -> bool, |output, text| output.keep_newest(text, true)] {
             output.publish("Shown".into());
             let seen = output.read(None, Duration::ZERO, None).await.sequence.0;
             assert!(hold(&output, "Shown <hidden".into()));
@@ -502,6 +593,24 @@ mod tests {
         }
     }
 
+    // The scripts answer for the text they started on. What arrived since stays the text that a restart or Stop finds.
+    #[test]
+    fn an_answer_leaves_the_text_that_arrived_after_its_own() {
+        let output = live_output();
+        let stored = || output.checkpoint_snapshot().unwrap().1.text.to_string();
+        output.begin_pass();
+        output.keep_newest("One, two.".into(), true);
+        output.keep("One,".into());
+        assert_eq!(stored(), "One, two.");
+        output.publish("One, (edited)".into());
+        output.processed();
+        assert_eq!(stored(), "One, two.");
+        output.begin_pass();
+        output.keep("One, two.".into());
+        output.publish("One, two. (edited)".into());
+        assert_eq!(stored(), "One, two. (edited)");
+    }
+
     // The page counts a chat that was left as on screen again from the first answer that is not behind.
     #[tokio::test]
     async fn a_read_tells_whether_more_has_arrived_than_its_text_covers() {
@@ -512,6 +621,7 @@ mod tests {
         output.arrived();
         assert!(behind(output.read(None, Duration::from_secs(20), None).await), "answered at once");
         assert!(behind(output.read(Some(1), Duration::from_millis(1), None).await), "nothing came in time");
+        output.begin_pass();
         let (update, _) = tokio::join!(output.read(Some(1), Duration::from_secs(20), None), async { output.publish("One, two".into()) });
         assert_eq!((update.append.clone(), behind(update)), (", two".into(), false), "it waited for the pass");
         output.processed();
