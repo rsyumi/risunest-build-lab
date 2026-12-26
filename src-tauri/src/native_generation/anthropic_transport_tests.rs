@@ -1,7 +1,7 @@
 use super::*;
 use crate::native_generation::{
     ollama_decode::{CancelOrigin, Cancellation},
-    ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot, StreamDue},
+    ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot},
     ollama_transport_tests::generation::loopback::{respond, serve, End, Reply, Server},
     owner::OwnerLimits,
 };
@@ -134,13 +134,14 @@ async fn run_streamed(server: &Server, extra: Json) -> (Outcome, bool, bool, Sin
 fn event(event: Json) -> Vec<u8> { format!("data: {event}\n\n").into_bytes() }
 
 // The display can wake before its timer. Hold the connection open after one event so only
-// the sink can release the preview. Stop then waits for the text, whose request has to end before it is offered.
+// readiness can release the preview. Stop then waits for the text, whose request has to end before it is offered.
 pub(in crate::native_generation) async fn assert_stalled_preview(frame: Json,
     send: impl AsyncFnOnce(&str, &TransportContext, TransportLimits, &mut dyn OutputSink) -> Outcome) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     struct Display<'a> {
-        ready: bool,
+        ready: Arc<AtomicBool>,
         cancel: Cancellation,
         server: &'a Server,
         previews: Vec<Arc<Snapshot>>,
@@ -151,18 +152,20 @@ pub(in crate::native_generation) async fn assert_stalled_preview(frame: Json,
         fn stream_ready_at(&self) -> Option<tokio::time::Instant> {
             Some(tokio::time::Instant::now() + Duration::from_secs(60))
         }
-        async fn stream_due(&mut self, pending: bool) -> StreamDue {
-            if !pending { std::future::pending::<()>().await; }
-            tokio::task::yield_now().await;
-            self.ready = true;
-            if self.previews.len() == 2 { StreamDue::Stopping } else { StreamDue::Snapshot }
+        fn stream_ready(&self) -> Option<transport::StreamReady> {
+            let ready = self.ready.clone();
+            Some(Box::pin(async move {
+                tokio::task::yield_now().await;
+                ready.store(true, Ordering::Release);
+            }))
         }
         // No read waits for the first offer, so the same text has to be offered again although the provider says nothing more.
         fn stream_kept(&self) -> bool { self.previews.len() < 3 }
+        fn stream_stopping(&self) -> bool { self.previews.len() == 2 }
         async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
         async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
-            assert!(std::mem::take(&mut self.ready), "preview arrived before the display was ready");
-            if self.previews.len() == 2 {
+            assert!(self.ready.swap(false, Ordering::AcqRel), "preview arrived before the display was ready");
+            if self.stream_stopping() {
                 self.server.client_closed().await;
                 self.cancel.cancel_as(CancelOrigin::Caller);
             }
@@ -174,7 +177,7 @@ pub(in crate::native_generation) async fn assert_stalled_preview(frame: Json,
     let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")], vec![event(frame)], End::Hold)]).await;
     let limits = OwnerLimits::production();
     let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-    let mut sink = Display { ready: false, cancel: context.cancel.clone(), server: &server, previews: Vec::new() };
+    let mut sink = Display { ready: Arc::default(), cancel: context.cancel.clone(), server: &server, previews: Vec::new() };
     let outcome = tokio::time::timeout(Duration::from_secs(10), send(&server.origin, &context, limits.transport, &mut sink))
         .await.expect("a stalled stream held a ready preview");
     assert!(matches!(outcome.settlement, Settlement::Cancelled(_)), "{outcome:?}");
