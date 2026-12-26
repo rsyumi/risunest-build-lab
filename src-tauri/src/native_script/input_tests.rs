@@ -347,10 +347,9 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     assert!(lost.is_err());
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
-    let name = store.read_character("char-b", None).unwrap().unwrap().value["name"].clone();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
         "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
-        "luaInputTriggerNotice": { "errors": [{ "script": name, "message": "[string \"...\"]:4: input error" }] } }));
+        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -811,11 +810,8 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
 fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
     let Some(expected) = result.get("lua") else { return };
     let sent = json!(reply);
-    assert_eq!(sent.get("text"), expected.get("text"), "{reply:?}");
-    // TypeScript shows the message of each error.
-    for field in ["luaInputTriggerNotice", "luaInputNotice"] {
-        let shown = sent[field]["errors"].as_array().map(|errors| errors.iter().map(|error| &error["message"]).collect::<Vec<_>>());
-        assert_eq!(shown, expected.get(field).map(|notice| vec![&notice["message"]]), "{field}: {reply:?}");
+    for field in ["text", "luaInputTriggerNotice", "luaInputNotice"] {
+        assert_eq!(sent.get(field), expected.get(field), "{field}: {reply:?}");
     }
     let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;

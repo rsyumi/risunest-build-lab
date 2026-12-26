@@ -27,59 +27,17 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
 /// A Lua listener or trigger handler can fail and still leave the send and its earlier writes valid.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase", tag = "kind")]
 pub(crate) enum RequestListenerNotice {
-    /// `message` is the script's error as it is shown. `script` is the code that raised it, for which the owner of the run
-    /// puts the name of its card or module.
-    Error { message: String, script: Option<String> },
+    /// `message` is the script's error as it is shown.
+    Error { message: String },
     Timeout,
     /// The error of a script that has no notice of its own, such as a start trigger's. `name` is the entry it ran.
-    Trigger { name: String, message: String, script: Option<String> },
+    #[serde(skip)]
+    Trigger { name: String, message: String },
 }
 pub(crate) type RequestListenerNoticeSink = Arc<dyn Fn(RequestListenerNotice) + Send + Sync>;
-
-/// How many different errors one step shows.
-const MAX_SHOWN_ERRORS: usize = 8;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct ScriptError {
-    /// The card or module that holds the script.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    pub message: String,
-}
-
-/// What the scripts of one step raised, which the page shows together.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ScriptNotice {
-    /// The different errors, in order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub errors: Vec<ScriptError>,
-    /// There were more than `errors` lists.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub more: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub timed_out: bool,
-}
-
-impl ScriptNotice {
-    pub(crate) fn is_empty(&self) -> bool { *self == Self::default() }
-
-    /// Whether `raised` adds something to show.
-    pub(crate) fn raise(&mut self, raised: RequestListenerNotice) -> bool {
-        match raised {
-            RequestListenerNotice::Timeout => !std::mem::replace(&mut self.timed_out, true),
-            RequestListenerNotice::Error { message, script } | RequestListenerNotice::Trigger { message, script, .. } => {
-                let error = ScriptError { script, message };
-                if self.errors.contains(&error) { return false; }
-                if self.errors.len() == MAX_SHOWN_ERRORS { return !std::mem::replace(&mut self.more, true); }
-                self.errors.push(error);
-                true
-            }
-        }
-    }
-}
 /// A runtime step no host request expects, such as a `hostAwait` suspension.
 const UNEXPECTED: &str = "lua-unexpected-step";
 /// A test-only host function whose call panics, to exercise panic containment.
@@ -2220,7 +2178,6 @@ impl LuaHost {
             let name = batch.mode.listener();
             let mode = utf16(name);
             for code in batch.triggers {
-                let failed = |message| report(RequestListenerNotice::Error { message, script: Some(code.clone()) });
                 self.evict_idle();
                 if batch.cancellation.is_cancelled() { return Ok(Some(Status::Cancelled)); }
                 let key = (batch.owner.to_owned(), name.to_owned(), code.clone(), LuaDeadline::Listener);
@@ -2260,16 +2217,16 @@ impl LuaHost {
                     Run::Listener(None) => continue,
                     Run::Failed(message) => {
                         note("lua-listener-error", name);
-                        failed(shown_error(&self.wrapper.0, &message));
+                        report(RequestListenerNotice::Error { message: shown_error(&self.wrapper.0, &message) });
                         continue
                     }
                     Run::Listener(Some(result)) if display => { *data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
-                    Run::Listener(Some(result)) => match listener_result(&result, budget, failed) {
+                    Run::Listener(Some(result)) => match listener_result(&result, budget, |message| report(RequestListenerNotice::Error { message })) {
                         Ok(Value::Null | Value::Undefined) => continue,
                         Ok(value) => { *data = value; continue }
                         Err(IrError::Cancelled) => Status::Cancelled,
                         Err(_) => {
-                            failed(stopped_message("lua-edit-limit"));
+                            report(RequestListenerNotice::Error { message: stopped_message("lua-edit-limit") });
                             continue
                         }
                     }
@@ -2286,7 +2243,7 @@ impl LuaHost {
                     Run::Stopped(label) => {
                         self.engines.remove(&key);
                         note("lua-listener-error", name);
-                        failed(stopped_message(&label));
+                        report(RequestListenerNotice::Error { message: stopped_message(&label) });
                         continue
                     }
                     Run::Terminal(Terminal::Cancelled) => Status::Cancelled,
@@ -2371,7 +2328,7 @@ impl LuaHost {
             let calls = &self.calls;
             let report = |message: String| -> Result<(), String> {
                 if press.is_none() {
-                    if let Some(notice) = notice { notice(RequestListenerNotice::Error { message, script: Some(call.code.to_owned()) }); }
+                    if let Some(notice) = notice { notice(RequestListenerNotice::Error { message }); }
                     return Ok(());
                 }
                 // The owner shows the message before the next script runs. Nothing waits for the answer.
@@ -2520,7 +2477,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
                 _ => notice.cloned().map(|notice| -> RequestListenerNoticeSink {
                     let name = String::from_utf16_lossy(&units(&call.entry));
                     Arc::new(move |raised| notice(match raised {
-                        RequestListenerNotice::Error { message, script } => RequestListenerNotice::Trigger { name: name.clone(), message, script },
+                        RequestListenerNotice::Error { message } => RequestListenerNotice::Trigger { name: name.clone(), message },
                         raised => raised,
                     }))
                 }),

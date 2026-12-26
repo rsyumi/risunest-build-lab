@@ -15,7 +15,7 @@ use super::{
 };
 use crate::native_log::logged;
 use crate::native_script::input_host;
-use crate::native_script::lua_thread::{handler_error, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice};
+use crate::native_script::lua_thread::{handler_error, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::{
     commands::{copy_document, hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, GenerationRequestPatch, OutputReceipt, RerollAction, RerollDisposition, TerminalDecision},
@@ -196,12 +196,12 @@ pub(crate) struct RouteStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error_info: Option<owner::ErrorInfo>,
     pub(crate) diagnostics_available: bool,
-    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
-    pub(crate) lua_request_notice: ScriptNotice,
-    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
-    pub(crate) lua_output_notice: ScriptNotice,
-    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
-    pub(crate) lua_output_trigger_notice: ScriptNotice,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_request_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_output_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_output_trigger_notice: Option<RequestListenerNotice>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) regex_timeout_notice: bool,
     pub(crate) streaming: bool,
@@ -247,12 +247,15 @@ pub(crate) struct RouteSpeech {
 }
 
 /// What the page has seen of a notice.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-struct SeenNotice { errors: usize, more: bool, timed_out: bool }
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase", tag = "kind")]
+enum NoticeKind { Error, Timeout }
 
-impl From<&ScriptNotice> for SeenNotice {
-    fn from(notice: &ScriptNotice) -> Self { Self { errors: notice.errors.len(), more: notice.more, timed_out: notice.timed_out } }
+fn notice_kind(notice: &Option<RequestListenerNotice>) -> Option<NoticeKind> {
+    notice.as_ref().map(|notice| match notice {
+        RequestListenerNotice::Timeout => NoticeKind::Timeout,
+        RequestListenerNotice::Error { .. } | RequestListenerNotice::Trigger { .. } => NoticeKind::Error,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -268,12 +271,9 @@ pub(crate) struct StatusObservation {
     output: RouteOutput,
     cancel_decision: Option<CancelReason>,
     diagnostics_available: bool,
-    #[serde(default)]
-    lua_request_notice: SeenNotice,
-    #[serde(default)]
-    lua_output_notice: SeenNotice,
-    #[serde(default)]
-    lua_output_trigger_notice: SeenNotice,
+    lua_request_notice: Option<NoticeKind>,
+    lua_output_notice: Option<NoticeKind>,
+    lua_output_trigger_notice: Option<NoticeKind>,
     #[serde(default)]
     tool_alerts: usize,
     #[serde(default)]
@@ -291,8 +291,8 @@ impl From<&RouteStatus> for StatusObservation {
             checkpoint: status.checkpoint,
             committed_revision: status.committed_revision, pending_commit: status.pending_commit,
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
-            diagnostics_available: status.diagnostics_available, lua_request_notice: (&status.lua_request_notice).into(),
-            lua_output_notice: (&status.lua_output_notice).into(), lua_output_trigger_notice: (&status.lua_output_trigger_notice).into(),
+            diagnostics_available: status.diagnostics_available, lua_request_notice: notice_kind(&status.lua_request_notice),
+            lua_output_notice: notice_kind(&status.lua_output_notice), lua_output_trigger_notice: notice_kind(&status.lua_output_trigger_notice),
             tool_alerts: status.tool_alerts.len(), redraw: status.redraw.count,
             regex_timeout_notice: status.regex_timeout_notice, recovering: status.recovering, streaming: Some(status.streaming) }
     }
@@ -429,9 +429,9 @@ enum Run { Reserved, Running, Finished }
 
 #[derive(Default, Clone)]
 struct ListenerNotices {
-    request: ScriptNotice,
-    output: ScriptNotice,
-    output_trigger: ScriptNotice,
+    request: Option<RequestListenerNotice>,
+    output: Option<RequestListenerNotice>,
+    output_trigger: Option<RequestListenerNotice>,
     regex_timeout: bool,
 }
 

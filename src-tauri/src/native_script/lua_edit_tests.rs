@@ -2,7 +2,7 @@
 //! `benchmarks/rust-core-oracles/lua-edit.oracle.test.ts`).
 use super::access::{AccessPool, Exposure, FinishMode, Limits as StoreLimits, OwnerPermit, ScriptStoreAccess};
 use super::lua_edit::{answer, answer_with_notice, copy_value, edit_effects, ir_limits, wrapper, Batch, Context, Deadlines, Edit, EditFailure, EditMode, Gate, LuaHost,
-    Records, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice, Status, EDIT_API, HOST_API, RECORD_API, TEST_PANIC};
+    Records, RequestListenerNotice, RequestListenerNoticeSink, Status, EDIT_API, HOST_API, RECORD_API, TEST_PANIC};
 use super::lua_view::{Conversation, ConversationSnapshot, StoreSource};
 use super::lua_variables::{BindingPolicy, VariableFinish};
 use super::lua_scalar_adapter::SCALAR_API;
@@ -594,20 +594,6 @@ fn engines_beyond_the_cache_budget_are_evicted_least_recently_used_first() {
     assert_eq!(results, ["a1", "a2", "a", "a1"]);
 }
 
-#[test]
-fn a_notice_lists_each_different_error_once_and_says_when_there_are_more_than_eight() {
-    let failed = |script: &str, message: String| RequestListenerNotice::Error { message, script: Some(script.into()) };
-    let mut notice = ScriptNotice::default();
-    assert!(notice.raise(failed("A", "error 0".into())) && !notice.raise(failed("A", "error 0".into())));
-    // The same text from another script is another error.
-    assert!(notice.raise(failed("B", "error 0".into())));
-    for index in 1..7 { assert!(notice.raise(failed("A", format!("error {index}")))); }
-    assert_eq!((notice.errors.len(), notice.more), (8, false));
-    assert!(notice.raise(failed("A", "error 7".into())) && !notice.raise(failed("A", "error 8".into())));
-    assert_eq!((notice.errors.len(), notice.more, notice.timed_out), (8, true, false));
-    assert!(notice.raise(RequestListenerNotice::Timeout) && !notice.raise(RequestListenerNotice::Timeout));
-}
-
 /// The run goes on without the listener, whose earlier writes stay, and the user is told why it ended.
 fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, message: &str) {
     let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
@@ -624,7 +610,7 @@ fn check_native_failure_keeps_writes(ending: &str, limits: risunest_ir::Limits, 
         Some(&notice), false).unwrap();
     let HostReply::Lua(reply) = reply else { panic!("{reply:?}") };
     assert_eq!(text_of(&reply.value), Some("a"));
-    assert_eq!(shown.lock().unwrap().as_slice(), [RequestListenerNotice::Error { message: message.into(), script: Some(triggers[0].clone()) }]);
+    assert_eq!(shown.lock().unwrap().as_slice(), [RequestListenerNotice::Error { message: message.into() }]);
     assert!(matches!(reply.effects.as_slice(),[
         Effect::ChatVariable {name,value:Value::Text(value)},
         Effect::Message(MessageEdit::SetData {index:0.0,data:Value::Text(data)}),
