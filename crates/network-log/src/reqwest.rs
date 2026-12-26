@@ -1,4 +1,4 @@
-use crate::{Capture, CaptureGuard, Side, Source};
+use crate::{Capture, CaptureGuard, Side};
 use ::reqwest::{Body, Client, Request, RequestBuilder, Response};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use std::{
@@ -7,14 +7,13 @@ use std::{
 };
 
 pub trait RequestBuilderExt {
-    fn send_logged<'a>(
+    fn send_logged(
         self,
-        source: impl Into<Source<'a>> + Send,
+        source: &'static str,
     ) -> impl std::future::Future<Output = Result<Response, ::reqwest::Error>> + Send;
 }
 impl RequestBuilderExt for RequestBuilder {
-    async fn send_logged<'a>(self, source: impl Into<Source<'a>> + Send) -> Result<Response, ::reqwest::Error> {
-        let source = source.into();
+    async fn send_logged(self, source: &'static str) -> Result<Response, ::reqwest::Error> {
         if !crate::enabled() {
             return self.send().await;
         }
@@ -23,10 +22,10 @@ impl RequestBuilderExt for RequestBuilder {
     }
 }
 /// Record only the supplied display URL, method and status when the exchange can echo credentials.
-pub async fn execute_metadata<'a>(
+pub async fn execute_metadata(
     client: &Client,
     request: Request,
-    source: impl Into<Source<'a>>,
+    source: &str,
     display_url: &str,
 ) -> Result<Response, ::reqwest::Error> {
     if !crate::enabled() {
@@ -46,10 +45,10 @@ pub async fn execute_metadata<'a>(
     }
 }
 
-pub async fn execute<'a>(
+pub async fn execute(
     client: &Client,
     mut request: Request,
-    source: impl Into<Source<'a>>,
+    source: &str,
 ) -> Result<Response, ::reqwest::Error> {
     if !crate::enabled() {
         return client.execute(request).await;

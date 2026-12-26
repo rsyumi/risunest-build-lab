@@ -1246,17 +1246,15 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     crate::platform_tls::loopback::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
-    const SOURCE: &str = "native-generation-ollama";
-    let source = interceptors.map_or(SOURCE.into(), |context| context.log_source(SOURCE));
     let send = async {
         let failed = |_| Failure::Network { stage: Stage::Headers };
         if let Some(cloud) = cloud {
-            let logged = risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, source);
+            let logged = risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama");
             tokio::time::timeout(cloud.idle_timeout(), logged).await
                 .map_err(|_| Failure::Network { stage: Stage::Headers })?.map_err(failed)
         } else {
             let request = request.header(ACCEPT_ENCODING, "gzip, deflate, br, zstd");
-            risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, source).await.map_err(failed)
+            risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama").await.map_err(failed)
         }
     };
     let response = tokio::select! { biased;
@@ -1345,20 +1343,11 @@ pub(crate) struct TransportContext {
     pub(super) cancel: Cancellation,
     // The WebView's plugin body interceptors, when the capture registered any.
     pub(super) interceptors: Option<std::sync::Arc<super::host_port::HostPort>>,
-    // The generation ID of the chat reply these requests are sent for. The network log keeps it with each of them.
-    pub(super) reply_id: Option<std::sync::Arc<str>>,
 }
 impl TransportContext {
     pub fn new(limits: ir::Limits, cancel: Cancellation) -> Result<Self, Failure> {
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| at(Stage::Request, error))?;
-        Ok(Self { budget, cancel, interceptors: None, reply_id: None })
-    }
-    /// A context with its own budget and cancellation for another request of the same reply.
-    pub(super) fn detached(&self, cancel: Cancellation) -> Result<Self, Failure> {
-        Ok(Self { reply_id: self.reply_id.clone(), ..Self::new(*self.budget.limits(), cancel)? })
-    }
-    pub(super) fn log_source<'a>(&'a self, name: &'a str) -> risunest_network_log::Source<'a> {
-        risunest_network_log::Source { name, reply_id: self.reply_id.as_deref() }
+        Ok(Self { budget, cancel, interceptors: None })
     }
 }
 pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,

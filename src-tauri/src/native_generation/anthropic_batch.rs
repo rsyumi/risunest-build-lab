@@ -35,7 +35,7 @@ async fn exchange(spec: HttpRequestSpec, limits: TransportLimits, context: &Tran
 }
 
 async fn cancel(session: &mut BatchSession, _config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext) {
-    let Ok(mut detached) = context.detached(Cancellation::new()) else { return };
+    let Ok(mut detached) = TransportContext::new(*context.budget.limits(), Cancellation::new()) else { return };
     let Ok(Step::Send(BatchRequest { mut spec, abortable: false })) = session.cancel(&detached.budget) else { return };
     let bound = Duration::from_secs(3);
     #[cfg(test)]
@@ -46,7 +46,7 @@ async fn cancel(session: &mut BatchSession, _config: &AnthropicConfig, limits: T
         let intercept = http::intercept(&mut spec, "anthropic_batching_cancel", http::BodyForm::Text, &detached);
         if tokio::time::timeout(bound / 2, intercept).await.is_err() {
             detached.cancel.cancel();
-            detached = context.detached(Cancellation::new())?;
+            detached = TransportContext::new(*context.budget.limits(), Cancellation::new())?;
         }
         http::exchange(spec, limits, &detached, SOURCE).await
     };
@@ -70,7 +70,7 @@ async fn watch(session: &mut BatchSession, mut step: Step, config: &AnthropicCon
     context: &TransportContext, delivery: &mut Delivery<'_>, keys: &DiagnosticSecrets) -> Result<(), Failure> {
     delivery.batch_created().await?;
     // Work and JSON value counts accumulate. A status read and its optional results read share one interval.
-    let mut poll = context.detached(context.cancel.clone())?;
+    let mut poll = TransportContext::new(*context.budget.limits(), context.cancel.clone())?;
     let mut status = None;
     loop {
         step = match step {

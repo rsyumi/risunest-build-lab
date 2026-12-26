@@ -189,28 +189,27 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
         _ => reqwest::redirect::Policy::limited(10),
     };
     let client = plugin_client_with_redirects(idle, redirects).map_err(|_| network_failure(Stage::Request))?;
-    let logged = context.log_source(source);
     let execute = async {
         let response = async {
             if source == VERTEX_TOKEN_SOURCE {
                 // Both bodies carry credentials, regardless of the capture's header masking setting.
-                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, "https://oauth2.googleapis.com/token").await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://oauth2.googleapis.com/token").await
             } else if source == VERTEX_SOURCE {
                 // A minted bearer stays in memory even when the recorder allows raw headers and response bodies.
                 let origin = wire.url().origin().ascii_serialization();
-                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &origin).await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &origin).await
             } else if source == OPENROUTER_CATALOG {
                 let url = wire.url().to_string();
-                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &url).await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
             } else if source == BEDROCK_SOURCE {
                 // Region is part of the packed key, and a provider error can echo the signed headers.
                 let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());
-                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &url).await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
             } else if source == GEMINI_IMAGE_SOURCE {
                 // Neither inline image data nor a custom endpoint's credentials belong in the log.
-                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, "https://gemini.redacted/").await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://gemini.redacted/").await
             } else {
-                risunest_network_log::reqwest::execute(&client, wire, logged).await
+                risunest_network_log::reqwest::execute(&client, wire, source).await
             }
         };
         if let Some(idle) = idle {

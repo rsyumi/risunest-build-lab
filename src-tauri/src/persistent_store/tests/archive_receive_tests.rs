@@ -1715,6 +1715,137 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
     assert_eq!(arrived, BTreeSet::from([0, 3]), "the stops cover a missing and a complete character");
 }
 
+/// How long an open receive holds back every commit when the server is lost between two of its steps, and how long
+/// the next start waits for that server before the receive can end.
+#[test]
+#[ignore = "waits out the real request limits"]
+fn a_server_lost_between_two_steps_holds_back_every_commit() {
+    use crate::persistent_store::{receive_batches::{kernel_test::Limits, *}, RootMutation};
+    use crate::server_sync::lww_tests::{put_asset, save};
+    use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc};
+    use std::time::{Duration, Instant};
+    let edit = |store: &mut PersistentStore, value: &str| {
+        let mutations = vec![RootMutation::Set { key: "additionalPrompt".into(), value: json!(value) }];
+        store.commit(&WorkingSetCommit { root_mutations: Some(mutations), ..empty_working_set_commit(store.revision().unwrap()) })
+    };
+    for (index, case) in ["closed", "silent", "updating"].into_iter().enumerate() {
+        let answer = Arc::new(AtomicU8::new(1));
+        let current = answer.clone();
+        let mut f = Server::on(LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let answer = current.load(Ordering::Relaxed);
+                async move {
+                    match answer {
+                        1 => next.run(request).await,
+                        2 => axum::response::Response::builder().status(503).body(r#"{"error":"server-updating"}"#.into()).unwrap(),
+                        _ => std::future::pending().await,
+                    }
+                }
+            },
+        ))));
+        save(&mut f.a, &["root", "language"], json!("ko"));
+        f.publish_a();
+        let alias = put_asset(&mut f.a, ASSET_KEY, b"synthetic new image");
+        f.publish_a();
+        let limits = Limits::set(1, 100_000);
+        let (_, state) = stop_after(&mut f, 1);
+        assert_eq!(state.phase, Phase::Producing);
+        assert_eq!(f.b.read_root(None).unwrap().value["language"], "ko");
+        assert!(f.b.read_asset_alias("asset", ASSET_KEY, None).unwrap().is_none());
+
+        let Server { _server, _ra, mut a, ca, _rb, mut b, cb } = f;
+        let mut server = Some(_server);
+        match index {
+            0 => drop(server.take()),
+            1 => answer.store(3, Ordering::Relaxed),
+            _ => answer.store(2, Ordering::Relaxed),
+        }
+        let mut editor = b.open_native_job_store().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        let edits = std::thread::spawn(move || {
+            let mut refused = 0;
+            while !stop.load(Ordering::Relaxed) {
+                match edit(&mut editor, "refused") {
+                    Err(StoreError::CommitBusy) => refused += 1,
+                    other => panic!("an edit beside the open receive: {other:?}"),
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            refused
+        });
+        let request = AdvanceRequest { capability: state.capability.clone(), expected_progress_token: state.progress_token.clone(), generating: vec![] };
+        let started = Instant::now();
+        let error = cb.advance_stored_receive(&mut b, &request).unwrap_err();
+        let step = started.elapsed();
+        stopped.store(true, Ordering::Relaxed);
+        let refused = edits.join().unwrap();
+        drop(limits);
+        assert!(refused > 0);
+        assert!(matches!(edit(&mut b, "refused"), Err(StoreError::CommitBusy)));
+
+        // The app is closed here. Its next start asks the same server before it goes on with the page.
+        let config = cb.client.config();
+        drop((b, cb));
+        let mut b = PersistentStore::open(_rb.path()).unwrap();
+        let cb = LwwClient::new(_rb.path(), config).unwrap();
+        let mut state = b.read_native_receive_state(&state.capability).unwrap();
+        let Some(Source::Stored { header }) = b.recover_native_receive().unwrap().remove(0).source else { panic!("a stored page") };
+        assert!(matches!(edit(&mut b, "refused"), Err(StoreError::CommitBusy)));
+        let started = Instant::now();
+        let restart = cb.stage_stored_receive(&mut b, &header).unwrap_err();
+        let start = started.elapsed();
+
+        let started = Instant::now();
+        while state.phase != Phase::Sealed {
+            let release = ReleaseRequest { capability: state.capability, expected_progress_token: state.progress_token };
+            let ReleaseResult::Advanced { state: next, .. } = b.release_native_receive(Some(&cb.log.0), &release).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        edit(&mut b, "Typed without the server").unwrap();
+        let end = started.elapsed();
+        println!("{case}: step {step:?} ({}), {refused} edits refused; next start {start:?} ({}); ended and saved in {end:?}", error.code, restart.code);
+        let retire = deliver(&mut b, state);
+        assert!(matches!(b.retire_native_receive(Some(&cb.log.0), &retire).unwrap(), RetireResult::Retired));
+        while !b.cleanup_native_receive(&retire.capability).unwrap() {}
+        assert!(b.read_asset_alias("asset", ASSET_KEY, None).unwrap().is_none());
+        if server.is_none() { continue; }
+
+        answer.store(1, Ordering::Relaxed);
+        drain_publications(&cb, &mut b, &[]).unwrap();
+        receive_available(&cb, &mut b, &[]).unwrap();
+        receive_available(&ca, &mut a, &[]).unwrap();
+        for store in [&a, &b] {
+            let root = store.read_root(None).unwrap().value;
+            assert_eq!((&root["language"], &root["additionalPrompt"]), (&json!("ko"), &json!("Typed without the server")));
+            assert_eq!(store.read_asset_alias("asset", ASSET_KEY, None).unwrap().unwrap().value, alias);
+        }
+    }
+}
+
+/// How often the steps of one full page of new images ask the server while every other commit waits.
+#[test]
+#[ignore = "measures one full page"]
+fn a_page_of_new_images_asks_the_server_in_its_steps() {
+    use crate::persistent_store::receive_batches::*;
+    let mut f = Server::new();
+    for index in 0..250 {
+        crate::server_sync::lww_tests::put_asset(&mut f.a, &format!("assets/new-{index}.png"), format!("synthetic image {index}").as_bytes());
+    }
+    f.publish_a();
+    let (_, mut state) = stop_after(&mut f, 0);
+    let io = f.cb.client.test_io.as_ref().unwrap().clone();
+    io.reset();
+    let (started, mut steps) = (std::time::Instant::now(), 0);
+    while state.phase != Phase::Sealed {
+        let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+        let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+        state = next;
+        steps += 1;
+    }
+    println!("one page: {steps} steps, {} requests, {:?}", io.snapshot()[0], started.elapsed());
+}
+
 /// A transport log that cannot be read stops the sync, but not the end of an open receive, which holds back every save.
 #[test]
 fn an_open_receive_ends_without_its_transport_log() {

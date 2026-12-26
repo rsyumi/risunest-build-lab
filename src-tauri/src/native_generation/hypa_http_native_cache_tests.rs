@@ -1164,7 +1164,7 @@ async fn actual_summary_and_embedding_headers_match_plugin_wire_and_reject_unsen
 
 
 fn log_listing(recorder: &risunest_network_log::Recorder) -> risunest_network_log::Listing {
-    recorder.list(risunest_network_log::Query { retained: false, search: String::new(), status: String::new(), offset: 0, ..Default::default() }).unwrap()
+    recorder.list(risunest_network_log::Query { retained: false, search: String::new(), status: String::new(), offset: 0 }).unwrap()
 }
 fn exported_log(recorder: &risunest_network_log::Recorder, id: String) -> Value {
     let mut snapshot = recorder.snapshot(id).unwrap();
@@ -1223,7 +1223,7 @@ async fn real_memory_and_shared_ollama_http_obey_network_log_capture_masking_and
     let config = CapturedOllamaConfig { host: &host, model: "synthetic", streaming: false, think: None, additional: None, browser_user_agent: "Synthetic RisuNest" };
     let transport_limits = TransportLimits { decode: limits().decode, max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
         max_buffered_bytes: 65536, max_line_bytes: 65536, max_stream_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 };
-    let context = ollama_transport::TransportContext { budget: budget.clone(), cancel: operation.cancel().clone(), interceptors: None, reply_id: None };
+    let context = ollama_transport::TransportContext { budget: budget.clone(), cancel: operation.cancel().clone(), interceptors: None };
     let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user, character_name: None },
         &config, None, transport_limits, &context).await.unwrap();
     assert!(matches!(value, risunest_ir::Value::Text(ref text) if text.equals_ascii(b"logged reply"))); drop(value);

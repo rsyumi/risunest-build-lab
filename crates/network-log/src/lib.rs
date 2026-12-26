@@ -248,18 +248,7 @@ pub fn install(recorder: Recorder) {
 pub fn global() -> Option<Recorder> {
     GLOBAL.get().and_then(|g| g.read().unwrap().clone())
 }
-/// Who sends a request: the name the log shows, and the chat reply the request is sent for.
-#[derive(Clone, Copy)]
-pub struct Source<'a> {
-    pub name: &'a str,
-    pub reply_id: Option<&'a str>,
-}
-impl<'a> From<&'a str> for Source<'a> {
-    fn from(name: &'a str) -> Self {
-        Self { name, reply_id: None }
-    }
-}
-pub fn begin<'a>(source: impl Into<Source<'a>>, method: &str, url: &str, headers: &http::HeaderMap) -> CaptureGuard {
+pub fn begin(source: &str, method: &str, url: &str, headers: &http::HeaderMap) -> CaptureGuard {
     CaptureGuard(
         global()
             .map(|r| r.begin(source, method, url, headers))
@@ -411,18 +400,18 @@ impl Recorder {
         }
         Ok(())
     }
-    pub fn begin<'a>(
+    pub fn begin(
         &self,
-        source: impl Into<Source<'a>>,
+        source: &str,
         method: &str,
         url: &str,
         headers: &http::HeaderMap,
     ) -> Capture {
         self.begin_operation(source, method, url, headers, None)
     }
-    pub fn begin_operation<'a>(
+    pub fn begin_operation(
         &self,
-        source: impl Into<Source<'a>>,
+        source: &str,
         method: &str,
         url: &str,
         headers: &http::HeaderMap,
@@ -442,7 +431,6 @@ impl Recorder {
             *self.0.warning.lock().unwrap() = Some("concurrent-limit".into());
             return Capture::default();
         }
-        let source = source.into();
         let settings = self.settings();
         let request_body = observed_body(headers);
         let signal = Arc::new(Signal {
@@ -479,15 +467,14 @@ impl Recorder {
                 vec![]
             }
         };
-        if url.len() > 8192 || source.name.len() > 80 || method.len() > 32 {
+        if url.len() > 8192 || source.len() > 80 || method.len() > 32 {
             signal.limit_metadata();
         }
         let shorten = |s: &str, n| s.chars().take(n).collect::<String>();
         let record = Record {
             id: signal.id.clone(),
             operation_id: operation_id.map(|id| id.to_string()),
-            reply_id: source.reply_id.map(str::to_owned),
-            source: shorten(source.name, 80),
+            source: shorten(source, 80),
             started_at: now(),
             elapsed_ms: 0,
             retained: settings.retain,
