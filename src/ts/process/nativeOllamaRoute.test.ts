@@ -3292,7 +3292,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
+        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null], ['request-limit', null],
     ] as const)('surfaces an editprocess %s failure from the native preparation without a TypeScript send', async (field, sdkMessage) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
@@ -3305,7 +3305,8 @@ describe('ordinary native Send', () => {
         h.options.preparationFailure = true
         h.options.failure = { category: 'plugin', field, stage: 'preparation', httpStatus: null, sdkMessage }
         try {
-            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationTooLarge)
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult
+                : field === 'request-limit' ? language.errors.requestTooLarge.replace('{0}', '45') : language.risuNest.plugins.generationTooLarge)
             await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
             expect(calls).toEqual([])
             expect(provider).not.toHaveBeenCalled()
@@ -6653,6 +6654,16 @@ describe('ordinary native Send', () => {
         expect(h.previewPorts.some(port => port.answer && JSON.parse(port.answer.text).ok)).toBe(true)
         expect(send.previewFormated).toBe(previous)
         expect(provider).not.toHaveBeenCalled()
+    })
+
+    it('says that a preview is too large after a page step', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        previewPort(h, previewEmbedding, () => ({ unsupported: 'preview-limit' }))
+        stubEmbeddingCache()
+        transformer.pipeline.mockResolvedValue(async () => ({ data: new Float32Array([1, 0]) }))
+        await expect(h.sendChat({ preview: true })).resolves.toBe(false)
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: language.errors.previewTooLarge })
     })
 
     it('serves both kinds of local summaries during a Continue preview', async () => {

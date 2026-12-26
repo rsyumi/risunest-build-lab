@@ -70,7 +70,7 @@ pub(crate) fn load((input, max_context, rng): (LoreInput, f64, LoreRng), reserve
     write: impl FnMut(&Effect) -> Result<(), String>,
     mut count: impl FnMut(&Text) -> Result<u32, String>) -> Result<Text, String> {
     let mut selector = LoreSelection::with_policy(input, LiveCbs { expand: expand_count, write },
-        OwnerCounter(&mut count), super::lore::KeyPatterns::new(crate::render_display_regex::run_limits(None)), rng, LorePolicy::Owned);
+        OwnerCounter(&mut count), super::lore::KeyPatterns::default(), rng, LorePolicy::Owned);
     let Step::Done(LoreOutput { fragments, .. }) = selector.select(budget).map_err(failure)? else {
         return Err("lua-host-error:loadLoreBooksMain".into());
     };

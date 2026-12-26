@@ -120,10 +120,6 @@ fn abort(error: MatchAbort) -> StageError {
     }
 }
 
-/// Whether a search ran out of [`MatchLimits::time`], so that the same one would cost that time again. The other limits
-/// end a search early.
-pub(crate) fn ran_out_of_time(error: &StageError) -> bool { matches!(error, StageError::Limit(name) if name == "regex-deadline") }
-
 /// `AdvanceStringIndex`.
 fn advance(input: &[u16], index: usize, unicode: bool) -> usize {
     if !unicode || index + 1 >= input.len() { return index + 1; }

@@ -24,7 +24,6 @@ use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
 use risunest_regex::runner::{OutputLimits, Runner, ScriptRunnerConfig};
 use risunest_regex::script;
-use risunest_regex::timeout_memory::TimeoutMemory;
 use risunest_render::StyleOutcome;
 use risunest_triggers::{input::{RandomIds, TriggerInput}, runner::TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -90,21 +89,12 @@ impl DisplayScriptOutput {
     }
 }
 
-/// The rules and trigger patterns a limit stopped in a display: no later row waits for them again. Their memory is the one
-/// of the app.
+/// The rules and trigger patterns a limit stopped in a display: no later row waits for them again.
 static LIMITS: LazyLock<Mutex<Arc<OutputLimits>>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 
-fn timeout_memory() -> Arc<TimeoutMemory> { display_limits().memory() }
-
-/// The limits of one send, preview, button press or other run. They leave out the searches that ran out of time in an earlier
-/// one or in a display.
-pub(crate) fn run_limits(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<OutputLimits> {
-    Arc::new(OutputLimits::new(notice).with_memory(timeout_memory()))
-}
-
-/// A page that loads again tries every rule again. A display or a send of the page before keeps the record that it began with.
+/// A page that loads again tries every rule again. A display of the page before keeps the record that it began with.
 pub(crate) fn reset_display_limits() { *LIMITS.lock().unwrap_or_else(PoisonError::into_inner) = Arc::default(); }
 
 fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {

@@ -563,7 +563,7 @@ pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => unavailable(),
-        HostAnswer::Limit => failed("Local embedding exchange exceeded its size limit."),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("Local embedding exchange exceeded its size limit."),
         HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid local embedding response."),
     }
 }
@@ -585,7 +585,7 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
             if let Some(lost) = lost { lost(); }
             return Err(StageError::Cancelled.into());
         }
-        HostAnswer::Limit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
+        HostAnswer::Limit | HostAnswer::RequestLimit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
         _ => Text::from_str("Invalid DistilBART response.", budget)?,
     };
     Ok(HostReply::Failed { message })
@@ -628,7 +628,7 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
         HostAnswer::Value(value) => Ok((HostReply::Value(value), None)),
         HostAnswer::Failed { message } => Ok((HostReply::Failed { message }, Some(("thrown", true)))),
         HostAnswer::Lost | HostAnswer::Cancelled => failed(PLUGIN_LOST, "lost", true),
-        HostAnswer::Limit => failed("plugin-limit", "limit", false),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("plugin-limit", "limit", false),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
     }
 }
@@ -667,7 +667,7 @@ pub(super) async fn trigger_page_call(port: &HostPort, call: HostCall, cancel: &
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => Err(StageError::Cancelled),
-        HostAnswer::Limit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
+        HostAnswer::Limit | HostAnswer::RequestLimit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => Err(StageError::Invalid(Cow::Borrowed("page-call-result"))),
     }
 }
@@ -689,8 +689,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let limits = resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_else(|| crate::render_display_regex::run_limits(None));
-    let emotions = ProcessEmotions::new(limits);
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_default());
     let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
     // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
     let completion = Box::pin(drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources)).await;

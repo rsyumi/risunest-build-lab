@@ -1,7 +1,25 @@
 use crate::budget::{Budget, Error, OwnedString, OwnedVec};
+use std::{ops::Range, sync::Arc};
+
+/// The size from which a text made from a string is held once for all of its copies and parts.
+pub const SHARED_BYTES: usize = 1 << 16;
+
+/// `bytes` of one string, whose charge ends with the last text that reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct SharedString { data: Arc<OwnedString>, bytes: Range<usize> }
+impl SharedString {
+    fn as_str(&self) -> &str { &self.data.data[self.bytes.clone()] }
+}
 
 #[derive(Debug)]
-pub(crate) enum TextData { Utf8(OwnedString), Utf16(OwnedVec<u16>) }
+pub(crate) enum TextData { Utf8(OwnedString), Shared(SharedString), Utf16(OwnedVec<u16>) }
+impl TextData {
+    fn utf8(data: OwnedString) -> Self {
+        if data.data.len() < SHARED_BYTES { return Self::Utf8(data); }
+        let bytes = 0..data.data.len();
+        Self::Shared(SharedString { data: Arc::new(data), bytes })
+    }
+}
 #[derive(Debug)]
 pub struct Text { pub(crate) data: TextData, pub(crate) units: usize }
 
@@ -40,8 +58,25 @@ impl Text {
         let units = value.encode_utf16().count();
         if units > budget.0.limits.max_text_units { return Err(Error::Limit("text-units")); }
         let mut data = OwnedString::new(budget)?;
+        if value.len() >= SHARED_BYTES { data.reserve_exact(value.len())?; }
         data.extend(value)?;
-        Ok(Self { data: TextData::Utf8(data), units })
+        Ok(Self { data: TextData::utf8(data), units })
+    }
+    /// The data of a file, taken over without a copy. Its reader bounds the size, which may pass the limit of a text.
+    pub fn from_file(data: String, budget: &Budget) -> Result<Self, Error> {
+        budget.work(data.len())?;
+        let units = data.encode_utf16().count();
+        Ok(Self { data: TextData::utf8(OwnedString::adopt(data, budget)?), units })
+    }
+    /// `bytes` of a text that `as_unicode` returned, which have to start and end at a character.
+    pub fn part(&self, bytes: Range<usize>, budget: &Budget) -> Result<Self, Error> {
+        let value = &self.as_unicode().ok_or(Error::IsolatedUtf16)?[bytes.clone()];
+        let TextData::Shared(whole) = &self.data else { return Self::from_str(value, budget) };
+        if value.len() < SHARED_BYTES { return Self::from_str(value, budget); }
+        budget.work(value.len())?;
+        let start = whole.bytes.start;
+        let bytes = start + bytes.start..start + bytes.end;
+        Ok(Self { units: value.encode_utf16().count(), data: TextData::Shared(SharedString { data: whole.data.clone(), bytes }) })
     }
     /// Stores well-formed units as UTF-8 and units with an isolated surrogate as they are, as [`TextBuilder`] would,
     /// charging `work` once for the length.
@@ -79,11 +114,12 @@ impl Text {
             data.data.extend(char::decode_utf16(value.iter().copied()).map(|value| value.expect("well-formed UTF-16")));
         }
         debug_assert_eq!(data.data.capacity(), capacity);
-        Ok(Self { data: TextData::Utf8(data), units: value.len() })
+        Ok(Self { data: TextData::utf8(data), units: value.len() })
     }
     pub fn units(&self) -> Units<'_> {
         match &self.data {
             TextData::Utf8(value) => Units(UnitIter::Utf8 { iter: value.data.encode_utf16(), remaining: self.units }),
+            TextData::Shared(value) => Units(UnitIter::Utf8 { iter: value.as_str().encode_utf16(), remaining: self.units }),
             TextData::Utf16(value) => Units(UnitIter::Utf16(value.as_slice().iter().copied())),
         }
     }
@@ -114,7 +150,11 @@ impl Text {
     }
     /// Fast path only; `None` is always a valid answer, callers must fall back to `units()`.
     pub fn as_unicode(&self) -> Option<&str> {
-        match &self.data { TextData::Utf8(value) => Some(value.data.as_str()), _ => None }
+        match &self.data {
+            TextData::Utf8(value) => Some(value.data.as_str()),
+            TextData::Shared(value) => Some(value.as_str()),
+            TextData::Utf16(_) => None,
+        }
     }
     pub fn equals(&self, other: &Self) -> bool {
         if self.units != other.units { return false; }
@@ -126,6 +166,7 @@ impl Text {
     pub fn copy(&self, budget: &Budget) -> Result<Self, Error> {
         match &self.data {
             TextData::Utf8(value) => Self::from_str(value.data.as_str(), budget),
+            TextData::Shared(value) => { budget.work(1)?; Ok(Self { data: TextData::Shared(value.clone()), units: self.units }) }
             TextData::Utf16(value) => Self::from_units(value.as_slice(), budget),
         }
     }
@@ -133,12 +174,30 @@ impl Text {
         let value = self.copy(budget)?;
         if value.as_unicode().is_some() { Ok(value) } else { Err(Error::IsolatedUtf16) }
     }
+    // The string of this text alone, for a change that no copy may see.
+    fn unshare(&mut self) -> Result<(), Error> {
+        let TextData::Shared(shared) = &mut self.data else { return Ok(()) };
+        let whole = shared.bytes == (0..shared.data.data.len());
+        let own = if whole { Arc::get_mut(&mut shared.data).map(OwnedString::take).transpose()? } else { None };
+        self.data = TextData::Utf8(match own {
+            Some(own) => own,
+            None => {
+                let mut own = OwnedString::new(shared.data.budget())?;
+                own.extend(shared.as_str())?;
+                own
+            }
+        });
+        Ok(())
+    }
     pub fn append(&mut self, other: &Self) -> Result<(), Error> {
         let units = self.units.checked_add(other.units).ok_or(Error::Limit("text-units"))?;
-        let budget = match &self.data { TextData::Utf8(value) => value.budget(), TextData::Utf16(value) => value.budget() }.clone();
+        let budget = match &self.data {
+            TextData::Utf8(value) => value.budget(), TextData::Shared(value) => value.data.budget(), TextData::Utf16(value) => value.budget(),
+        }.clone();
         if units > budget.0.limits.max_text_units { return Err(Error::Limit("text-units")); }
-        if let (TextData::Utf8(left), TextData::Utf8(right)) = (&mut self.data, &other.data) {
-            left.extend(right.data.as_str())?;
+        self.unshare()?;
+        if let (TextData::Utf8(left), Some(right)) = (&mut self.data, other.as_unicode()) {
+            left.extend(right)?;
             self.units = units;
             return Ok(());
         }
@@ -256,8 +315,8 @@ impl Text {
     pub fn trim(&self, budget: &Budget) -> Result<Self, Error> { self.trim_edges(true, true, budget) }
     fn trim_edges(&self, leading: bool, trailing: bool, budget: &Budget) -> Result<Self, Error> {
         match &self.data {
-            TextData::Utf8(value) => {
-                let text = value.data.as_str();
+            TextData::Utf8(_) | TextData::Shared(_) => {
+                let text = self.as_unicode().expect("Unicode storage");
                 budget.work(text.len())?;
                 let mut first = 0;
                 if leading {
@@ -275,7 +334,7 @@ impl Text {
                         last = first + byte;
                     }
                 }
-                Self::from_str(&text[first..last], budget)
+                self.part(first..last, budget)
             }
             TextData::Utf16(value) => {
                 let values = value.as_slice();
