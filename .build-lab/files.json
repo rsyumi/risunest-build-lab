@@ -15225,8 +15225,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_tests.rs",
       "mode": "100644",
-      "bytes": 547022,
-      "sha256": "ddc7a58aa0badbe1b2b78ada78c8efc89af2f2d075cf4ab203e159ecb9ffe5bd"
+      "bytes": 546982,
+      "sha256": "0b75cb18fd1e1e97eaf1ee635cb4e93577448504f82bb0563051dfb489385efa"
     },
     {
       "path": "src-tauri/src/native_generation/page_model.rs",
@@ -15403,12 +15403,6 @@
       "sha256": "b72ded8a3458ddfb4fefe579f6598b30dc66ca04bbe32b9277bf73a9664f8eac"
     },
     {
-      "path": "src-tauri/src/native_generation/review_tests.rs",
-      "mode": "100644",
-      "bytes": 23859,
-      "sha256": "578ee8808c7332aba4bfe91a8e9e9a887446bd1711f16eea551dec375fef973a"
-    },
-    {
       "path": "src-tauri/src/native_generation/rng.rs",
       "mode": "100644",
       "bytes": 3049,
@@ -15549,8 +15543,8 @@
     {
       "path": "src-tauri/src/native_generation/tool_send_families_tests.rs",
       "mode": "100644",
-      "bytes": 48723,
-      "sha256": "4c6ebae4936e45edc7b8fc06447e7d1bc52aabea89eed5410d0e8f51058bfd2e"
+      "bytes": 45728,
+      "sha256": "6c9a393a974b9dcc19fc1b0fbcb044534d1b9ac31ac7cd666924c9490c4fefbc"
     },
     {
       "path": "src-tauri/src/native_generation/tools.rs",
@@ -21075,8 +21069,8 @@
     {
       "path": "src/lib/SideBars/SideChatList.svelte",
       "mode": "100644",
-      "bytes": 31602,
-      "sha256": "afb818b2d3d7472d8084899619d7d2df14d8e5f988b41bda759d4a9ace8be303"
+      "bytes": 32015,
+      "sha256": "8399ffefb1918dbb142fe8d98e0adba741465c4d3c0e9db2a959eafe812c761e"
     },
     {
       "path": "src/lib/SideBars/Sidebar.svelte",
@@ -21179,6 +21173,18 @@
       "mode": "100644",
       "bytes": 1532,
       "sha256": "c4f4d6b4ab7d8ea1c3c546a3c2e7a8eb293ce45d818be9b846eefe8024d0a26e"
+    },
+    {
+      "path": "src/lib/SideBars/chatFolderFolds.svelte.ts",
+      "mode": "100644",
+      "bytes": 3143,
+      "sha256": "79d923ad7a18161b1f9640d180cf9ddfb673e318caa59a18999a5e2fe13b8e08"
+    },
+    {
+      "path": "src/lib/SideBars/chatFolderFolds.test.ts",
+      "mode": "100644",
+      "bytes": 2274,
+      "sha256": "326618f2d35b0eff1e60e0ca925c8caed1bbbb8073d57c598562f8df0f08a973"
     },
     {
       "path": "src/lib/SideBars/chatListExpansion.svelte.ts",
@@ -30849,8 +30855,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 201609,
-      "sha256": "ad9f2633ed5c4f18fdfdc7a7fe57324053c5d175bd53080d3807bb96af0f3da3"
+      "bytes": 204091,
+      "sha256": "0718fc1ab0f2cda1009b9fc8df82ab02abf16315b913fac1cf23de602538a738"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",
@@ -31545,8 +31551,8 @@
     {
       "path": "tests/browser/chatList.browser.spec.ts",
       "mode": "100644",
-      "bytes": 18041,
-      "sha256": "19af913ba3fef13a60d290fb54ffecef887ec3670594707f8f040712d501a424"
+      "bytes": 19518,
+      "sha256": "458856409a426ac2475721def6b735743eac9511ae9fa80ebb619f7a449f073e"
     },
     {
       "path": "tests/browser/chatList.html",
@@ -31557,14 +31563,14 @@
     {
       "path": "tests/browser/chatList.ts",
       "mode": "100644",
-      "bytes": 749,
-      "sha256": "c811db6175a6c36785d8148dfdc02f09e5acad6e146d5af83c612168491684e6"
+      "bytes": 899,
+      "sha256": "9e6a9ea5f39a8bc86e286ebe645ad6ca5f90a87fab50788b6d0e60667517928e"
     },
     {
       "path": "tests/browser/chatListAdapters.svelte.ts",
       "mode": "100644",
-      "bytes": 1599,
-      "sha256": "cbe055de617df44711ac54adadcee22874b490d8e5b3ed32a266450696c529e9"
+      "bytes": 3119,
+      "sha256": "9ba2228ad9f4e71401cb69686992323f0f7e21971d4227ddec046e234fd00712"
     },
     {
       "path": "tests/browser/chatPane.browser.spec.ts",
@@ -31953,8 +31959,8 @@
     {
       "path": "tests/browser/vite.config.ts",
       "mode": "100644",
-      "bytes": 7119,
-      "sha256": "d5e9217e475a33c7279591f74c1caba9ef65dae95cd76b139e2901d5a36d182e"
+      "bytes": 7350,
+      "sha256": "935224720f7a3aa49377f6a56b7d386111e0dcd05a41ec04c4e47b146cdb75ca"
     },
     {
       "path": "tests/browser/youtubeEmbed.browser.spec.ts",
