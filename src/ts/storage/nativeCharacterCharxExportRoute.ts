@@ -2,10 +2,11 @@ import { prepareCharacterPortraitRendition } from './characterPortraitRendition'
 import { save } from './fileSelection'
 
 import { isTauriIOS, isTauriAndroid, isTauriDesktop } from '../platform'
-import type { CharacterDetail, DataRevision } from './persistentDataStore'
+import type { CharacterDetail, PersistentRevisionLease } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { readPinnedCharacterDetail } from './persistentRecordIterator'
 import {
+    runNativeCharacterExportWithFallback,
     runNativeCharacterCharxExport,
     type NativeCharacterCharxExportInput,
     type NativeFileJobOptions,
@@ -14,6 +15,7 @@ import {
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import {
     runNativeContentExport,
+    withNativeContentExportPin,
     type NativeContentExportPickerDependencies,
 } from './nativeContentExportPicker'
 
@@ -42,10 +44,7 @@ interface NativeCharacterCharxExportRouteDependencies {
         container: NativeCharacterCharxPickerInput['container'],
     ): Promise<string | null>
     runtime(): NativeCharacterCharxExportRuntime
-    readCharacter(
-        characterId: string,
-        revision: DataRevision,
-    ): Promise<CharacterDetail>
+    acquireCurrentRevision(): Promise<PersistentRevisionLease>
     preparePortrait?: typeof prepareCharacterPortraitRendition
     runExport(
         input: NativeCharacterCharxExportInput,
@@ -67,12 +66,7 @@ const productionDependencies: NativeCharacterCharxExportRouteDependencies = {
             ],
         }),
     runtime: getPersistentDataRuntime,
-    readCharacter: (characterId, revision) =>
-        readPinnedCharacterDetail(
-            getPersistentDataStore(),
-            characterId,
-            revision,
-        ),
+    acquireCurrentRevision: () => getPersistentDataStore().acquireCurrentRevision(),
     preparePortrait: prepareCharacterPortraitRendition,
     runExport: runNativeCharacterCharxExport,
 }
@@ -87,24 +81,24 @@ export async function exportNativeCharacterCharxFromPicker(
         flushReason: 'native-character-charx-export',
         chooseDestination: name => dependencies.chooseDestination(name, input.container),
     }, options, dependencies, 'dialog', async (flow, options) => {
-        const character = await dependencies.readCharacter(input.characterId, flow.expectedRevision)
-        const projected = input.projectCharacter(character)
-        const rendition = input.container === 'appended-charx-jpeg'
-            ? await dependencies.preparePortrait?.(character, flow.expectedRevision, 'appended-charx-jpeg', options.signal) : undefined
-        try {
-            options.signal?.throwIfAborted()
-            return await dependencies.runExport(
-                {
-                    characterId: input.characterId,
-                    destination: flow.destination,
-                    expectedRevision: flow.expectedRevision,
-                    ...(rendition ? { portraitRendition: rendition.descriptor } : {}),
-                    ...(input.container ? { container: input.container } : {}),
-                    card: projected.card,
-                    module: projected.module,
-                },
-                options,
-            )
-        } finally { await rendition?.release() }
+        const request = {
+            characterId: input.characterId,
+            destination: flow.destination,
+            ...(input.container ? { container: input.container } : {}),
+        }
+        const preparePortrait = input.container ? dependencies.preparePortrait : undefined
+        return runNativeCharacterExportWithFallback(options.signal, project => {
+            if (!project && !preparePortrait) return dependencies.runExport(request, options)
+            return withNativeContentExportPin(dependencies.acquireCurrentRevision, async (reader, lease) => {
+                const character = await readPinnedCharacterDetail(reader, input.characterId)
+                const rendition = await preparePortrait?.(character, reader, 'appended-charx-jpeg', options.signal)
+                try {
+                    const pinned = { ...request, lease, ...(rendition ? { portraitRendition: rendition.descriptor } : {}) }
+                    return await dependencies.runExport(
+                        project ? { ...pinned, ...input.projectCharacter(character) } : pinned, options,
+                    )
+                } finally { await rendition?.release() }
+            })
+        })
     })
 }

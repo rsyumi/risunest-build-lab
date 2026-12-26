@@ -478,3 +478,9 @@ export async function checkOutputProcessing(fixture: OutputFixture, replacesList
         await writing
     }
 }
+
+/** Runs one of the cases beside another kind of send, and returns the rows it expects before the reply. */
+export async function repeatSaves(name: keyof typeof repeatedSaves, saves: RepeatedSaves): Promise<string[]> {
+    const rows = saves.chat.message.map(row => row.data)
+    return (await repeatedSaves[name](saves))(rows)
+}

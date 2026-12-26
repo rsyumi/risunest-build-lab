@@ -6,6 +6,7 @@
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { ChatEditorDraft } from 'src/ts/chatEditorDrafts'
+    import { registerDisplayRefreshTarget } from 'src/ts/process/displayRenderActivity'
 
     let {
         message,
@@ -155,6 +156,7 @@
         })
     })
 
+    onDestroy(registerDisplayRefreshTarget(() => idx, () => {}))
     onDestroy(() => {
         chatMountProbe.pendingDisplays.delete(instanceId)
         chatMountProbe.closeEditors.delete(instanceId)
@@ -173,6 +175,7 @@
     data-candidate-total={totalPages}
     data-refresh-count={refreshCount}
     data-restored-draft={restored?.draft}
+    data-projected={parserProjection && `${parserProjection.chatID} of ${parserProjection.totalMessages}: ${parserProjection.messages[parserProjection.projectedChatID]?.data}`}
 ></div>
 {#if windowDialog}
     <ChatWindowLayer><span data-window-dialog={instanceId}></span></ChatWindowLayer>
