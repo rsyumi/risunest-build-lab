@@ -543,8 +543,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 63652,
-      "sha256": "d6b29049301c9581ac7e14308a4e0b420ffe2fdf3a85a328c8b8c48d5f8a34f9"
+      "bytes": 64890,
+      "sha256": "435eb17c6a7c968f69a17b5f6d06bfc4ae083f4e5a035eb763744eed59d0f6df"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -591,8 +591,8 @@
     {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18710,
-      "sha256": "d8a91d4b51ace39f4f88182b0d6e48ea9990994746bfc8ac390ba2de915753dd"
+      "bytes": 18866,
+      "sha256": "501ec124ca14897259c39e7a907502e95b931dc5cb6ad2090d8d730bae86fe47"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -633,14 +633,20 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 9052,
-      "sha256": "efd32724caed9a0ba90b5ee5dca939b25c614565ff8776cf74898af5612278c2"
+      "bytes": 9288,
+      "sha256": "e93b988463e1aeda8b5a6371a3e215f74bd5cc00181d9d1a3b1b13c22138f9c3"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
       "mode": "100644",
       "bytes": 2406,
       "sha256": "dd760182c9457bb32b9f9d634fb91edd1a178570f9b78b051b0525b80d3291f7"
+    },
+    {
+      "path": "benchmarks/ios/native/src/phone.rs",
+      "mode": "100644",
+      "bytes": 7686,
+      "sha256": "c6dc9d9cee77c89927ceb5dcb6846db9a25b71f8a6cbcb365a9aa6f4ddb20c7a"
     },
     {
       "path": "benchmarks/ios/native/src/schema_upgrade.rs",
@@ -665,6 +671,12 @@
       "mode": "100644",
       "bytes": 973,
       "sha256": "41610d89cddcb3d9a7ff3a2c8a3bfba6129556c79f12afbe82fc42ec9c64ce95"
+    },
+    {
+      "path": "benchmarks/ios/phoneMeasurement.ts",
+      "mode": "100644",
+      "bytes": 4588,
+      "sha256": "619442e32c6d7d27110bf8ceb878430fe3b9da5eff7884f55952c7a469828428"
     },
     {
       "path": "benchmarks/ios/pickerContracts.ts",
@@ -1229,6 +1241,24 @@
       "mode": "100644",
       "bytes": 6029,
       "sha256": "cdfb4a0e21d22e3ec0f2f387d513ca8316ee3338e0dfdded1a5ee9501a28e466"
+    },
+    {
+      "path": "benchmarks/phone/android.rs",
+      "mode": "100644",
+      "bytes": 22651,
+      "sha256": "a7b319a9796d7a06a5cc4508d23e4c9d3809eee3da81486b853efc450f6ba24d"
+    },
+    {
+      "path": "benchmarks/phone/page.mjs",
+      "mode": "100644",
+      "bytes": 12333,
+      "sha256": "921065454595ac347a3cb6cd8f04c85318ea6f26b5745db999dbfd676dca74db"
+    },
+    {
+      "path": "benchmarks/phone/provider.rs",
+      "mode": "100644",
+      "bytes": 4353,
+      "sha256": "0633513012a1baa21f6e86bcd699569df2b2945028ea3a3115e5abb3db8c1cfa"
     },
     {
       "path": "benchmarks/plugin-review/android-profile.gradle",
@@ -18795,14 +18825,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 197288,
-      "sha256": "a4e6ff2634102d5de2bf3f433d734dfc303b1e08416b7ec242e9e7086c6919e9"
+      "bytes": 189943,
+      "sha256": "10d737e2f6c4ce553b544990558222d901d8624486e6fb5bf20662b654ef7809"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 303567,
-      "sha256": "6a54e2cf3a7ad5b2c3b90e7702fad54ce717deae602dfdc9de63ed35ed9e0d69"
+      "bytes": 288513,
+      "sha256": "ff9b573d39805f6a684159f06df10bc4c528397e092a71fea22cfc5ab7e88bda"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -21069,8 +21099,8 @@
     {
       "path": "src/lib/SideBars/SideChatList.svelte",
       "mode": "100644",
-      "bytes": 32015,
-      "sha256": "8399ffefb1918dbb142fe8d98e0adba741465c4d3c0e9db2a959eafe812c761e"
+      "bytes": 31602,
+      "sha256": "afb818b2d3d7472d8084899619d7d2df14d8e5f988b41bda759d4a9ace8be303"
     },
     {
       "path": "src/lib/SideBars/Sidebar.svelte",
@@ -21173,18 +21203,6 @@
       "mode": "100644",
       "bytes": 1532,
       "sha256": "c4f4d6b4ab7d8ea1c3c546a3c2e7a8eb293ce45d818be9b846eefe8024d0a26e"
-    },
-    {
-      "path": "src/lib/SideBars/chatFolderFolds.svelte.ts",
-      "mode": "100644",
-      "bytes": 3143,
-      "sha256": "79d923ad7a18161b1f9640d180cf9ddfb673e318caa59a18999a5e2fe13b8e08"
-    },
-    {
-      "path": "src/lib/SideBars/chatFolderFolds.test.ts",
-      "mode": "100644",
-      "bytes": 2274,
-      "sha256": "326618f2d35b0eff1e60e0ca925c8caed1bbbb8073d57c598562f8df0f08a973"
     },
     {
       "path": "src/lib/SideBars/chatListExpansion.svelte.ts",
@@ -24105,14 +24123,14 @@
     {
       "path": "src/ts/platform.testSupport.ts",
       "mode": "100644",
-      "bytes": 2055,
-      "sha256": "112de15c9c00cde527e1d07e4e8d6abcadf1e6baa1f86d0b8cc5348b363f12da"
+      "bytes": 1947,
+      "sha256": "dfbe4d73026cbcead40e5fbe10d4ccbb86a33e7db3d94fcf1845f1faed5b495f"
     },
     {
       "path": "src/ts/platform.ts",
       "mode": "100644",
-      "bytes": 5655,
-      "sha256": "58990e16c336f5d6a7a4effdc9da37e05606934b317a856fd3fab808e9ec1984"
+      "bytes": 5473,
+      "sha256": "a8356d2e9991fa84a4bae1bb13e2a4f7f0cdf2ad78a5ff38624b96b5f5af671d"
     },
     {
       "path": "src/ts/playgroundCharacter.ts",
@@ -30855,8 +30873,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 204091,
-      "sha256": "0718fc1ab0f2cda1009b9fc8df82ab02abf16315b913fac1cf23de602538a738"
+      "bytes": 201609,
+      "sha256": "ad9f2633ed5c4f18fdfdc7a7fe57324053c5d175bd53080d3807bb96af0f3da3"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",
@@ -31485,8 +31503,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 980,
-      "sha256": "726f9946c352cb78ad25be58cf4ea8dcf52b5836f404d2214537b10145c80684"
+      "bytes": 706,
+      "sha256": "52e8722ff2a49ab6e583ef0d307c09a0baed243127fb789713129eb8cd7d903a"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -31551,8 +31569,8 @@
     {
       "path": "tests/browser/chatList.browser.spec.ts",
       "mode": "100644",
-      "bytes": 19518,
-      "sha256": "458856409a426ac2475721def6b735743eac9511ae9fa80ebb619f7a449f073e"
+      "bytes": 18041,
+      "sha256": "19af913ba3fef13a60d290fb54ffecef887ec3670594707f8f040712d501a424"
     },
     {
       "path": "tests/browser/chatList.html",
@@ -31563,14 +31581,14 @@
     {
       "path": "tests/browser/chatList.ts",
       "mode": "100644",
-      "bytes": 899,
-      "sha256": "9e6a9ea5f39a8bc86e286ebe645ad6ca5f90a87fab50788b6d0e60667517928e"
+      "bytes": 749,
+      "sha256": "c811db6175a6c36785d8148dfdc02f09e5acad6e146d5af83c612168491684e6"
     },
     {
       "path": "tests/browser/chatListAdapters.svelte.ts",
       "mode": "100644",
-      "bytes": 3119,
-      "sha256": "9ba2228ad9f4e71401cb69686992323f0f7e21971d4227ddec046e234fd00712"
+      "bytes": 1599,
+      "sha256": "cbe055de617df44711ac54adadcee22874b490d8e5b3ed32a266450696c529e9"
     },
     {
       "path": "tests/browser/chatPane.browser.spec.ts",
@@ -31605,8 +31623,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 6528,
-      "sha256": "784291b99a75c8f73c91eae36499b7a98c6d882fcb5736b97f63ae8876d4da16"
+      "bytes": 1608,
+      "sha256": "7d01f4c9a65720c0db140617094bbdf0b9fec56892dcf1eade4e4f87fc34ba8e"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -31623,8 +31641,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 3577,
-      "sha256": "9286939f59813c65edae4cbb2949ec354c7bbb6a6a89d7f9f199cf23dbee9778"
+      "bytes": 2282,
+      "sha256": "dfa56d130e52c965b019ca482219640e7fa882704b5fe35f6def0da6b970e743"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
@@ -31959,8 +31977,8 @@
     {
       "path": "tests/browser/vite.config.ts",
       "mode": "100644",
-      "bytes": 7350,
-      "sha256": "935224720f7a3aa49377f6a56b7d386111e0dcd05a41ec04c4e47b146cdb75ca"
+      "bytes": 7119,
+      "sha256": "d5e9217e475a33c7279591f74c1caba9ef65dae95cd76b139e2901d5a36d182e"
     },
     {
       "path": "tests/browser/youtubeEmbed.browser.spec.ts",
@@ -35755,8 +35773,8 @@
     {
       "path": "benchmarks/ios/README.md",
       "mode": "100644",
-      "bytes": 2117,
-      "sha256": "09d8fa638e9a35d51bcb762f7fc3cc183e310d46203462f2106dd9363e6be271",
+      "bytes": 2979,
+      "sha256": "674c7a037d237a48eae1e29f930832c2c3628936f42bc3463c0ee4e7a96a2ed0",
       "reason": "explanatory-document"
     },
     {
