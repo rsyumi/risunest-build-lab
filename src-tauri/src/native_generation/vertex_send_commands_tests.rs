@@ -158,6 +158,53 @@ async fn vertex_capture_excludes_credentials_and_auth_echoes_with_masking_off() 
 }
 
 #[tokio::test]
+async fn recorded_requests_carry_the_reply_they_were_sent_for() {
+    use crate::native_generation::hypa_http_tests::isolate_loopback_test;
+    use risunest_network_log::{Query, Recorder, Replies, Settings};
+
+    if isolate_loopback_test(concat!(module_path!(), "::recorded_requests_carry_the_reply_they_were_sent_for")) { return; }
+    let _guard = VERTEX_SENDS.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let recorder = Recorder::open(directory.path().join("recent"), directory.path().join("retained")).unwrap();
+    recorder.configure(Settings { enabled: true, ..Default::default() }).unwrap();
+    risunest_network_log::install(recorder.clone());
+
+    let parts = |parts: Value| Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":parts}}]}).to_string().into_bytes() };
+    let server = loopback::serve(vec![
+        // The first reply: a token, a failed try, its retry and the fallback model.
+        minted(MINTED), Reply::Respond { status: "503 Service Unavailable", body: b"Busy".to_vec() },
+        Reply::Respond { status: "403 Forbidden", body: b"Rejected".to_vec() },
+        Reply::Respond { status: "200 OK", body: br#"{"message":{"role":"assistant","content":"Fallback."},"done":true}"#.to_vec() },
+        // The second reply: a tool round and the round after it.
+        parts(json!([{"functionCall":{"id":"first","name":"rollDice","args":{"notation":"1d1"}}}])), parts(json!([{"text":"Done."}])),
+    ]).await;
+    let mut root = vertex_root("replies", synthetic_key(), 1);
+    root["ollamaURL"] = json!(server.origin);
+    root["ollamaModel"] = json!("synthetic");
+    root["modules"] = json!([{"id":"tool","mcp":{"url":"internal:dice"}}]);
+    root["enabledModules"] = json!(["tool"]);
+    let mut harness = widened_harness(json!({"aiModel":"gemini-2.5-flash-vertex","fallbackModels":{"model":["","ollama-hosted"]}}), root);
+    let mut replies = Vec::new();
+    for sources in [vec!["native-generation-ollama", "native-generation-vertex", "native-generation-vertex", "native-generation-vertex-token"],
+        vec!["native-generation-vertex", "native-generation-vertex"]] {
+        let mut ready = harness.ready().await;
+        ready.set_vertex_test_origin(&server.origin, NOW);
+        ready.attach_tools(crate::native_mcp::tests::standard().as_ref().clone());
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+        let reply = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+        let mut found = recorder.list(Query { replies: Replies::One(reply.clone()), ..Query::default() }).unwrap().items
+            .into_iter().map(|item| item.source).collect::<Vec<_>>();
+        found.sort();
+        assert_eq!(found, sources);
+        replies.push(reply);
+    }
+    assert_ne!(replies[0], replies[1]);
+    assert_eq!(server.requests().len(), 6);
+    recorder.shutdown();
+}
+
+#[tokio::test]
 async fn vertex_cache_isolated_by_credentials() {
     let _guard = VERTEX_SENDS.lock().await;
     use crate::persistent_store::{RootMutation, WorkingSetCommit};

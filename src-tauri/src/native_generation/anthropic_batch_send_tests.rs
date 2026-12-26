@@ -110,6 +110,45 @@ async fn batch_continue_stop_before_the_first_snapshot_keeps_the_original_tail()
 }
 
 #[tokio::test]
+async fn a_stopped_batch_records_its_status_read_and_its_cancel_with_the_reply() {
+    use crate::native_generation::hypa_http_tests::isolate_loopback_test;
+    use risunest_network_log::{Query, Recorder, Settings};
+
+    if isolate_loopback_test(concat!(module_path!(), "::a_stopped_batch_records_its_status_read_and_its_cancel_with_the_reply")) { return; }
+    let directory = tempfile::tempdir().unwrap();
+    let recorder = Recorder::open(directory.path().join("recent"), directory.path().join("retained")).unwrap();
+    recorder.configure(Settings { enabled: true, ..Default::default() }).unwrap();
+    risunest_network_log::install(recorder.clone());
+    let (_, oracle) = buffered_oracle(ANTHROPIC_CASES, ANTHROPIC_CAPTURE);
+    let first = &oracle["cases"][0]["result"];
+    let server = serve(vec![
+        Reply::Respond { status: "200 OK", body: br#"{"id":"msgbatch_pending"}"#.to_vec() }, Reply::HoldHeaders,
+        Reply::Respond { status: "200 OK", body: br#"{"processing_status":"canceling"}"#.to_vec() },
+    ]).await;
+    let mut database = buffered_oracle_database(first, first, &server.origin);
+    database["claudeAPIKey"] = json!(KEY);
+    database["claudeBatching"] = json!(true);
+    let mut harness = setup_database(database);
+    let mut ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin));
+    ready.set_anthropic_batch_test_timing(0, 0, 5_000);
+    let task = harness.execute(ready);
+    server.seen().await;
+    server.seen().await;
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    assert_eq!(phase(&finish(task).await), Phase::Cancelled);
+    let rows = recorder.list(Query::default()).unwrap().items;
+    let mut paths = rows.iter().map(|row| (row.method.as_str(), row.url.strip_prefix(&server.origin).unwrap())).collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(paths, [("GET", "/v1/messages/batches/msgbatch_pending"), ("POST", "/v1/messages/batches"),
+        ("POST", "/v1/messages/batches/msgbatch_pending/cancel")]);
+    assert!(rows[0].reply_id.is_some());
+    assert!(rows.iter().all(|row| row.reply_id == rows[0].reply_id));
+    recorder.shutdown();
+}
+
+#[tokio::test]
 async fn replay_send_oracle() {
     let (definitions, oracle) = buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/native-generation/anthropic/batch-send.cases.json"),

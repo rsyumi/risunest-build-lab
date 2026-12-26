@@ -100,7 +100,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     if port.is_none() && plan.needs_plugin_port() {
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
-    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
+    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors, reply_id: None };
     let mut session = match tool_session(plan.risu_access, context.plugin_port.clone(), &transport).await {
         Ok(session) => session,
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
