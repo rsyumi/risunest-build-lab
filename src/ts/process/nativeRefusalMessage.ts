@@ -6,10 +6,6 @@ const requestSizes = new Set([
     'request-bytes', 'request-body-bytes', 'limit:request-bytes', 'limit:request-body-bytes',
 ])
 
-// The files that fit in a request, in MB, and in one that passes between the core and this page.
-const requestFiles = '90'
-const pageRequestFiles = '45'
-
 // The sizes only a reply can pass.
 const replySizes = new Set([
     'encoded-bytes', 'layer-decoded-bytes', 'total-decoded-bytes', 'buffered-body-bytes', 'decoded-text-bytes', 'line-bytes',
@@ -50,16 +46,9 @@ function message(form: 'unsupported' | 'interaction', name: string | null | unde
     return texts[form].replace('{0}', () => part(name))
 }
 
-/** What the user reads when a request is too large to be given to a plugin. */
-export function pluginRequestTooLargeMessage(): string {
-    return language.errors.requestTooLarge.replace('{0}', pageRequestFiles)
-}
-
 /** What the user reads when the app cannot generate a reply for the reason `name`. */
 export function unsupportedReplyMessage(name?: string | null): string {
-    if (name && requestSizes.has(name)) return language.errors.requestTooLarge.replace('{0}', requestFiles)
-    if (name === 'limit:page-request') return pluginRequestTooLargeMessage()
-    if (name === 'preview-limit') return language.errors.previewTooLarge
+    if (name && requestSizes.has(name)) return language.errors.requestTooLarge
     if (name && replySizes.has(name)) return language.risuNest.nativeGeneration.replyLimit
     return message('unsupported', name)
 }

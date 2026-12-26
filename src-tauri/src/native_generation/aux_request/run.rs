@@ -45,8 +45,7 @@ impl Answer {
 pub(in crate::native_generation) fn plugin_error(detail: Option<&str>, message: Option<Vec<u16>>, budget: &Budget) -> Result<HostReply, StageError> {
     let message = match message {
         Some(message) => Text::from_units(&message, budget)?,
-        None if detail == Some(REQUEST_LIMIT) => return Err(StageError::Limit("page-request".into())),
-        None if detail == Some("limit") => Text::from_str("Plugin response exceeded the size limit", budget)?,
+        None if detail == Some("limit") => Text::from_str("Plugin request exceeded the size limit", budget)?,
         None => Text::from_str("Invalid plugin response", budget)?,
     };
     Ok(HostReply::Failed { message })
@@ -305,8 +304,10 @@ impl<'a> Accept<'a> {
 #[async_trait]
 impl OutputSink for Accept<'_> {
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { Some(self.ready_at) }
-    fn stream_ready(&self) -> Option<ollama_transport::StreamReady> {
-        self.progress.map(|_| Box::pin(tokio::time::sleep_until(self.ready_at)) as ollama_transport::StreamReady)
+    async fn stream_due(&mut self, pending: bool) -> StreamDue {
+        if !pending || self.progress.is_none() { std::future::pending::<()>().await; }
+        tokio::time::sleep_until(self.ready_at).await;
+        StreamDue::Snapshot
     }
     async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {

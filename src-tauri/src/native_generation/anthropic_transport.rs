@@ -314,7 +314,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
         else { ("anthropic_http", "native-generation-anthropic") };
     http::intercept(&mut built.spec, label, http::BodyForm::Object, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange(built.into_spec(), limits, context, source).await?;
+    let opened = http::exchange(built.spec, limits, context, source).await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
@@ -408,7 +408,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let mut overload = OverloadRetry::new(&built.spec, config.attempt_rule(), budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange_streamed(built.into_spec(), limits, context, "native-generation-anthropic", None).await?;
+    let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let mut status = opened.status;
     if status != 200 {
         let body = http::read_body_text(opened, limits, context).await?;
@@ -421,24 +421,12 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let mut body = opened.into_body(limits.streamed(), context)?;
     let mut session = StreamSession::new().retrying_overload(overload.available());
     let at = |error| transport::at(Stage::StreamJson, error);
+    let shown = |session: &StreamSession| reply_keys.output(session.snapshot(budget).map_err(at)?, budget).map(Value::Text);
     let mut pending = false;
     let result = loop {
         transport::next_read(budget)?;
-        let part = {
-            let pull = body.pull(&context.cancel);
-            tokio::pin!(pull);
-            loop {
-                let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() else { break pull.await };
-                tokio::select! { biased;
-                    _ = ready => {
-                        if delivery.stream_stopping() { break Err(DecodeError::Cancelled); }
-                        publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
-                        pending = delivery.stream_kept()?;
-                    }
-                    part = &mut pull => break part,
-                }
-            }
-        };
+        let part = delivery.read_part(body.pull(&context.cancel), &mut pending, limits, || shown(&session)).await?
+            .unwrap_or(Err(DecodeError::Cancelled));
         let part = match part {
             Ok(Some(part)) => part,
             Ok(None) => break Ok(()),
@@ -466,12 +454,12 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
             session = StreamSession::new().retrying_overload(overload.available());
         }
         if delivery.stream_ready_at().is_some() { pending = true; }
-        else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
+        else { delivery.publish_snapshot(shown(&session)?, limits, false, false).await?; }
     };
     drop(body);
     if result.is_err() {
-        if pending && !context.cancel.is_cancelled() {
-            publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
+        if !context.cancel.is_cancelled() {
+            delivery.settle_stream(pending.then(|| shown(&session)).transpose()?, limits).await?;
         }
         return result;
     }
