@@ -16839,8 +16839,8 @@
     {
       "path": "src-tauri/src/persistent_store/tests/archive_receive_tests.rs",
       "mode": "100644",
-      "bytes": 96054,
-      "sha256": "5ffd8d936e106329796b8a48088f3ae673dba3bef0a3a1aaf841bc97fcf659f8"
+      "bytes": 103491,
+      "sha256": "5a601c09ca967402ba42e4b9f1951ffc3f7c944516ce026d862610bdd5a12bac"
     },
     {
       "path": "src-tauri/src/persistent_store/tests/archive_residency_tests.rs",
@@ -18795,14 +18795,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 194025,
-      "sha256": "89ea0db3bc6ebad1c55c0191457402ad4d5dd8dc14feb08aaa6c12c1b80cc4cc"
+      "bytes": 189943,
+      "sha256": "10d737e2f6c4ce553b544990558222d901d8624486e6fb5bf20662b654ef7809"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 296400,
-      "sha256": "75282a0b8f767bbb4b142e34455b183bc5f19fb13ea3f16b3866d1e800e2df82"
+      "bytes": 288513,
+      "sha256": "ff9b573d39805f6a684159f06df10bc4c528397e092a71fea22cfc5ab7e88bda"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -31593,8 +31593,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 4355,
-      "sha256": "bb976362bee9b838492cd379b734c2b4bc32f034ec0f4e9801e1f92b1f5c0eca"
+      "bytes": 1608,
+      "sha256": "7d01f4c9a65720c0db140617094bbdf0b9fec56892dcf1eade4e4f87fc34ba8e"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -31611,8 +31611,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 3452,
-      "sha256": "15b6548ab81a09b7b0ebea0be6c9ce68c7bb4abae3187d3d9d2142e0d87ed37a"
+      "bytes": 2282,
+      "sha256": "dfa56d130e52c965b019ca482219640e7fa882704b5fe35f6def0da6b970e743"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",

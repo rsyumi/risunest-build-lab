@@ -1,8 +1,7 @@
 import '../../src/styles.css'
 import { mount } from 'svelte'
 import Chats from '../../src/lib/ChatScreens/Chats.svelte'
-import { PersistentConversationViewportSource, SynchronousSessionConversationViewportSource } from '../../src/ts/conversationViewportSource'
-import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
+import { PersistentConversationViewportSource } from '../../src/ts/conversationViewportSource'
 import type { character, Message } from '../../src/ts/storage/database.svelte'
 
 const list = document.createElement('div')
@@ -21,28 +20,10 @@ const source = new PersistentConversationViewportSource({
 const owner = { type: 'character', name: 'Synthetic', chaId: 'synthetic-character', chatPage: 0, firstMessage: '', alternateGreetings: [],
     customscript: [], triggerscript: [], globalLore: [], additionalAssets: [], emotionImages: [],
     chats: [{ id: 'synthetic-chat', message: [], note: '', name: '', localLore: [] }] } as unknown as character
-// With `?whole` the page holds the whole chat, and a changed message keeps its row.
-const conversation = owner.chats[0]
-const session = new URLSearchParams(location.search).has('whole') ? new ActiveConversationSession({
-    characterId: owner.chaId, conversationId: conversation.id!, conversation, storeRevision: revision, measureMessage: () => 1,
-}) : null
-if (session) conversation.message = rows
-const viewportSource = session
-    ? new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character: owner, conversation }) }) : source
-const chats = mount(Chats, { target: list, props: { currentCharacter: owner, viewportSource, onReroll: () => {}, unReroll: () => {}, currentUsername: 'User', userIcon: '' } })
+mount(Chats, { target: list, props: { currentCharacter: owner, viewportSource: source, onReroll: () => {}, unReroll: () => {}, currentUsername: 'User', userIcon: '' } })
 
 export const chatPlace = {
     list,
-    jumpToLatest: () => chats.jumpToLatestMessage(),
-    /** Changes the last message where it is. */
-    changeLast(height: number) {
-        session!.replaceRange(session!.positionAt(29), 1, [{ ...rows[29], data: String(height) }])
-    },
-    /** Stores the chat without the message that stands at the given index. */
-    remove(index: number) {
-        rows = rows.toSpliced(index, 1)
-        source.installProjection(++revision, rows.length, true)
-    },
     /** Stores the chat with its last message removed or replaced by one of the given height. */
     replaceLast(id: string, height?: number) {
         rows = [...rows.filter(({ chatId }) => chatId !== id).slice(0, 29), ...height === undefined ? [] : [{ role: 'char', data: String(height), chatId: id } as Message]]
