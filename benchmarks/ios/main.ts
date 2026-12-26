@@ -90,6 +90,11 @@ async function main() {
     return;
   }
   await guard();
+  if (phase.startsWith("phone-")) {
+    const { phoneMeasurement } = await import("./phoneMeasurement");
+    await phoneMeasurement(phase);
+    return;
+  }
   if (/^app-lock-(immediate|timed|immediate-mutant|timed-mutant|ui|inactive)$/.test(phase)) {
     const { appLockFixture } = await import('../appLock/fixture');
     const { initialize } = await import('./contracts');
