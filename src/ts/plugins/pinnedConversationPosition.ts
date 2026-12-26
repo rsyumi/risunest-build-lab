@@ -1,6 +1,6 @@
-import type { PersistentDataStore } from '../storage/persistentDataStore'
+import { readCurrentRevision, type PersistentDataStore } from '../storage/persistentDataStore'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
-import { withPersistentRevisionLease } from '../storage/persistentRecordIterator'
+import { acquireCurrentRevisionWithRetry, withPersistentRevisionLease } from '../storage/persistentRecordIterator'
 import { findCharacterIndex, findChatIndex } from './conversationContext'
 
 /** Where the index APIs find a conversation; -1 where they find nothing. */
@@ -10,7 +10,7 @@ export interface PinnedConversationPosition {
 }
 
 export interface PinnedConversationPositionSource {
-    store: Pick<PersistentDataStore, 'open' | 'acquireCurrentRevision'>
+    store: Pick<PersistentDataStore, 'open' | 'acquireRevision' | 'readRevision'>
     flushPendingData(reason: string): Promise<void>
 }
 
@@ -23,7 +23,10 @@ export function createPinnedConversationPositionResolver(source: () => PinnedCon
         await (opening ??= store.open().finally(() => {
             opening = undefined
         }))
-        const lease = await store.acquireCurrentRevision()
+        const lease = await acquireCurrentRevisionWithRetry(
+            (revision) => store.acquireRevision(revision),
+            () => readCurrentRevision(store),
+        )
         return withPersistentRevisionLease(lease, async (reader) => {
             const characterIndex = await findCharacterIndex(reader, characterId)
             if (characterIndex === null) return { characterIndex: -1, chatIndex: -1 }

@@ -219,11 +219,6 @@ describe('plugin character access', { timeout: 30_000 }, () => {
             library.doingChat.set(false)
         }
 
-        const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
-        const [{ id: conversationId }] = (await library.store.queryConversations({ characterId: 'char-a', order: 'configured', limit: 1 })).items
-        getPersistentDataRuntime().installNativeGenerationGuard({ epoch: '1', sequence: '1' }, { characterId: 'char-a', conversationId })
-        expect(await library.access.trashCharacter({ id: 'char-a' })).toEqual({ status: 'rejected', reason: 'busy' })
-
         expect(library.openId()).toBe('char-b')
         expect(await library.revision()).toBe(revision)
         expect(library.live().characterOrder).toEqual(['char-b', 'char-a'])

@@ -1,17 +1,5 @@
 <script module lang="ts">
     import type { loreBook as LoreBookEntry } from "src/ts/storage/database.svelte";
-    import { getContext, setContext } from 'svelte'
-    import type { createEditorHistory } from '../editorHistory.svelte'
-
-    // Nested folders share the character editor's conversation. Module lists have none.
-    const tokenHistoryKey = Symbol('lore-token-history')
-    type TokenHistory = (source: () => string | null) => ReturnType<typeof createEditorHistory>
-    export function provideLoreTokenHistory(create: TokenHistory) {
-        setContext(tokenHistoryKey, create)
-    }
-    export function getLoreTokenHistory() {
-        return getContext<TokenHistory | undefined>(tokenHistoryKey)
-    }
 
     interface LoreDragSession {
         group: string
@@ -37,7 +25,7 @@
     import { language } from "src/lang"
     import ListPager from "src/lib/UI/GUI/ListPager.svelte"
     import { loreListWindow, loreDropIndex, groupLoreFolders, lorePageOf, dropLoreOnFolder } from "src/ts/gui/loreListWindow"
-    import { getCurrentCharacter, getCurrentChat, type loreBook } from "src/ts/storage/database.svelte";
+    import { type loreBook } from "src/ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import LoreBookData from "./LoreBookData.svelte";
     import { selectedCharID } from "src/ts/stores.svelte";
@@ -48,6 +36,17 @@
     import { v4 } from "uuid";
     import { getLoreBookSubtree } from "src/ts/process/lorebookFolders";
 
+    const removeBook = (lore: loreBook[], book: loreBook) => {
+        const removed = getLoreBookSubtree(lore, book)
+        for (const item of removed) {
+            if (openedRefs.has(item)) {
+                onClose(item.mode !== 'folder', item)
+            }
+        }
+
+        // Recursive lists share this array with the owning character or chat.
+        lore.splice(0, lore.length, ...lore.filter(item => !removed.has(item)))
+    }
 
     interface Props {
         globalMode?: boolean;
@@ -271,29 +270,6 @@
         if (isDetail && ![...openedRefs].some(book => book.mode !== 'folder')) createStb()
     }
 
-    function removeBook(book: loreBook) {
-        const items = currentItems
-        if (!items.includes(book)) return
-        const removed = getLoreBookSubtree(items, book)
-        const removedIds = new Set<string>()
-        for (const item of removed) {
-            onClose(item.mode !== 'folder', item)
-            if (item.id) removedIds.add(item.id)
-        }
-
-        // Recursive lists share this array with the owning character or chat.
-        items.splice(0, items.length, ...items.filter(item => !removed.has(item)))
-
-        if (items === getCurrentCharacter()?.globalLore && removedIds.size) {
-            for (const item of items) removedIds.delete(item.id)
-            const chat = getCurrentChat()
-            if (chat) {
-                const local = chat.localLore.filter(item => item.mode !== 'child' || !removedIds.has(item.id))
-                if (local.length !== chat.localLore.length) chat.localLore = local
-            }
-        }
-    }
-
     $effect(() => {
         for (const book of openedRefs) {
             if (!pageRows.some(row => row.book === book)) onClose(book.mode !== 'folder', book)
@@ -415,7 +391,7 @@
                         isOpen={openedRefs.has(book)}
                         openFolders={openFolders()}
                         isLastInContainer={book === lastVisibleItem}
-                        onRemove={() => removeBook(book)}
+                        onRemove={() => removeBook(externalLoreBooks, book)}
                         onOpen={(isDetail = true) => onOpen(isDetail, book)}
                         onClose={(isDetail = true) => onClose(isDetail, book)}
                         bind:externalLoreBooks={externalLoreBooks} />
@@ -433,7 +409,7 @@
                         isOpen={openedRefs.has(book)}
                         openFolders={openFolders()}
                         isLastInContainer={book === lastVisibleItem}
-                        onRemove={() => removeBook(book)}
+                        onRemove={() => removeBook(DBState.db.characters[$selectedCharID].globalLore, book)}
                         onOpen={(isDetail = true) => onOpen(isDetail, book)}
                         onClose={(isDetail = true) => onClose(isDetail, book)}
                         lorePlus={lorePlus} bind:externalLoreBooks={DBState.db.characters[$selectedCharID].globalLore}/>
@@ -451,7 +427,7 @@
                         isOpen={openedRefs.has(book)}
                         openFolders={openFolders()}
                         isLastInContainer={book === lastVisibleItem}
-                        onRemove={() => removeBook(book)}
+                        onRemove={() => removeBook(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].localLore, book)}
                         onOpen={(isDetail = true) => onOpen(isDetail, book)}
                         onClose={(isDetail = true) => onClose(isDetail, book)}
                         lorePlus={lorePlus} bind:externalLoreBooks={DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].localLore}/>

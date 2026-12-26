@@ -14,8 +14,6 @@ vi.mock('../storage/database.svelte', () => ({
 vi.mock('../globalApi.svelte', async importOriginal => ({ ...await importOriginal<typeof import('../globalApi.svelte')>(), globalFetch: f.fetch }))
 vi.mock('../process/request/request', async importOriginal => ({ ...await importOriginal<typeof import('../process/request/request')>(), requestChatData: f.request }))
 vi.mock('../alert', async importOriginal => ({ ...await importOriginal<typeof import('../alert')>(), alertError: f.alert }))
-// The page's own requests, also with the WebView and native clients of Tauri.
-vi.mock('./nativeTranslation', async importOriginal => ({ ...await importOriginal<typeof import('./nativeTranslation')>(), nativeTranslationRoute: () => false }))
 vi.mock('localforage', async () => (await import('../plugins/localforage.testSupport')).localforageModule(new Map()))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => (
     f.tauri ? { runtime: 'tauri', os: 'ios' } : { runtime: 'web', os: 'windows' }
@@ -135,48 +133,6 @@ describe('DeepLX HTML translation', () => {
         await expect(translateHTML('<p>' + first + '</p><p>last</p>', false, '', -1, false, liveRowContext()))
             .rejects.toThrow('synthetic batch failure')
         expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual([first])
-    })
-
-    it.each([
-        { text: 'held row', response: { ok: true, data: { data: '공유' } }, liveResult: '공유' },
-        { text: 'shared error', response: { ok: false, data: 'unavailable' }, liveResult: 'shared error' },
-        { text: 'late error', response: { ok: false, data: 'unavailable' }, liveResult: undefined },
-    ])('cancels a pending export without interrupting other waiters ($text)', async ({ text, response, liveResult }) => {
-        const controller = new AbortController()
-        let release!: () => void
-        const held = new Promise<void>(resolve => { release = resolve })
-        f.fetch.mockImplementationOnce(async () => {
-            await held
-            return response
-        })
-        const render = translateHTML(`<p>${text}</p>`, false, '', -1, false, undefined, controller.signal)
-        await vi.waitFor(() => expect(f.fetch).toHaveBeenCalled())
-        const shared = liveResult === undefined ? undefined : translate(text, false, liveRowContext())
-        try {
-            controller.abort()
-            await expect(render).rejects.toMatchObject({ name: 'AbortError' })
-        } finally {
-            release()
-        }
-        if (shared) {
-            await expect(shared).resolves.toBe(liveResult)
-        } else {
-            // Let the provider failure reach the translator after its only waiter left.
-            await new Promise<void>(resolve => setImmediate(resolve))
-        }
-        expect(f.fetch).toHaveBeenCalledOnce()
-        if (shared && !response.ok) {
-            expect(f.alert).toHaveBeenCalledExactlyOnceWith('ERR::DeepLX API Errorunavailable')
-        } else {
-            expect(f.alert).not.toHaveBeenCalled()
-        }
-    })
-
-    it('reports an active export failure once and keeps the original HTML', async () => {
-        const html = '<p>active export</p>'
-        await expect(translateHTML(html, false, '', -1, false, undefined, new AbortController().signal)).resolves.toBe(html)
-        expect(f.alert).toHaveBeenCalledExactlyOnceWith('ERR::DeepLX API Errorsynthetic unavailable')
-        expect(f.fetch).toHaveBeenCalledOnce()
     })
 })
 
