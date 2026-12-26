@@ -1,7 +1,7 @@
 //! CBS and regex scripts on a reply.
 
 use super::*;
-use super::super::stuck_pattern;
+use super::super::{stopped_search, stuck_pattern};
 
 #[tokio::test]
 async fn a_rule_with_an_unevaluable_pattern_is_left_out_of_the_send() {
@@ -68,6 +68,32 @@ async fn a_rule_past_a_native_limit_is_left_out_of_the_send() {
         assert_output_row(&harness, &ticket, &execution, stored);
         assert_eq!(notices.load(Ordering::SeqCst), 1, "{kind}");
     }
+}
+
+#[tokio::test]
+async fn a_rule_that_ran_out_of_time_in_an_earlier_send_is_left_out_of_the_same_text() {
+    use std::sync::atomic::Ordering;
+    let server = serve(vec![reply(r#""abc""#, None)]).await;
+    let rule = |kind: &str| json!({"type":kind,"in":"(?=a)a","out":"X"});
+    let mut harness = output_harness(&server.origin, &json!({
+        "character":{"customscript":[rule("editprocess"), rule("editoutput")]},
+        "messages":[{"role":"user","chatId":"first","data":"abc"},{"role":"char","chatId":"second","data":"abd"},{"role":"user","chatId":"third","data":"abc"}]
+    }));
+    let earlier = harness.host.clone().with_regex_notice(Arc::new(|| {}));
+    for kind in ["editprocess", "editoutput"] { stopped_search::rule(earlier.regex_limits().unwrap(), &rule(kind), "abc"); }
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    harness.host = harness.host.clone().with_regex_notice(Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); }));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+    let turns: Vec<_> = request["messages"].as_array().unwrap().iter().filter_map(|row| row["content"].as_str())
+        .filter(|text| text.ends_with("bc") || text.ends_with("bd")).collect();
+    assert_eq!(turns, ["abc", "Xbd", "abc"]);
+    assert_output_row(&harness, &ticket, &execution, "abc");
+    assert_eq!(notices.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

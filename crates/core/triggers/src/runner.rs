@@ -1501,6 +1501,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     for (at, comment) in comments {
                         let input = string_of(Var { value: comment, id: 0 }, budget)?;
                         match pattern.exec(&input, 0, budget) {
+                            // A comment whose test ran out of time in an earlier run, and only that one, has no match.
+                            Err(StageError::Limit(name)) if name == "regex-left-out" => {}
                             // A stopped test keeps the earlier results and leaves out the rest.
                             Err(error) if stopped_search(&error) => break,
                             matched => if matched?.is_some() { found.push(Value::Number(at as f64)); },

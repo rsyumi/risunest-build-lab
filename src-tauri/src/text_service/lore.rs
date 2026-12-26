@@ -10,13 +10,13 @@ use crate::native_script::lore_start;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
+use crate::render_display_regex::run_limits;
 use crate::script_records;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{HostReply, InjectOperation, LoreOutput, LoreSelector, StageError, Step, TokenCounter, TokenInput};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::runner::OutputLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -138,8 +138,8 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let cbs = TextCbs::new(records, &request.host, options, draws.clone(), budget)?;
     let skipped = Arc::new(AtomicBool::new(false));
     let seen = skipped.clone();
-    let limits = OutputLimits::new(Some(Arc::new(move || seen.store(true, Ordering::Relaxed))));
-    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::new(Arc::new(limits)),
+    let limits = run_limits(Some(Arc::new(move || seen.store(true, Ordering::Relaxed))));
+    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::new(limits),
         draws.clone(), LorePolicy::Owned);
     let step = selection.select(budget);
     let (_, counts, ..) = selection.into_parts();
