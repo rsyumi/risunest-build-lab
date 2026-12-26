@@ -6,9 +6,9 @@ import { getFileSrc } from "src/ts/globalApi.svelte";
 
 vi.mock("src/ts/globalApi.svelte", () => ({
   getFileSrc: vi.fn(async (path: string) => `/synthetic/${path}`),
-  saveAsset: vi.fn(),
 }));
-vi.mock("src/ts/util", () => ({ selectMultipleFile: vi.fn() }));
+vi.mock("src/ts/alert", () => ({ alertError: vi.fn() }));
+vi.mock("src/ts/storage/nativeAssetSelection", () => ({ selectStoredAssets: vi.fn() }));
 vi.mock("@lucide/svelte", () => ({
   FileMusicIcon: () => {},
   PlusIcon: () => {},

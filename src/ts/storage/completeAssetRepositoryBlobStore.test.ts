@@ -12,8 +12,9 @@ import {
     type DurableAssetWriteSessionFactory,
     type RemoteAssetReader,
 } from './assetRepository'
-import { createNativeCasReadBudget, createNativeImmutablePayloadCas } from './nativeAssetRepository'
-import { createImmutablePayloadCas, type ImmutablePayloadCas } from './payloadCas'
+import { createNativeCasReadBudget, createNativeDurableAssetWriteSessionFactory, createNativeImmutablePayloadCas } from './nativeAssetRepository'
+import { createImmutablePayloadCas, objectPhysicalKey, type ImmutablePayloadCas } from './payloadCas'
+import { rendererDocument } from './rendererDocument'
 import { RevisionConflictError, type AssetAlias, type AssetAliasIdentity } from './persistentDataStore'
 
 const assetHash = 'a'.repeat(64)
@@ -107,6 +108,41 @@ function createFacade(input: {
 }
 
 describe('complete AssetRepository BlobStore facade', () => {
+    it('publishes picked files through the coordinated direct session and aborts stale selections', async () => {
+        let epoch = 1
+        const outcomes: unknown[] = []
+        const requests: unknown[] = []
+        const source = { path: '/owned/document', name: 'direct.gif', image: true, bytes: 4 }
+        const writeSessions = createNativeDurableAssetWriteSessionFactory(async (command, args) => {
+            if (command === 'asset_cas_job_begin') return 'direct'
+            if (command === 'asset_cas_job_prepare_selected') {
+                requests.push(args)
+                if (requests.length > 1) epoch++
+                return { prepared: { contentHash: assetHash, physicalKey: objectPhysicalKey(assetHash), byteSize: 4, deduplicated: false }, imageExt: 'gif' }
+            }
+            if (command === 'asset_cas_job_seal') return
+            if (command === 'asset_cas_job_release') { outcomes.push(args); return }
+            throw new Error(command)
+        })
+        const store = createStore({ readLibraryIdentity: async () => 'current' })
+        const { facade } = createFacade({ store, writeSessions })
+        const blob = createCoordinatorOwnedAssetBlobStore(createRuntimeAssetRepositoryDispatcher(facade), {
+            rawStore: store, gate: createStorageMutationGate({ locks: createInRealmStorageLockManager() }),
+        } as never, {
+            getStorageAuthorityEpoch: () => epoch,
+            runStorageOnlyMutation: async operation => { await operation(10) },
+        })
+        const publish = () => blob.putSelectedAsset!(source, (hash, ext) => ({
+            kind: 'asset', key: `assets/${hash}.${ext}`, name: source.name, ext: ext!, mime: '',
+        }), () => {})
+        const alias = { kind: 'asset', key: `assets/${assetHash}.gif`, name: 'direct.gif', ext: 'gif', mime: '', size: 4 }
+        expect(await publish()).toEqual(alias)
+        expect(requests).toEqual([{ ...source, sessionId: 'direct', document: rendererDocument() }])
+        await expect(publish()).rejects.toThrow('authority changed')
+        expect(vi.mocked(store.commitAssetAlias).mock.calls).toEqual([[{ ...alias, objectHash: assetHash }, 10, 'current']])
+        expect(outcomes).toEqual([{ sessionId: 'direct', outcome: 'committed' }, { sessionId: 'direct', outcome: 'aborted' }])
+    })
+
     it('checks batched presence with the same local, remote and missing residency without reading bodies', async () => {
         const aliases = [assetAlias(), assetAlias({ key: 'assets/remote', objectHash: inlayHash }),
             assetAlias({ key: 'assets/missing', objectHash: 'c'.repeat(64) }), assetAlias({ key: 'assets/no-hash', objectHash: null })]
@@ -785,6 +821,37 @@ describe('complete AssetRepository BlobStore facade', () => {
         const result = await facade.putNewInlayImage('preserved', new Uint8Array([1]), { name: 'loop.gif' })
         expect(result.preservationReason).toBe('animation-cost')
         expect(vi.mocked(store.commitAssetAlias).mock.calls[0][0]).not.toHaveProperty('preservationReason')
+    })
+
+    it.each(['during encoding', 'after a revision conflict'] as const)('preserves the previous inlay when avatar authority expires %s', async point => {
+        let current = true
+        let revision = 10
+        let alias = assetAlias({ kind: 'inlay', key: 'avatar.png', inlayType: 'image', objectHash: inlayHash })
+        const original = { ...alias }
+        const { facade, encodeNewInlayImage } = createFacade({ store: createStore({
+            readRevision: async () => revision,
+            async commitAssetAlias(next) {
+                if (point === 'after a revision conflict' && revision === 10) {
+                    current = false
+                    revision = 11
+                    throw new RevisionConflictError(10, 11)
+                }
+                alias = next
+                return { revision: ++revision }
+            },
+        }) })
+        if (point === 'during encoding') {
+            const encoded = await encodeNewInlayImage()
+            encodeNewInlayImage.mockImplementationOnce(async () => {
+                current = false
+                return encoded
+            })
+        }
+        await expect(facade.putNewInlayImage('avatar.png', Uint8Array.of(1), {
+            name: 'assets/avatar.png',
+            assertCurrent() { if (!current) throw new Error('stale avatar') },
+        })).rejects.toThrow('stale avatar')
+        expect(alias).toEqual(original)
     })
 
     it('encodes a new Inlay once and publishes the returned encoded bytes without another transform', async () => {
