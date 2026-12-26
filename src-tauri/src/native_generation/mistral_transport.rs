@@ -97,7 +97,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &MistralConfig, limits: T
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
     http::intercept(&mut built.spec, "mistral", http::BodyForm::Object, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange(built.into_spec(), limits, context, "native-generation-mistral").await?;
+    let opened = http::exchange(built.spec, limits, context, "native-generation-mistral").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),

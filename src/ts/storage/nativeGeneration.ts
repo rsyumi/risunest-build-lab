@@ -3,7 +3,6 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
-import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
 import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
@@ -640,7 +639,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'plugin' && failure.field === 'limit') {
         return language.risuNest.plugins.generationTooLarge
     }
-    if (failure.category === 'plugin' && failure.field === 'request-limit') return pluginRequestTooLargeMessage()
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }

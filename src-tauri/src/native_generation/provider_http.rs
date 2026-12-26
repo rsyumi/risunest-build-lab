@@ -1,6 +1,6 @@
 use super::{
     gemini_images::ImageBody,
-    host_port::{HostAnswer, HostCall, REQUEST_LIMIT},
+    host_port::{HostAnswer, HostCall},
     memory_http::{plugin_client_with_redirects, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
@@ -341,8 +341,6 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
     let Some(port) = &context.interceptors else { return Ok(None) };
     let budget = &context.budget;
     let at = |error| transport::at(Stage::Request, error);
-    let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
-    if request_body.len() > port.page_bytes() { return Err(plugin(REQUEST_LIMIT, None)); }
     let source = std::str::from_utf8(request_body).map_err(|_| Failure::Type { stage: Stage::Request, operation: "request-body" })?;
     let body = match form {
         BodyForm::Object => json::parse_json(source, budget).map_err(at)?,
@@ -352,6 +350,7 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
     let call = if retain_body { HostCall::ToolRoundIntercepter { label, body } } else { HostCall::BodyIntercepter { label, body } };
     let answer = port.call(call, &context.cancel, budget).await;
     budget.check().map_err(at)?;
+    let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
     let result = || plugin("result", None);
     let mut retained = None;
     let replaced = match (answer, form) {
@@ -373,7 +372,6 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
         (HostAnswer::Failed { message }, _) => return Err(plugin("thrown", Some(message.units().take(MAX_DIAGNOSTIC_UNITS).collect()))),
         (HostAnswer::Lost, _) => return Err(plugin("lost", Some("Plugin sandbox terminated".encode_utf16().collect()))),
         (HostAnswer::Limit, _) => return Err(plugin("limit", None)),
-        (HostAnswer::RequestLimit, _) => return Err(plugin(REQUEST_LIMIT, None)),
         (HostAnswer::Cancelled, _) => return Err(Failure::Cancelled),
         (HostAnswer::Invalid | HostAnswer::Fallback { .. }, _) => return Err(result()),
     };

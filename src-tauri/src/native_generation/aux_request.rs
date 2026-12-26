@@ -3,7 +3,7 @@ use super::{
     cbs::{Draws, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::{GeminiConfig, ReplyImage, ReplyImages},
-    host_port::{HostCall, HostPort, REQUEST_LIMIT},
+    host_port::{HostCall, HostPort},
     inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,

@@ -1,4 +1,4 @@
-use super::ollama_decode::Cancellation;
+use super::{ollama_decode::Cancellation, owner::MAX_REQUEST_BYTES};
 use crate::persistent_store::generation::GenerationScriptVariables;
 use risunest_ir::{json, stage::PageCall, Budget, Charge, Error, OwnedVec, Text, Value};
 use risunest_sync_wire::stamp::DecimalU64;
@@ -15,8 +15,6 @@ pub(crate) use calls::*;
 
 const MAX_PART_UNITS: usize = 262_144;
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
-/// The largest request, preview or image that passes between the core and the page, which holds it as JSON text.
-pub(super) const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
 // The longest wait of one exchange or status read. A longer gap between two of them was a frozen or busy page.
@@ -219,8 +217,6 @@ pub(crate) struct HostPort {
     renderer_reset: Option<Arc<AtomicBool>>,
     /// The page serves one call at a time, so the calls of requests that are open together take turns.
     turns: Option<Arc<tokio::sync::Mutex<()>>>,
-    #[cfg(test)]
-    page_bytes: Option<usize>,
 }
 
 pub(super) struct DialogReply<'a> {
@@ -248,16 +244,6 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    #[cfg(test)]
-    pub(super) fn with_page_bytes(bytes: usize) -> Self { Self { page_bytes: Some(bytes), ..Self::default() } }
-
-    /// The size of the largest call, and of the answer to one that can change a request.
-    pub(super) fn page_bytes(&self) -> usize {
-        #[cfg(test)]
-        if let Some(bytes) = self.page_bytes { return bytes; }
-        MAX_PAGE_BYTES
-    }
-
     /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
     /// output scripts keep their own mark.
     pub(super) fn preparing(&self) -> Self {
@@ -360,7 +346,7 @@ impl HostPort {
             let pending = self.state().pending_inlay;
             let Some(revision) = pending else { return Ok(()) };
             let call = HostCall::InlayPublished { bound };
-            match self.call_limited(call, cancel, budget, self.page_bytes(), None).await {
+            match self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await {
                 HostAnswer::Unchanged => {
                     let mut state = self.state();
                     if state.pending_inlay == Some(revision) { state.pending_inlay = None; return Ok(()); }
@@ -376,7 +362,7 @@ impl HostPort {
         // Start and edit listeners can pass markers to later handlers through variables.
         let preparing_image = self.preparing && matches!(call, HostCall::Image { .. });
         let avatar = matches!(call, HostCall::LuaAvatar { .. });
-        let answer = self.call_limited(call, cancel, budget, self.page_bytes(), None).await;
+        let answer = self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await;
         if let HostAnswer::Value(Value::Text(text)) = &answer {
             if preparing_image {
                 if let Some(key) = image_key(text) { self.state().prepared_inlays.push(key.to_owned()); }
@@ -393,7 +379,7 @@ impl HostPort {
     pub(super) async fn call_script(&self, call: HostCall, cancel: &Cancellation, budget: &Budget,
         progress: ScriptProgress<'_>) -> HostAnswer {
         if let Err(error) = self.acknowledge_inlays(call.bound(), cancel, budget).await { return error; }
-        self.call_limited(call, cancel, budget, self.page_bytes(), Some(progress)).await
+        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, Some(progress)).await
     }
 
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
@@ -448,7 +434,7 @@ impl HostPort {
         self.acknowledge_inlays(true, cancel, budget).await?;
         self.image_turn(false, cancel).await?;
         let (opened, ready) = oneshot::channel();
-        let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, self.page_bytes(), Some(opened), None)?;
+        let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened), None)?;
         tokio::select! { biased;
             _ = cancel.cancelled() => {
                 let mut state = self.state();
@@ -464,7 +450,7 @@ impl HostPort {
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
         let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
-        let (id, first) = self.offer(call, cancel, budget, self.page_bytes(), None, None)?;
+        let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget, _turn: None })
     }
 
@@ -498,9 +484,6 @@ impl HostPort {
         let mut display = None;
         let mut default = None;
         let mut payload = Value::Object(OwnedVec::new(budget)?);
-        let request = matches!(call, HostCall::ReplacerBefore { .. } | HostCall::Provider { .. } | HostCall::BodyIntercepter { .. }
-            | HostCall::ToolRoundIntercepter { .. });
-        let too_large = || if request { HostAnswer::RequestLimit } else { HostAnswer::Limit };
         let (kind, label, selection, name, value) = match call {
             HostCall::PreviewBody { body, process_emotions } => {
                 // Bound the original preview string, before the exchange escapes it for the page.
@@ -607,11 +590,8 @@ impl HostPort {
         if main_request { payload.define(Text::from_str("mainRequest", budget)?, Value::Bool(true), budget)?; }
         if deferred { payload.define(Text::from_str("deferred", budget)?, Value::Bool(true), budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
-        let payload = match json::stringify(&payload, budget) {
-            Err(Error::Limit(_)) => return Err(too_large()),
-            payload => payload?.ok_or(HostAnswer::Invalid)?,
-        };
-        if payload.as_unicode().is_none_or(|json| json.len() > limit) { return Err(too_large()); }
+        let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
+        if payload.as_unicode().is_none_or(|json| json.len() > limit) { return Err(HostAnswer::Limit); }
         Ok((WireCall::Json(payload), variables))
     }
 
@@ -1450,7 +1430,7 @@ mod tests {
         let mode = || Text::from_str("model", &budget).unwrap();
         let oversized = format!(r#"[{{"role":"user","content":"{}"}}]"#, "x".repeat(1024));
         let messages = json::parse_json(&oversized, &budget).unwrap();
-        assert!(matches!(port.call_limited(HostCall::ReplacerBefore { mode: mode(), messages }, &cancel, &budget, 1024, None).await, HostAnswer::RequestLimit));
+        assert!(matches!(port.call_limited(HostCall::ReplacerBefore { mode: mode(), messages }, &cancel, &budget, 1024, None).await, HostAnswer::Limit));
         assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Idle));
 
         let messages = json::parse_json(r#"[{"role":"user","content":"\ud800"}]"#, &budget).unwrap();

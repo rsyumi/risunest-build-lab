@@ -63,9 +63,6 @@ impl std::fmt::Debug for BuiltRequest {
 }
 
 impl BuiltRequest {
-    /// The request alone, for a send that no other follows. The parsed body, which holds the files again, ends here.
-    pub fn into_spec(self) -> HttpRequestSpec { self.spec }
-
     /// The `previewBody` result: `JSON.stringify({ url, body, headers })` with the headers in the order TS built them.
     pub fn preview(&self, budget: &Budget) -> Result<Text, BuildError> {
         let mut object = js::new_object();

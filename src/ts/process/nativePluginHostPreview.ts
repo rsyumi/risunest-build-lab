@@ -111,8 +111,7 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
         lost.signal.throwIfAborted()
         for (const msg of scripts?.errors ?? []) alertStore.set({ type: 'error', msg })
         if (scripts?.timedOut) noticeScriptTimeout(false)
-        // The size of a preview is known only once it is prepared.
-        if (served && 'unsupported' in result && result.unsupported !== 'preview-limit') throw new Error('Native preview refused after preparation started')
+        if (served && 'unsupported' in result) throw new Error('Native preview refused after preparation started')
         // The preview result can arrive before the observer sees that Lua dropped its search.
         if (pending?.kind === 'embed' && preview.localMiniLM) pending = undefined
         if (pending) throw new Error('Native preview ended before the host answered')

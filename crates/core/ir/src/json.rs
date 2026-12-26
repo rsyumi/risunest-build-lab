@@ -594,30 +594,6 @@ pub fn stringify(value: &Value, budget: &Budget) -> Result<Option<Text>, Error> 
     Ok(Some(Text { data: TextData::Utf8(writer.data), units: writer.units }))
 }
 
-/// `JSON.stringify(value)` as the bytes of a request body. Room for all of its texts is made at once, because files make
-/// a body large and a buffer that grows holds what it has written twice.
-pub fn stringify_bytes(value: &Value, budget: &Budget) -> Result<Option<Vec<u8>>, Error> {
-    if matches!(value, Value::Undefined) { budget.work(1)?; return Ok(None); }
-    let mut data = OwnedString::new(budget)?;
-    let expected = expected_bytes(value);
-    // A little more than the texts take leaves room for what is escaped.
-    data.reserve_exact(expected.saturating_add(expected / 64))?;
-    let mut writer = Writer { data, units: 0, budget, meter: Meter::new(budget) };
-    writer.value(value, 0)?;
-    Ok(Some(writer.data.data.into_bytes()))
-}
-
-// The bytes of `value` as JSON without escapes, with a guess for each number.
-fn expected_bytes(value: &Value) -> usize {
-    let text = |text: &Text| text.as_unicode().map_or(text.len_units(), str::len) + 4;
-    match value {
-        Value::Text(value) => text(value),
-        Value::Array(values) => values.as_slice().iter().map(expected_bytes).sum::<usize>() + 4,
-        Value::Object(values) => values.as_slice().iter().map(|(key, value)| text(key) + expected_bytes(value)).sum::<usize>() + 4,
-        _ => 8,
-    }
-}
-
 // The array-index part of the `Value::Object` order invariant.
 fn js_key_order(entries: &[(Text, Value)]) -> bool {
     let (mut previous, mut named) = (None, false);

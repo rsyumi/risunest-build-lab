@@ -273,25 +273,6 @@ impl OwnedString {
     pub(crate) fn new(budget: &Budget) -> Result<Self, Error> { Ok(Self { data: String::new(), charge: budget.charge(0)? }) }
     pub(crate) fn budget(&self) -> &Budget { &self.charge.budget }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
-    /// Makes room for `bytes` in an empty string at once, and no more than that.
-    pub(crate) fn reserve_exact(&mut self, bytes: usize) -> Result<(), Error> {
-        debug_assert_eq!(self.data.capacity(), 0);
-        let charge = self.budget().charge(bytes)?;
-        let mut data = String::new();
-        data.try_reserve_exact(bytes).map_err(|_| Error::Allocation)?;
-        *self = Self { data, charge };
-        Ok(())
-    }
-    /// `data` as it is, with a charge for its capacity.
-    pub(crate) fn adopt(data: String, budget: &Budget) -> Result<Self, Error> {
-        let charge = budget.charge(data.capacity())?;
-        Ok(Self { data, charge })
-    }
-    /// The string with its charge, which leaves an empty one behind.
-    pub(crate) fn take(&mut self) -> Result<Self, Error> {
-        let empty = Self::new(self.budget())?;
-        Ok(std::mem::replace(self, empty))
-    }
     /// `data` with the charge for its capacity, as [`Budget::grown`] made it.
     pub(crate) fn charged(data: String, charge: Charge) -> Self {
         debug_assert_eq!(data.capacity(), charge.bytes);

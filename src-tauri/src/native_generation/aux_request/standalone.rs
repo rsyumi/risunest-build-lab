@@ -202,7 +202,7 @@ fn invalid_request(field: &str) -> PreparationError { PreparationError::Invalid(
 
 impl Request {
     pub(super) fn screen_media(&self, budget: &Budget) -> Result<(), PreparationError> {
-        // Each item can fit where all of them do not. The page tells the user 90 MB of files, which are 120 MiB as base64.
+        // Each item can fit where all of them do not. The page tells the user 45 MB of files, which are 60 MiB as base64.
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;

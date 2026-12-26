@@ -1,6 +1,6 @@
 use super::{
     cbs::PluginProvider,
-    host_port::{HostAnswer, HostPort, ProviderReply, REQUEST_LIMIT},
+    host_port::{HostAnswer, HostPort, ProviderReply},
     inputs::{budget_error, PreparationError},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::diagnostic,
@@ -43,7 +43,6 @@ fn failure(error: HostAnswer) -> Failure {
     match error {
         HostAnswer::Cancelled => Failure::Cancelled,
         HostAnswer::Limit => plugin("limit", None),
-        HostAnswer::RequestLimit => plugin(REQUEST_LIMIT, None),
         HostAnswer::Lost => plugin("lost", Some("Plugin sandbox terminated".encode_utf16().collect())),
         HostAnswer::Failed { message } => plugin("thrown", Some(super::owner::units(&message))),
         _ => plugin("result", None),

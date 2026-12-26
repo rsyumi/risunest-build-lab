@@ -314,7 +314,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
         else { ("anthropic_http", "native-generation-anthropic") };
     http::intercept(&mut built.spec, label, http::BodyForm::Object, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange(built.into_spec(), limits, context, source).await?;
+    let opened = http::exchange(built.spec, limits, context, source).await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
@@ -408,7 +408,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let mut overload = OverloadRetry::new(&built.spec, config.attempt_rule(), budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange_streamed(built.into_spec(), limits, context, "native-generation-anthropic", None).await?;
+    let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let mut status = opened.status;
     if status != 200 {
         let body = http::read_body_text(opened, limits, context).await?;

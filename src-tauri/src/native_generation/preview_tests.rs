@@ -936,13 +936,13 @@ async fn editprocess_inject_preview_uses_edited_history_without_storing_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_preview_too_large_for_the_page_is_refused_and_stores_nothing() {
+async fn a_preview_above_the_history_bound_is_an_error_and_stores_nothing() {
     let (root, preset, character) = case_records("openai-compatible-reverse-proxy");
     let harness = setup(&root, &preset, &character);
     let before = harness.stored().await;
     for kind in ["prompt", "body"] {
-        let refused = commands::preview_limited(harness.handle(), harness.request(kind, None), 64).await.unwrap();
-        assert!(matches!(refused, Preview::Unsupported { unsupported } if unsupported == "preview-limit"), "{kind}");
+        let error = commands::preview_limited(harness.handle(), harness.request(kind, None), 64).await.err();
+        assert!(matches!(&error, Some(StoreError::Validation { message }) if message == "native-generation:preview-limit"), "{kind}: {error:?}");
         assert!(matches!(commands::preview_limited(harness.handle(), harness.request(kind, None), 1 << 20).await,
             Ok(Preview::Prompt { .. } | Preview::Body { .. })), "{kind}");
     }
@@ -1282,7 +1282,7 @@ async fn edited_body_preview_keeps_the_page_result_or_restarts_from_the_prepared
             commands::previews(), &operation, &consumer, true, None, None, Some(25_000), None,
         ) => panic!("oversize body reached the page"),
     };
-    assert!(matches!(result, Ok(Preview::Unsupported { unsupported }) if unsupported == "preview-limit"));
+    assert!(matches!(result, Err(StoreError::Validation { message }) if message == "native-generation:preview-limit"));
     assert_eq!(harness.stored().await, stored);
 
     for blank in [false, true] {

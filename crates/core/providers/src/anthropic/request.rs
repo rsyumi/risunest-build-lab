@@ -56,12 +56,21 @@ fn mark_cache(block: &mut J, one_hour: bool, budget: &Budget) -> Result<(), Erro
     js::set_str(block, "cache_control", control, budget)
 }
 
+/// `parts[index]` of `value.split(separator)`; `None` is `undefined`.
+fn split_part(value: &[u16], separator: u16, index: usize, budget: &Budget) -> Result<Option<Text>, Error> {
+    match value.split(|&unit| unit == separator).nth(index) {
+        Some(part) => Ok(Some(js::from_units(part, budget)?)),
+        None => Ok(None),
+    }
+}
+
 /// An image part: `dataurl.split(',')[1]` is the data and `dataurl.split(';')[0].split(':')[1]` the media type.
 fn image_block(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> {
     let MultimodalData::Inline(data) = &item.data;
-    let base64 = js::split(data, b',', 1, budget)?;
-    let head = js::split(data, b';', 0, budget)?.expect("a split has a first part");
-    let media_type = js::split(&head, b':', 1, budget)?;
+    let all = js::units(data);
+    let base64 = split_part(&all, 44, 1, budget)?;
+    let head = split_part(&all, 59, 0, budget)?.expect("a split has a first part");
+    let media_type = split_part(&js::units(&head), 58, 1, budget)?;
     let optional = |value: Option<Text>| value.map_or(J::Undefined, J::Str);
     let mut source = js::new_object();
     js::set_str(&mut source, "type", s("base64", budget)?, budget)?;

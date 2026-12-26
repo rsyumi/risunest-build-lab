@@ -33,16 +33,14 @@ fn data_url(mime: &str, bytes: &[u8], budget: &Budget, maximum: usize) -> Result
     } else { mime };
     let size = base64::encoded_len(bytes.len(), true).and_then(|len| len.checked_add(mime.len() + "data:;base64,".len()))
         .filter(|len| *len <= maximum).ok_or_else(limit)?;
-    // Held while the text is made. The text then charges the string itself.
-    let charge = budget.reserve_owned(size)?;
+    let _charge = budget.reserve_owned(size)?;
     let mut data = String::with_capacity(size);
     data.push_str("data:");
     data.push_str(mime);
     data.make_ascii_lowercase();
     data.push_str(";base64,");
     STANDARD.encode_string(bytes, &mut data);
-    drop(charge);
-    Ok(Text::from_file(data, budget)?)
+    Ok(Text::from_str(&data, budget)?)
 }
 
 enum Read {
@@ -197,7 +195,7 @@ pub(super) async fn answer(request: InlayRead, snapshot: &PreparationSnapshot, i
             };
             InlayAnswer::Image { data, width: dimension(b"width")?, height: dimension(b"height")? }
         }
-        HostAnswer::Limit | HostAnswer::RequestLimit => return Err(StageError::Limit("page-request".into()).into()),
+        HostAnswer::Limit => return Err(StageError::Limit("page-call".into()).into()),
         _ => return Err(invalid()),
     };
     Ok(HostReply::Inlay(answer))
@@ -236,9 +234,7 @@ mod tests {
 
     #[test]
     fn send_inlay_data_urls_signatures_and_request_limit() {
-        // A file can be longer than a text may be.
-        let limits = risunest_ir::Limits { max_text_units: 16, ..super::super::prepare::PREPARATION_LIMITS };
-        let budget = Budget::new(limits, Arc::default()).unwrap();
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
         for (mime, expected) in [("image/PNG", "image/png"), ("", "application/octet-stream"),
             ("image/png;x=1", "image/png;x=1"), ("이미지", "application/octet-stream")] {
             let want = format!("data:{expected};base64,AQID");

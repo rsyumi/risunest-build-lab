@@ -262,31 +262,6 @@ fn unicode_borrows_and_empty_prefix_are_constant_work_but_copy_and_search_are_ch
 }
 
 #[test]
-fn a_file_is_held_once_by_its_copies_and_parts_and_a_change_of_one_reaches_no_other() {
-    let budget = budget();
-    // Longer than a text may be.
-    let url = format!("data:image/png;base64,{}", "A".repeat(limits().max_text_units));
-    let file = Text::from_file(url.clone(), &budget).unwrap();
-    let held = budget.owned_bytes();
-    let copy = file.copy(&budget).unwrap();
-    let data = copy.part(22..url.len(), &budget).unwrap();
-    let trimmed = data.trim(&budget).unwrap();
-    assert_eq!(budget.owned_bytes(), held);
-    assert_eq!([&copy, &data, &trimmed].map(|text| text.as_unicode().unwrap()), [&url[..], &url[22..], &url[22..]]);
-    let body = crate::json::stringify_bytes(&Value::Text(copy), &budget).unwrap().unwrap();
-    assert_eq!(body, format!("\"{url}\"").into_bytes());
-    assert!(body.capacity() < url.len() * 17 / 16, "{} bytes hold {}", body.capacity(), body.len());
-    drop((file, data, trimmed));
-    assert_eq!(budget.owned_bytes(), 0);
-
-    let long = "가".repeat(limits().max_text_units / 2);
-    let mut text = Text::from_str(&long, &budget).unwrap();
-    let copy = text.copy(&budget).unwrap();
-    text.append(&Text::from_str("!", &budget).unwrap()).unwrap();
-    assert_eq!((text.as_unicode().unwrap(), copy.as_unicode().unwrap()), (format!("{long}!").as_str(), long.as_str()));
-}
-
-#[test]
 fn json_text_counts_an_isolated_unit_as_three_bytes_like_a_bmp_character() {
     let mut limits = limits();
     limits.max_json_bytes = 5;

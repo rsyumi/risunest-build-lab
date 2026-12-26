@@ -141,10 +141,7 @@ fn render(value: &Value, output: &mut String) {
     }
 }
 fn render_text(text: &Text, output: &mut String) {
-    let (storage, capacity) = match &text.data {
-        TextData::Utf8(data) => ("8", data.data.capacity()), TextData::Utf16(data) => ("16", data.data.capacity()),
-        TextData::Shared(_) => unreachable!("a parser makes each text its own"),
-    };
+    let (storage, capacity) = match &text.data { TextData::Utf8(data) => ("8", data.data.capacity()), TextData::Utf16(data) => ("16", data.data.capacity()) };
     write!(output, "s{storage}/{}/{capacity}{:?}", text.len_units(), text.units().collect::<Vec<_>>()).unwrap();
 }
 
