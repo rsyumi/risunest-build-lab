@@ -143,10 +143,8 @@ describe('received display settings after whole-library projection', () => {
             projected.animationSpeed = 0.5
             harness.replaceDatabase.getMockImplementation()!(projected)
         })
-        harness.afterRemoteRootChange.mockImplementation((fields) => {
-            expect(harness.database.animationSpeed).toBe(0.5)
-            expect(fields).toEqual(new Set(['animationSpeed', 'heightMode', 'sideBarSize', 'textAreaSize', 'textAreaTextSize']))
-        })
+        const reported: unknown[] = []
+        harness.afterRemoteRootChange.mockImplementation((fields) => { reported.push([harness.database.animationSpeed, fields]) })
         if (mode === 'activation') {
             await harness.runtime.withPausedPersistentWrites('binding-activation', async (token) => {
                 const guard = harness.runtime.beginActivatedLibraryGuard(token)
@@ -160,9 +158,29 @@ describe('received display settings after whole-library projection', () => {
             await fence.refreshCommittedWorkingSet(harness.nativeCommit(replacement))
             fence.release()
         }
-        expect(harness.afterRemoteRootChange).toHaveBeenCalledOnce()
+        expect(reported).toEqual([[0.5, new Set(['animationSpeed', 'heightMode', 'sideBarSize', 'textAreaSize', 'textAreaTextSize'])]])
         expect(harness.afterDisplayedDataChange).toHaveBeenCalled()
         expect(harness.onBackgroundError).not.toHaveBeenCalled()
+    })
+
+    it('only logs that the screen could not take a stored change', async () => {
+        const harness = await createHarness()
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const settings = new Error('Synthetic display settings failure')
+            const rows = new Error('Synthetic display refresh failure')
+            harness.afterRemoteRootChange.mockImplementation(() => { throw settings })
+            harness.afterDisplayedDataChange.mockImplementation(() => { throw rows })
+            const token = await harness.runtime.capturePersistentMutationToken('restore')
+            const fence = await harness.runtime.acquireDestructiveReplacementFence(token)
+            await fence.refreshCommittedWorkingSet(harness.nativeCommit({ ...structuredClone(harness.database), animationSpeed: 0.4 }))
+            fence.release()
+            expect(harness.database.animationSpeed).toBe(0.4)
+            const logged = log.mock.calls.map(call => call.at(-1))
+            expect(logged).toContain(settings)
+            expect(logged).toContain(rows)
+            expect(harness.onBackgroundError).not.toHaveBeenCalled()
+        } finally { log.mockRestore() }
     })
 
     it('does not apply settings for an unchanged whole-library refresh', async () => {
