@@ -1815,32 +1815,32 @@
     {
       "path": "crates/jpegli-encoder/Cargo.toml",
       "mode": "100644",
-      "bytes": 249,
-      "sha256": "15fd0cbe8289b16dd097239ad461d30688d17b53fcc2b614bd307b5bdd0ff501"
+      "bytes": 286,
+      "sha256": "cb1e3f7f92736a6c9ea656d70dfe5597e36e7f14fd94493020fb8797359c8b2d"
     },
     {
       "path": "crates/jpegli-encoder/build.rs",
       "mode": "100644",
-      "bytes": 2282,
-      "sha256": "155fcdd579badf9bb6c5c46344f2b8c251fab604c6bcdde30694cbe06f6c3a68"
+      "bytes": 4201,
+      "sha256": "46ad91e8d6ef30f8e9c8c8932753d82408b22625714421d82aeff7a6b8a55308"
     },
     {
       "path": "crates/jpegli-encoder/native/encoder.cpp",
       "mode": "100644",
-      "bytes": 2769,
-      "sha256": "47183238718482326a9882503711a192c86f937981325667841b86033e4bec80"
+      "bytes": 2865,
+      "sha256": "5a53c5b20121fc1439b101ed36a2df7764f06a5375fec819bc504f95fadb9d57"
     },
     {
       "path": "crates/jpegli-encoder/native/encoder.h",
       "mode": "100644",
-      "bytes": 395,
-      "sha256": "bb40a4ea09c7694c387fa16b81364e9078334a874b86fa70e9ccde0acf03bc7c"
+      "bytes": 405,
+      "sha256": "b5fb7f63739e32c358cecd0390a4e60ba8caea3062240ea9f3590c93858b1268"
     },
     {
       "path": "crates/jpegli-encoder/src/lib.rs",
       "mode": "100644",
-      "bytes": 5762,
-      "sha256": "2494ad8cd629233dc6f50f3a0027cfa7d0947367c4e6c2f7ff08807289142de3"
+      "bytes": 7158,
+      "sha256": "0b06bcc5abfff8e126ad2e7ff98eead30a4b26557eaa641096840596dfc1135e"
     },
     {
       "path": "crates/jpegli-encoder/vendor.py",
@@ -4905,14 +4905,14 @@
     {
       "path": "scripts/release/package-app.mjs",
       "mode": "100644",
-      "bytes": 24538,
-      "sha256": "6c93886e416c9c745c67aff137215ed7bb34349fac981eade43b57db3c88c0c7"
+      "bytes": 24735,
+      "sha256": "a82d2bb6f12c0a18eed5259da027f1871f51b8f3b6b2c519c43f9a807ebc3d16"
     },
     {
       "path": "scripts/release/platform/native.mjs",
       "mode": "100644",
-      "bytes": 2853,
-      "sha256": "0a52dbbaa7b2ce57e24254d3519731380a13d05895a4ef99a1d9affd114534a1"
+      "bytes": 5120,
+      "sha256": "7d1b298e1560de4e259efda2fdf95ed312a8b2993cb2c2740476d765d7968acc"
     },
     {
       "path": "scripts/release/platform/package.mjs",
@@ -6153,8 +6153,8 @@
     {
       "path": "src-tauri/Cargo.toml",
       "mode": "100644",
-      "bytes": 9001,
-      "sha256": "e5b057e06540a45862b99809f55ba8938423c218561d5bd228a493a9d03e78db"
+      "bytes": 9037,
+      "sha256": "abcd408e4228b207d2dc9fbf66cbd290fc3f5dcc5dd0f2a0a43c89529372d746"
     },
     {
       "path": "src-tauri/Info.plist",
@@ -7023,14 +7023,14 @@
     {
       "path": "src-tauri/gen/apple/project.yml",
       "mode": "100644",
-      "bytes": 5848,
-      "sha256": "425fbb6416867ebc9537d67a8007137bb2fd7933e3946060cf5fd4a6ed6e0d8c"
+      "bytes": 5804,
+      "sha256": "2e0cc023d4f7d7dbfaa7cad7bcbfa024c4ff2858bdfb9fede2b8e8f7f1a44532"
     },
     {
       "path": "src-tauri/gen/apple/risunest.xcodeproj/project.pbxproj",
       "mode": "100644",
-      "bytes": 63854,
-      "sha256": "45a6600a554fb797c588eb150b7c0a3da273e51439ec87627f932dbc77f454cd"
+      "bytes": 63770,
+      "sha256": "e9c5b7ce80167700bd8e51918e3d432bfbe71ccf573747dea810a65f261f946a"
     },
     {
       "path": "src-tauri/gen/apple/risunest.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
@@ -24117,8 +24117,8 @@
     {
       "path": "tests/release/build-native-package.node-test.mjs",
       "mode": "100644",
-      "bytes": 22135,
-      "sha256": "eed36046368d4e708236512fed3edff7afb29cb2dfa9f37eb8d74b536df6b7f0"
+      "bytes": 23697,
+      "sha256": "7220e9c0dee2d59a0c6451a887d816c9987245811cde360a685672332b125e20"
     },
     {
       "path": "tests/release/build-runtime-parity.node-test.mjs",
@@ -24614,8 +24614,8 @@
     {
       "path": "benchmarks/jpegli/README.md",
       "mode": "100644",
-      "bytes": 1272,
-      "sha256": "f8c131154f5bdb0bcb17442657722ce644d30cdb5fbac7081ae6d08546bf70eb",
+      "bytes": 1301,
+      "sha256": "f529c75fec6237b9a52893eeb77303edcafd199d15f7dee9961e892f82a82ad8",
       "reason": "explanatory-document"
     },
     {
@@ -24761,8 +24761,8 @@
     {
       "path": "crates/jpegli-encoder/README.md",
       "mode": "100644",
-      "bytes": 2105,
-      "sha256": "0b38ebcfcd04f581ef6e6ec6987a4ca4af1bfe1afa71c50902a59869f2ad708e",
+      "bytes": 2638,
+      "sha256": "5eaf765e2e25b322b1434986bce27bedf43c4402f171048c3f230114f4e38deb",
       "reason": "explanatory-document"
     },
     {
