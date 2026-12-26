@@ -1,7 +1,7 @@
 use super::*;
 use crate::native_generation::{
     ollama_decode::{tests as wire, CancelOrigin, Cancellation, Coding},
-    ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot},
+    ollama_transport::{ConsumerStop, OfferResult, Settlement, Snapshot, StreamDue},
     ollama_transport_tests::generation::loopback::{respond, serve, End, Reply, Server},
     owner::OwnerLimits,
     provider_http::BufferedResponse,
@@ -88,10 +88,9 @@ pub(in crate::native_generation) struct Sink(Vec<Arc<Snapshot>>, Option<usize>);
 #[async_trait]
 impl OutputSink for Sink {
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.1.map(|_| tokio::time::Instant::now()) }
-    fn stream_ready(&self) -> Option<transport::StreamReady> {
-        let previews = self.1?;
-        if self.0.len() >= previews { return None; }
-        Some(Box::pin(std::future::ready(())))
+    async fn stream_due(&mut self, pending: bool) -> StreamDue {
+        if !pending || self.1.is_none_or(|previews| self.0.len() >= previews) { std::future::pending::<()>().await; }
+        StreamDue::Snapshot
     }
     async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
