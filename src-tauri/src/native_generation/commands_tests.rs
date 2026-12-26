@@ -2532,7 +2532,9 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     "#), json!({"comment":"named","type":"manual","conditions":[],
         "effect":[{"type":"triggerlua","code":"function named(id) error('Synthetic named failure.') end"}]}),
         json!({"comment":"","type":"start","conditions":[],"effect":[{"type":"v2RunTrigger","target":"named","indent":0}]})]});
-    let harness = setup_character(&server.origin, json!({}), None, character);
+    let root = json!({"enabledModules":["failing"],"modules":[{"id":"failing","name":"Synthetic module","trigger":[
+        card(r#"listenEdit("editRequest", function() error("Synthetic module failure.") end)"#)]}]});
+    let harness = setup_character(&server.origin, root, None, character);
     let revision = harness.revision();
     let initial = harness.conversation();
     let ticket = harness.reserve().await;
@@ -2546,8 +2548,9 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     let issued = harness.issued(&ticket).await;
     assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
     let shown = serde_json::to_value(&issued).unwrap();
-    assert_eq!(shown["luaRequestNotice"],
-        json!({"kind":"error","message":"[string \"...\"]:4: Synthetic request listener failure."}));
+    assert_eq!(shown["luaRequestNotice"], json!({"errors":[
+        {"script":"Synthetic character","message":"[string \"...\"]:4: Synthetic request listener failure."},
+        {"script":"Synthetic module","message":"[string \"...\"]:1: Synthetic module failure."}]}));
     assert_eq!(shown["toolAlerts"], json!(["Lua (start)\n[string \"...\"]:7: Synthetic start failure.",
         "Lua (named)\n[string \"...\"]:1: Synthetic named failure."]));
     assert!(issued.failure.is_none());

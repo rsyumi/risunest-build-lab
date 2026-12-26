@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_generation::{cbs::PluginCapture, host_port::{HostExchange, HostPort}, inputs::SendMode};
+use crate::native_script::lua_thread::RequestListenerNotice;
 use risunest_sync_wire::stamp::DecimalU64;
 use std::time::Duration;
 
@@ -1119,6 +1120,10 @@ async fn streamed_lua_edits_use_the_previous_publication_and_only_commit_at_term
     let module = script("start", r#"listenEdit("editOutput", function(id, value)
         return value .. " {{lastmessage}}"
     end)"#);
+    let with_failing = |mut scripts: Value, message: &str| {
+        scripts.as_array_mut().unwrap().push(script("manual", &format!("listenEdit('editOutput', function() error('{message}') end)"))[0].take());
+        scripts
+    };
     for case in ["replay", "pending", "fresh", "changed", "stop", "left", "left-stop"] {
         let second = Arc::new(Notify::new());
         let terminal = Arc::new(Notify::new());
@@ -1137,11 +1142,16 @@ async fn streamed_lua_edits_use_the_previous_publication_and_only_commit_at_term
         steps.push((end, Some(terminal.clone())));
         let server = serve(vec![Reply::Stream(steps)]).await;
         let mut harness = output_harness(&server.origin, &json!({
-            "root":{"useStreaming":true,"enabledModules":["selected"],"modules":[{"id":"selected","trigger":module}]},
+            "root":{"useStreaming":true,"enabledModules":["selected"],"modules":[
+                {"id":"selected","name":"Synthetic module","trigger":with_failing(module.clone(), "module boom")}]},
             "messages":[{"role":"user","data":"U","chatId":"question"}],
             "conversation":{"scriptstate":{"$seen":"seed:","$post":"post:"}},
-            "character":{"triggerscript":script("manual", card),"customscript":[output_rule("MARK$", "RULE")]}
+            "character":{"triggerscript":with_failing(script("manual", card), "card boom"),"customscript":[output_rule("MARK$", "RULE")]}
         }));
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let raised = notices.clone();
+        harness.host = harness.host.clone().with_listener_notices(Arc::new(|_| {}),
+            Arc::new(move |notice| raised.lock().unwrap().push(notice)), Arc::new(|_| {}));
         let ready = harness.ready().await;
         let ticket = ready.ticket().clone();
         let task = harness.execute(ready);
@@ -1166,7 +1176,7 @@ async fn streamed_lua_edits_use_the_previous_publication_and_only_commit_at_term
         if case == "changed" {
             harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
                 key: UnitKey::new(&["character", "character", "triggerscript"]).unwrap(),
-                value: script("manual", &card.replace("MARK", "UPDATED")),
+                value: with_failing(script("manual", &card.replace("MARK", "UPDATED")), "card boom"),
             }]), ..Default::default() });
         }
         let stopped = matches!(case, "stop" | "left-stop");
@@ -1195,5 +1205,9 @@ async fn streamed_lua_edits_use_the_previous_publication_and_only_commit_at_term
         assert_eq!(vars["$at"], chat["message"][1]["time"].to_string(), "{case}");
         assert_eq!(vars["$seen"], format!("seed:{input}"), "{case}");
         assert_eq!(vars["$post"], format!("post:yes:{reply}"), "{case}");
+        // The passes before the last one report nothing.
+        let failed = |script: &str, message: &str| RequestListenerNotice::Error {
+            message: format!("[string \"...\"]:1: {message}"), script: Some(script.into()) };
+        assert_eq!(*notices.lock().unwrap(), [failed("Synthetic character", "card boom"), failed("Synthetic module", "module boom")], "{case}");
     }
 }

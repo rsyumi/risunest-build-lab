@@ -494,7 +494,7 @@ async fn every_press_does_what_the_typescript_press_did() {
             continue;
         };
         // The page shows it once the run has ended.
-        if let Some(message) = &end.listener_error { events.push(json!({ "kind": "dialog", "type": "error", "msg": format!("Lua (editInput)\n{message}") })); }
+        for error in &end.listener_notice.errors { let message = &error.message; events.push(json!({ "kind": "dialog", "type": "error", "msg": format!("Lua (editInput)\n{message}") })); }
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
@@ -665,12 +665,17 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
         script("listenEdit('editInput', function(id, text) alertNormal(id, text)\nerror('edit boom') end)"),
         script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
     ]);
+    let module = script("listenEdit('editInput', function() error('module boom') end)");
+    database["modules"] = json!([{ "id": "failing", "name": "Synthetic module", "trigger": [module] }]);
+    database["enabledModules"] = json!(["failing"]);
+    let name = database["characters"][0]["name"].clone();
     let (_directory, store) = stored_database(database);
     let (page, _, capture) = page(&store, case);
     let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
     let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
-        (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
+    assert_eq!((end.text.as_deref(), end.timed_out, end.stopped), (Some("Hello [next]"), false, false));
+    assert_eq!(json!(end.listener_notice), json!({ "errors": [{ "script": name, "message": "[string \"...\"]:2: edit boom" },
+        { "script": "Synthetic module", "message": "[string \"...\"]:1: module boom" }] }));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 

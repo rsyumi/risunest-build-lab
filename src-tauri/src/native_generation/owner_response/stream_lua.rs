@@ -6,7 +6,7 @@ use risunest_cbs_experimental::cbs::processor::Source;
 use risunest_ir::{stage::{LuaReply, LuaTrigger}, OwnedVec};
 use risunest_prompt::response;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Lua and its CBS processor share the same slot. Continue uses the original row and metadata.
 pub(super) fn records(response: &Response, snapshot: &PreparationSnapshot, evaluation: &Evaluation, runtime: &RunEntropy,
@@ -48,7 +48,7 @@ struct Pass {
     index: usize,
     input: Text,
     reply: LuaReply,
-    notice: Option<RequestListenerNotice>,
+    notices: Vec<RequestListenerNotice>,
     redraws: Redraws,
 }
 
@@ -93,13 +93,13 @@ impl Preview {
             for effect in self.committed.values() { view.effects.push(effect.copy(budget)?); }
         }
         show_previous(&mut request, index, previous, budget)?;
-        let notice = Arc::new(OnceLock::new());
-        let capture = notice.clone();
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let raised = notices.clone();
         let redraws = Arc::new(Mutex::new(Redraws::default()));
         let asked = redraws.clone();
         let redraw: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
         let (reply, _) = self.response.answer_lua(request, &self.snapshot, &mut self.records, self.modules.as_slice(), budget,
-            Some(Arc::new(move |kind| { let _ = capture.set(kind); })), Some(&redraw), Some((self.port.as_deref(), &self.cancel)), None)?;
+            Some(Arc::new(move |notice| raised.lock().unwrap_or_else(PoisonError::into_inner).push(notice))), Some(&redraw), Some((self.port.as_deref(), &self.cancel)), None)?;
         let HostReply::Lua(mut reply) = reply else { return Ok((reply, &[])) };
         let history = &self.snapshot.history;
         reply.effects = response::normalize_edits(std::mem::take(&mut reply.effects), history.offset(), index + 1 - history.offset())?;
@@ -107,7 +107,8 @@ impl Preview {
         let value = risunest_ir::chat::copy_value(&reply.value, 0, budget)?;
         // Writes of a preview are stored only by the last pass, whose redraws follow them.
         let redraws = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
-        let pass = self.last.insert(Pass { index, input, reply, notice: notice.get().cloned(), redraws });
+        let notices = std::mem::take(&mut *notices.lock().unwrap_or_else(PoisonError::into_inner));
+        let pass = self.last.insert(Pass { index, input, reply, notices, redraws });
         Ok((HostReply::Value(value), &pass.reply.effects))
     }
 
@@ -137,7 +138,7 @@ pub(super) fn terminal(response: &Response, mut request: HostRequest, snapshot: 
     let (index, input) = edit_input(&request, snapshot)?;
     if let Some(saved) = replay.filter(|saved| saved.offset == history.offset() && saved.pass.index == index
         && saved.pass.input == *input && saved.modules.as_slice() == modules && saved.card == edit_triggers(&history.character)) {
-        if let (Some(notice), Some(send)) = (saved.pass.notice, &response.output_listener_notice) { send(notice); }
+        if let Some(send) = &response.output_listener_notice { for notice in saved.pass.notices { send(notice); } }
         if let Some(redraw) = &response.redraw { for row in saved.pass.redraws.rows { redraw(row); } }
         return Ok(HostReply::Lua(saved.pass.reply));
     }

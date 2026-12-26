@@ -2698,8 +2698,10 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
         let expected_notices = match case {
-            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
-            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
+            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into(),
+                script: Some("Synthetic character".into()) }],
+            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into(),
+                script: Some("Synthetic character".into()) }],
             _ => Vec::new(),
         };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
@@ -6589,7 +6591,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
+                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into(), script: Some("Synthetic character".into()) }]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -6958,7 +6960,11 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         if post_parser_lua {
             let notices = trigger_notices.lock().unwrap();
             let expected = &observed["postParserLua"]["notice"];
-            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
+            let message = notices.first().map(|notice| match notice {
+                crate::native_script::lua_thread::RequestListenerNotice::Error { message, .. } => message,
+                notice => panic!("{}: {notice:?}", case.id),
+            });
+            assert_eq!(message.map(String::as_str), expected["message"].as_str(), "{}", case.id);
             assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
@@ -7549,7 +7555,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         setChatVar(id, "seen", value)
         return value .. " Card."
     end)"#;
-    let module = json!({"id":"selected","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
+    let module = json!({"id":"selected","name":"Synthetic module","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
         {"type":"triggerlua","code":r#"listenEdit("editOutput", function(id, value)
             if value == "Second. Card." then
                 setChatVar(id, "beforeError", value)
@@ -7602,7 +7608,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
+                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into(), script: Some("Synthetic module".into()) }]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];

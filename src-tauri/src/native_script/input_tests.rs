@@ -149,45 +149,6 @@ fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     assert_eq!(state["$found"], "0");
 }
 
-/// Only the send or display that waited for a search tells it.
-#[test]
-fn a_search_that_ran_out_of_time_before_is_left_out_of_the_same_text() {
-    use crate::native_generation::stopped_search;
-    use crate::render_display_regex::{display_limits, run_limits};
-    let rule = editinput("(?=a)a", "X");
-    let effects = json!([
-        {"type":"v2RegexTest","valueType":"value","value":"ab!","regexType":"value","regex":"(?=ab!)a","flagsType":"value","flags":"","outputVar":"tested","indent":0},
-        {"type":"v2RegexTest","valueType":"value","value":"ab?","regexType":"value","regex":"(?=ab!|ab\\?)a","flagsType":"value","flags":"","outputVar":"other","indent":0},
-        {"type":"v2RegexTest","valueType":"value","value":"ab","regexType":"value","regex":"(?=.)[ab]","flagsType":"value","flags":"g","outputVar":"begun","indent":0},
-        {"type":"v2ReplaceString","sourceType":"value","source":"ab","regexType":"value","regex":"(?=.)[ab]","flagsType":"value","flags":"g",
-            "resultType":"value","result":"$0","replacementType":"value","replacement":"x","outputVar":"replaced","indent":0},
-        {"type":"v2GetLorebookByName","nameType":"value","name":"(?=lore)l","outputVar":"named","indent":0},
-    ]);
-    let left_out = || {
-        let (_directory, mut store) = fixture_with(|database| {
-            let character = &mut database["characters"][0];
-            character["customscript"] = json!([rule, editinput("!", "?")]);
-            character["triggerscript"] = json!([stored_trigger(effects.clone())]);
-            character["globalLore"] = json!(["lore 1", "lore 2", "lore 3"].map(|comment| json!({"key":"","content":"","comment":comment})));
-        });
-        let request = request(&store, "ab!");
-        stopped_search::rule(run_limits(None), &rule, "ab!");
-        stopped_search::pattern(display_limits(), "(?=ab!)a", "", "ab!", 0);
-        stopped_search::pattern(run_limits(None), "(?=ab!|ab\\?)a", "", "ab!", 0);
-        stopped_search::pattern(run_limits(None), "(?=.)[ab]", "g", "ab", 1);
-        stopped_search::pattern(run_limits(None), "(?=lore)l", "i", "lore 2", 0);
-        let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
-        assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &Value::Null));
-        let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
-        let state = ["$tested", "$other", "$begun", "$replaced", "$named"].map(|name| state[name].as_str().unwrap_or_default().to_owned());
-        (rows(&store).last().unwrap()["data"].as_str().unwrap().to_owned(), state)
-    };
-    let expected = ("ab?".to_owned(), ["0", "1", "1", "ab", "[0,2]"].map(str::to_owned));
-    // A page that another test loads in between empties the memory.
-    let mut seen = Vec::new();
-    assert!((0..3).any(|_| { seen.push(left_out()); seen.last() == Some(&expected) }), "{seen:?}");
-}
-
 #[test]
 fn reports_the_emotions_of_matched_rules_without_storing_them() {
     let (_directory, mut store) = fixture_with(|database| {
@@ -386,9 +347,10 @@ fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_
     assert!(lost.is_err());
     let reply = run(&mut store, &first).unwrap();
     let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
+    let name = store.read_character("char-b", None).unwrap().unwrap().value["name"].clone();
     assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
         "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated",
-        "luaInputTriggerNotice": { "kind": "error", "message": "[string \"...\"]:4: input error" } }));
+        "luaInputTriggerNotice": { "errors": [{ "script": name, "message": "[string \"...\"]:4: input error" }] } }));
     assert_eq!(run(&mut store, &first).unwrap(), reply);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
     assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
@@ -849,8 +811,11 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
 fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
     let Some(expected) = result.get("lua") else { return };
     let sent = json!(reply);
-    for field in ["text", "luaInputTriggerNotice", "luaInputNotice"] {
-        assert_eq!(sent.get(field), expected.get(field), "{field}: {reply:?}");
+    assert_eq!(sent.get("text"), expected.get("text"), "{reply:?}");
+    // TypeScript shows the message of each error.
+    for field in ["luaInputTriggerNotice", "luaInputNotice"] {
+        let shown = sent[field]["errors"].as_array().map(|errors| errors.iter().map(|error| &error["message"]).collect::<Vec<_>>());
+        assert_eq!(shown, expected.get(field).map(|notice| vec![&notice["message"]]), "{field}: {reply:?}");
     }
     let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
