@@ -388,23 +388,14 @@ async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender
     let budget = &context.budget;
     let limits = sender.limits;
     let secrets = &sender.secrets.replies;
+    let shown = |session: &GeminiStream<'_>| secrets.output(session.snapshot(budget)?, budget).map(Value::Text);
     let mut body = opened.into_body(limits.streamed(), context)?;
     loop {
         transport::next_read(budget)?;
         let part = {
-            let pull = body.pull(&context.cancel);
-            tokio::pin!(pull);
-            loop {
-                let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() else { break pull.await };
-                tokio::select! { biased;
-                    _ = ready => {
-                        if delivery.stream_stopping() { break Err(DecodeError::Cancelled); }
-                        publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?;
-                        pending = delivery.stream_kept()?;
-                    }
-                    part = &mut pull => break part,
-                }
-            }
+            let session = &mut *session;
+            delivery.read_part(body.pull(&context.cancel), &mut pending, limits, move || shown(session)).await?
+                .unwrap_or(Err(DecodeError::Cancelled))
         };
         let mut ended = false;
         let pushed = match part {
@@ -423,13 +414,13 @@ async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender
             Ok(true) => {
                 delivery.stream_updated();
                 if delivery.stream_ready_at().is_some() { pending = true; }
-                else { publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?; }
+                else { delivery.publish_snapshot(shown(session)?, limits, false, false).await?; }
             }
             Ok(false) => {}
             Err(error) => {
                 drop(body);
-                if pending && !context.cancel.is_cancelled() {
-                    publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?;
+                if !context.cancel.is_cancelled() {
+                    delivery.settle_stream(pending.then(|| shown(session)).transpose()?, limits).await?;
                 }
                 return Err(error);
             }
@@ -459,14 +450,15 @@ async fn stream(mut opened: OpenResponse, request: Option<Box<BuiltRequest>>, to
     let mut pending = false;
     loop {
         let (shown, flush) = read_round(opened, &mut session, &sender, context, delivery, pending).await?;
+        let rest = || {
+            let copy = shown.copy(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+            secrets.output(copy, budget).map(Value::Text)
+        };
         // Ended may append calls to the prefix. Keep the old text until the next 200.
         if let GeminiStream::Tools(machine, tools) = &mut session {
             let step = machine.resume(Reply::Ended, budget);
             if !matches!(step, Ok(Step::Done(LoopOutcome::Closed))) {
-                if flush && !context.cancel.is_cancelled() {
-                    let copy = shown.copy(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
-                    publish(copy, false, secrets, delivery, limits, budget).await?;
-                }
+                if !context.cancel.is_cancelled() { delivery.settle_stream(flush.then(rest).transpose()?, limits).await?; }
                 let step = step.map_err(|error| sender.machine_failure(error, tools.tools_ran()))?;
                 let Some((next, prefix)) = sender.next_stream(machine, tools, step, context).await? else {
                     return publish(shown, true, secrets, delivery, limits, budget).await;
@@ -479,6 +471,8 @@ async fn stream(mut opened: OpenResponse, request: Option<Box<BuiltRequest>>, to
             }
         }
         if context.interceptors.is_some() {
+            // The page serves one call at a time, so the scripts end before the interceptors see the reply.
+            delivery.end_pass(flush.then(rest).transpose()?, limits).await?;
             let value = match &session {
                 GeminiStream::Plain(reader) => reader.last_value(budget),
                 GeminiStream::Tools(machine, _) => machine.stream_last_value(budget),

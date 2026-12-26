@@ -52,6 +52,8 @@ mod plugin_editprocess;
 mod anthropic_keepalive_send;
 #[path = "anthropic_batch_send_tests.rs"]
 mod anthropic_batch;
+#[path = "review_tests.rs"]
+mod review;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
 #[path = "tool_replay_send_tests.rs"]
