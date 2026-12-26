@@ -433,50 +433,6 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
     }
 }
 
-// The page serves the provider and a handler of its text side by side, so the provider goes on and can end first.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
-    for (outcome, phase, expected) in [("end", Phase::Completed, "first second (edited)"), ("error", Phase::Failed, "first second (edited)"),
-        ("stop", Phase::Cancelled, "first second")] {
-        let (harness, mut host) = setup_plugin(true, json!({}));
-        host["plugins"]["editOutput"] = json!(1);
-        let ticket = reserve(&harness, host).await;
-        let consumer = uuid::Uuid::new_v4().to_string();
-        let exchange = |serve, held, part| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), serve, held, part, Some(25_000));
-        let execute = spawn_execute(&harness, &ticket);
-        let (id, _) = call(exchange(true, None, None).await.unwrap(), "provider");
-        let send = |index, chunk, unit| exchange(true, Some(id), Some(answer(id, index, chunk, unit)));
-        assert!(matches!(send(0, true, json!({"kind":"open"})).await.unwrap(), HostExchange::More));
-        assert!(matches!(send(1, true, json!({"kind":"delta","value":"first"})).await.unwrap(), HostExchange::More));
-        let (script, edit) = call(exchange(false, Some(id), None).await.unwrap(), "script");
-        assert_eq!(edit["text"], "first");
-        let next = send(2, true, json!({"kind":"delta","value":" second"})).await.unwrap();
-        assert!(matches!(next, HostExchange::More), "the provider waits for the handler: {next:?}");
-        if outcome != "stop" {
-            let edited = async {
-                // The end is there before the handler is.
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                exchange(false, Some(id), Some(answer(script, 0, false, json!("first (edited)")))).await.unwrap()
-            };
-            let end = if outcome == "end" { json!({"kind":"end"}) } else { json!({"kind":"error","value":"stream error"}) };
-            let (last, receipt) = tokio::join!(send(3, false, end), edited);
-            assert!(matches!(receipt, HostExchange::Idle), "{receipt:?}");
-            let (script, edit) = call(last.unwrap(), "script");
-            assert_eq!(edit["text"], "first second");
-            let last = exchange(true, Some(script), Some(answer(script, 0, false, json!("first second (edited)")))).await.unwrap();
-            assert!(matches!(last, HostExchange::Closed), "{last:?}");
-        } else {
-            let scope = with_store(harness.state(), |store| owner::scope(store)).unwrap();
-            owner::stream_output(&scope, &ticket).unwrap().wait_for_arrival().await;
-            commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
-        }
-        bounded(execute).await.unwrap().unwrap();
-        let status = harness.settled(&ticket).await;
-        assert_eq!(status.phase, phase, "{outcome}: {:?}", status.failure);
-        assert_eq!(harness.messages().last().unwrap()["data"], expected, "{outcome}");
-    }
-}
-
 fn count_patch(harness: &Harness, count: impl Into<Value>) -> Value {
     let mut variables = harness.conversation()["scriptstate"].clone();
     variables["$count"] = count.into();

@@ -1,6 +1,6 @@
 use super::{http, transport, BuildError, Failure, Outcome, OutputSink, Stage, Text, TransportContext, TransportLimits};
 use futures::{SinkExt, StreamExt};
-use risunest_ir::Value;
+use risunest_ir::{Budget, Value};
 use risunest_providers::ooba::legacy::{read_stream_event, StreamEvent, StreamRequest};
 use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Error, Message},
@@ -36,6 +36,12 @@ async fn open(request: &StreamRequest, limits: TransportLimits, context: &Transp
     }
 }
 
+async fn publish(latest: &Text, delivery: &mut transport::Delivery<'_>, limits: TransportLimits, budget: &Budget)
+    -> Result<(), Failure> {
+    let snapshot = latest.copy(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+    delivery.publish_snapshot(Value::Text(snapshot), limits, false, false).await
+}
+
 async fn stream(mut socket: Socket, body: String, limits: TransportLimits, context: &TransportContext,
     delivery: &mut transport::Delivery<'_>) -> Result<(), Failure> {
     let budget = &context.budget;
@@ -47,17 +53,22 @@ async fn stream(mut socket: Socket, body: String, limits: TransportLimits, conte
 
     let mut latest = Text::from_str("", budget).map_err(at)?;
     let mut latest_bytes = 0;
-    let shown = |latest: &Text| latest.copy(budget).map(Value::Text).map_err(at);
-    let (mut seen, mut pending) = (false, false);
+    let mut seen = false;
+    let mut ready: Option<transport::StreamReady> = None;
     let mut remaining = limits.max_stream_bytes;
     let malformed = || http::diagnostic("decode", Stage::StreamJson, Some("stream-reply"), None, None);
     let result = loop {
         transport::next_read(budget)?;
         let frame = tokio::select! { biased;
             _ = context.cancel.cancelled() => return Err(Failure::Cancelled),
-            frame = delivery.read_part(socket.next(), &mut pending, limits, || shown(&latest)) => frame?,
+            _ = async { match &mut ready { Some(wait) => wait.await, None => std::future::pending().await } } => {
+                if delivery.stream_stopping() { break Err(Failure::Cancelled); }
+                publish(&latest, delivery, limits, budget).await?;
+                ready = if delivery.stream_kept()? { delivery.stream_ready() } else { None };
+                continue;
+            }
+            frame = socket.next() => frame,
         };
-        let Some(frame) = frame else { break Err(Failure::Cancelled) };
         let message = match frame {
             Some(Ok(Message::Text(message))) => message,
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -77,8 +88,8 @@ async fn stream(mut socket: Socket, body: String, limits: TransportLimits, conte
                 latest_bytes = bytes;
                 delivery.stream_updated();
                 seen = true;
-                if delivery.stream_ready_at().is_some() { pending = true; }
-                else { delivery.publish_snapshot(shown(&latest)?, limits, false, false).await?; }
+                ready = delivery.stream_ready();
+                if ready.is_none() { publish(&latest, delivery, limits, budget).await?; }
             }
             Ok(StreamEvent::Ignore) => (),
             Ok(StreamEvent::End) => break Ok(()),
@@ -94,9 +105,7 @@ async fn stream(mut socket: Socket, body: String, limits: TransportLimits, conte
     }
     drop(socket);
     if let Err(error) = result {
-        if !context.cancel.is_cancelled() {
-            delivery.settle_stream(pending.then(|| shown(&latest)).transpose()?, limits).await?;
-        }
+        if ready.is_some() && !context.cancel.is_cancelled() { publish(&latest, delivery, limits, budget).await?; }
         return Err(error);
     }
     let terminal = if seen { Value::Text(latest) } else { Value::Undefined };

@@ -421,12 +421,24 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let mut body = opened.into_body(limits.streamed(), context)?;
     let mut session = StreamSession::new().retrying_overload(overload.available());
     let at = |error| transport::at(Stage::StreamJson, error);
-    let shown = |session: &StreamSession| reply_keys.output(session.snapshot(budget).map_err(at)?, budget).map(Value::Text);
     let mut pending = false;
     let result = loop {
         transport::next_read(budget)?;
-        let part = delivery.read_part(body.pull(&context.cancel), &mut pending, limits, || shown(&session)).await?
-            .unwrap_or(Err(DecodeError::Cancelled));
+        let part = {
+            let pull = body.pull(&context.cancel);
+            tokio::pin!(pull);
+            loop {
+                let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() else { break pull.await };
+                tokio::select! { biased;
+                    _ = ready => {
+                        if delivery.stream_stopping() { break Err(DecodeError::Cancelled); }
+                        publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
+                        pending = delivery.stream_kept()?;
+                    }
+                    part = &mut pull => break part,
+                }
+            }
+        };
         let part = match part {
             Ok(Some(part)) => part,
             Ok(None) => break Ok(()),
@@ -454,12 +466,12 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
             session = StreamSession::new().retrying_overload(overload.available());
         }
         if delivery.stream_ready_at().is_some() { pending = true; }
-        else { delivery.publish_snapshot(shown(&session)?, limits, false, false).await?; }
+        else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
     };
     drop(body);
     if result.is_err() {
-        if !context.cancel.is_cancelled() {
-            delivery.settle_stream(pending.then(|| shown(&session)).transpose()?, limits).await?;
+        if pending && !context.cancel.is_cancelled() {
+            publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
         }
         return result;
     }

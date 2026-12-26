@@ -29,55 +29,29 @@ const ROUTES: [Route; 5] = [
 ];
 
 /// Sends once and answers with `thoughts` and then `texts` events of `piece`. Returns the execution and the stored reply.
-async fn send(route: &Route, piece: &'static str, thoughts: usize, texts: usize, handler: Option<&str>, limits: OwnerLimits) -> (OwnerExecution, String) {
-    let mut parts = vec![route.part(piece, true); thoughts];
-    parts.extend(vec![route.part(piece, false); texts]);
+async fn send(route: &Route, piece: &'static str, thoughts: usize, texts: usize, limits: OwnerLimits) -> (OwnerExecution, String) {
+    let event = |thought| {
+        let event = (route.event)(piece, thought);
+        if route.format.is_none() { format!("{event}\n") } else { format!("data: {event}\n\n") }.into_bytes()
+    };
+    let mut parts = vec![event(true); thoughts];
+    parts.extend(vec![event(false); texts]);
     if route.format.is_none() {
         parts.push(b"{\"model\":\"synthetic-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_vec());
     }
-    send_parts(route, parts, handler, limits).await
-}
-
-impl Route {
-    fn kind(&self) -> &'static str { if self.format.is_none() { "application/x-ndjson" } else { "text/event-stream" } }
-
-    fn preset(&self, origin: &str) -> Value {
-        match self.format {
-            Some(format) => json!({"aiModel":"reverse_proxy","customAPIFormat":format,"customProxyRequestModel":"synthetic-model",
-                "proxyKey":"synthetic-key","forceReplaceUrl":format!("{origin}/v1/chat/completions")}),
-            None => json!({"aiModel":"ollama-hosted"}),
-        }
-    }
-
-    fn part(&self, text: &str, thought: bool) -> Vec<u8> {
-        let event = (self.event)(text, thought);
-        if self.format.is_none() { format!("{event}\n") } else { format!("data: {event}\n\n") }.into_bytes()
-    }
-}
-
-/// A chat whose Lua output handler does `work` with a text before it marks it.
-fn edited_harness(route: &Route, origin: &str, work: &str, continued: bool) -> super::Harness {
-    crate::native_generation::commands::host_init(super::USER_AGENT).unwrap();
-    let code = format!(r#"listenEdit("editOutput", function(id, value) {work} return value .. " (edited)" end)"#);
-    let mut data = json!({"root":{"useStreaming":true},"preset":route.preset(origin),"character":{
-        "triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}});
-    if continued {
-        data["messages"] = json!([{"role":"user","data":"Question.","chatId":"question"},
-            {"role":"char","data":"Zero, ","chatId":"reply","saying":"character","time":42}]);
-    }
-    let mut harness = output_harness(origin, &data);
-    if continued { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
-    harness
+    send_parts(route, parts, limits).await
 }
 
 /// Sends once and answers with `parts`. Returns the execution and the stored reply.
-async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, handler: Option<&str>, limits: OwnerLimits) -> (OwnerExecution, String) {
-    let kind = route.kind();
+async fn send_parts(route: &Route, parts: Vec<Vec<u8>>, limits: OwnerLimits) -> (OwnerExecution, String) {
+    let kind = if route.format.is_none() { "application/x-ndjson" } else { "text/event-stream" };
     let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", kind)], parts, End::Finish)]).await;
-    let mut harness = match handler {
-        Some(work) => edited_harness(route, &server.origin, work, false),
-        None => output_harness(&server.origin, &json!({"root":{"useStreaming":true},"preset":route.preset(&server.origin)})),
+    let preset = match route.format {
+        Some(format) => json!({"aiModel":"reverse_proxy","customAPIFormat":format,"customProxyRequestModel":"synthetic-model",
+            "proxyKey":"synthetic-key","forceReplaceUrl":format!("{}/v1/chat/completions", server.origin)}),
+        None => json!({"aiModel":"ollama-hosted"}),
     };
+    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},"preset":preset}));
     let ready = harness.ready().await;
     let task = harness.execute_with(ready, limits);
     let execution = tokio::time::timeout(std::time::Duration::from_secs(600), task).await.expect("the send did not end").unwrap();
@@ -100,7 +74,7 @@ async fn a_streamed_reply_is_not_bound_by_the_work_of_all_its_reads() {
     limits.compat.max_work = 1 << 20;
     limits.compat.max_values = 1 << 13;
     for route in &ROUTES {
-        let (execution, stored) = send(route, "abcd", 0, 4_000, None, limits).await;
+        let (execution, stored) = send(route, "abcd", 0, 4_000, limits).await;
         assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", route.name, execution.diagnostic);
         assert_eq!(pieces(&stored, "abcd"), 4_000, "{}", route.name);
     }
@@ -110,60 +84,13 @@ async fn a_streamed_reply_is_not_bound_by_the_work_of_all_its_reads() {
 async fn a_limit_reached_by_a_reply_keeps_what_came_and_names_the_reply() {
     let mut limits = OwnerLimits::production();
     limits.transport.max_stream_bytes = 64 * 1024;
-    // The limit also holds for the text that arrives faster than its handler works.
-    for (route, handler) in ROUTES.iter().flat_map(|route| [(route, None), (route, Some("sleep(id, 300):await()"))]) {
-        let (execution, mut stored) = send(route, "abcd", 0, 4_000, handler, limits).await;
+    for route in &ROUTES {
+        let (execution, stored) = send(route, "abcd", 0, 4_000, limits).await;
         assert_eq!(phase(&execution), Phase::Failed, "{}", route.name);
-        if handler.is_some() { stored = stored.strip_suffix(" (edited)").expect("the handler has all of the text").to_owned(); }
         let failure = execution.diagnostic.unwrap().failure;
         assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("limit", Some("body")), "{}: {failure:?}", route.name);
         let kept = pieces(&stored, "abcd");
         assert!(kept > 100 && kept < 4_000 && stored.len() == kept * 4, "{}: {kept} of 4000", route.name);
-    }
-}
-
-/// Stores a reply whose handler takes `wait` for the first text, while the provider sends the second and the third.
-/// `continued` has it go on with a message.
-async fn send_past_a_handler(route: &Route, wait: u32, stop: bool, continued: bool) -> (Phase, String) {
-    let case = format!("{}, {wait} ms, stop={stop}, continued={continued}", route.name);
-    let release = Arc::new(tokio::sync::Notify::new());
-    let mut steps = vec![(route.part("One,", false), None), (route.part(" two.", false), Some(release.clone())), (route.part(" three.", false), None)];
-    if stop { steps.push((Vec::new(), Some(Arc::default()))); }
-    else if route.format.is_none() { steps.push((b"{\"message\":{\"content\":\"\"},\"done\":true}\n".to_vec(), None)); }
-    let server = super::loopback::serve(vec![super::Reply::EventStream { content_type: Some(route.kind()), steps, interrupted: false }]).await;
-    let mut harness = edited_harness(route, &server.origin, &format!(r#"if not value:find("two") then sleep(id, {wait}):await() end"#), continued);
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    live.wait_for_kept().await;
-    release.notify_one();
-    live.wait_for_arrival().await;
-    assert!(live.newest().is_none(), "{case}: the stream waits for its handler");
-    if stop {
-        live.wait_for_kept_text("One, two. three.").await;
-        live.stop(false, owner::STREAM_STOP_LIMIT).await;
-        super::service::cancel_generation(&mut harness.store, &ticket).unwrap();
-    }
-    let execution = super::finish(task).await;
-    (phase(&execution), harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_text_that_arrives_while_an_output_handler_works_is_stored_for_every_provider() {
-    // A handler that is slow answers for all the text of a chat that was left. One that does not end leaves it as it came.
-    for (wait, stop, continued, ended, expected) in [
-        (1_000, true, false, Phase::Cancelled, "One, two. three. (edited)"),
-        (4_500, true, false, Phase::Cancelled, "One, two. three."),
-        (4_500, true, true, Phase::Cancelled, "Zero, One, two. three."),
-        (1_000, false, false, Phase::Completed, "One, two. three. (edited)"),
-    ] {
-        let sends = ROUTES.iter().map(|route| send_past_a_handler(route, wait, stop, continued));
-        let stored = futures::future::join_all(sends).await;
-        for (route, (phase, text)) in ROUTES.iter().zip(&stored) {
-            assert_eq!((phase, text.as_str()), (&ended, expected), "{}, {wait} ms, stop={stop}, continued={continued}", route.name);
-        }
     }
 }
 
@@ -173,7 +100,7 @@ async fn a_gemini_reply_passes_over_a_broken_event_and_keeps_an_unfinished_last_
     let event = |text| format!("data: {}", (route.event)(text, false));
     for (last, expected) in [(event(" last"), "first second last"), ("data: [DONE]".to_owned(), "first second")] {
         let parts = [event("first") + "\n\n", "data: {\"candidates\":[{\n\n".to_owned(), event(" second") + "\n\n", last];
-        let (execution, stored) = send_parts(route, parts.map(String::into_bytes).to_vec(), None, OwnerLimits::production()).await;
+        let (execution, stored) = send_parts(route, parts.map(String::into_bytes).to_vec(), OwnerLimits::production()).await;
         assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
         assert_eq!(stored, expected);
     }
@@ -245,7 +172,7 @@ async fn long_replies_are_stored_whole_under_the_production_limits() {
         for (piece, thoughts, texts) in [("abcd", 0, 25_000), ("abcd", 0, 50_000), ("가나", 0, 50_000), ("abcd", 50_000, 10_000)] {
             if thoughts != 0 && route.name == "responses" { continue; }
             let started = std::time::Instant::now();
-            let (execution, stored) = send(route, piece, thoughts, texts, None, OwnerLimits::production()).await;
+            let (execution, stored) = send(route, piece, thoughts, texts, OwnerLimits::production()).await;
             println!("{}: {thoughts} thoughts and {texts} texts of {piece} in {:?}", route.name, started.elapsed());
             assert_eq!(phase(&execution), Phase::Completed, "{}: {:?}", route.name, execution.diagnostic);
             assert_eq!(pieces(&stored, piece), thoughts + texts, "{}", route.name);
