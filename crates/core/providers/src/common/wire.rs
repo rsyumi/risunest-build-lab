@@ -1,4 +1,4 @@
-//! `JSON.stringify` for request bodies, as UTF-8 bytes, through `ir::json::stringify`.
+//! `JSON.stringify` for request bodies, as UTF-8 bytes, through `ir::json::stringify_bytes`.
 
 use super::js::J;
 use risunest_ir::{json, Budget, Error, OwnedVec, Value};
@@ -25,12 +25,7 @@ pub(crate) fn to_value(value: &J, budget: &Budget) -> Result<Value, Error> {
 
 /// `JSON.stringify(value)` as bytes; `None` where JavaScript returns `undefined`.
 pub(crate) fn stringify(value: &J, budget: &Budget) -> Result<Option<Vec<u8>>, Error> {
-    let Some(text) = json::stringify(&to_value(value, budget)?, budget)? else { return Ok(None) };
-    // The output escapes lone surrogates, so it is always valid Unicode.
-    Ok(Some(match text.as_unicode() {
-        Some(plain) => plain.as_bytes().to_vec(),
-        None => String::from_utf16_lossy(&text.units().collect::<Vec<u16>>()).into_bytes(),
-    }))
+    json::stringify_bytes(&to_value(value, budget)?, budget)
 }
 
 #[cfg(test)]

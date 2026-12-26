@@ -326,7 +326,7 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
         HostAnswer::Value(Value::Text(text)) => Ok(HostReply::Value(Value::Text(text))),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => failed("Error: Local summary host is unavailable."),
-        HostAnswer::Limit => failed("Error: Local summary exchange exceeded its size limit."),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("Error: Local summary exchange exceeded its size limit."),
         _ => failed("Error: Invalid local summary response."),
     }
 }

@@ -50,21 +50,15 @@ fn truthy_text(part: &J) -> Option<&Text> {
     match js::get(part, "text") { Some(J::Str(text)) if text.len_units() != 0 => Some(text), _ => None }
 }
 
-/// The element `index` of `text.split(separator)`.
-fn split_at(text: &[u16], separator: u16, index: usize) -> Option<&[u16]> { text.split(|&unit| unit == separator).nth(index) }
-
-fn units_or_undefined(units: Option<&[u16]>, budget: &Budget) -> Result<J, Error> {
-    Ok(match units { Some(units) => J::Str(js::from_units(units, budget)?), None => J::Undefined })
-}
-
 /// The `inlineData` part for a data URL, read the way `google.ts:80-90` splits it.
 fn inline_part(data: &Text, budget: &Budget) -> Result<J, Error> {
-    let all = js::units(data);
-    let base64 = split_at(&all, 44, 1);
-    let media = split_at(&all, 59, 0).and_then(|head| split_at(head, 58, 1));
+    let base64 = js::split(data, b',', 1, budget)?;
+    let head = js::split(data, b';', 0, budget)?.expect("a split has a first part");
+    let media = js::split(&head, b':', 1, budget)?;
+    let optional = |value: Option<Text>| value.map_or(J::Undefined, J::Str);
     let mut inline = js::new_object();
-    js::set_str(&mut inline, "mimeType", units_or_undefined(media, budget)?, budget)?;
-    js::set_str(&mut inline, "data", units_or_undefined(base64, budget)?, budget)?;
+    js::set_str(&mut inline, "mimeType", optional(media), budget)?;
+    js::set_str(&mut inline, "data", optional(base64), budget)?;
     let mut part = js::new_object();
     js::set_str(&mut part, "inlineData", inline, budget)?;
     Ok(part)
