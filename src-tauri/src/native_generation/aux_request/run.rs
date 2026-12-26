@@ -45,8 +45,7 @@ impl Answer {
 pub(in crate::native_generation) fn plugin_error(detail: Option<&str>, message: Option<Vec<u16>>, budget: &Budget) -> Result<HostReply, StageError> {
     let message = match message {
         Some(message) => Text::from_units(&message, budget)?,
-        None if detail == Some(REQUEST_LIMIT) => return Err(StageError::Limit("page-request".into())),
-        None if detail == Some("limit") => Text::from_str("Plugin response exceeded the size limit", budget)?,
+        None if detail == Some("limit") => Text::from_str("Plugin request exceeded the size limit", budget)?,
         None => Text::from_str("Invalid plugin response", budget)?,
     };
     Ok(HostReply::Failed { message })
