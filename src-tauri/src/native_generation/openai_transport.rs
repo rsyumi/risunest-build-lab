@@ -409,7 +409,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
             (tool_wire(wire, &mut machine, config, context).await?, Some((session, machine)))
         }
         None => {
-            let mut wire = wire_request(built.spec, config);
+            let mut wire = wire_request(built.into_spec(), config);
             let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
             http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
             (wire, None)
@@ -737,7 +737,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, t
             return Err(Failure::Type { stage: Stage::Request, operation: "tool-loop-start" });
         }
         (spec, Some((machine, session)))
-    } else { (built.spec, None) };
+    } else { (built.into_spec(), None) };
     let mut wire = wire_request(spec, config);
     let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
     http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;

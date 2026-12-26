@@ -1475,7 +1475,7 @@ fn plugin_output(payload: Value, port: Option<&HostPort>, cancel: &Cancellation,
         }
         HostAnswer::Cancelled => Ok((HostReply::Cancelled, None)),
         HostAnswer::Lost => failed(PLUGIN_LOST, "lost", true),
-        HostAnswer::Limit => failed("plugin-limit", "limit", false),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("plugin-limit", "limit", false),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
     }
 }
