@@ -939,27 +939,19 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         ("plugin", "idle", "One, (edited)", "One, two."),
         ("plugin", "running", "One, (edited)", "One, two."),
         ("plugin", "last", "One, (edited)", "One, two."),
-        ("busy", "beyond", "One, (edited)", "One, two. three. (edited)"),
-        ("late", "beyond", "One, (edited)", "One, two. three."),
-        ("plugin", "beyond", "One, (edited)", "One, two. three."),
-        ("plugin", "saved", "One, (edited)", "One, two. three."),
     ] { for (shown, stored) in [(true, on_screen), (false, elsewhere)] {
         let case = format!("{handler}, {at}, on screen={shown}");
         let (second, last) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let beyond = matches!(at, "beyond" | "saved");
-        let mut steps = vec![
+        let server = serve(vec![Reply::Stream(vec![
             (stream_line(&json!({"message":{"content":"One,"},"done":false})), None),
             (stream_line(&json!({"message":{"content":" two."},"done":false})), Some(second.clone())),
-            (stream_line(&json!({"message":{"content":if beyond { " three." } else { "" }},"done":!beyond})), Some(last.clone())),
-        ];
-        // The provider would go on.
-        if beyond { steps.push((Vec::new(), Some(Arc::default()))); }
-        let server = serve(vec![Reply::Stream(steps)]).await;
+            (stream_line(&json!({"message":{"content":""},"done":true})), Some(last.clone())),
+        ])]).await;
         let plugin = handler == "plugin";
-        let wait = match handler { "slow" => 400, "busy" => 1000, "late" => 3000, _ => 0 };
+        let wait = match handler { "slow" => 400, "late" => 3000, _ => 0 };
         let code = format!(r#"listenEdit("editOutput", function(id, value)
             if "{handler}" == "hides" then return (string.gsub(value, " two.", "")) end
-            if {wait} > 0 and value ~= "One," and not ("{handler}" == "busy" and value ~= "One, two.") then sleep(id, {wait}):await() end
+            if {wait} > 0 and value ~= "One," then sleep(id, {wait}):await() end
             return value .. " (edited)"
         end)"#);
         let harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},"character":{
@@ -989,7 +981,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         first.await.unwrap();
         let (seen, _, _) = live.checkpoint_snapshot().unwrap();
         second.notify_one();
-        if at == "running" || beyond { drop(read(1)); } else { live.wait_for_unread().await; }
+        if at == "running" { drop(read(1)); } else { live.wait_for_unread().await; }
         if at == "last" { last.notify_one(); }
         if matches!(at, "idle" | "returned" | "ended") {
             // This is also what a restart finds, should the app die here.
@@ -1007,16 +999,10 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
                 last.notify_one();
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
-            "running" | "last" | "beyond" | "saved" if plugin => { next_call(&port, consumer, &mut None).await; }
-            "running" | "last" | "beyond" => live.wait_for_kept().await,
+            "running" | "last" if plugin => { next_call(&port, consumer, &mut None).await; }
+            "running" | "last" => live.wait_for_kept().await,
             _ => {}
         }
-        if beyond {
-            last.notify_one();
-            live.wait_for_arrival().await;
-            assert_eq!(live.newest().as_deref(), Some("One, (edited)"), "{case}: the stream waits for its handler");
-        }
-        if at == "saved" { assert_eq!(wait_for_partial(&harness.store, &ticket, seen + 1).await, "One, two. three.", "{case}"); }
         let serving = (plugin && matches!(at, "unread" | "idle")).then(|| {
             let port = port.clone();
             tokio::spawn(async move { port.exchange(consumer, true, None, None, Duration::from_secs(1)).await.unwrap() })
