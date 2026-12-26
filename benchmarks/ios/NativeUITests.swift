@@ -601,6 +601,27 @@ final class NativeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
     }
 
+    /// Each phase ends its own process and leaves its numbers in Documents. Nothing reads the page here, because an
+    /// accessibility tree would add to the memory that the phases measure.
+    func testPhoneMemory() throws {
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        for (phase, seconds) in [("phone-seed", 900.0), ("phone-files", 900.0), ("phone-sends", 900.0), ("phone-again", 300.0)] {
+            app.launchEnvironment["RISUNEST_IOS_PHASE"] = phase
+            app.launch()
+            let started = Date()
+            let ended = app.wait(for: .notRunning, timeout: seconds)
+            print("RISUNEST_PHONE phase=\(phase) ended=\(ended ? 1 : 0) seconds=\(Int(Date().timeIntervalSince(started)))")
+            if !ended {
+                let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screen.name = phase
+                screen.lifetime = .keepAlways
+                add(screen)
+                app.terminate()
+            }
+            XCTAssertTrue(ended, phase)
+        }
+    }
+
     func testScreenCapture() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")

@@ -543,8 +543,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 63652,
-      "sha256": "d6b29049301c9581ac7e14308a4e0b420ffe2fdf3a85a328c8b8c48d5f8a34f9"
+      "bytes": 64739,
+      "sha256": "f7969507663cbd4d38747e94e936247afaabaa64ba96e04ae18f0e8221c4fb27"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -591,8 +591,8 @@
     {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18710,
-      "sha256": "d8a91d4b51ace39f4f88182b0d6e48ea9990994746bfc8ac390ba2de915753dd"
+      "bytes": 18866,
+      "sha256": "501ec124ca14897259c39e7a907502e95b931dc5cb6ad2090d8d730bae86fe47"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -633,14 +633,20 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 9052,
-      "sha256": "efd32724caed9a0ba90b5ee5dca939b25c614565ff8776cf74898af5612278c2"
+      "bytes": 9288,
+      "sha256": "e93b988463e1aeda8b5a6371a3e215f74bd5cc00181d9d1a3b1b13c22138f9c3"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
       "mode": "100644",
       "bytes": 2406,
       "sha256": "dd760182c9457bb32b9f9d634fb91edd1a178570f9b78b051b0525b80d3291f7"
+    },
+    {
+      "path": "benchmarks/ios/native/src/phone.rs",
+      "mode": "100644",
+      "bytes": 7591,
+      "sha256": "b94b4cc840e54b66b0211da0dc8e455e5c632eaf7cb78da6f047e78fca5d3cd7"
     },
     {
       "path": "benchmarks/ios/native/src/schema_upgrade.rs",
@@ -665,6 +671,12 @@
       "mode": "100644",
       "bytes": 973,
       "sha256": "41610d89cddcb3d9a7ff3a2c8a3bfba6129556c79f12afbe82fc42ec9c64ce95"
+    },
+    {
+      "path": "benchmarks/ios/phoneMeasurement.ts",
+      "mode": "100644",
+      "bytes": 4706,
+      "sha256": "831ce07e0ff3b56d3f92e8967b29cac09bdeacd709434cd2bef9b38d5a7efc68"
     },
     {
       "path": "benchmarks/ios/pickerContracts.ts",
@@ -1229,6 +1241,24 @@
       "mode": "100644",
       "bytes": 6029,
       "sha256": "cdfb4a0e21d22e3ec0f2f387d513ca8316ee3338e0dfdded1a5ee9501a28e466"
+    },
+    {
+      "path": "benchmarks/phone/android.rs",
+      "mode": "100644",
+      "bytes": 19145,
+      "sha256": "7a2854dcd932b3f8b05b8d61910b77348493c78bd17d67244bc080fcdf55e2b7"
+    },
+    {
+      "path": "benchmarks/phone/page.mjs",
+      "mode": "100644",
+      "bytes": 12154,
+      "sha256": "fd0f90e5f37909aa1f673b81cd211e983f0b571c2e95e2c75e995d16987bffd0"
+    },
+    {
+      "path": "benchmarks/phone/provider.rs",
+      "mode": "100644",
+      "bytes": 4353,
+      "sha256": "0633513012a1baa21f6e86bcd699569df2b2945028ea3a3115e5abb3db8c1cfa"
     },
     {
       "path": "benchmarks/plugin-review/android-profile.gradle",
@@ -16839,8 +16869,8 @@
     {
       "path": "src-tauri/src/persistent_store/tests/archive_receive_tests.rs",
       "mode": "100644",
-      "bytes": 103997,
-      "sha256": "1344bafa4d86fc8d038cd6eacb10d16678932fd7ed8dd578f160fa0f8a88943c"
+      "bytes": 96054,
+      "sha256": "5ffd8d936e106329796b8a48088f3ae673dba3bef0a3a1aaf841bc97fcf659f8"
     },
     {
       "path": "src-tauri/src/persistent_store/tests/archive_residency_tests.rs",
@@ -35743,8 +35773,8 @@
     {
       "path": "benchmarks/ios/README.md",
       "mode": "100644",
-      "bytes": 2117,
-      "sha256": "09d8fa638e9a35d51bcb762f7fc3cc183e310d46203462f2106dd9363e6be271",
+      "bytes": 2948,
+      "sha256": "e3d27e9e780fab20bfdcd310f6cb757f1b0e5f5e2fc93e2e397c5ea1e868892f",
       "reason": "explanatory-document"
     },
     {
