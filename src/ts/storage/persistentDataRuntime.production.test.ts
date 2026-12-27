@@ -1825,7 +1825,7 @@ describe('received changes around the selected character or conversation', () =>
                 if (!await read()) {
                     await write({ expectedRevision: await expectedRevision(), addCharacter: { ...character('new', ['new-chat']), ...texts } as never })
                 }
-                if (!online) throw { code: 'server-unreachable', status: 503, retryable: true }
+                if (!online) throw { code: 'receive-needs-custody', status: 409, retryable: true }
                 // What this device stored in the meantime is newer than the page.
                 const stored = (await read())!
                 const missing = Object.entries(texts).filter(([field]) => stored[field] === undefined)
@@ -1836,7 +1836,7 @@ describe('received changes around the selected character or conversation', () =>
         })
         const write = refuseCommitsBesideReceive(store, ipc)
         installNativeReceive(store, ipc)
-        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).rejects.toMatchObject({ status: 503 })
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).rejects.toMatchObject({ code: 'receive-needs-custody' })
 
         await runtime.activateCharacter('new', { normalize: candidate => characterFormatUpdate(candidate, { updateInteraction: true }) })
         const opened = getDatabase().characters.find(value => value.chaId === 'new')!
@@ -1911,17 +1911,24 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it.each([
-        { code: 'server-unreachable', status: 503, retryable: true },
+        { code: 'receive-needs-custody', status: 409, retryable: true },
         { code: 'validation', message: 'synthetic-damaged-body' },
     ])('starts with working saves when an interrupted receive cannot go on ($code), and takes its page again', async failure => {
         let failing = true
+        const asked: boolean[] = []
         let ipc!: ReturnType<typeof nativeReceiveIpc>
         const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
             ipc = nativeReceiveIpc({
                 revision: async () => (await store.readRoot()).revision,
-                stageStored: async () => { if (failing) throw failure },
+                stageStored: async (_header, offline) => {
+                    asked.push(!offline)
+                    if (failing) throw failure
+                },
                 apply: async source => {
-                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+                    if (source.mode === 'drain') {
+                        const waiting = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'additionalPrompt', value: 'waiting row' }] })
+                        return { ...waiting, affectedKeys: ['["root","additionalPrompt"]'], heldKeys: [], deferredKeys: [] }
+                    }
                     const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
                     return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
                 },
@@ -1933,6 +1940,8 @@ describe('received changes around the selected character or conversation', () =>
         expect(await ipc('pds_native_receive_recover')).toEqual([])
         expect(await runtime.receiveInterrupted()).toBe(false)
         expect(backgroundErrors).toEqual([])
+        expect(asked, 'the start does not wait for the server').toEqual([false])
+        expect(getDatabase().additionalPrompt, 'a row that an earlier page left waiting').toBe('waiting row')
         getDatabase().username = 'Typed after the start'
         await runtime.flushPendingDataLocally('after-interrupted-receive')
         expect((await store.readRoot()).value.username).toBe('Typed after the start')
@@ -1940,6 +1949,7 @@ describe('received changes around the selected character or conversation', () =>
         await expect(receive()).rejects.toMatchObject(failure)
         failing = false
         await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
+        expect(asked).toEqual([false, true, true])
         expect(getDatabase()).toMatchObject({ username: 'Typed after the start', theme: 'received' })
     })
 
@@ -2065,8 +2075,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it.each([
-        { code: 'invalid-device-token', status: 401, retryable: false },
-        { code: 'server-unreachable', status: 503, retryable: true },
+        { code: 'receive-needs-custody', status: 409, retryable: true },
         { code: 'validation', message: 'synthetic-damaged-row' },
         { code: 'validation', message: 'synthetic-damaged-history', damaged: 'seal' as const },
         { code: 'cancelled' },
@@ -2586,7 +2595,7 @@ describe('received changes around the selected character or conversation', () =>
                 expect(controller!.applyRange(0, 1, [{ ...row, data: 'Local row' }], 'edit')).toBe(true)
                 controller!.release()
                 getDatabase().username = 'Independent edit'
-                if (change === 'ended' || change === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
+                if (change === 'ended' || change === 'given up') throw { code: 'receive-needs-custody', status: 409, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: () => { delivered = true },
@@ -2712,7 +2721,7 @@ describe('received changes around the selected character or conversation', () =>
                     runtime.markPersistentDataDirty(1)
                 }
                 getDatabase().username = 'Independent edit'
-                if (scenario === 'ended' || scenario === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
+                if (scenario === 'ended' || scenario === 'given up') throw { code: 'receive-needs-custody', status: 409, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: ({ projection }) => { observed.delivered = projection.identity.revision },
