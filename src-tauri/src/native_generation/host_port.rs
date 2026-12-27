@@ -1320,6 +1320,7 @@ mod tests {
         for (label, call, after_reply) in [
             ("image", Some(HostCall::InlayImage(text("photo"))), false),
             ("tool", Some(HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }), false),
+            ("tool after the reply", Some(HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }), true),
             ("caption", Some(HostCall::InlayCaption(text("photo"))), false),
             ("search after the reply", Some(HostCall::Embed { model: text("MiniLM"), texts: vec![text("memory")], phase: EmbeddingPhase::Tool }), true),
             ("hook", Some(hook()), false), ("hook after the reply", Some(hook()), true),

@@ -1,7 +1,7 @@
 import type { OutputPluginDispatch } from "../request/request";
 import { approveLocalMCP, forgetLocalMCPApproval, type LocalMCPConfiguration } from './stdioApproval';
 import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
-import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
+import { assertPersistentMutationAllowed, commitPreparedUnitIntent, flushPendingDataLocally, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
 import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
 import { MCPLoginRequiredError, type MCPClient, type MCPTool, type RPCToolCallContent } from "./mcplib";
 import { alertStore, selectedCharID } from "src/ts/stores.svelte";
@@ -251,6 +251,8 @@ async function callSelected(client: MCPClientLike, call: Extract<NativeHostCall,
             scope.signal.throwIfAborted();
         };
         const result = await client.callTool(call.name, call.arguments, { signal: scope.signal, beforePlugin });
+        // The reply of the send adds its own entries to the graph that is stored. A save that failed is tried again later.
+        if (call.entry === 'internal:graphmem') await flushPendingDataLocally('graph-memory').catch(console.error);
         checkSelection();
         scope.signal.throwIfAborted();
         return result;
