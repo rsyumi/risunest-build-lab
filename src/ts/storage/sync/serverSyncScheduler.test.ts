@@ -520,3 +520,16 @@ describe('server LWW foreground scheduler', () => {
         f.scheduler.dispose()
     })
 })
+
+it.each([true, false])('REVIEW counts pulls that keep failing with receive-needs-custody (connected=%s)', async connected => {
+    const f = fixture()
+    f.pull.mockRejectedValue({ code: 'receive-needs-custody', status: 409, retryable: true })
+    if (!connected) f.connect.mockRejectedValue({ code: 'device-busy', status: 429, retryable: true })
+    await f.scheduler.foreground(true); await vi.advanceTimersByTimeAsync(0)
+    const first = f.pull.mock.calls.length
+    await vi.advanceTimersByTimeAsync(600_000)
+    console.log(`REVIEW pulls connected=${connected}: first ${first}, after 10 min ${f.pull.mock.calls.length}, blocked "${f.scheduler.blockedCode()}"`)
+    f.scheduler.localChange(true); await vi.advanceTimersByTimeAsync(5_000)
+    console.log(`REVIEW pushes after an edit: ${f.push.mock.calls.length}`)
+    f.scheduler.dispose()
+})

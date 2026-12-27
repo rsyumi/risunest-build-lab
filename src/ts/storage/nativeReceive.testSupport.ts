@@ -28,7 +28,7 @@ export function nativeReceiveIpc(options: {
     revision: () => Promise<number>
     apply: (source: NativeReceiveSource, request: NativeReceiveAdvance) => Promise<LwwApplyResult>
     delivered?: (request: NativeReceiveDelivery) => void
-    stageStored?: (header: LwwReceiveHeader) => Promise<void>
+    stageStored?: (header: LwwReceiveHeader, offline: boolean) => Promise<void>
     firstFence?: string[]
     outcome?: (source: NativeReceiveSource) => NativeReceiveOutcome
     /** Records that cannot be read at all, that only the seal finds damaged, or pages that are damaged after it. */
@@ -41,7 +41,7 @@ export function nativeReceiveIpc(options: {
     let sequence = 0
     const invoke = async (command: string, args?: Record<string, unknown>) => {
         const request = args?.request
-        if (command === 'server_sync_lww_stage_receive') return options.stageStored?.(request as LwwReceiveHeader)
+        if (command === 'server_sync_lww_stage_receive') return options.stageStored?.(request as LwwReceiveHeader, args?.offline === true)
         if (command === 'pds_native_receive_recover') {
             if (!state) return []
             if (options.damaged?.() === 'records') {

@@ -562,14 +562,15 @@ impl Generation {
     /// `globalFetch(db.NAIImgUrl, reqlist)`.
     fn novelai_send(&mut self, draft: Draft, action: Action, budget: &Budget) -> Result<Flow, Fault> {
         let url = lossy(&stored_string(self.settings.get("NAIImgUrl", budget)?, budget)?);
+        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let raw = !matches!(action, Action::Empty);
         let request = if raw {
             let body = self.novelai_body(&draft, &action, budget)?;
             budget.work(url.len() + body.len() + 1)?;
             let key = [utf16("Bearer "), stored_string(self.settings.get("NAIApiKey", budget)?, budget)?].concat();
-            global_fetch(&url, &[("Authorization", key)], &body, budget)?
+            global_fetch(&url, &[("Authorization", key)], &body, plain_fetch, budget)?
         } else {
-            global_fetch(&url, &[], &[], budget)?
+            global_fetch(&url, &[], &[], plain_fetch, budget)?
         };
         match request {
             Request::Need(need) => {

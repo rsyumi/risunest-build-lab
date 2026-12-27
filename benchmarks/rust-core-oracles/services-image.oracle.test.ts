@@ -103,7 +103,7 @@ const sources = [
     'src/ts/process/stableDiff.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/network/providerDiagnostics.ts', 'src/ts/stores.svelte.ts',
 ]
 
-// The stored fields image generation reads, which the Rust settings carry too, and `usePlainFetch`, which the app ignores.
+// The stored fields image generation reads; the Rust settings carry the same list.
 const databaseKeys = [
     'sdProvider', 'usePlainFetch', 'webUiUrl', 'sdSteps', 'sdCFG', 'sdConfig', 'openAIKey', 'dallEQuality', 'stabilityModel',
     'stabilityKey', 'stabllityStyle', 'falModel', 'falToken', 'falLora', 'falLoraScale', 'ImagenModel', 'ImagenImageSize',
