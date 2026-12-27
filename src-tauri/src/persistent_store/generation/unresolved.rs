@@ -33,6 +33,18 @@ impl PersistentStore {
         }
     }
 
+    /// Whether the device keeps a reply of a running send that still has to be stored in its conversation.
+    pub(crate) fn generation_keeps_reply(&self, ticket: &Ticket) -> StoreResult<bool> {
+        let record = self.generation_record(ticket)?;
+        if record.phase != Phase::Running { return Ok(false); }
+        if record.attempt.as_ref().is_some_and(|attempt| matches!(attempt.kind, AttemptKind::Output { .. })) { return Ok(true); }
+        if rowless_dispatch(&record).is_none() && !awaits_choices(&record) { return Ok(false); }
+        match read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket)) {
+            Err(StoreError::Validation { .. }) => Ok(false),
+            saved => Ok(saved?.is_some_and(|saved| !saved.text.is_empty())),
+        }
+    }
+
     /// Gives a commit that was set aside one more try before the record is recovered. When nothing of it was applied, the
     /// attempt is dropped and the recovery stores its reply, which is saved first, with a new commit.
     pub(super) fn generation_retry_set_aside(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Record> {
