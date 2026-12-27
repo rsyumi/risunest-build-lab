@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 #[path = "lww_classification.rs"]
-pub(super) mod classification;
+mod classification;
 #[path = "lww_quarantine.rs"]
 mod quarantine;
 #[path = "lww_receive_custody.rs"]
@@ -1060,7 +1060,7 @@ fn parent_keys(key: &UnitKey) -> StoreResult<Vec<UnitKey>> {
             unit_key(&["exists", "conversation", p[1], p[2]])?,
         ]),
         "exists" if p[1] == "conversation" => Ok(vec![unit_key(&["exists", "character", p[2]])?]),
-        "preset" | "persona" | "appearance-preset" => Ok(vec![unit_key(&["exists", p[0], p[1]])?]),
+        "preset" | "persona" => Ok(vec![unit_key(&["exists", p[0], p[1]])?]),
         "record" if p[1] != "plugins" => Ok(vec![unit_key(&["exists", p[1], p[2]])?]),
         "order" if p[1] == "conversations" => Ok(vec![unit_key(&["exists", "character", p[2]])?]),
         _ => Ok(vec![]),
@@ -1172,7 +1172,7 @@ fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
     let (condition,first,second)=match p[1].as_str(){
         "character"=>("((json_extract(key,'$[0]') IN ('character','archive','conversation','messages') AND json_extract(key,'$[1]')=?1) OR (json_extract(key,'$[0]')='exists' AND json_extract(key,'$[1]')='conversation' AND json_extract(key,'$[2]')=?1) OR (json_extract(key,'$[0]')='order' AND json_extract(key,'$[1]')='conversations' AND json_extract(key,'$[2]')=?1))",p[2].as_str(),None),
         "conversation"=>("json_extract(key,'$[0]') IN ('conversation','messages') AND json_extract(key,'$[1]')=?1 AND json_extract(key,'$[2]')=?2",p[2].as_str(),Some(p[3].as_str())),
-        "preset"|"persona"|"appearance-preset"=>("json_extract(key,'$[0]')=?2 AND json_extract(key,'$[1]')=?1",p[2].as_str(),Some(p[1].as_str())),
+        "preset"|"persona"=>("json_extract(key,'$[0]')=?2 AND json_extract(key,'$[1]')=?1",p[2].as_str(),Some(p[1].as_str())),
         other=>("json_extract(key,'$[0]')='record' AND json_extract(key,'$[1]')=?2 AND json_extract(key,'$[2]')=?1",p[2].as_str(),Some(other)),
     };
     if second.is_some() {
@@ -4644,13 +4644,7 @@ pub(super) fn validate_local_targets(db: &Connection, input: &WorkingSetCommit) 
         }
     }
     for value in input.root.iter() {
-        for collection in [
-            "modules",
-            "loadouts",
-            "customModels",
-            "personas",
-            "appearancePresets",
-        ] {
+        for collection in ["modules", "loadouts", "customModels", "personas"] {
             for record in value
                 .get(collection)
                 .and_then(Value::as_array)
@@ -4662,10 +4656,10 @@ pub(super) fn validate_local_targets(db: &Connection, input: &WorkingSetCommit) 
                         db,
                         &unit_key(&[
                             "exists",
-                            match collection {
-                                "personas" => "persona",
-                                "appearancePresets" => "appearance-preset",
-                                other => other,
+                            if collection == "personas" {
+                                "persona"
+                            } else {
+                                collection
                             },
                             id,
                         ])?,
@@ -4919,7 +4913,7 @@ fn initialize_owner(
     let (sql,parameters):(String,Vec<String>)=match kind {
         "character"=>("SELECT key FROM lww_units WHERE json_extract(key,'$[0]') IN ('character','archive') AND json_extract(key,'$[1]')=?1 UNION ALL SELECT key FROM lww_units WHERE json_extract(key,'$[0]')='order' AND json_extract(key,'$[1]')='conversations' AND json_extract(key,'$[2]')=?1".into(),vec![first.into()]),
         "conversation"=>("SELECT key FROM lww_units WHERE json_extract(key,'$[0]') IN ('conversation','messages') AND json_extract(key,'$[1]')=?1 AND json_extract(key,'$[2]')=?2".into(),vec![first.into(),second.unwrap().into()]),
-        "preset"|"persona"|"appearance-preset"=>("SELECT key FROM lww_units WHERE json_extract(key,'$[0]')=?1 AND json_extract(key,'$[1]')=?2".into(),vec![kind.into(),first.into()]),
+        "preset"|"persona"=>("SELECT key FROM lww_units WHERE json_extract(key,'$[0]')=?1 AND json_extract(key,'$[1]')=?2".into(),vec![kind.into(),first.into()]),
         _=>("SELECT key FROM lww_units WHERE json_extract(key,'$[0]')='record' AND json_extract(key,'$[1]')=?1 AND json_extract(key,'$[2]')=?2".into(),vec![kind.into(),first.into()]),
     };
     let keys: Vec<String> = {
@@ -4948,20 +4942,15 @@ pub(super) fn ensure_publishable_parents(
         initialize_owner(db, &p[1], &p[2], p.get(3).map(String::as_str), binding)?;
     }
     let p = key.components();
-    if p[0] == "root"
-        && matches!(
-            p[1].as_str(),
-            "botPresetsId" | "selectedPersona" | "appearancePresetId"
-        )
-    {
+    if p[0] == "root" && matches!(p[1].as_str(), "botPresetsId" | "selectedPersona") {
         if let Some((_, value)) = read_unit(db, key)? {
             if let Some(id) = json_value_resolved(db, &value)?.and_then(|v| v.as_str().filter(|id| !id.is_empty()).map(str::to_owned)) {
                 initialize_owner(
                     db,
-                    match p[1].as_str() {
-                        "botPresetsId" => "preset",
-                        "selectedPersona" => "persona",
-                        _ => "appearance-preset",
+                    if p[1] == "botPresetsId" {
+                        "preset"
+                    } else {
+                        "persona"
                     },
                     &id,
                     None,

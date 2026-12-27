@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tooltipRight } from "src/ts/gui/tooltip";
   import { observeNearViewport } from "src/ts/ui/observeNearViewport";
-  import { generationDiagnostics } from "src/ts/generationDiagnostics";
 
   import type { RepresentativeImageList } from "src/ts/ui/representativeImagePriority";
 
@@ -50,11 +49,9 @@
     if (avatarElement && imagePriority) return imagePriority.observe(avatarElement, imageReference);
   });
   let resolvedSrc = $derived.by(() => {
-    if (typeof src === 'function' && !sourceVisible) return null;
-    const startedAt = performance.now();
-    const source = typeof src === 'function' ? src() : src;
-    const ready = (url: string) => url ? { url, startedAt, sourceReady: performance.now() } : null;
-    return typeof source === 'string' ? ready(source) : source.then(ready);
+    if (typeof src !== 'function') return src;
+    if (!sourceVisible) return '';
+    return src();
   });
   let resolvedBackgroundImage = $derived.by(() => {
     if (typeof backgroundimg !== 'function') return backgroundimg;
@@ -176,10 +173,7 @@
       {:then img}
         {#if img}
         <img
-          src={img.url}
-          onload={() => {
-            if (imageReference) generationDiagnostics.loadFinished('character-image', img.startedAt, { sourceReady: img.sourceReady });
-          }}
+          src={img}
           draggable="false"
           class="bg-skin-border sidebar-avatar rounded-md object-cover object-top"
           style:width={size + "px"}

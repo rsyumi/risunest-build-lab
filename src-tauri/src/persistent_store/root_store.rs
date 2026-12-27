@@ -27,7 +27,6 @@ pub(super) const ROOT_COLLECTIONS: &[(&str, &str)] = &[
     ("loadouts", "id"),
     ("customModels", "id"),
     ("personas", "id"),
-    ("appearancePresets", "id"),
 ];
 
 /// Root fields stored as maps of independent members.

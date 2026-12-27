@@ -69,7 +69,6 @@ export function unitKeysChangeDisplayedData(keys: Iterable<string>, selected: Di
             case 'preset-protected':
             case 'record':
             case 'persona':
-            case 'appearance-preset':
             case 'toggle':
             case 'variable':
                 return true

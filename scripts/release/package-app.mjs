@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { parseArgs, readJson, requireArg, writeJson } from "./common.mjs";
 import { assertAppIdentifier, mergeTauriConfig } from "./tauri-config.mjs";
-import { assertBinaryArchitecture, assertWindowsAppRuntime } from "./platform/native.mjs";
+import { assertBinaryArchitecture } from "./platform/native.mjs";
 import { writeZipArchive } from "./platform/package.mjs";
 
 function run(program, args, capture = false, cwd) {
@@ -222,17 +222,12 @@ function glibcRequirements(directory) {
   }));
 }
 
-function assertBundleSelection(path, expected, bytes = readFileSync(path)) {
+function assertBundleSelection(path, expected) {
+  const bytes = readFileSync(path);
   const unknown = countBytes(bytes, Buffer.from("__TAURI_BUNDLE_TYPE_VAR_UNK"));
   const selected = countBytes(bytes, Buffer.from(`__TAURI_BUNDLE_TYPE_VAR_${expected}`));
   if (expected === "UNK" ? unknown === 0 : unknown !== 0 || selected === 0)
     throw new Error(`${path} does not have the ${expected} active Tauri bundle selection.`);
-}
-
-export function assertWindowsAppBinary(path, expected) {
-  const bytes = readFileSync(path);
-  assertBundleSelection(path, expected, bytes);
-  assertWindowsAppRuntime(bytes);
 }
 
 export function assertMacBundleMetadata(info, releaseInput, config) {
@@ -282,7 +277,7 @@ export function inspectMacAppRoot(root, arch, proofPath, releaseInput, config) {
 function desktopAssets({ os, arch, bundleDirectory, binary, output, releaseInput, tauriConfig }) {
   const proof = [{ path: resolve(binary), arch, format: binaryFormat(os), role: "app" }];
   if (os === "windows") {
-    assertWindowsAppBinary(binary, "UNK");
+    assertBundleSelection(binary, "UNK");
     const stage = mkdtempSync(join(output, ".app-zip-"));
     try {
       copyFileSync(binary, join(stage, "RisuNest.exe"));
@@ -294,7 +289,7 @@ function desktopAssets({ os, arch, bundleDirectory, binary, output, releaseInput
       run("7z", ["x", "-y", `-o${installerStage}`, installer]);
       const installedBinary = installedNsisExecutable(installerStage);
       assertBinaryArchitecture(installedBinary, arch, "pe");
-      assertWindowsAppBinary(installedBinary, "NSS");
+      assertBundleSelection(installedBinary, "NSS");
       const installedProof = join(output, "nsis-app-proof.exe");
       copyFileSync(installedBinary, installedProof);
       rmSync(installerStage, { recursive: true, force: true });
