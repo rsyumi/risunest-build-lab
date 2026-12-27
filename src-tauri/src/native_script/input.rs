@@ -24,6 +24,7 @@ use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_B
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
+use crate::render_display_regex::run_limits;
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
@@ -448,6 +449,7 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
     config.skip_limited = true;
     let processor = Processor::with_clock(snapshot(input, host, budget)?, rng, clock);
     let mut runner = Runner::new(config, processor, ResultLimits::NORMAL);
+    runner.set_output_limits(run_limits(None));
     let request = ScriptRequest { mode: ScriptMode::EditInput, input: Text::from_str(text, budget)?, chat_index: -1,
         conditions: CbsConditions::default() };
     let output = match runner.run(request, budget)? {
