@@ -7,7 +7,7 @@ use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, Pre
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNotice, RequestListenerNoticeSink, StopSignal, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
+    LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNoticeSink, StopSignal, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -901,43 +901,6 @@ pub(super) fn answer_press<'a>(request: HostRequest, snapshot: &PreparationSnaps
     answer_on(running(), request, snapshot, records, listeners, budget, Some(notice), true, serve).map(|(reply, _)| reply)
 }
 
-/// The name of the card or module that holds the script `code`.
-fn script_name(snapshot: &PreparationSnapshot, code: &str) -> Option<String> {
-    let holds = |triggers: &Value| array(triggers).iter().flat_map(|trigger| array(&trigger["effect"]))
-        .any(|effect| effect["type"] == "triggerlua" && code_text(effect) == code);
-    let character = &snapshot.history.character;
-    let modules = array(&snapshot.root["modules"]).iter()
-        .chain(array(&snapshot.root["personas"]).iter().map(|persona| &persona["embeddedModule"]));
-    let holder = if holds(&character["triggerscript"]) { Some(character) } else { modules.into_iter().find(|module| holds(&module["trigger"])) };
-    holder?["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned)
-}
-
-/// What a job raises on its thread. The calling thread, which has the snapshot, passes it on with the script's name.
-struct Raised<'a> { notices: Arc<Mutex<Vec<RequestListenerNotice>>>, snapshot: &'a PreparationSnapshot, sink: RequestListenerNoticeSink }
-
-impl<'a> Raised<'a> {
-    fn new(snapshot: &'a PreparationSnapshot, sink: RequestListenerNoticeSink) -> Self { Self { notices: Arc::default(), snapshot, sink } }
-
-    fn receiver(&self) -> RequestListenerNoticeSink {
-        let notices = self.notices.clone();
-        Arc::new(move |raised| notices.lock().unwrap_or_else(PoisonError::into_inner).push(raised))
-    }
-
-    fn pass_on(&self) {
-        let notices = std::mem::take(&mut *self.notices.lock().unwrap_or_else(PoisonError::into_inner));
-        for mut raised in notices {
-            if let RequestListenerNotice::Error { script, .. } | RequestListenerNotice::Trigger { script, .. } = &mut raised {
-                *script = script.take().and_then(|code| script_name(self.snapshot, &code));
-            }
-            (self.sink)(raised);
-        }
-    }
-}
-
-impl Drop for Raised<'_> {
-    fn drop(&mut self) { self.pass_on(); }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
     modules: &[(Text, bool)], budget: &Budget, request_listener_notice: Option<RequestListenerNoticeSink>,
@@ -974,10 +937,8 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some() || records.start_waits,
         _ => false,
     };
-    let raised = request_listener_notice.map(|sink| Raised::new(snapshot, sink));
     // A script reads on in the conversation as it is after each wait.
-    let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(),
-        request_listener_notice: raised.as_ref().map(Raised::receiver), output_waits,
+    let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
         record_writes: records.record_writes, interactions, reread: output_waits, calls: Some(calls), stopped: records.stopped.clone() };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure("lua-host:thread".into()), false)) };
@@ -990,7 +951,6 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
     // Calls for the page that came while it still had to answer one in `pending`.
     let mut held = VecDeque::<NestedCall>::new();
     loop {
-        if let Some(raised) = &raised { raised.pass_on(); }
         if matches!(budget.check(), Err(IrError::Cancelled)) { return Ok((HostReply::Cancelled, false)); }
         for index in (0..dialogs.len()).rev() {
             if let Some(reply) = dialogs[index].0.try_answer() {

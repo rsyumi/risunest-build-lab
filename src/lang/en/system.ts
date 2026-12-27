@@ -163,11 +163,6 @@ export const system = {
     luaInputError: "An error occurred while running the Lua editInput listener.",
     luaOutputError: "An error occurred while running the Lua editOutput listener.",
     luaOutputTriggerError: "An error occurred while running the Lua onOutput trigger.",
-    moreScriptErrors: "There are more errors than these.",
-    leftFollowUps: {
-        notice: "You left the chat while the reply was coming in, so the following did not run: {0}",
-        autoContinue: "Auto Continue",
-    },
     nativeGeneration: {
         unsupported: "The reply could not be generated because of a setting or content that RisuNest does not support ({0}). Change or remove it, then try again.",
         anyPart: "character, module or preset",
@@ -178,7 +173,6 @@ export const system = {
         interaction: "The trigger or button could not run because of content that RisuNest does not support ({0}). Change or remove it, then try again.",
         receiveInterrupted: "The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.",
         replyLimit: "The reply could not be processed to the end because it went over the limit the app can process.",
-        replyNotStored: "The reply could not be saved. Check your storage space, then restart the app. The reply is saved after the restart.",
     },
     displayRecovery: {
         notice: "Opened this chat with Modify Display turned off.",

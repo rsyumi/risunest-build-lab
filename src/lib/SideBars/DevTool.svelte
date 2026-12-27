@@ -16,7 +16,6 @@
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import { selectSingleFile } from "src/ts/util";
     import { doingChat, sendChat, type OpenAIChat } from "src/ts/process/index.svelte";
-    import { holdFollowUp } from "src/ts/process/leftFollowUps";
     import { showChatPreview } from "src/ts/process/chatPreview";
     import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
     import { setSelectedChatVariable } from "src/ts/process/selectedChatVariables";
@@ -275,9 +274,7 @@
             currentChar.chats[currentChar.chatPage] = currentChat
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
-            const releaseRest = i < autopilot.length - 1 ? holdFollowUp('autopilot') : undefined
-            try { await sendChat({ nativeIntent: 'ordinary' }) }
-            finally { releaseRest?.() }
+            await sendChat({ nativeIntent: 'ordinary' });
         }
         doingChat.set(false)
     }}>{language.run}</Button>

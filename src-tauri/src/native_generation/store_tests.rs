@@ -361,12 +361,12 @@ async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_s
         let listed = commands::active(app.handle().clone()).await.unwrap();
         assert!(listed.len() == 1 && listed[0].recovering);
         let status = look().await.unwrap();
-        assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Running, true, true));
+        assert_eq!((status.phase, status.recovering), (Phase::Running, true));
         assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone(), None).await.unwrap().at, "issued");
     }
     with_store_mut(app.state(), |store| { accept_rows(store); Ok(()) }).unwrap();
     let status = look().await.unwrap();
-    assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Interrupted, false, false));
+    assert_eq!((status.phase, status.recovering), (Phase::Interrupted, false));
     assert_eq!(with_store(app.state(), |store| Ok(stored_rows(store))).unwrap(), whole);
 }
 
