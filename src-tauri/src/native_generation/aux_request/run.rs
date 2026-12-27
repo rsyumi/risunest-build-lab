@@ -1,7 +1,6 @@
 //! Attempts of an auxiliary request, their retries and what they deliver.
 
 use super::*;
-use crate::native_mcp::McpOwner;
 
 pub(in crate::native_generation) struct AuxContext<'a> {
     pub(in crate::native_generation) limits: TransportLimits,
@@ -46,7 +45,8 @@ impl Answer {
 pub(in crate::native_generation) fn plugin_error(detail: Option<&str>, message: Option<Vec<u16>>, budget: &Budget) -> Result<HostReply, StageError> {
     let message = match message {
         Some(message) => Text::from_units(&message, budget)?,
-        None if detail == Some("limit") => Text::from_str("Plugin request exceeded the size limit", budget)?,
+        None if detail == Some(REQUEST_LIMIT) => return Err(StageError::Limit("page-request".into())),
+        None if detail == Some("limit") => Text::from_str("Plugin response exceeded the size limit", budget)?,
         None => Text::from_str("Invalid plugin response", budget)?,
     };
     Ok(HostReply::Failed { message })
@@ -67,19 +67,15 @@ impl FollowUps for Unclaimed {
     fn claim(&mut self) -> tools::Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
 }
 
-/// One listing serves every target, as `requestChatData` passes the same `tools` to each of them. A model can also call a
-/// tool that the request did not offer, which an additional parameter can declare, and gets the answer to an unknown name.
-async fn tool_session(tools: &AuxTools, port: Option<Arc<HostPort>>, context: &TransportContext) -> Result<ToolSession, Failure> {
-    // The app's owner drops the clients that a selection leaves out, so only one of the modules reaches it.
-    let (selection, registry) = match tools {
-        AuxTools::None => (ToolSelection::default(), McpOwner::default()),
-        AuxTools::RisuAccess => {
-            let entries = vec![Entry { key: RISU_ACCESS.into(), kind: Kind::Internal(Internal::RisuAi) }];
-            (ToolSelection { selected: vec![RISU_ACCESS.into()], call_only: Vec::new(), entries }, McpOwner::default())
-        }
-        AuxTools::Modules(selection) => (selection.clone(), McpOwner::app()),
-    };
-    let send_tools = owner::SendTools { registry, rng: Box::new(risunest_ir::rng::OsEntropy), alerts: None };
+/// One listing serves every target, as `requestChatData` passes the same `tools` to each of them. A request without Risu
+/// Access offers no tools. A model can still call one, which an additional parameter can declare, and gets the answer to
+/// an unknown name.
+async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &TransportContext) -> Result<ToolSession, Failure> {
+    let selection = if risu_access {
+        let entries = vec![Entry { key: RISU_ACCESS.into(), kind: Kind::Internal(Internal::RisuAi) }];
+        ToolSelection { selected: vec![RISU_ACCESS.into()], call_only: Vec::new(), entries }
+    } else { ToolSelection::default() };
+    let send_tools = owner::SendTools { registry: Default::default(), rng: Box::new(risunest_ir::rng::OsEntropy), alerts: None };
     let (mut tools, offered) = Box::pin(owner::list_tools(send_tools, selection, port, None, context)).await?;
     tools.begin_calls(&context.cancel);
     let mut session = ToolSession::new(tools, Box::new(Unclaimed), Arc::default());
@@ -106,10 +102,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
-    let mut session = match tool_session(&plan.tools, context.plugin_port.clone(), &transport).await {
+    let mut session = match tool_session(plan.risu_access, context.plugin_port.clone(), &transport).await {
         Ok(session) => session,
-        // `requestChatData` throws when a client of the modules does not start, before it asks any model.
-        Err(Failure::Sdk { message, .. }) if matches!(plan.tools, AuxTools::Modules(_)) => return Ok(Answer::terminal(HostReply::Failed { message })),
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
     let edit_request = plan.before_request || rules.is_some();

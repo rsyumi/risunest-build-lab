@@ -3292,7 +3292,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
+        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null], ['request-limit', null],
     ] as const)('surfaces an editprocess %s failure from the native preparation without a TypeScript send', async (field, sdkMessage) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
@@ -3305,7 +3305,8 @@ describe('ordinary native Send', () => {
         h.options.preparationFailure = true
         h.options.failure = { category: 'plugin', field, stage: 'preparation', httpStatus: null, sdkMessage }
         try {
-            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationTooLarge)
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult
+                : field === 'request-limit' ? language.errors.requestTooLarge.replace('{0}', '45') : language.risuNest.plugins.generationTooLarge)
             await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
             expect(calls).toEqual([])
             expect(provider).not.toHaveBeenCalled()
@@ -3963,7 +3964,7 @@ describe('ordinary native Send', () => {
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         part?: 'Lua' | 'triggerScript' | 'tokenizer' | 'modules'
         execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
+        message?: 'toomuchtoken' | 'requestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' }, part: 'Lua' },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' }, part: 'triggerScript' },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' }, part: 'tokenizer' },
@@ -3972,6 +3973,7 @@ describe('ordinary native Send', () => {
         { name: 'an unsupported request', failure: { category: 'unsupported', stage: 'request', field: 'multimodals' }, ran: true },
         { name: 'a trigger past a regex limit', failure: { category: 'limit', stage: 'preparation', field: 'regex-work' }, part: 'triggerScript' },
         { name: 'a request header limit', failure: { category: 'limit', stage: null, field: 'request-header-bytes' }, ran: true },
+        { name: 'files that are too large only together', failure: { category: 'limit', stage: null, field: 'text-units' }, ran: true, message: 'requestTooLarge' },
         { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
         { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
         { name: 'a Lua output script over a limit', failure: { category: 'unsupported-output', stage: 'output', field: 'lua-host-limit' }, ran: true, message: 'replyLimit' },
@@ -3990,6 +3992,7 @@ describe('ordinary native Send', () => {
         const { language } = await import('../../lang')
         const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
+            : message === 'requestTooLarge' ? language.errors.requestTooLarge.replace('{0}', '90')
             : message === 'stalledRecovery' ? `${title}: ${codeIntentQuarantinedHelp}`
             : message ? language.risuNest.nativeGeneration[message]
             : language.risuNest.nativeGeneration.unsupported.replace('{0}',
@@ -4406,23 +4409,22 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it.each([
-        ['AI Access', 'internal:aiaccess', { name: 'runLLM', arguments: { model: 'normal', messages: [{ role: 'user', content: 'synthetic' }] } }],
-        ['GraphMem', 'internal:graphmem', { name: 'writeMemory', arguments: { name: 'tide', summary: 'low' } }],
-    ])('rejects a delayed %s tool after chat navigation', async (title, entry, tool) => {
+    it('rejects a delayed AI Access tool after chat navigation', async () => {
         const h = await fixture({ messageCount: 2 })
         const { changeChatTo } = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const other = h.runtime.captureSelectedConversationTarget()!.conversationId
         await expect(changeChatTo(conversationId)).resolves.toBe(true)
         const provider = h.stubProvider()
+        const entry = 'internal:aiaccess'
         const watcher = deferred<NativeHostExchange>()
         const navigate = deferred<void>()
         const answers: unknown[] = []
         const calls: NativeHostExchange[] = [
             { state: 'call', id: '1', call: { kind: 'mcp', entry, action: 'initialize' } },
             { state: 'call', id: '2', call: { kind: 'mcp', entry, action: 'list' } },
-            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', ...tool } },
+            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', name: 'runLLM',
+                arguments: { model: 'normal', messages: [{ role: 'user', content: 'synthetic' }] } } },
         ]
         h.options.pageCalls = true
         h.options.onHostExchange = async ({ serve, answer }) => {
@@ -4438,65 +4440,12 @@ describe('ordinary native Send', () => {
             await expect(changeChatTo(other)).resolves.toBe(true)
             navigate.resolve()
             await vi.waitFor(() => expect(answers).toHaveLength(3))
-            expect(answers[2]).toEqual({ ok: false, message: `Error: ${title} conversation changed` })
+            expect(answers[2]).toEqual({ ok: false, message: 'Error: AI Access conversation changed' })
             expect(provider).not.toHaveBeenCalled()
-            expect((await h.current.raw.readConversation(characterId, other))!.value.scriptstate ?? {}).toEqual({})
         } finally {
             navigate.resolve()
             watcher.resolve({ state: 'closed' })
             if (h.status().phase === 'running') await h.finish()
-            await expect(sending).resolves.toBe(true)
-        }
-    })
-
-    it.each([
-        { script: 'a start trigger', mark: { preparing: true } },
-        { script: 'an output script', mark: { followUp: true } },
-    ])('stores the memory of $script beside the memory that is stored', async ({ mark }) => {
-        const h = await fixture({ messageCount: 2 })
-        const prepared = deferred<void>()
-        const known = { name: 'known', summary: 'tide table', connections: [] }
-        const entry = 'internal:graphmem'
-        const written = { name: 'tide', summary: 'low', connections: [] }
-        const watcher = deferred<NativeHostExchange>()
-        const answers: unknown[] = []
-        const calls: NativeHostExchange[] = [
-            { state: 'call', id: '1', call: { kind: 'mcp', entry, action: 'initialize', ...mark } },
-            { state: 'call', id: '2', call: { kind: 'mcp', entry, action: 'list', ...mark } },
-            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', ...mark, name: 'writeMemory', arguments: written } },
-        ]
-        const saved = async () => (await h.current.raw.readConversation(characterId, conversationId))!
-        const graphs: unknown[] = []
-        h.options.pageCalls = true
-        if (mark.preparing) h.options.onPreparation = () => prepared.promise
-        h.options.onHostExchange = async ({ serve, answer }) => {
-            if (!serve) return watcher.promise
-            if (answer) answers.push(JSON.parse(answer.text))
-            if (answers.length === 2 && mark.followUp) {
-                // The status poll has not told the page of the reply and its memory.
-                const { revision, value } = await saved()
-                await h.current.raw.commit({ expectedRevision: revision, unitMutations: [{ type: 'set',
-                    key: JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']),
-                    value: { ...value.scriptstate, $graphmem_graph: JSON.stringify([known]) } }] })
-                await h.finish('checkpoint', true, 'Synthetic native reply')
-            }
-            // The core reads the store again before it adds more.
-            if (answers.length === 3) {
-                graphs.push(JSON.parse((await saved()).value.scriptstate!.$graphmem_graph as string))
-                prepared.resolve()
-            }
-            return calls.shift() ?? { state: 'closed' }
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await vi.waitFor(() => expect(answers).toHaveLength(3))
-            expect(answers[2]).toMatchObject({ ok: true })
-            await vi.waitFor(() => expect(graphs).toEqual([mark.followUp ? [known, written] : [written]]))
-        } finally {
-            prepared.resolve()
-            watcher.resolve({ state: 'closed' })
-            if (h.status().phase === 'running') await h.finish(false, !!mark.preparing)
             await expect(sending).resolves.toBe(true)
         }
     })
@@ -6707,6 +6656,19 @@ describe('ordinary native Send', () => {
         expect(h.previewPorts.some(port => port.answer && JSON.parse(port.answer.text).ok)).toBe(true)
         expect(send.previewFormated).toBe(previous)
         expect(provider).not.toHaveBeenCalled()
+    })
+
+    it.each<NativeGenerationPreviewReply>([
+        { unsupported: 'preview-limit' },
+        { failure: { category: 'limit', stage: null, field: 'text-units', httpStatus: null, sdkMessage: null } },
+    ])('says that a preview is too large after a page step: %j', async reply => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        previewPort(h, previewEmbedding, () => reply)
+        stubEmbeddingCache()
+        transformer.pipeline.mockResolvedValue(async () => ({ data: new Float32Array([1, 0]) }))
+        await expect(h.sendChat({ preview: true })).resolves.toBe(false)
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: language.errors.previewTooLarge })
     })
 
     it('serves both kinds of local summaries during a Continue preview', async () => {

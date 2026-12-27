@@ -125,12 +125,11 @@ impl Tools {
                     let rng = rng.take().ok_or(ToolsError::Protocol("dice-rng"))?;
                     own(Box::new(BuiltinExecutor { server: Server::new(Builtin::Dice, rng), graph: None }))
                 }
-                Kind::Internal(Internal::GraphMem) if graph.is_some() => {
-                    let host = graph.take();
-                    own(Box::new(BuiltinExecutor { server: Server::new(Builtin::GraphMem, Box::new(risunest_ir::rng::OsEntropy)), graph: host }))
+                Kind::Internal(Internal::GraphMem) => {
+                    let host = graph.take().ok_or(ToolsError::Protocol("graphmem-host"))?;
+                    own(Box::new(BuiltinExecutor { server: Server::new(Builtin::GraphMem, Box::new(risunest_ir::rng::OsEntropy)), graph: Some(host) }))
                 }
-                // The memory graph of a request without a journal is the page's.
-                Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess | Internal::GraphMem) => {
+                Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) => {
                     let port = port.clone().ok_or(ToolsError::Page("lost"))?;
                     own(Box::new(PageExecutor { port, entry: key.clone(), cancel: cancel.clone(), in_round: false }))
                 }
@@ -357,7 +356,7 @@ impl PageExecutor {
             HostAnswer::Failed { message } => Ok(Err(message)),
             HostAnswer::Cancelled => Err(Error::Cancelled.into()),
             HostAnswer::Lost => Err(ToolsError::Page("lost")),
-            HostAnswer::Limit => Err(Error::Limit("tools-page").into()),
+            HostAnswer::Limit | HostAnswer::RequestLimit => Err(Error::Limit("tools-page").into()),
             HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ToolsError::Page("result")),
         }
     }
