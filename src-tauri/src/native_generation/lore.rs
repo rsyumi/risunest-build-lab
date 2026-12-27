@@ -12,10 +12,11 @@ use std::sync::Arc;
 
 /// The patterns of lorebook keys. A key past a native limit matches nothing for the rest of the run, as a script rule
 /// past one is left out, and `limits` give the notice.
+#[derive(Default)]
 pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
 
 impl KeyPatterns {
-    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { engine: JsPatternEngine::default(), limits } }
+    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { limits, ..Self::default() } }
 }
 
 struct KeyPattern { pattern: Option<LimitedPattern> }
