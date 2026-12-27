@@ -15,7 +15,7 @@
 //! whether to reset it), `lorebook` (a module lorebook entry that is not a plain object), `bookVersion` (neither a
 //! number nor nullish), `content` (not a string where TS rewrites it), `personas` (truthy and not an array of plain
 //! objects), `customBackground`, `userIcon` and `image` (not a string where a save without `formatversion` has its
-//! asset paths cleaned), `emotionImages` (not an array there, a string entry of two or more units, any object entry,
+//! asset paths cleaned), `appearancePresets` (not an array there), `emotionImages` (not an array there, a string entry of two or more units, any object entry,
 //! or an array entry whose second item is not a string), `formatversion` (truthy and not a number), `loreBookToken`
 //! (not a number, `null` or `undefined` where TS raises it), `trashTime` (truthy and not a number) and `toPrimitive`
 //! (an activation percentage or a lorebook content that is an object with an own `toString`).
@@ -281,13 +281,27 @@ fn personas(data: &mut Value, ids: &mut dyn Ids, budget: &Budget) -> Result<(), 
     Ok(())
 }
 
-/// The asset path cleanup of a save without `formatversion`: the background, the user icon, each character image and
-/// the second item of each emotion image.
+/// The asset path cleanup of a save without `formatversion`: the background, the user icon, the background of each
+/// appearance preset, each character image and the second item of each emotion image.
 fn clean_asset_paths(data: &mut Value, budget: &Budget) -> Result<(), StageError> {
     for key in ["customBackground", "userIcon"] {
         let Some(Value::Text(path)) = field(data, key, budget)? else { return Err(unsupported(key)) };
         let path = clean_asset_path(path, budget)?;
         set(data, key, Value::Text(path), budget)?;
+    }
+    let presets = match field_mut(data, "appearancePresets", budget)? {
+        None | Some(Value::Undefined | Value::Null) => &mut [],
+        Some(Value::Array(presets)) => presets.as_mut_slice(),
+        Some(_) => return Err(unsupported("appearancePresets")),
+    };
+    for preset in presets {
+        budget.work(1)?;
+        let path = match field(preset, "customBackground", budget)? {
+            Some(Value::Text(path)) => clean_asset_path(path, budget)?,
+            Some(value) if value.truthy() => return Err(unsupported("customBackground")),
+            _ => continue,
+        };
+        set(preset, "customBackground", Value::Text(path), budget)?;
     }
     for character in characters_mut(data, budget)? {
         budget.work(1)?;

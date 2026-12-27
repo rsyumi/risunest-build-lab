@@ -502,32 +502,6 @@ fn a_lore_key_past_a_search_limit_matches_nothing() {
     });
 }
 
-#[test]
-fn a_search_that_ran_out_of_time_before_is_left_out_of_the_same_text() {
-    use crate::{native_generation::stopped_search, render_display_regex::run_limits};
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let target = unsaved(json!({"messages": [{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": "abcd"}]}],
-            "character": {"globalLore": [entry("/(?=abcd)a/", "Stopped"), entry("/(?=a)a/", "Kept")]}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-        let rule = script("(?=abcd)a", "X");
-        let left_out = || {
-            stopped_search::rule(run_limits(None), &rule, "abcd");
-            let reply = run_scripts(&store, json!([rule]), "abcd", 0);
-            let Ok(TextScriptsReply::Text { text: WireText::Text(text), skipped, .. }) = reply else { panic!("{reply:?}") };
-            stopped_search::pattern(run_limits(None), "(?=abcd)a", "", "abcd", 0);
-            let reply = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
-            let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
-            let counted = serde_json::to_string(&count).unwrap();
-            (text, skipped, counted.contains("Stopped"), counted.contains("Kept"))
-        };
-        // A page that another test loads in between empties the memory.
-        let mut seen = Vec::new();
-        assert!((0..3).any(|_| { seen.push(left_out()); seen.last() == Some(&("abcd".to_owned(), false, false, true)) }), "{seen:?}");
-    });
-}
-
 /// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
 #[test]
 fn a_text_and_the_lore_tool_read_long_lorebooks() {
@@ -592,49 +566,5 @@ fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
         let inline = render_markdown(json!([{"text": "one *two*"}, {"text": "- $$x$$"}, {"text": "- $$x$$", "math": ["<math>x</math>"]}]), "inline").unwrap();
         assert_eq!(inline, [json!({"kind": "html", "html": "one <em>two</em>"}), json!({"kind": "math", "tex": ["x"]}),
             json!({"kind": "html", "html": "- <math>x</math>"})]);
-    });
-}
-
-/// The two calls of `activateLore`, as the page makes them.
-#[test]
-fn review_probe_lore_tool_counts_then_selects() {
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let mut target = unsaved(json!({"messages": [{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": format!("{}!", "a".repeat(63))}]}],
-            "character": {"globalLore": [entry("/(?:a+)+$/", "Slow"), entry("/a!/", "Kept")]}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-        let started = std::time::Instant::now();
-        let reply = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
-        let Ok(TextLoreReply::Count { revision, count, draws }) = reply else { panic!("{reply:?}") };
-        let first = started.elapsed().as_secs();
-        target["revision"] = json!(revision);
-        let reply = run_lore(&store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![]);
-        let Ok(TextLoreReply::Lore { actives, skipped, .. }) = reply else { panic!("{reply:?}") };
-        panic!("PROBE lore tool: first call {first} s, actives {}, skipped (the notice) {skipped}, seconds {}", actives.len(), started.elapsed().as_secs());
-    });
-}
-
-/// The two calls of `runScripts` when a later rule needs the page's strings of a time.
-#[test]
-fn review_probe_scripts_ask_for_a_time_and_run_again() {
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let started = std::time::Instant::now();
-        let mut request = json!({
-            "target": unsaved(json!({"character": {"customscript": [script("(?:a+)+$", "X"), script("!", "{{messagetime}}")]}})),
-            "host": host(), "text": format!("{}!", "a".repeat(64)), "index": 1,
-        });
-        let run = |request: &Json| {
-            let request: TextScriptsRequest = serde_json::from_value(request.clone()).unwrap();
-            attempt(false, |budget| scripts::run(&store, &request, Tape::new(vec![]), budget))
-        };
-        let first = run(&request);
-        let Ok(TextScriptsReply::MessageTimes { .. }) = first else { panic!("{first:?}") };
-        let waited = started.elapsed().as_secs();
-        request["messageTime"] = json!({"timestamp": 2000.0, "date": "D", "time": "T"});
-        let second = run(&request);
-        let Ok(TextScriptsReply::Text { skipped, .. }) = second else { panic!("{second:?}") };
-        panic!("PROBE scripts time: first call {waited} s, skipped (the notice) {skipped}, seconds {}", started.elapsed().as_secs());
     });
 }

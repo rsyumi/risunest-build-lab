@@ -8,7 +8,7 @@ use crate::native_generation::Patterns;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
-use crate::render_display_regex::{display_limits, run_limits};
+use crate::render_display_regex::display_limits;
 use crate::script_records;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptRequest,
@@ -172,7 +172,7 @@ fn run_scripts<R: Rng + Send>(records: &TextRecords, request: &TextScriptsReques
         conditions: CbsConditions { first_message: request.first_message, chat_role: optional(&request.chat_role, budget)? },
     };
     let mut runner = Runner::new(config, text, ResultLimits::NORMAL);
-    runner.set_output_limits(if request.display.is_some() { display_limits() } else { run_limits(None) });
+    if request.display.is_some() { runner.set_output_limits(display_limits()); }
     let mut step = runner.run(script, budget);
     while let Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) = step {
         let source = repeat_back(runner.processor(), records, chat_index, budget)?;

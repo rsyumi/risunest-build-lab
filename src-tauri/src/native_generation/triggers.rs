@@ -26,8 +26,7 @@ pub(crate) struct Patterns { engine: JsPatternEngine, limits: Arc<OutputLimits>,
 
 impl Patterns {
     pub(crate) fn new(limits: Option<Arc<OutputLimits>>) -> Self {
-        let limits = limits.unwrap_or_else(|| crate::render_display_regex::run_limits(None));
-        Self { engine: JsPatternEngine::default(), limits, stopped: Arc::default() }
+        Self { engine: JsPatternEngine::default(), limits: limits.unwrap_or_default(), stopped: Arc::default() }
     }
 
     /// Set once a limit stops a pattern.
@@ -48,8 +47,7 @@ impl PatternEngine for Patterns {
     }
 }
 
-/// A pattern that `limits` leave out once a search of it went past one: from then on every search fails with a limit. A search
-/// that ran out of time in an earlier run fails for its text alone.
+/// A pattern that `limits` leave out once a search of it went past one: from then on every search fails with a limit.
 pub(super) struct LimitedPattern {
     pattern: Box<dyn Pattern + Send>,
     source: Vec<u16>,
@@ -66,13 +64,13 @@ impl LimitedPattern {
 
 impl Pattern for LimitedPattern {
     fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        let later = last_index > 0;
-        if self.limits.skips_pattern(&self.source, &self.flags, input, later) { return Err(StageError::Limit(Cow::Borrowed("regex-left-out"))); }
-        self.pattern.exec_units(input, last_index, budget).inspect_err(|error| {
-            if !matches!(error, StageError::Limit(name) if name.starts_with("regex-")) { return; }
+        if self.limits.skips_pattern(&self.source, &self.flags) { return Err(StageError::Limit(Cow::Borrowed("regex-left-out"))); }
+        let found = self.pattern.exec_units(input, last_index, budget);
+        if matches!(&found, Err(StageError::Limit(name)) if name.starts_with("regex-")) {
             self.stopped.store(true, Ordering::Relaxed);
-            self.limits.record_pattern(&self.source, &self.flags, input, later, error);
-        })
+            self.limits.record_pattern(&self.source, &self.flags);
+        }
+        found
     }
     fn group_names(&self) -> &[(Text, usize)] { self.pattern.group_names() }
 }

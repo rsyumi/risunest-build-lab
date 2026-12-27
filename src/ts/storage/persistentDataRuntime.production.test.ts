@@ -70,6 +70,7 @@ import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
 import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
+import { createAppearancePreset } from '../gui/appearancePresets'
 import { PluginStorageObservation, setPluginStorageReloadHandler, StalePluginStorageError } from '../plugins/pluginStorageProtection'
 import { prepareUpstreamImport } from './importedIdentity'
 import { preparePersistentRootForWorkingSet } from './databasePreparation'
@@ -2409,6 +2410,33 @@ describe('received changes around the selected character or conversation', () =>
         expect(getCatalogCharacterMetadata(getDatabase().characters[1])?.residency).toBe('archived')
         expect(delivered).toBe(true)
         expect(conflict()).toBeNull()
+    })
+
+    it('takes a received appearance preset field beside an unsaved edit and leaves a preset that another device deleted', async () => {
+        const { store, runtime } = await receiveRuntime(false, 0)
+        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
+        const received = ['a', 'b'].map(id => createAppearancePreset(id, { id, customCSS: `.${id}{}` })).flatMap(({ id, ...fields }) => [
+            set(['exists', 'appearance-preset', id], true),
+            ...Object.entries(fields).map(([field, value]) => set(['appearance-preset', id, field], value)),
+        ])
+        received.push(set(['order', 'appearancePresets'], ['a', 'b']), set(['root', 'appearancePresetId'], 'b'))
+        await receiveNativeCommit(store, runtime, { unitMutations: received }, received.map(unit => unit.key))
+        expect(getDatabase()).toMatchObject({ appearancePresetId: 1, customCSS: '.b{}', appearancePresets: [{ id: 'a' }, { id: 'b' }] })
+
+        const changed = [set(['appearance-preset', 'a', 'customCSS'], '.received{}'), set(['order', 'appearancePresets'], ['a']),
+            { key: JSON.stringify(['exists', 'appearance-preset', 'b']), type: 'delete' } as const]
+        await receiveStoredPage(store, runtime, { bindingAuthority: '1', requestId: 'appearance', incomingKeys: changed.map(unit => unit.key) }, async () => {
+            const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: changed })
+            getDatabase().appearancePresets[0].name = 'Renamed here'
+            runtime.markPersistentDataDirty(1)
+            return { ...committed, affectedKeys: changed.map(unit => unit.key), heldKeys: [], deferredKeys: [] }
+        })
+        const preset = { id: 'a', name: 'Renamed here', customCSS: '.received{}' }
+        expect(getDatabase()).toMatchObject({ appearancePresetId: 0, customCSS: '.received{}', appearancePresets: [preset] })
+        await runtime.flushPendingDataLocally('received-appearance')
+        const root = (await store.readRoot()).value
+        expect(root.appearancePresets).toMatchObject([preset])
+        expect(root.appearancePresets).toHaveLength(1)
     })
 
     it.each([['root', false], ['history', false], ['history', true]] as const)('rebases a pending windowed message edit across a native %s change (generation drain=%s)', async (change, drain) => {
