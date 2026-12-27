@@ -16839,8 +16839,8 @@
     {
       "path": "src-tauri/src/persistent_store/tests/archive_receive_tests.rs",
       "mode": "100644",
-      "bytes": 105768,
-      "sha256": "9e9d22f1414acc9ab283715b977e955d3a08b024901e61c60651cce0222d4a44"
+      "bytes": 105884,
+      "sha256": "d16ef7ee83b93edcc2707fdc520f9d441569a048b5cca17a53f885e8fc06e374"
     },
     {
       "path": "src-tauri/src/persistent_store/tests/archive_residency_tests.rs",
@@ -17907,8 +17907,8 @@
     {
       "path": "src/lang/de/system.ts",
       "mode": "100644",
-      "bytes": 38407,
-      "sha256": "126759ac858a1433b21da3ba77ebc35c0832fe5af15bfbce1b2b778c4599669b"
+      "bytes": 38390,
+      "sha256": "3095a2efbb701cb6b402084ac199b0bcdb5f093223dd0ca8d07f696329363615"
     },
     {
       "path": "src/lang/early.ts",
@@ -17997,8 +17997,8 @@
     {
       "path": "src/lang/en/system.ts",
       "mode": "100644",
-      "bytes": 31892,
-      "sha256": "297e3cecd3c39f68a1c979d94bfc810c7c2abbb7732c0e2fbd886911e7d0f3b9"
+      "bytes": 31907,
+      "sha256": "015fd85a221030b091adbf89abe7479f8b593005cb0ad189275f955d3bc936f1"
     },
     {
       "path": "src/lang/es.ts",
@@ -18081,8 +18081,8 @@
     {
       "path": "src/lang/es/system.ts",
       "mode": "100644",
-      "bytes": 37379,
-      "sha256": "0a6e78ac27e90c29b28d9a406d31406599b63d6e17b8e7a32e0f7352d2f1449b"
+      "bytes": 37386,
+      "sha256": "dd2e0bcb704f1c44d539d319c4f79049bb74a4974ddca306d9cfc066632ca9d3"
     },
     {
       "path": "src/lang/index.ts",
@@ -18171,8 +18171,8 @@
     {
       "path": "src/lang/ja/system.ts",
       "mode": "100644",
-      "bytes": 42979,
-      "sha256": "6ee76d9b8a534690c7de57ccceff93075675acb6cff97ef4986d69b86a9e5c44"
+      "bytes": 43015,
+      "sha256": "daeee90c934b299d47041ec02e6294fa9e6ac63f82d7bc42613c4d43774ee18f"
     },
     {
       "path": "src/lang/ko.ts",
@@ -18255,8 +18255,8 @@
     {
       "path": "src/lang/ko/system.ts",
       "mode": "100644",
-      "bytes": 38301,
-      "sha256": "495e717cbde987798bba26dbe7dd074864ab93a35d58a19a5c9f17000db320f0"
+      "bytes": 38307,
+      "sha256": "e0dcfcefeb62f17ee7832dd4960bf8cc0f6daa3840e00a684f6cfe9ded60ed57"
     },
     {
       "path": "src/lang/translations.test.ts",
@@ -18357,8 +18357,8 @@
     {
       "path": "src/lang/vi/system.ts",
       "mode": "100644",
-      "bytes": 39736,
-      "sha256": "d79f04cf8e9676cead1f2b9e2ce165532f621b8a8bd33266dbedba4f0b108426"
+      "bytes": 39761,
+      "sha256": "c7cff23147de151b5d316e08386ef98b0a16fe1a56d21715f7f854898e6a39a6"
     },
     {
       "path": "src/lang/zh-Hans.ts",
@@ -18441,8 +18441,8 @@
     {
       "path": "src/lang/zh-Hans/system.ts",
       "mode": "100644",
-      "bytes": 30866,
-      "sha256": "8c555385149807e8f1729c7aa2d829bd3bb8e6f0254803f2a5123dae6b07c9d9"
+      "bytes": 30875,
+      "sha256": "b7c451706d9e18f258161b85fd4331a991e8476875ba9e2ff98489c3312677cb"
     },
     {
       "path": "src/lang/zh-Hant.ts",
@@ -18525,8 +18525,8 @@
     {
       "path": "src/lang/zh-Hant/system.ts",
       "mode": "100644",
-      "bytes": 32218,
-      "sha256": "f2a84b65fd8e49d43b959deb40e9480809c64ca66bdeccabc1f7cfaf717e55b4"
+      "bytes": 32233,
+      "sha256": "8fb8d18e20859316afd5479dba04715c4abc583790c763b75ea5ba4f3cc75162"
     },
     {
       "path": "src/lib/AppLock/AppLockCover.svelte",
@@ -28551,8 +28551,8 @@
     {
       "path": "src/ts/storage/mutationGatedPersistentDataStore.ts",
       "mode": "100644",
-      "bytes": 9512,
-      "sha256": "98293584398f2fb18e980dd952463a237aec6ba59f89c9b018dad04fda6cf661"
+      "bytes": 9530,
+      "sha256": "e40515500fcd21dfef16716c67dbdedc3c0f4bca3d9fe045ea52ee3af1858b24"
     },
     {
       "path": "src/ts/storage/nativeAccountBoundary.test.ts",
@@ -29049,14 +29049,14 @@
     {
       "path": "src/ts/storage/nativeReceive.testSupport.ts",
       "mode": "100644",
-      "bytes": 8094,
-      "sha256": "c273c1a2a11aa89c64384ede17d6c6f320732c6740f4d6493757b108e53ed7ad"
+      "bytes": 8136,
+      "sha256": "675532c98651c32dfc84cc850baaed3d3fe373a0f64bea432ca2faa4d9b90c6e"
     },
     {
       "path": "src/ts/storage/nativeReceiveDriver.ts",
       "mode": "100644",
-      "bytes": 25580,
-      "sha256": "5eee20eab27df2bdc77047d2fea4a5853838d8ea17684db21439e44b8580ba2b"
+      "bytes": 24911,
+      "sha256": "0d6c9568e6122587f84df7a8f78edb40b6d60495326ffa7ff6d8fd348be7dcf4"
     },
     {
       "path": "src/ts/storage/nativeRestoreDeadline.ts",
@@ -29187,8 +29187,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 390876,
-      "sha256": "c21e8126d6ea3671f2c17df0ebd248b01a1a8a0d028ba6d456f2e84051909c4d"
+      "bytes": 391441,
+      "sha256": "3d0165d006b997e16b53962086d795a51b1b81addf9bad3e7e6c342f1dd2764e"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -29223,8 +29223,8 @@
     {
       "path": "src/ts/storage/persistentDataStore.ts",
       "mode": "100644",
-      "bytes": 39084,
-      "sha256": "be319b6101cea9b875d7a7845cf968017f245a9d6bf78462ee7770d0467645a3"
+      "bytes": 39220,
+      "sha256": "1fc216a61be9586eed347981b6d2ac1dd92f56acb67e63f5d2f48e615e8290f9"
     },
     {
       "path": "src/ts/storage/persistentDataStoreFactory.test.ts",
@@ -29739,8 +29739,8 @@
     {
       "path": "src/ts/storage/sqlitePersistentDataStore.ts",
       "mode": "100644",
-      "bytes": 37833,
-      "sha256": "31a774656bad9dd183eab80abe4a5948084324ffe69099c1f139d92bdfcf7816"
+      "bytes": 37853,
+      "sha256": "60c542f43501c4d8371ca6b20031d1af5116c700b7e913a315b0ed2e116630e4"
     },
     {
       "path": "src/ts/storage/startupExclusions.ts",
@@ -30327,8 +30327,8 @@
     {
       "path": "src/ts/storage/sync/serverSyncRuntime.test.ts",
       "mode": "100644",
-      "bytes": 22838,
-      "sha256": "9a4286a5a02f62ceff5fa376eeaa8051f7fbf47eddd9ddc1e3882ccc297b177b"
+      "bytes": 22757,
+      "sha256": "f3b475b3a9ece01ed5277441449a1aa440df4f89b5166280a0e4611fd8b86925"
     },
     {
       "path": "src/ts/storage/sync/serverSyncScheduler.test.ts",

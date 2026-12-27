@@ -171,7 +171,7 @@ export const system = {
         newerData: "此设备上有由更新版本的 RisuNest 保存的数据。请更新应用，然后重试。",
         requestHeader: "请求头中包含无法发送的名称或值，因此无法发送消息。",
         interaction: "由于包含 RisuNest 不支持的内容（{0}），无法运行触发器或按钮。请修改或删除该部分，然后重试。",
-        receiveInterrupted: "同步未完成，因此无法发送消息。请重新连接或断开同步，然后重试。",
+        receiveInterrupted: "同步未完成，因此无法发送消息。请稍后重试。如果仍然失败，请重启应用。",
         replyLimit: "回复超出了应用可处理的上限，因此未能处理完毕。",
     },
     displayRecovery: {

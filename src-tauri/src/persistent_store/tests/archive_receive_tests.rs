@@ -1884,6 +1884,7 @@ fn a_start_inside_a_page_waits_for_no_server_and_loses_nothing() {
                 Err(error) => {
                     assert_eq!(error.code, "receive-needs-custody");
                     end_receive(&mut f.b, &f.cb.log.0, state);
+                    assert!(f.b.generation_blocking_receive().unwrap().is_none(), "{case}: a message can be sent");
                     type_prompt(&mut f.b, &case).unwrap();
                     None
                 }

@@ -1,6 +1,5 @@
 import { beginReceivePluginFences } from '../plugins/pluginStorageProtection'
 import { ConversationJournalConflictError } from './conversationJournalRebase'
-import { isServerSyncCredentialFailure, isServerSyncUnavailable, serverSyncErrorCode } from './sync/serverSyncScheduler'
 import type { Database } from './database.svelte'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import type {
@@ -87,21 +86,10 @@ function producing(state: NativeReceiveState): boolean {
     return ['admitting', 'producing', 'finalizing'].includes(state.phase)
 }
 
-function blockedTransport(error: unknown): boolean {
-    if (!error || typeof error !== 'object' || !('code' in error)) return false
-    const code = serverSyncErrorCode(error)
-    if (error.code !== code) return false
-    if (isServerSyncCredentialFailure(error)) return true
-    if (!('retryable' in error) || error.retryable !== true || 'startupLocalReady' in error) return false
-    if (isServerSyncUnavailable(error)) return true
-    // Custody requests can return a gateway rate limit or the remote store's own failures.
-    return 'status' in error && (
-        (error.status === 429 && code === 'server-response-error') ||
-        (error.status === 503 && ['storage-io', 'metadata-storage', 'storage-unavailable'].includes(code))
-    )
-}
-
-/** Fetch missing bodies before taking the save queue. This stages the source only. */
+/**
+ * Fetch missing bodies before taking the save queue. This stages the source only.
+ * A page that is already open holds back every save, so it goes on with what is here or is ended.
+ */
 export async function prepareStoredReceive(
     native: NativeReceiveStore, requested: LwwReceiveHeader | undefined, assertCurrent: () => void,
     unresumable: (receive: UnresumableReceive) => void,
@@ -111,15 +99,15 @@ export async function prepareStoredReceive(
     // A damaged history refuses the commit that stages a page until the driver has given it up.
     if (kept.some(entry => entry.damaged)) return
     const prior = kept.find(entry => entry.state.capability.mode === 'stored')
-    let header = requested
-    if (prior && producing(prior.state) && prior.source?.mode === 'stored') header = prior.source.header
-    else if (prior && ['sealed', 'delivered'].includes(prior.state.phase) && samePage(prior.source, requested)) header = undefined
+    const open = prior && producing(prior.state) && prior.source?.mode === 'stored' ? prior.source.header : undefined
+    let header = open ?? requested
+    if (!open && prior && ['sealed', 'delivered'].includes(prior.state.phase) && samePage(prior.source, requested)) header = undefined
     if (header) {
-        try { await native.stageStored(header) }
+        try { await native.stageStored(header, !!open) }
         catch (error) {
             assertCurrent()
-            if (storeBusy(error) || !prior || !producing(prior.state) || !samePage(prior.source, header)) throw error
-            unresumable({ capability: prior.state.capability, error })
+            if (storeBusy(error) || !open) throw error
+            unresumable({ capability: prior!.state.capability, error })
             return
         }
         assertCurrent()
@@ -215,7 +203,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             const started = !!operation.owner || !!operation.uncertainBegin
             try { return await (started ? whenFree(attempt, invoke) : invoke()) }
             catch (error) {
-                if (rejectedCandidate(error) || blockedTransport(error)) throw error
+                if (rejectedCandidate(error)) throw error
                 if (!operation.owner) {
                     if (storeBusy(error)) {
                         const { candidate } = operation.request!
@@ -448,7 +436,8 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                     matched = completion
                 }
             }
-            if (failure) throw failure.error
+            // The next sync takes an ended page again. A drain still shows what earlier pages left waiting.
+            if (failure && (source.mode !== 'drain' || unreported)) throw failure.error
             attempt.assertCurrent()
             if (staged) {
                 if (!store.lwwStageReceive) throw new Error('LWW staging is unavailable')

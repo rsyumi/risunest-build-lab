@@ -171,7 +171,7 @@ export const system = {
         newerData: "Thiết bị này có dữ liệu từ phiên bản RisuNest mới hơn. Hãy cập nhật ứng dụng rồi thử lại.",
         requestHeader: "Không thể gửi tin nhắn vì tiêu đề yêu cầu có tên hoặc giá trị không thể gửi.",
         interaction: "Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.",
-        receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy kết nối lại hoặc ngắt kết nối đồng bộ rồi thử lại.",
+        receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
         replyLimit: "Không thể xử lý hết phản hồi vì phản hồi vượt quá giới hạn mà ứng dụng có thể xử lý.",
     },
     displayRecovery: {
