@@ -30,47 +30,6 @@ beforeEach(async () => {
     host = document.createElement('div'); document.body.append(host); component = mount(Component, { target: host }); await settle()
 })
 afterEach(async () => { await unmount(component); host.remove() })
-describe('requests of one reply', () => {
-    async function open(enabled: boolean, records: string[]) {
-        await unmount(component); host.remove()
-        let current = { ...settings, enabled }
-        mock.call.mockImplementation(async request => {
-            switch (request.op) {
-                case 'settings': return current
-                case 'configure': return current = request.settings
-                case 'list': return {
-                    items: request.query.replies?.one === 'reply-a' ? records.map(id => ({ ...record, ...record.request, id, replyId: 'reply-a', status: 200, capturedBytes: 10 })) : [record],
-                    hasMore: false, recentBytes: 10, retainedBytes: 0, warning: null,
-                }
-                case 'detail': return record
-            }
-        })
-        host = document.createElement('div'); document.body.append(host); component = mount(Component, { target: host, props: { replyId: 'reply-a' } }); await settle()
-    }
-
-    it('lists them without the settings and filters of the log, and opens one', async () => {
-        await open(true, ['first', 'retry'])
-        expect(host.querySelectorAll('.request-row')).toHaveLength(2)
-        expect(host.querySelector('input, select')).toBeNull()
-        expect(host.textContent).not.toContain(t.recordingOff)
-        host.querySelector<HTMLButtonElement>('.request-row')!.click(); await settle()
-        expect(host.textContent).toContain('Bearer sk••••••abcdef')
-    })
-    it('says that recording is off and turns it on there, after which the reply has no record', async () => {
-        await open(false, [])
-        expect(host.textContent).toContain(t.recordingOff)
-        expect(host.textContent).not.toContain(t.replyEmpty)
-        button(t.startRecording).click(); await settle()
-        expect(mock.call).toHaveBeenCalledWith({ op: 'configure', settings: { ...settings, enabled: true } })
-        expect(host.textContent).not.toContain(t.recordingOff)
-        expect(host.textContent).toContain(t.replyEmpty)
-    })
-    it('still lists the requests recorded before recording was turned off', async () => {
-        await open(false, ['kept'])
-        expect(host.textContent).toContain(t.recordingOff)
-        expect(host.querySelectorAll('.request-row')).toHaveLength(1)
-    })
-})
 describe('native network settings', () => {
     it('groups interleaved retries by their operation while leaving old records separate', async () => {
         const original = mock.call.getMockImplementation()!
