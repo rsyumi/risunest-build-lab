@@ -2,10 +2,11 @@
 //! only the messages the text asks for. The page's unsaved values replace the stored ones.
 
 use crate::persistent_store::StoreError;
-use crate::asset_lists::{unsaved_character, unsaved_conversation, unsaved_settings, AssetLists, AssetOwner, KnownLists};
+use crate::asset_lists::{unsaved_character, unsaved_conversation, unsaved_settings, AssetList, AssetLists, AssetOwner, KnownLists, UnsavedLists};
 use crate::render_display_cbs::history::{History, MessageRange, StoreAccess, StoredConversation};
 use crate::render_display_cbs::records::RecordTarget;
 use crate::render_display_cbs::{record, DisplayReadError};
+use crate::rule_lists::{character_lists, settings_lists, unsaved_apart};
 use risunest_ir::stage::StageError;
 use risunest_ir::{json::parse_json, Budget, Text, Value};
 use risunest_prompt::machine::PromptInput;
@@ -13,7 +14,9 @@ use risunest_records::preset::MIRRORS;
 use risunest_records::root::copy;
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use serde_json::Value as Json;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// What a text is evaluated against. Without a character no character is selected.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -66,11 +69,16 @@ fn parsed(json: Option<&RawValue>, budget: &Budget) -> Result<Option<Value>, Sta
     Ok(json.map(|json| parse_json(json.get(), budget)).transpose()?)
 }
 
-/// As [`parsed`], with what `without_lists` leaves of the text.
-fn parsed_without<L>(json: Option<&RawValue>, without_lists: impl FnOnce(&str, &KnownLists, &mut L) -> Result<Option<String>, StageError>,
-    known: &KnownLists, lists: &mut L, budget: &Budget) -> Result<Option<Value>, StageError> {
+/// Takes the long lists out of a text, as [`unsaved_character`].
+type WithoutLists = fn(&str, &KnownLists, &mut Vec<Arc<AssetList>>) -> Result<Option<String>, StageError>;
+
+/// As [`parsed`], with what `without_lists` leaves of the text and without the regex rules that `rules` finds in it.
+fn parsed_without(json: Option<&RawValue>, without_lists: WithoutLists, rules: Option<fn(&mut Json) -> Vec<&mut Json>>,
+    stored: &StoredConversation, lists: &mut UnsavedLists, budget: &Budget) -> Result<Option<Value>, StageError> {
     let Some(json) = json.map(RawValue::get) else { return Ok(None) };
-    let rest = without_lists(json, known, lists)?;
+    let rest = without_lists(json, stored.known_lists(), &mut lists.assets)?;
+    let json = rest.as_deref().unwrap_or(json);
+    let rest = match rules { Some(rules) => unsaved_apart(json, rules, stored.rules(), &mut lists.rules)?, None => None };
     Ok(Some(parse_json(rest.as_deref().unwrap_or(json), budget)?))
 }
 
@@ -116,8 +124,8 @@ impl TextRecords {
             preset_id: target.preset_id.clone() };
         let stored = StoredConversation::evaluation(store, &records, target.revision)?;
         let mut input = stored.input(budget)?;
-        let mut lists = Vec::new();
-        let settings = parsed_without(unsaved.settings, unsaved_settings, stored.known_lists(), &mut lists, budget)?;
+        let mut lists = UnsavedLists::default();
+        let settings = parsed_without(unsaved.settings, unsaved_settings, Some(settings_lists), &stored, &mut lists, budget)?;
         for (name, value) in settings.as_ref().unwrap_or(&Value::Undefined).stored_fields() {
             let value = copy(value, budget)?;
             match (&mut input.preset, name.as_unicode().and_then(preset_field)) {
@@ -131,8 +139,8 @@ impl TextRecords {
         };
         let persona = UnsavedPersona { chosen_name: parsed(unsaved.user_name, budget)?, chosen_prompt: parsed(unsaved.persona_prompt, budget)?,
             name: setting("username")?, prompt: setting("personaPrompt")? };
-        replace(&mut input.character, parsed_without(unsaved.character, unsaved_character, stored.known_lists(), &mut lists, budget)?, budget)?;
-        replace(&mut input.conversation, parsed_without(unsaved.conversation, unsaved_conversation, stored.known_lists(), &mut lists, budget)?, budget)?;
+        replace(&mut input.character, parsed_without(unsaved.character, unsaved_character, Some(character_lists), &stored, &mut lists, budget)?, budget)?;
+        replace(&mut input.conversation, parsed_without(unsaved.conversation, unsaved_conversation, None, &stored, &mut lists, budget)?, budget)?;
         let lists = AssetLists::new(stored.clone(), lists);
         let history = History::edited(stored, unsaved.messages.unwrap_or_default().into_iter().map(|edit| {
             let messages = edit.messages.into_iter().map(|message| {
