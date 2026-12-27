@@ -3825,6 +3825,31 @@ fn a_variable_keeps_the_value_written_last() {
     }
 }
 
+// A model call of an output script writes to the graph through the page while the reply still holds its own entries.
+#[test]
+fn the_memory_graph_keeps_the_entries_of_the_reply_and_of_another_writer() {
+    let graph = |names: &[&str]| json!(format!("[{}]", names.iter().map(|name| format!(r#"{{"name":"{name}","summary":"1.0"}}"#)).collect::<Vec<_>>().join(",")));
+    for (read, written, stored, kept) in [
+        (None, graph(&["reply"]), graph(&["script"]), graph(&["script", "reply"])),
+        (Some(graph(&["old"])), graph(&["old", "reply"]), graph(&["old", "script"]), graph(&["old", "script", "reply"])),
+        // The first of two writes was stored before the script added its own.
+        (Some(json!("[]")), graph(&["reply", "again"]), graph(&["reply", "script"]), graph(&["reply", "script", "again"])),
+        // An edit that took entries away is newer than the reply's.
+        (Some(graph(&["old"])), graph(&["old", "reply"]), json!("[]"), json!("[]")),
+        // A script of the reply that emptied the graph wrote before the other writer.
+        (Some(graph(&["old"])), json!("[]"), graph(&["old", "script"]), graph(&["old", "script"])),
+    ] {
+        let state = |value: Option<&Value>| value.map_or_else(|| json!({}), |value| json!({"$graphmem_graph":value}));
+        let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":state(read.as_ref())}}));
+        let (owner, _) = issued(&mut store, &intent);
+        variable_map(&mut store, state(Some(&stored)));
+        let plan = PreparedVariablePlan { original: [("$graphmem_graph".into(), read)].into(),
+            assignments: vec![("graphmem_graph".into(), written.clone())], written_at: [("graphmem_graph".into(), 0)].into(), ..Default::default() };
+        store.generation_output_commit(&owner, &checkpoint(1, "Reply."), &plan, &partial_output("").info).unwrap();
+        assert_eq!(effects_conversation(&store)["scriptstate"], state(Some(&kept)), "{written} beside {stored}");
+    }
+}
+
 #[test]
 fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_lost_acknowledgement() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,

@@ -23,6 +23,7 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { mcpToolsEnabled } from './mcp/toolUse'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
@@ -169,7 +170,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         if (history.length > 4) history.shift()
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
-            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local || !plugins ? undefined : { preparingProviders: plugins, target })
             void host.finished.catch(error => {
                 hostFailure = { error }
                 cancel('authority')
@@ -736,6 +737,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+                || (mcpToolsEnabled(getDatabase(), 'emotion') && getModuleMcps().length)
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -1118,7 +1120,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                 } finally { pin?.release() }
             }
             const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
-            const tools = options.kind === 'body' && getModuleMcps().length
+            const tools = getModuleMcps().length
             if (tools) serveNativeMcpPage()
             // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
             return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
