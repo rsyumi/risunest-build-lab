@@ -4,6 +4,7 @@
 use super::{record, DisplayReadError, DisplayTarget};
 use crate::native_generation::root_defaults;
 use crate::persistent_store::{named_fields::FieldRecord, PersistentStore};
+use crate::rule_lists::{character_lists, settings_lists};
 use risunest_ir::Budget;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::preset::{Preset, MIRRORS};
@@ -104,6 +105,14 @@ impl StoredFields {
             module.retain(|name, _| MODULE_FIELDS.contains(&name.as_str()));
         }
         Ok(())
+    }
+
+    /// The places that can hold regex rules.
+    pub(super) fn rule_lists(&mut self) -> Vec<&mut Value> {
+        let mut lists = settings_lists(&mut self.root);
+        lists.extend(self.preset.as_mut().and_then(|preset| preset.get_mut("regex")));
+        lists.extend(character_lists(&mut self.character));
+        lists
     }
 
     /// Whether a script of the character or of a module kept here can read a greeting the conversation does not show.
