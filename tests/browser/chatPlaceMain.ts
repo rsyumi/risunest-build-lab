@@ -1,15 +1,20 @@
 import '../../src/styles.css'
 import { mount } from 'svelte'
 import Chats from '../../src/lib/ChatScreens/Chats.svelte'
-import { PersistentConversationViewportSource } from '../../src/ts/conversationViewportSource'
+import { PersistentConversationViewportSource, SynchronousSessionConversationViewportSource } from '../../src/ts/conversationViewportSource'
+import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import type { character, Message } from '../../src/ts/storage/database.svelte'
 
 const list = document.createElement('div')
 list.className = 'h-full w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen'
 document.querySelector('main')!.append(list)
 
+const query = new URLSearchParams(location.search)
 let revision = 1
-let rows: Message[] = Array.from({ length: 30 }, (_, index) => ({ role: index % 2 ? 'char' : 'user', data: '300', chatId: `message-${index}` }))
+let rows: Message[] = Array.from({ length: 30 }, (_, index) => ({
+    role: index % 2 ? 'char' : 'user', chatId: `message-${index}`,
+    data: query.get('tall') === String(index) ? '500' : query.get('late') === String(index) ? '300+400' : '300',
+}))
 const source = new PersistentConversationViewportSource({
     reader: { readConversationWindow: async ({ characterId, conversationId, startIndex, limit }) => ({ revision, value: {
         characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit), totalMessages: rows.length,
@@ -20,10 +25,34 @@ const source = new PersistentConversationViewportSource({
 const owner = { type: 'character', name: 'Synthetic', chaId: 'synthetic-character', chatPage: 0, firstMessage: '', alternateGreetings: [],
     customscript: [], triggerscript: [], globalLore: [], additionalAssets: [], emotionImages: [],
     chats: [{ id: 'synthetic-chat', message: [], note: '', name: '', localLore: [] }] } as unknown as character
-mount(Chats, { target: list, props: { currentCharacter: owner, viewportSource: source, onReroll: () => {}, unReroll: () => {}, currentUsername: 'User', userIcon: '' } })
+// With `?whole` the page holds the whole chat, and a changed message keeps its row.
+const conversation = owner.chats[0]
+const session = query.has('whole') ? new ActiveConversationSession({
+    characterId: owner.chaId, conversationId: conversation.id!, conversation, storeRevision: revision, measureMessage: () => 1,
+}) : null
+if (session) conversation.message = rows
+const viewportSource = session
+    ? new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character: owner, conversation }) }) : source
+const chats = mount(Chats, { target: list, props: { currentCharacter: owner, viewportSource, onReroll: () => {}, unReroll: () => {}, currentUsername: 'User', userIcon: '' } })
 
 export const chatPlace = {
     list,
+    /** Puts an input of the given height below the messages. */
+    growInput(height: number) {
+        const input = document.createElement('div')
+        input.style.cssText = `flex-shrink: 0; height: ${height}px`
+        list.prepend(input)
+    },
+    jumpToLatest: () => chats.jumpToLatestMessage(),
+    /** Changes the last message where it is. */
+    changeLast(height: number) {
+        session!.replaceRange(session!.positionAt(29), 1, [{ ...rows[29], data: String(height) }])
+    },
+    /** Stores the chat without the message that stands at the given index. */
+    remove(index: number) {
+        rows = rows.toSpliced(index, 1)
+        source.installProjection(++revision, rows.length, true)
+    },
     /** Stores the chat with its last message removed or replaced by one of the given height. */
     replaceLast(id: string, height?: number) {
         rows = [...rows.filter(({ chatId }) => chatId !== id).slice(0, 29), ...height === undefined ? [] : [{ role: 'char', data: String(height), chatId: id } as Message]]
