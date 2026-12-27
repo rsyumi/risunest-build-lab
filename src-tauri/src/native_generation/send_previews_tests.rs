@@ -179,6 +179,20 @@ async fn a_body_preview_leaves_out_the_tools_of_a_server_that_asks_for_a_login()
     assert_eq!(server.requests().iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), ["/mcp"]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_preview_shows_the_tools_only_with_the_switch_of_the_chat_reply_on() {
+    for (root, shown) in [(json!({}), true), (json!({"risunestMcpChat":true}), true), (json!({"risunestMcpChat":false}), false)] {
+        let (root, preset, character) = tool_case(json!("internal:dice"), root);
+        let harness = setup(&root, &preset, &character);
+        let mut host = hook_host(false, false, false);
+        host["pageCalls"] = json!(true);
+        let preview = commands::preview(harness.handle(), harness.request("body", Some(host))).await.unwrap();
+        let tools = body("switch", preview)["body"]["tools"].take();
+        assert_eq!(tools[0]["function"]["name"], if shown { json!("rollDice") } else { Value::Null }, "{tools}");
+        assert_eq!(tools.is_null(), !shown);
+    }
+}
+
 macro_rules! host_calls {
     ($($call:pat => $kind:literal, $sent:literal;)*) => {
         fn _each_kind_is_placed(call: &HostCall) { match call { $($call => {})* } }

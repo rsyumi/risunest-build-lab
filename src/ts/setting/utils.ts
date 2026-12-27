@@ -47,7 +47,7 @@ export function getSettingValue(item: SettingItem, ctx: SettingContext): any {
         return value;
     }
     if (item.bindKey) {
-        return (db as any)[item.bindKey];
+        return (db as any)[item.bindKey] ?? item.defaultValue;
     }
     return undefined;
 }

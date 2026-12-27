@@ -96,5 +96,5 @@ test('asks again only when the reply that finished belongs to the open chat', as
     await finish('first')
     expect(loading()).toBe(true)
     await vi.waitFor(() => expect(writeSuggestions).toHaveBeenCalledExactlyOnceWith(['new'], expect.any(Function)))
-    expect(mocks.requestChatData).toHaveBeenCalledOnce()
+    expect(mocks.requestChatData).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolUse: 'suggestion' }), 'submodel', null)
 })
