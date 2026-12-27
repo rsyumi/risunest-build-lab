@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from '../app.mjs'
 import { continues, exchange, groups, heldReply, last, total, unchanged, words } from '../checks.mjs'
-import { templated, token } from '../fixture.mjs'
+import { edited, foldered, templated, token } from '../fixture.mjs'
 import { Session } from '../session.mjs'
 
 const menu = 'button[aria-label="Menu"]'
@@ -42,16 +42,19 @@ export class PhoneSession extends Session {
     }
 
     /** The sidebar opens on the characters. The button beside its menu shows the chats of the open one. */
-    async pressChat(name) {
+    async inChatList(run) {
         if (!await this.app.evaluate(selector => __appRun.all(selector).length > 0, backdrop)) await this.openSidebar()
         await until(() => this.app.evaluate(selector => {
             if (__appRun.all('button[data-risu-chat-idx]').length) return true
             __appRun.all(selector).at(0)?.click()
             return false
         }, '.menu-toggle + button'), 'the list of the chats')
-        await super.pressChat(name)
+        const result = await run()
         await this.closeSidebar()
+        return result
     }
+
+    pressChat(name) { return this.inChatList(() => super.pressChat(name)) }
 
     async at(characterId, chatId) {
         const { message } = await this.conversation(characterId, chatId)
@@ -145,7 +148,7 @@ const checks = [
     }],
     ...shared(/^3\.11 /),
     // The app has no close button here, so it goes to the background and is ended there.
-    ...shared(/^2\.2[3-6] /),
+    ...shared(/^2\.(?:2[3-6]|3[01]) /),
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
         await s.idle()
@@ -163,4 +166,4 @@ const checks = [
     }],
 ]
 
-export const phone = { id: 'phone', options: () => ({ root: { requestInfoInsideChat: true }, more: [templated()] }), checks }
+export const phone = { id: 'phone', options: () => ({ root: { requestInfoInsideChat: true }, more: [templated(), edited(), foldered()] }), checks }
