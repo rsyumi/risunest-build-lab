@@ -8,8 +8,8 @@ use crate::native_generation::Patterns;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
-use crate::render_display_regex::{display_limits, run_limits};
-use crate::script_records::{self, ChatScripts};
+use crate::render_display_regex::display_limits;
+use crate::script_records;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptRequest,
     ScriptRunner, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
@@ -151,6 +151,11 @@ fn run_scripts<R: Rng + Send>(records: &TextRecords, request: &TextScriptsReques
     let mut text = TextCbs::new(records, &request.host, options, Draws::new(rng, Vec::new()), budget)?;
     if let Some(time) = &request.message_time { text.set_message_time(time); }
     let modules = script_records::selected_modules(&records.input, budget)?;
+    let mut config = ScriptRunnerConfig::new(script_records::stored_scripts(&records.input, &modules, request.regex_excluded, budget)?);
+    if request.display.is_none() {
+        config.emotions = script_records::named_emotions(&records.input.character, &config.scripts, Some(&records.lists), budget)?;
+    }
+    config.message_count = Some(records.history.len());
     let revision = records.revision();
     let mut input = request.text.text(budget)?;
     let mut skipped = false;
@@ -162,19 +167,12 @@ fn run_scripts<R: Rng + Send>(records: &TextRecords, request: &TextScriptsReques
         budget.check()?;
         return Ok(TextScriptsReply::Text { revision, text: WireText::of(&input), edits: Vec::new(), emotions: Vec::new(), skipped });
     }
-    let mode = if request.display.is_some() { ScriptMode::EditDisplay } else { ScriptMode::EditProcess };
-    let scripts = ChatScripts::read(&records.input, &modules, Some(&records.lists), mode, budget)?;
-    let mut config = ScriptRunnerConfig::of_prepared(scripts.running(request.regex_excluded));
-    if request.display.is_none() {
-        config.emotions = script_records::named_emotions(&records.input.character, &config.prepared, Some(&records.lists), budget)?;
-    }
-    config.message_count = Some(records.history.len());
     let script = ScriptRequest {
-        mode, input, chat_index: index,
+        mode: if request.display.is_some() { ScriptMode::EditDisplay } else { ScriptMode::EditProcess }, input, chat_index: index,
         conditions: CbsConditions { first_message: request.first_message, chat_role: optional(&request.chat_role, budget)? },
     };
     let mut runner = Runner::new(config, text, ResultLimits::NORMAL);
-    runner.set_output_limits(if request.display.is_some() { display_limits() } else { run_limits(None) });
+    if request.display.is_some() { runner.set_output_limits(display_limits()); }
     let mut step = runner.run(script, budget);
     while let Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) = step {
         let source = repeat_back(runner.processor(), records, chat_index, budget)?;
