@@ -978,6 +978,22 @@ async fn a_remote_tool_over_the_text_limit_fails_before_another_request() {
 }
 
 #[tokio::test]
+async fn a_chat_reply_offers_no_tools_with_its_switch_off() {
+    let server = serve(vec![chat_reply(json!({"role":"assistant","content":"No roll."}))]).await;
+    let (first, dice) = case("dice");
+    let mut db = database(&first, &dice, &server.origin);
+    db["risunestMcpChat"] = json!(false);
+    let mut harness = setup_database(db);
+    let ready = prepare(&mut harness, &server.origin).await;
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let [request] = server.requests().try_into().unwrap_or_else(|requests: Vec<_>| panic!("{} requests", requests.len()));
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "No roll.");
+}
+
+#[tokio::test]
 async fn a_limit_after_a_call_preserves_completed_records_without_replaying_the_send() {
     let server = serve(vec![dice_call_reply(), chat_reply(json!({"role":"assistant","content":"You rolled 5."}))]).await;
     let (first, expected) = case("dice");

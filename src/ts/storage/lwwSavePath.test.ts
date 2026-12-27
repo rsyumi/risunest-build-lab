@@ -1,7 +1,6 @@
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { setPluginStorageReloadHandler, PluginStorageObservation } from '../plugins/pluginStorageProtection'
 import {deriveEffectivePresetMirrors, deriveEffectivePersonaMirrors, deriveEffectiveToggleVariables, flushEffectivePresetEdits, flushEffectivePersonaEdits, flushEffectiveToggleEdits, presetMirrorMap, getExplicitGlobalChatVariables, translateRootUnitIntents} from './effectiveIdentityState'
-import {createAppearancePreset, deriveEffectiveAppearanceMirrors, flushActiveAppearancePreset, moveAppearancePreset} from '../gui/appearancePresets'
 import { configurePersistentIdentityHooks } from './persistentIdentityHooks'
 import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
@@ -63,21 +62,12 @@ async function initializeRuntimeHarness(values: Omit<Awaited<ReturnType<typeof h
     return {...values,store:store as PersistentDataStore,runtime}
 }
 
-async function identityRuntimeHarness(options: {
-    appearancePresets?: Database['appearancePresets']
-    afterRemoteRootChange?: (fields: ReadonlySet<string>) => void
-} = {}) {
+async function identityRuntimeHarness() {
     const {database,store,commit} = await harness()
     Object.assign(database.botPresets[0],{mainPrompt:'First prompt',temperature:11})
     Object.assign(database.botPresets[1],{mainPrompt:'Second prompt',temperature:22})
     database.personas = [{id:'persona-first',name:'First persona',icon:'first.png',personaPrompt:'First persona prompt',note:'First note'},
         {id:'persona-second',name:'Second persona',icon:'second.png',personaPrompt:'Second persona prompt',note:'Second note'}]
-    database.appearancePresets = options.appearancePresets ?? [
-        createAppearancePreset('Alpha', { id: 'ap-alpha', theme: 'waifu', customCSS: '.alpha {}' }),
-        createAppearancePreset('Beta', { id: 'ap-beta', theme: 'aurora', customCSS: '.beta {}' }),
-    ]
-    database.appearancePresetId = 0
-    if (database.appearancePresets.length === 0) database.customCSS = '.lazy-initial {}'
     database.globalChatVariables = {toggle_mode:'explicit',other:'shared'}
     database.characters[0].chatPage = 0
     database.characters[0].chats[0].savedToggleValues = {toggle_mode:'initial bound'}
@@ -89,7 +79,6 @@ async function identityRuntimeHarness(options: {
         })
         deriveEffectivePersonaMirrors(database)
         deriveEffectiveToggleVariables(database,database.characters[0].chats[database.characters[0].chatPage])
-        deriveEffectiveAppearanceMirrors(database)
     }
     derive()
     await store.replaceFromDatabase(database,(await store.readRoot()).revision)
@@ -97,9 +86,8 @@ async function identityRuntimeHarness(options: {
         captureRoot:()=>capturePersistentRoot(database),capturePresets:()=>database.botPresets,captureCharacters:()=>database.characters,
         captureWorkingSetDatabase:()=>database,captureSelectedCharacter:()=>database.characters[0],captureCharacter:(id)=>database.characters.find((value)=>value.chaId===id)??null,
         getSelectedCharacterId:()=>database.characters[0].chaId,replaceDatabase:()=>undefined,publishCharacter:()=>undefined,publishConversation:()=>undefined,
-        beforeCapture:()=>{flushEffectivePresetEdits(database);flushEffectivePersonaEdits(database);flushEffectiveToggleEdits(database);flushActiveAppearancePreset(database)},
+        beforeCapture:()=>{flushEffectivePresetEdits(database);flushEffectivePersonaEdits(database);flushEffectiveToggleEdits(database)},
         afterRemoteApply:derive,
-        afterRemoteRootChange:options.afterRemoteRootChange,
     },prepareDatabase:async(value)=>value})
     await runtime.initializeActiveWorkingSet(database)
     const native = store as PersistentDataStore
@@ -294,101 +282,17 @@ describe('LWW renderer save path', () => {
     it.each([
         ['preset', '["root","botPresetsId"]', 'preset-alpha', '["exists","preset","preset-alpha"]'],
         ['persona', '["root","selectedPersona"]', 'persona-second', '["exists","persona","persona-second"]'],
-        ['appearancePreset', '["root","appearancePresetId"]', 'ap-beta', '["exists","appearance-preset","ap-beta"]'],
         ['preset', '["root","botPresetsId"]', 'preset-alpha', '["root","botPresetsId"]'],
         ['persona', '["root","selectedPersona"]', 'persona-second', '["root","selectedPersona"]'],
-        ['appearancePreset', '["root","appearancePresetId"]', 'ap-beta', '["root","appearancePresetId"]'],
     ] as const)('does not save the selection that replaces a remotely deleted selected %s (%s, %s, deleted %s)', async (kind, selectionKey, selectedId, existsKey) => {
         const {database,commit,runtime,receive} = await identityRuntimeHarness()
         await receive([{key:selectionKey,type:'set',value:selectedId}])
         await receive([{key:existsKey,type:'delete'}])
-        const selected = kind === 'preset'
-            ? database.botPresets[database.botPresetsId]['id']
-            : kind === 'persona'
-                ? database.personas[database.selectedPersona].id
-                : database.appearancePresets[database.appearancePresetId].id
-        expect(selected).toBe(kind === 'preset' ? 'preset-beta' : kind === 'persona' ? 'persona-first' : 'ap-alpha')
+        const selected = kind === 'preset' ? database.botPresets[database.botPresetsId]['id'] : database.personas[database.selectedPersona].id
+        expect(selected).toBe(kind === 'preset' ? 'preset-beta' : 'persona-first')
         commit.mockClear()
         await runtime.flushPendingDataLocally('after-remote-selected-deletion')
         expect(commit).not.toHaveBeenCalled()
-    })
-
-    it.each([false, true])('keeps the appearance selection across reorder and reload after remote deletion (another selection stored: %s)', async (concurrentSelection) => {
-        const { database, store, runtime, receive } = await identityRuntimeHarness({
-            appearancePresets: ['a', 'b', 'c'].map(id => createAppearancePreset(id, { id, customCSS: '.' + id + '{}' })),
-        })
-        await receive([{ key: '["root","appearancePresetId"]', type: 'set', value: 'b' }])
-        await receive([
-            { key: '["exists","appearance-preset","b"]', type: 'delete' },
-            { key: '["order","appearancePresets"]', type: 'set', value: ['a', 'c'] },
-        ])
-        expect(database.customCSS).toBe('.a{}')
-        if (concurrentSelection) {
-            await store.commit({ expectedRevision: runtime.revision, unitMutations: [
-                { key: '["root","appearancePresetId"]', type: 'set', value: 'c' },
-            ] })
-        }
-        moveAppearancePreset(database, 1, 0)
-        await runtime.flushPendingDataLocally('reorder-appearance')
-
-        const restored = await store.materializeDatabase()
-        deriveEffectiveAppearanceMirrors(restored)
-        expect(restored.appearancePresets.map(preset => preset.id)).toEqual(['c', 'a'])
-        expect(restored.customCSS).toBe(concurrentSelection ? '.c{}' : '.a{}')
-    })
-
-    it('commits appearance preset edits per field with UUID selection, preserves concurrent edits across reorder, and notifies active display updates', async () => {
-        const afterRemoteRootChange = vi.fn()
-        const { database, store, commit, runtime, receive } = await identityRuntimeHarness({ afterRemoteRootChange })
-        expect((await store.readRoot()).value.appearancePresetId).toBe('ap-alpha')
-
-        commit.mockClear()
-        database.customCSS = '.alpha-local {}'
-        await runtime.flushPendingDataLocally('edit-alpha')
-        const submitted = commit.mock.calls.at(-1)?.[0] as WorkingSetCommit
-        expect(submitted.unitMutations).toContainEqual({
-            key: JSON.stringify(['appearance-preset', 'ap-alpha', 'customCSS']),
-            type: 'set',
-            value: '.alpha-local {}',
-        })
-        expect(submitted.rootMutations?.some((mutation) => mutation.key === 'appearancePresets')).toBe(false)
-
-        await receive([
-            { key: JSON.stringify(['appearance-preset', 'ap-beta', 'customCSS']), type: 'set', value: '.beta-remote {}' },
-            { key: JSON.stringify(['order', 'appearancePresets']), type: 'set', value: ['ap-beta', 'ap-alpha'] },
-        ])
-        expect(database.appearancePresets.map((preset) => preset.id)).toEqual(['ap-beta', 'ap-alpha'])
-        expect(database.appearancePresetId).toBe(1)
-        expect(database.appearancePresets[0].customCSS).toBe('.beta-remote {}')
-        expect(database.appearancePresets[1].customCSS).toBe('.alpha-local {}')
-        expect(database.customCSS).toBe('.alpha-local {}')
-        expect(afterRemoteRootChange).not.toHaveBeenCalled()
-
-        await receive([
-            { key: JSON.stringify(['appearance-preset', 'ap-alpha', 'customCSS']), type: 'set', value: '.alpha-remote {}' },
-        ])
-        expect(database.customCSS).toBe('.alpha-remote {}')
-        expect(afterRemoteRootChange).toHaveBeenCalledWith(new Set(['customCSS']))
-    })
-
-    it('keeps materialized appearance presets authoritative over older-peer root display edits without a re-save loop, while lazy empty lists still apply them', async () => {
-        const afterRemoteRootChange = vi.fn()
-        const materialized = await identityRuntimeHarness({ afterRemoteRootChange })
-        await materialized.receive([{ key: JSON.stringify(['root', 'customCSS']), type: 'set', value: '.older-peer {}' }])
-        expect(materialized.database.appearancePresets[0].customCSS).toBe('.alpha {}')
-        expect(materialized.database.customCSS).toBe('.alpha {}')
-        expect((await materialized.store.readRoot()).value.appearancePresets[0].customCSS).toBe('.alpha {}')
-        expect(afterRemoteRootChange).not.toHaveBeenCalled()
-        materialized.commit.mockClear()
-        await materialized.runtime.flushPendingDataLocally('after-older-peer-display-edit')
-        expect(materialized.commit).not.toHaveBeenCalled()
-
-        const lazyChanges = vi.fn()
-        const lazy = await identityRuntimeHarness({ appearancePresets: [], afterRemoteRootChange: lazyChanges })
-        await lazy.receive([{ key: JSON.stringify(['root', 'customCSS']), type: 'set', value: '.remote-lazy {}' }])
-        expect(lazy.database.appearancePresets).toEqual([])
-        expect(lazy.database.customCSS).toBe('.remote-lazy {}')
-        expect(lazyChanges).toHaveBeenCalledWith(new Set(['customCSS']))
     })
 
     it('does not report a received change as a local revision', async () => {

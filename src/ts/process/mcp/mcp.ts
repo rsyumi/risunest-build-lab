@@ -223,20 +223,21 @@ async function openPageMCP(entry: string, signal?: AbortSignal, target?: RisuAcc
     if (entry === 'internal:fs') return fileMCP(signal);
     let client: MCPClientLike | undefined;
     if (entry.startsWith('plugin:')) client = registeredCustomPluginMCPs.get(entry);
-    else if (entry === 'internal:risuai' || entry === 'internal:aiaccess') client = await createInternalMCP(entry, target);
+    else if (entry === 'internal:risuai' || entry === 'internal:aiaccess' || entry === 'internal:graphmem') client = await createInternalMCP(entry, target);
     else throw new Error('Unsupported page MCP entry');
     signal?.throwIfAborted();
     await client?.checkHandshake();
     return client;
 }
 
-// runLLM resolves its tools and triggers from the live selection, including on later rounds.
-async function callSelectedAI(client: MCPClientLike, call: Extract<NativeHostCall, { kind: 'mcp', action: 'call' }>,
+// runLLM resolves its tools and triggers from the live selection, including on later rounds. The memory graph is a variable
+// of the selected conversation.
+async function callSelected(client: MCPClientLike, call: Extract<NativeHostCall, { kind: 'mcp', action: 'call' }>,
     target: RisuAccessTarget, signal: AbortSignal) {
     const changed = new AbortController();
     const checkSelection = () => {
         if (getCurrentCharacter()?.chaId !== target.characterId || getCurrentChat()?.id !== target.conversationId) {
-            changed.abort(new Error('AI Access conversation changed'));
+            changed.abort(new Error(`${call.entry === 'internal:graphmem' ? 'GraphMem' : 'AI Access'} conversation changed`));
         }
     };
     checkSelection();
@@ -260,7 +261,8 @@ async function callSelectedAI(client: MCPClientLike, call: Extract<NativeHostCal
     }
 }
 
-// A generation pins the registration across the initial offer and the owner's later re-list before each call.
+// A generation pins the registration across the initial offer and the owner's later re-list before each call. Its requests
+// that are open together share it.
 export function createNativeMCPDispatch(signal: AbortSignal, origin?: RisuAccessTarget) {
     const target = origin && { characterId: origin.characterId, conversationId: origin.conversationId };
     const slots = new Map<string, { client: MCPClientLike | undefined; listed: boolean }>();
@@ -288,15 +290,13 @@ export function createNativeMCPDispatch(signal: AbortSignal, origin?: RisuAccess
         if (!client) throw new Error('Plugin MCP is no longer registered');
         try {
             if (action === 'list') {
-                slot.listed = false;
                 const tools = await client.getToolList();
                 slot.listed = true;
                 return tools;
             }
             if (action !== 'call' || !slot.listed) throw new Error('Page MCP tools have not been listed');
-            slot.listed = false;
-            if (entry === 'internal:aiaccess' && target) {
-                return await callSelectedAI(client, call, target, signal);
+            if ((entry === 'internal:aiaccess' || entry === 'internal:graphmem') && target) {
+                return await callSelected(client, call, target, signal);
             }
             const dispatch = entry === 'internal:aiaccess' || entry === 'internal:risuai' || entry === 'internal:fs'
                 ? { signal, beforePlugin: async () => signal.throwIfAborted() } : undefined;

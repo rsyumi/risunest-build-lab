@@ -621,6 +621,110 @@ async fn a_request_that_ran_a_tool_is_not_sent_again() {
     }
 }
 
+fn tool_settings(patch: Json) -> Json {
+    let mut settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","enabledModules":["dice","graph"],"modules":[
+        {"id":"dice","mcp":{"url":"internal:dice"}},{"id":"graph","mcp":{"url":"internal:graphmem"}},{"id":"other","mcp":{"url":"plugin:other"}}]});
+    settings.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+    settings
+}
+
+/// A model that writes to the memory graph, if the request offers that, and then answers.
+async fn tool_server(offered: bool) -> crate::native_generation::ollama_transport_tests::generation::loopback::Server {
+    let write = json!({"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function",
+        "function":{"name":"writeMemory","arguments":"{\"name\":\"tide\",\"summary\":\"low\"}"}}]});
+    let messages = offered.then_some(write).into_iter().chain([json!({"role":"assistant","content":"Done."})]);
+    serve(|_, _| messages.map(|message| respond("200 OK", &[("Content-Type", "application/json")],
+        vec![json!({"choices":[{"message":message}]}).to_string().into_bytes()], End::Finish)).collect()).await
+}
+
+/// The page of a request, which holds the memory graph. Returns the tools it ran.
+async fn graph_page<T>(port: &HostPort, pending: impl std::future::Future<Output = T>) -> (T, Vec<Json>) {
+    let (consumer, mut ran) = (uuid::Uuid::new_v4(), Vec::new());
+    tokio::pin!(pending);
+    loop {
+        let next = tokio::select! { biased;
+            reply = &mut pending => return (reply, ran),
+            next = port.exchange(consumer, true, None, None, Duration::from_secs(20)) => next.unwrap(),
+        };
+        let HostExchange::Call { id, .. } = next else { continue };
+        let call = &serde_json::to_value(next).unwrap()["call"];
+        assert_eq!((&call["kind"], &call["entry"]), (&json!("mcp"), &json!("internal:graphmem")), "{call}");
+        let value = match call["action"].as_str().unwrap() {
+            "initialize" => json!(true),
+            "list" => json!([{"name":"writeMemory","description":"","inputSchema":{"type":"object"}}]),
+            _ => {
+                ran.push(json!([call["name"], call["arguments"]]));
+                json!([{"type":"text","text":"Saved."}])
+            }
+        };
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    }
+}
+
+fn assert_tool_round(server: &crate::native_generation::ollama_transport_tests::generation::loopback::Server, ran: Vec<Json>, offered: bool, id: &str) {
+    let bodies: Vec<Json> = server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect();
+    let names = |body: &Json| body.get("tools").map(|tools| tools.as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect::<Vec<_>>());
+    if !offered {
+        assert_eq!((bodies.len(), names(&bodies[0]), ran), (1, None, vec![]), "{id}");
+        return;
+    }
+    let tools = Some(vec![json!("rollDice"), json!("writeMemory")]);
+    assert_eq!(bodies.iter().map(names).collect::<Vec<_>>(), [tools.clone(), tools], "{id}");
+    assert_eq!(ran, [json!(["writeMemory", {"name":"tide","summary":"low"}])], "{id}");
+    assert_eq!(bodies[1]["messages"].as_array().unwrap().last().unwrap()["content"], "Saved.", "{id}");
+}
+
+#[tokio::test]
+async fn module_tools_go_with_the_requests_of_a_send_whose_switch_is_on() {
+    type Resolve = fn(&PreparationSnapshot, &Json) -> Result<AuxPlan, PreparationError>;
+    let groups: [(&str, bool, &str, Resolve); 3] = [
+        ("risunestMcpScript", true, "submodel", |snapshot, db| super::resolve_script("submodel", Overrides::default(), snapshot, db, None, AGENT)),
+        ("risunestMcpMemory", false, "memory", |snapshot, db| super::resolve_summary(snapshot, db, AGENT)),
+        ("risunestMcpEmotion", false, "emotion", |snapshot, db| resolve("emotion", Overrides::default(), snapshot, db, None, AGENT)),
+    ];
+    for (key, default, mode, resolve) in groups {
+        for stored in [None, Some(true), Some(false)] {
+            let (id, offered) = (format!("{key} {stored:?}"), stored.unwrap_or(default));
+            // The other switches do not matter.
+            let mut patch = json!({"risunestMcpChat":!offered,"risunestMcpScript":!offered,"risunestMcpMemory":!offered,"risunestMcpEmotion":!offered});
+            match stored { Some(on) => patch[key] = json!(on), None => { patch.as_object_mut().unwrap().remove(key); } }
+            let (_directory, snapshot) = snapshot(&tool_settings(patch));
+            let mut plan = resolve(&snapshot, &effective_settings(&snapshot).unwrap()).unwrap();
+            assert_eq!(plan.needs_plugin_port(), offered, "{id}");
+            let server = tool_server(offered).await;
+            point(plan.provider_mut().unwrap(), &server.origin);
+            let (budget, port, cancel) = (budget(), Arc::new(HostPort::default().with_mcp().preparing()), Cancellation::new());
+            let user = Text::from_str("Synthetic user", &budget).unwrap();
+            let request = SubRequest { mode: Text::from_str(mode, &budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
+                messages: vec![PromptMessage::new(Role::User, Text::from_str("Hi", &budget).unwrap())] };
+            let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None,
+                plugin_port: Some(port.clone()), hypa_v3: false };
+            let (reply, ran) = graph_page(&port, run(&mut plan, &request, context, &cancel)).await;
+            let HostReply::Llm(Ok(_)) = reply.unwrap() else { panic!("{id}: no answer") };
+            assert_tool_round(&server, ran, offered, &id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn module_tools_go_with_a_page_request_that_asks_for_them() {
+    for offered in [false, true] {
+        // The page has read the switch.
+        let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({"risunestMcpScript":false})))));
+        let options = if offered { json!({"mcpTools":true}) } else { json!({}) };
+        let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &options);
+        assert_eq!(request.needs_host(), offered);
+        let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
+        let server = tool_server(offered).await;
+        point(prepared.plan.provider_mut().unwrap(), &server.origin);
+        let (port, cancel) = (Arc::new(HostPort::default().with_mcp()), Cancellation::new());
+        let (reply, ran) = graph_page(&port, prepared.execute(&cancel, Some(port.clone()))).await;
+        assert_eq!((&json!(reply)["type"], &json!(reply)["result"]), (&json!("success"), &json!("Done.")));
+        assert_tool_round(&server, ran, offered, &format!("offered: {offered}"));
+    }
+}
+
 #[tokio::test]
 async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_image_prompt() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();

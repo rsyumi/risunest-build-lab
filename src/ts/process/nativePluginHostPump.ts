@@ -198,8 +198,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 holdingProvider = holding
             }
             void watchCancellation()
-            const ownTool = options.risuAccess && reply.call.kind === 'mcp' && reply.call.entry === 'internal:risuai'
-            if (holdingTool && !ownTool && (!options.target || reply.call.preparing)) {
+            const ownTool = reply.call.kind === 'mcp' && (options.moduleTools || options.risuAccess && reply.call.entry === 'internal:risuai')
+            if (holdingTool && !ownTool && (!options.target || (reply.call.kind === 'embed' && reply.call.preparing))) {
                 throw new Error('Unexpected native MCP call')
             }
             // Even the initial tool listing can read the preparation's committed variables.
@@ -209,6 +209,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 && !reply.call.preparing && !!options.ticket
             const stopInference = (reply.call.kind === 'embed' || reply.call.kind === 'localSummary') && !reply.call.finishOnStop
             const stopListing = reply.call.kind === 'mcp' && reply.call.action !== 'call' && !reply.call.finishOnStop
+                && !reply.call.preparing && !reply.call.followUp
             const stops = outputImage || stopInference || stopListing ? options.callStop : undefined
             if (outputImage) window.addEventListener('pagehide', stopHost, { once: true })
             if (stops?.aborted) stopHost()

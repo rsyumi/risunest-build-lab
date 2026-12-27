@@ -176,7 +176,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
-    Ok(AuxPlan { guard: None, progress: None, risu_access: false, mode, direct: true, http_error_prefix, targets: vec![target],
+    Ok(AuxPlan { guard: None, progress: None, tools: AuxTools::None, mode, direct: true, http_error_prefix, targets: vec![target],
         blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
 }
 
@@ -221,7 +221,7 @@ impl Request {
 
     pub(in crate::native_generation) fn needs_host(&self) -> bool {
         if self.options.direct { self.host.has_body_intercepters() || self.host.has_request_provider() }
-        else { self.options.risu_access || self.host.needs_aux_exchange() }
+        else { self.options.risu_access || self.options.mcp_tools || self.host.needs_aux_exchange() }
     }
 
     fn read(&mut self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
@@ -284,7 +284,9 @@ impl Request {
             screen_request(snapshot, &db)?;
             // The page's own list can be newer than the stored one.
             let banned = BannedScripts::from_names(&self.options.ban_characterset).map_err(|message| Response::fail(message, true))?;
-            resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false, banned)?
+            let host = snapshot.host.as_ref();
+            let tools = if self.options.risu_access { AuxTools::RisuAccess } else { module_tools(self.options.mcp_tools, snapshot, &db, host)? };
+            resolve_targets(mode, &self.options, snapshot, &db, host, user_agent, false, banned, tools)?
         };
         plan.progress = self.progress.take();
         let mut messages = Vec::new();

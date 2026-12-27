@@ -101,7 +101,9 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
         return respond(args)
     })
     return host = owner === 'send' ? startNativePluginHost(ticket, undefined, options)
-        : owner === 'view' ? startNativeEmotionHost(ticket, () => {}, options?.preparingProviders)
+        : owner === 'view' ? startNativeEmotionHost(ticket, () => {}, options?.preparingProviders && {
+            preparingProviders: options.preparingProviders, target: options.target ?? { characterId: 'character', conversationId: 'conversation' },
+        })
         : owner === 'input' ? startNativeInputHost('synthetic')
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })

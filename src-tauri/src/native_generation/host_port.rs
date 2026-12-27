@@ -252,12 +252,12 @@ impl HostPort {
     /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
     /// output scripts keep their own mark.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
+        Self { preparing: !self.follow_up, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it.
     pub(super) fn follow_up(&self) -> Self {
-        Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
+        Self { follow_up: true, preparing: false, main_request: false, ..self.clone() }
     }
 
     /// For requests that are open at the same time: a call waits until the page has answered the others.
@@ -1113,7 +1113,6 @@ mod tests {
         assert!(matches!(limited.call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
 
         let port = HostPort::default().with_mcp();
-        assert!(matches!(port.preparing().call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
         assert!(matches!(step(&port, DOCUMENT, false, None, None).await, HostExchange::Idle));
         let pending = port.call(initialize(), &cancel, &budget);
         tokio::pin!(pending);
