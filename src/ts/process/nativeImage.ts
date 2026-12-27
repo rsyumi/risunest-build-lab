@@ -9,7 +9,7 @@ import type { ImageGenerationOptions } from './stableDiff'
 
 // Checked against the image machine's DATABASE_KEYS in the command tests.
 const databaseKeys = [
-    'sdProvider', 'usePlainFetch', 'webUiUrl', 'sdSteps', 'sdCFG', 'sdConfig', 'openAIKey', 'dallEQuality', 'stabilityModel',
+    'sdProvider', 'webUiUrl', 'sdSteps', 'sdCFG', 'sdConfig', 'openAIKey', 'dallEQuality', 'stabilityModel',
     'stabilityKey', 'stabllityStyle', 'falModel', 'falToken', 'falLora', 'falLoraScale', 'ImagenModel', 'ImagenImageSize',
     'ImagenAspectRatio', 'ImagenPersonGeneration', 'google', 'openaiCompatImage',
     'NAIImgUrl', 'NAIApiKey', 'NAIImgModel', 'NAII2I', 'NAIImgConfig',

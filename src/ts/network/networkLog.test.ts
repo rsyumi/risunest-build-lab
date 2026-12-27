@@ -11,12 +11,45 @@ vi.mock('../storage/androidSafBridge', async (importOriginal) => ({
     reserveAndroidSafDestination: native.reserve,
 }))
 vi.mock('../storage/iosFiles', () => ({ exportIOSFile: native.ios }))
-import { downloadNetworkLog, parseSsePreview, prettyLogJson } from './networkLog'
+import { chatFetchLogs, downloadNetworkLog, parseSsePreview, prettyLogJson, type LogOperation } from './networkLog'
 
 beforeEach(() => {
     vi.clearAllMocks()
     native.platform = { runtime: 'tauri', os: 'windows' }
     native.reserve.mockResolvedValue({requestId: 'synthetic-request', bind: async () => {}, release: async () => {}})
+})
+describe('chat requests for a plugin', () => {
+    function recorder({ enabled = true, items }: { enabled?: boolean, items: { id: string, capturedBytes: number }[] }) {
+        native.invoke.mockImplementation(async (_command: string, { request }: { request: LogOperation }) => {
+            if (request.op === 'settings') return { enabled }
+            if (request.op === 'list') return { items: request.query.replies === 'all' ? items.map((item, index) => ({
+                ...item, url: `https://synthetic.example/v1/chat?key=synthetic-secret&id=${item.id}`, status: index === 0 ? null : 200, startedAt: 1000 - index,
+            })) : [], hasMore: false }
+            if (request.op !== 'copy') throw 'unexpected'
+            if (request.id === 'binary' && request.side === 'response') throw 'network-log-binary-body'
+            return `${request.side} of ${request.id}`
+        })
+    }
+    it('returns the newest ones with their bodies and without the query of their URL', async () => {
+        recorder({ items: [{ id: 'second', capturedBytes: 10 }, { id: 'binary', capturedBytes: 10 }] })
+        await expect(chatFetchLogs()).resolves.toEqual([
+            { url: 'https://synthetic.example/v1/chat', body: 'request of second', status: undefined, response: 'response of second', timestamp: 1000 },
+            { url: 'https://synthetic.example/v1/chat', body: 'request of binary', status: 200, response: '', timestamp: 999 },
+        ])
+    })
+    it('returns none while recording is off, although earlier requests are kept', async () => {
+        recorder({ enabled: false, items: [{ id: 'kept', capturedBytes: 10 }] })
+        await expect(chatFetchLogs()).resolves.toEqual([])
+    })
+    it('returns at most twenty, and fewer when they are large, but always the newest', async () => {
+        const bodies = async () => (await chatFetchLogs()).map(({ body }) => body)
+        recorder({ items: Array.from({ length: 30 }, (_, index) => ({ id: `${index}`, capturedBytes: 10 })) })
+        await expect(bodies()).resolves.toEqual(Array.from({ length: 20 }, (_, index) => `request of ${index}`))
+        recorder({ items: ['0', '1', '2', '3'].map(id => ({ id, capturedBytes: 3_000_000 })) })
+        await expect(bodies()).resolves.toEqual(['request of 0', 'request of 1'])
+        recorder({ items: ['0', '1'].map(id => ({ id, capturedBytes: 9_000_000 })) })
+        await expect(bodies()).resolves.toEqual(['request of 0'])
+    })
 })
 describe('network log viewer', () => {
     it.each(['cancelled', 'refused', 'failed', 'succeeded'])('preserves the %s outcome when Android reservation cleanup fails', async outcome => {

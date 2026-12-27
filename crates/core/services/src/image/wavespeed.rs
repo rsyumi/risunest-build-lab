@@ -150,9 +150,8 @@ fn status_fetched(reply: Reply, budget: &Budget) -> Result<Status, Fault> {
     }
 }
 
-fn global_get(url: &str, headers: &[(&str, Units)], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
-    let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
-    crate::fetch::global_fetch(url, HttpMethod::Get, headers, Vec::new, transport, MAX_RESPONSE_BYTES, budget)
+fn global_get(url: &str, headers: &[(&str, Units)], budget: &Budget) -> Result<Request, Error> {
+    crate::fetch::global_fetch(url, HttpMethod::Get, headers, Vec::new, Transport::Native, MAX_RESPONSE_BYTES, budget)
 }
 
 fn no_result() -> Finish { Finish::falsy().message(utf16("Task finished but no result URL")) }
@@ -213,9 +212,8 @@ impl Generation {
         }
         let body = json::stringify(&body, budget)?.map_or_else(Vec::new, |text| units(&text));
         budget.work(submit.len() + body.len() + 1)?;
-        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let headers = [("Content-Type", utf16("application/json")), ("Authorization", state.bearer.clone())];
-        match global_fetch(submit, &headers, &body, plain_fetch, budget)? {
+        match global_fetch(submit, &headers, &body, budget)? {
             Request::Need(need) => {
                 state.stage = Stage::Submit;
                 self.waiting = Waiting::Wavespeed(Box::new(state));
@@ -244,9 +242,8 @@ impl Generation {
             self.alerts.push((false, utf16("Task timeout after 600s")));
             return Ok(Flow::Done(no_result()));
         }
-        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let endpoint = format!("https://api.wavespeed.ai/api/v3/predictions/{}/result", lossy(&state.id));
-        match global_get(&endpoint, &[("Authorization", state.bearer.clone())], plain_fetch, budget)? {
+        match global_get(&endpoint, &[("Authorization", state.bearer.clone())], budget)? {
             Request::Need(need) => {
                 state.stage = Stage::Poll;
                 self.waiting = Waiting::Wavespeed(Box::new(state));
@@ -289,9 +286,8 @@ impl Generation {
     }
 
     fn wavespeed_result(&mut self, session: &mut Session, mut state: Wavespeed, url: Result<String, Units>, budget: &Budget) -> Result<Flow, Fault> {
-        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
         let request = match url {
-            Ok(url) => global_get(&url, &[("Authorization", state.bearer.clone())], plain_fetch, budget)?,
+            Ok(url) => global_get(&url, &[("Authorization", state.bearer.clone())], budget)?,
             Err(error) => Request::Failed(error),
         };
         match request {

@@ -71,7 +71,7 @@ pub struct Settings {
     pub fish_speech_key: Value,
     /// `language.errors.httpError` in the user's language.
     pub http_error: Text,
-    /// What a translation reads. Its `use_plain_fetch` is also what `globalFetch` reads.
+    /// What a translation reads.
     pub translation: translation::Settings,
 }
 
@@ -382,8 +382,6 @@ impl Speech {
         Ok(self)
     }
 
-    fn transport(&self) -> Transport { if self.settings.translation.use_plain_fetch { Transport::WebView } else { Transport::Native } }
-
     fn alert(&mut self, message: Units, budget: &Budget) -> Result<Flow, Fault> {
         self.held.charge(message.len(), budget)?;
         self.alerts.push(message);
@@ -562,7 +560,7 @@ impl Speech {
         let mut headers = vec![("Content-Type", utf16("application/json"))];
         if !key.is_empty() { headers.push(("Authorization", joined(&[&utf16("Bearer "), &key]))); }
         let url = joined(&[&base, &utf16("/audio/speech")]);
-        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || body, Transport::Native, MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::OpenAi;
                 Ok(Flow::Need(need))
@@ -601,7 +599,7 @@ impl Speech {
         let version = stored_js(read(config, "version", budget)?, budget)?;
         let url = joined(&[&utf16(&format!("https://api.novelai.net/ai/generate-voice?text={text}&voice=-1&seed={seed}&opus=false&version=")), &version]);
         let authorization = joined(&[&utf16("Bearer "), &stored(&self.settings.novelai_key, budget)?]);
-        match global_fetch(&lossy(&url), HttpMethod::Get, &[("Authorization", authorization)], Vec::new, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Get, &[("Authorization", authorization)], Vec::new, Transport::Native, MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::NovelAi;
                 Ok(Flow::Need(need))
@@ -750,7 +748,7 @@ impl Speech {
             ("ref_free", reference_free),
         ], budget)?;
         let url = self.gpt_url("/tts", budget)?;
-        match global_fetch(&lossy(&url), HttpMethod::Post, &[("Content-Type", utf16("application/json"))], || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &[("Content-Type", utf16("application/json"))], || body, Transport::Native, MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::GptSpeech;
                 Ok(Flow::Need(need))
@@ -803,7 +801,7 @@ impl Speech {
         ], budget)?;
         let authorization = joined(&[&utf16("Bearer "), &stored(&self.settings.fish_speech_key, budget)?]);
         let headers = [("Content-Type", utf16("application/json")), ("Authorization", authorization)];
-        match global_fetch("https://api.fish.audio/v1/tts", HttpMethod::Post, &headers, || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch("https://api.fish.audio/v1/tts", HttpMethod::Post, &headers, || body, Transport::Native, MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Fish;
                 Ok(Flow::Need(need))
