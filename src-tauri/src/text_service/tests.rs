@@ -339,27 +339,6 @@ fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions(
 }
 
 #[test]
-fn rules_past_the_memory_of_an_evaluation_apply_from_the_store_and_the_page() {
-    on_stack(|| {
-        let rules = |pattern: &str, out: &str| json!([script("no cat", &"x".repeat(2 << 20)), script(pattern, out)]);
-        let mut data = database();
-        data["botPresets"][0]["regex"] = rules("cat", "dog");
-        data["characters"][0]["customscript"] = rules("dog", "bird");
-        let (_directory, _, store) = opened(&data);
-        let run = |target: Json| {
-            let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host(), "text": "cat"})).unwrap();
-            let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, ..limits() }, Arc::default()).unwrap();
-            let reply = scripts::run(&store, &request, Tape::new(vec![]), &budget).map_err(TextFailure::from);
-            let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
-            text.clone()
-        };
-        assert_eq!(run(target()), "bird");
-        assert_eq!(run(unsaved(json!({"character": {"customscript": rules("dog", "fish")}}))), "fish");
-        assert_eq!(run(unsaved(json!({"settings": {"presetRegex": rules("cat", "frog")}}))), "frog");
-    });
-}
-
-#[test]
 fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apart() {
     on_stack(|| {
         let mut data = database();
@@ -520,32 +499,6 @@ fn a_lore_key_past_a_search_limit_matches_nothing() {
         let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
         let counted = serde_json::to_string(&count).unwrap();
         assert!(counted.contains("Kept") && !counted.contains("Stuck"), "{counted}");
-    });
-}
-
-#[test]
-fn a_search_that_ran_out_of_time_before_is_left_out_of_the_same_text() {
-    use crate::{native_generation::stopped_search, render_display_regex::run_limits};
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let target = unsaved(json!({"messages": [{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": "abcd"}]}],
-            "character": {"globalLore": [entry("/(?=abcd)a/", "Stopped"), entry("/(?=a)a/", "Kept")]}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-        let rule = script("(?=abcd)a", "X");
-        let left_out = || {
-            stopped_search::rule(run_limits(None), &rule, "abcd");
-            let reply = run_scripts(&store, json!([rule]), "abcd", 0);
-            let Ok(TextScriptsReply::Text { text: WireText::Text(text), skipped, .. }) = reply else { panic!("{reply:?}") };
-            stopped_search::pattern(run_limits(None), "(?=abcd)a", "", "abcd", 0);
-            let reply = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
-            let Ok(TextLoreReply::Count { count, .. }) = reply else { panic!("{reply:?}") };
-            let counted = serde_json::to_string(&count).unwrap();
-            (text, skipped, counted.contains("Stopped"), counted.contains("Kept"))
-        };
-        // A page that another test loads in between empties the memory.
-        let mut seen = Vec::new();
-        assert!((0..3).any(|_| { seen.push(left_out()); seen.last() == Some(&("abcd".to_owned(), false, false, true)) }), "{seen:?}");
     });
 }
 

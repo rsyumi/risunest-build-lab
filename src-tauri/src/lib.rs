@@ -106,7 +106,6 @@ mod windows_webview;
 mod webview_navigation;
 mod webview_navigation_policy;
 mod script_records;
-mod rule_lists;
 
 use risunest_network_log::reqwest::RequestBuilderExt;
 use base64::{engine::general_purpose, Engine as _};

@@ -7,7 +7,7 @@ use crate::native_script::lua_thread::display::{self, DisplayLua, Listen, Listen
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::History;
 use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayPrepared, DisplayRecords, DisplayRow};
-use crate::script_records::{self, ChatScripts};
+use crate::script_records;
 use risunest_cbs_experimental::cbs::processor::HistoryRead;
 use risunest_ir::clock::LocalDate;
 use risunest_ir::rng::{OsEntropy, Rng};
@@ -23,7 +23,7 @@ use risunest_records::{preset::Preset, settings::Settings};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
 use risunest_regex::runner::{OutputLimits, Runner, ScriptRunnerConfig};
-use risunest_regex::timeout_memory::TimeoutMemory;
+use risunest_regex::script;
 use risunest_render::StyleOutcome;
 use risunest_triggers::{input::{RandomIds, TriggerInput}, runner::TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -89,21 +89,12 @@ impl DisplayScriptOutput {
     }
 }
 
-/// The rules and trigger patterns a limit stopped in a display: no later row waits for them again. Their memory is the one
-/// of the app.
+/// The rules and trigger patterns a limit stopped in a display: no later row waits for them again.
 static LIMITS: LazyLock<Mutex<Arc<OutputLimits>>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 
-fn timeout_memory() -> Arc<TimeoutMemory> { display_limits().memory() }
-
-/// The limits of one send, preview, button press or other run. They leave out the searches that ran out of time in an earlier
-/// one or in a display.
-pub(crate) fn run_limits(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Arc<OutputLimits> {
-    Arc::new(OutputLimits::new(notice).with_memory(timeout_memory()))
-}
-
-/// A page that loads again tries every rule again. A display or a send of the page before keeps the record that it began with.
+/// A page that loads again tries every rule again. A display of the page before keeps the record that it began with.
 pub(crate) fn reset_display_limits() { *LIMITS.lock().unwrap_or_else(PoisonError::into_inner) = Arc::default(); }
 
 fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
@@ -186,7 +177,7 @@ fn lossy(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect
 /// effect is `triggerlua`, `display-trigger` for one of type `display`, `plugin-v2` for the request's `editdisplay`
 /// plugin hook count, then `inject` and `repeat-back` for an `editdisplay` plan entry of the preset, character and
 /// module scripts that injects or repeats back, read without the startup exclusion as TypeScript reads them.
-fn live_dependencies(input: &PromptInput, modules: &SelectedModules, scripts: &ChatScripts, plugin_edit_display: usize, budget: &Budget)
+fn live_dependencies(input: &PromptInput, modules: &SelectedModules, plugin_edit_display: usize, budget: &Budget)
     -> Result<Dependencies, StageError> {
     let (mut lua, mut display, mut display_trigger) = (false, false, false);
     for trigger in stored_triggers(input, modules, budget)? {
@@ -201,10 +192,12 @@ fn live_dependencies(input: &PromptInput, modules: &SelectedModules, scripts: &C
     if lua { dependencies.push("lua"); }
     if display { dependencies.push("display-trigger"); }
     if plugin_edit_display > 0 { dependencies.push("plugin-v2"); }
-    if scripts.entries().any(|entry| entry.has_action("inject") || starts_with(&entry.replacement, "@@inject")) {
+    let scripts = script_records::stored_scripts(input, modules, false, budget)?;
+    let plan = script::plan(&scripts, ScriptMode::EditDisplay, budget)?;
+    if plan.iter().any(|entry| entry.has_action("inject") || starts_with(&entry.replacement, "@@inject")) {
         dependencies.push("inject");
     }
-    if scripts.entries().any(|entry| directives::repeats_back(entry, 0)) { dependencies.push("repeat-back"); }
+    if plan.iter().any(|entry| directives::repeats_back(entry, 0)) { dependencies.push("repeat-back"); }
     Ok(Dependencies { names: dependencies, display_trigger })
 }
 
@@ -293,12 +286,12 @@ fn same_role(left: Option<&Value>, right: Option<&Value>) -> bool {
     }
 }
 
-fn config(input: &PromptInput, lists: Option<&AssetLists>, stored: &ChatScripts, scripts: &DisplayScriptHost, budget: &Budget)
+fn config(input: &PromptInput, lists: Option<&AssetLists>, modules: &SelectedModules, scripts: &DisplayScriptHost, budget: &Budget)
     -> Result<ScriptRunnerConfig, StageError> {
     let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
-    let mut config = ScriptRunnerConfig::of_prepared(stored.running(scripts.regex_excluded));
+    let mut config = ScriptRunnerConfig::new(script_records::stored_scripts(input, modules, scripts.regex_excluded, budget)?);
     config.display_recovery = scripts.display_recovery;
-    config.emotions = script_records::named_emotions(&input.character, &config.prepared, lists, budget)?;
+    config.emotions = script_records::named_emotions(&input.character, &config.scripts, lists, budget)?;
     let assets = input.character.get(b"additionalAssets", budget)?;
     let assets = assets.and_then(Value::array).is_some_and(|assets| !assets.is_empty()) || AssetOwner::of(assets, budget)?.is_some();
     config.dynamic_assets = settings.truthy("dynamicAssets", budget)? && assets;
@@ -370,11 +363,11 @@ impl<R: Rng + Send> DisplayScripts<R> {
         -> Result<Self, StageError> {
         let input = &records.input;
         let modules = script_records::selected_modules(input, budget)?;
+        let live = live_dependencies(input, &modules, scripts.plugin_edit_display, budget)?;
         let lists = records.history.as_ref().map(History::lists);
-        let stored = ChatScripts::read(input, &modules, lists.as_ref(), ScriptMode::EditDisplay, budget)?;
-        let live = live_dependencies(input, &modules, &stored, scripts.plugin_edit_display, budget)?;
-        let mut config = config(input, lists.as_ref(), &stored, scripts, budget)?;
+        let mut config = config(input, lists.as_ref(), &modules, scripts, budget)?;
         config.capture_context = true;
+        config.result_cache = false;
         let greeting = greeting(input, budget)?;
         let messages = records.messages.iter().map(|row| copy(row, budget)).collect::<Result<Vec<_>, _>>()?;
         let stored = messages.len();
@@ -622,10 +615,9 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         let DisplayRecords { mut input, messages, prepared, history } = records;
         if prepared.is_some() { return Err(StageError::Invalid("display-live-history".into())); }
         let modules = script_records::selected_modules(&input, budget)?;
+        let live = live_dependencies(&input, &modules, scripts.plugin_edit_display, budget)?;
         let lists = history.as_ref().map(History::lists);
-        let stored = ChatScripts::read(&input, &modules, lists.as_ref(), ScriptMode::EditDisplay, budget)?;
-        let live = live_dependencies(&input, &modules, &stored, scripts.plugin_edit_display, budget)?;
-        let mut config = config(&input, lists.as_ref(), &stored, scripts, budget)?;
+        let mut config = config(&input, lists.as_ref(), &modules, scripts, budget)?;
         config.lua_listeners = live.names.contains(&"lua");
         config.plugin_hooks.edit_display = scripts.plugin_edit_display;
         let dynamic_assets = history.is_some() && without_other_engine(&mut config);

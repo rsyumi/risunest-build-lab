@@ -13,7 +13,7 @@ use crate::native_generation::interaction::input_request;
 use crate::native_generation::operation::{history_id_vacant, StoredHistory};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
-use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
+use super::lua_thread::{RequestListenerNoticeSink, ScriptNotice};
 use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
@@ -24,7 +24,6 @@ use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_B
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
-use crate::render_display_regex::run_limits;
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
@@ -133,10 +132,10 @@ impl InputRequest {
 pub(crate) struct InputLua {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lua_input_notice: Option<RequestListenerNotice>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lua_input_trigger_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
+    lua_input_notice: ScriptNotice,
+    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
+    lua_input_trigger_notice: ScriptNotice,
     /// What the scripts asked to draw again once their writes are adopted.
     #[serde(skip_serializing_if = "Redraws::is_empty")]
     redraw: Redraws,
@@ -282,28 +281,24 @@ fn effect_error(error: PreparationError) -> StageError {
 /// As in prompt preparation, the trigger retains the message edits and locals. Prefix the writes it
 /// handed to us before the host call, so Lua reads the complete, uncommitted conversation.
 fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &PreparationSnapshot, records: &mut LuaRecords,
-    listeners: &[(Text, bool)], notice: &mut Option<RequestListenerNotice>, redraw: &mut Redraws, budget: &Budget) -> Result<HostReply, StageError> {
+    listeners: &[(Text, bool)], notice: &mut ScriptNotice, redraw: &mut Redraws, budget: &Budget) -> Result<HostReply, StageError> {
     if let HostRequest::Lua { view, .. } = &mut request {
         let mut prefix = Vec::with_capacity(effects.len() + view.effects.len());
         for effect in effects { prefix.push(effect.copy(budget)?); }
         prefix.append(&mut view.effects);
         view.effects = prefix;
     }
-    let received = Arc::new(Mutex::new(None));
+    // One notice covers the trigger and what it runs by name.
+    let received = Arc::new(Mutex::new(std::mem::take(notice)));
     let sender = received.clone();
     let sink: RequestListenerNoticeSink = Arc::new(move |raised| {
-        // One notice covers the trigger and what it runs by name.
-        let raised = match raised {
-            RequestListenerNotice::Trigger { message, .. } => RequestListenerNotice::Error { message },
-            raised => raised,
-        };
-        sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(raised);
+        sender.lock().unwrap_or_else(PoisonError::into_inner).raise(raised);
     });
     let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
     let asked = redraws.clone();
     let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
     let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
-    if notice.is_none() { *notice = received.lock().unwrap_or_else(PoisonError::into_inner).take(); }
+    *notice = std::mem::take(&mut *received.lock().unwrap_or_else(PoisonError::into_inner));
     *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
@@ -449,7 +444,6 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
     config.skip_limited = true;
     let processor = Processor::with_clock(snapshot(input, host, budget)?, rng, clock);
     let mut runner = Runner::new(config, processor, ResultLimits::NORMAL);
-    runner.set_output_limits(run_limits(None));
     let request = ScriptRequest { mode: ScriptMode::EditInput, input: Text::from_str(text, budget)?, chat_index: -1,
         conditions: CbsConditions::default() };
     let output = match runner.run(request, budget)? {

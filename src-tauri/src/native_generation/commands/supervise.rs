@@ -149,29 +149,22 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
     // A begin may be in flight from here, so only an established absence returns the ticket to Reserved.
     claim.durable = true;
     let claim_id = claim.id;
-    let listener_notice = |slot: fn(&mut ListenerNotices) -> &mut Option<RequestListenerNotice>| -> RequestListenerNoticeSink {
+    let listener_notice = |slot: fn(&mut ListenerNotices) -> &mut ScriptNotice| -> RequestListenerNoticeSink {
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |notice| {
             update_operation(&scope, &ticket, claim_id, |operation| {
                 if operation.run != Run::Running { return false; }
-                let notice = match notice {
-                    RequestListenerNotice::Trigger { name, message } => {
+                match notice {
+                    RequestListenerNotice::Trigger { name, message, .. } => {
                         // A trigger in a loop, or a preparation that starts again, repeats its error.
                         let text = handler_error(&name, &message);
                         if operation.tool_alerts.len() >= MAX_SCRIPT_ALERTS || operation.tool_alerts.contains(&text) { return false; }
                         operation.tool_alerts.push(text);
-                        return true;
+                        true
                     }
-                    notice => notice,
-                };
-                // The initiating renderer presents one transient notice per listener phase. An error, which names the
-                // fault, follows a time limit.
-                let slot = slot(&mut operation.lua_notices);
-                if matches!((&*slot, &notice), (Some(RequestListenerNotice::Error { .. }), _) | (Some(_), RequestListenerNotice::Timeout)) {
-                    return false;
+                    // The initiating renderer presents the errors of a listener phase together.
+                    notice => slot(&mut operation.lua_notices).raise(notice),
                 }
-                *slot = Some(notice);
-                true
             });
         })
     };

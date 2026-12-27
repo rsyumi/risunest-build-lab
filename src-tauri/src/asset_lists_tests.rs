@@ -15,7 +15,7 @@ const CASES: &[u8] = include_bytes!("../../tests/fixtures/rust-core/asset-lookup
 const EXPECTED: &[u8] = include_bytes!("../../tests/fixtures/rust-core/asset-lookup/lookups.expected.json");
 const TARGET: DisplayTarget<'static> = DisplayTarget { character_id: "character", conversation_id: "conversation", preset_id: Some("preset") };
 
-pub(crate) fn budget() -> Budget {
+fn budget() -> Budget {
     Budget::new(Limits { max_owned_bytes: 1 << 28, max_json_bytes: 1 << 24, max_text_units: 1 << 22, max_values: 1 << 20, max_depth: 128,
         max_work: 1 << 31 }, Arc::default()).unwrap()
 }
@@ -181,7 +181,7 @@ fn the_texts_and_the_display_of_a_character_share_an_index_until_two_others_were
 }
 
 /// Puts `database` in place of the library in `store` and returns the new revision.
-pub(crate) fn replace(store: &Mutex<PersistentStore>, database: &Json) -> i64 {
+fn replace(store: &Mutex<PersistentStore>, database: &Json) -> i64 {
     let mut store = store.lock().unwrap();
     let mut root = database.clone();
     let mut take = |name: &str| root.as_object_mut().unwrap().remove(name).unwrap();
