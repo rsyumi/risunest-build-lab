@@ -108,6 +108,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
     let mut session = match tool_session(&plan.tools, context.plugin_port.clone(), &transport).await {
         Ok(session) => session,
+        // `requestChatData` throws when a client of the modules does not start, before it asks any model.
+        Err(Failure::Sdk { message, .. }) if matches!(plan.tools, AuxTools::Modules(_)) => return Ok(Answer::terminal(HostReply::Failed { message })),
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
     let edit_request = plan.before_request || rules.is_some();

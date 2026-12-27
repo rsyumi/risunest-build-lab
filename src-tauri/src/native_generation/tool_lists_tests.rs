@@ -257,5 +257,7 @@ async fn image_prompt(offered: bool) {
         let body: Value = serde_json::from_slice(&requests[2].body).unwrap();
         assert_eq!(body["messages"][2]["content"], "Rolled 1d1: 1 (Details: 1d1: [1] = 1)");
     }
-    assert_eq!(harness.messages().last().unwrap()["data"], "The moon rose.[moonlight]");
+    // The empty text of the tool round stands before the answer.
+    let prompt = if offered { "\n\n\n\n[moonlight]" } else { "[moonlight]" };
+    assert_eq!(harness.messages().last().unwrap()["data"], format!("The moon rose.{prompt}"));
 }
