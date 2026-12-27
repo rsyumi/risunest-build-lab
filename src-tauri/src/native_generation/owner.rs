@@ -4,7 +4,7 @@ use super::{
     cohere_transport::{self, CohereConfig},
     plugin_transport::{self, PluginConfig},
     gemini_transport::{self, GeminiConfig},
-    host_port::{HostAnswer, HostCall, HostPort},
+    host_port::{HostAnswer, HostCall, HostPort, REQUEST_LIMIT},
     live_output::{LiveOutput, StreamEmotions},
     mistral_transport::{self, MistralConfig},
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
@@ -55,9 +55,10 @@ pub(crate) use execute::*;
 
 // Production bounds for the local route. There is no timeout, as in the local TS route.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+// The largest request that a provider takes from the text and the files of a chat.
+pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 // A reply can carry images beside its text. Those that are stored leave the body while it arrives.
-pub(crate) const MAX_BODY_BYTES: usize = MAX_REQUEST_BYTES;
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const OLLAMA_MODEL_LABEL_PREFIX: &str = "Ollama Local ";
 pub(crate) const MAX_DECODED_BYTES: u64 = MAX_BODY_BYTES as u64;
 // An image is one line of a stream.
@@ -71,8 +72,11 @@ pub(crate) const MAX_USER_AGENT_BYTES: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_WINDOW_SUM: u64 = 64 * 1024 * 1024;
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
-// A request can coexist with the inline messages, an interceptor value and the serialized wire copies.
-const MAX_OWNED_BYTES: usize = 8 * MAX_REQUEST_BYTES;
+// A request holds its files once in the messages and once in the body. An interceptor adds a value and its JSON, both
+// within the smaller limit of a page call.
+const MAX_OWNED_BYTES: usize = 512 * 1024 * 1024;
+// A script can read the whole chat and write it back.
+const MAX_SCRIPT_TEXT: usize = 64 * 1024 * 1024;
 const MAX_VALUES: usize = 4 * 1024 * 1024;
 // For one read of a reply or one request, both of which start the count anew.
 const MAX_WORK: usize = 1 << 30;
@@ -124,8 +128,7 @@ impl OwnerLimits {
             },
             compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
-            // A script can read the whole chat, as long as a request may be, and write it back.
-            response: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
+            response: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_SCRIPT_TEXT, max_text_units: MAX_SCRIPT_TEXT,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_SCRIPT_WORK },
             stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
             receive_wait: RECEIVE_WAIT,
