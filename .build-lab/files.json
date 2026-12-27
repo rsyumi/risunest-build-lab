@@ -2235,8 +2235,8 @@
     {
       "path": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
       "mode": "100644",
-      "bytes": 37090,
-      "sha256": "c1b183c3e4a53babcdce06f83f3fc56e996436a0f2952d9a9e02e6c616e14242"
+      "bytes": 37142,
+      "sha256": "170910860caefe433566693a6994a972f6b40184f76fe129a9eba8f47a71450d"
     },
     {
       "path": "benchmarks/rust-core-oracles/url-webview.capture.mjs",
