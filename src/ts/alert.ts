@@ -22,6 +22,8 @@ export interface alertData{
     pluginPermissions?: AlertPluginPermissions
     onPluginPermissions?: (allowed: boolean[]) => void
     onSelect?: (index: number) => void
+    /** The same object on every alert that takes the place of an earlier one in its dialog. */
+    dialog?: object
     /** Set on `none` while the next queued dialog waits to show. */
     dialogPending?: boolean
 }

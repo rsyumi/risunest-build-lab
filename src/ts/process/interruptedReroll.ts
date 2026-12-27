@@ -47,7 +47,7 @@ export async function settleInterruptedReroll(
     if (target) {
         // Native stores the reply only beside the record, so the record stays while native can still store it.
         const released = await untilNativeReleased(target, signal)
-        if (released === 'stalled') return stalledRecoveryMessage()
+        if (released === 'stalled' || released === 'stalled-reply') return stalledRecoveryMessage(released)
         const current = captureSelectedConversationTarget()
         if (released !== 'released' || current?.characterId !== target.characterId
             || current.conversationId !== target.conversationId) return failed
