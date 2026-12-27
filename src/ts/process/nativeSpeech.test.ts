@@ -93,10 +93,10 @@ it('sends the prepared hook text and current settings, then alerts, postprocesse
     })
     core((command, args) => {
         if (command === 'speech_take' && args.session === 9) return new Uint8Array([1, 2, 3]).buffer
-        events.push([command, args.request.kind, args.request.text, JSON.parse(args.request.settings), args.request.translation.usePlainFetch])
+        events.push([command, args.request.kind, args.request.text, JSON.parse(args.request.settings), args.request.translation.experimentalGoogle])
         return { done: { alerts: ['first', 'second'], playback, translations: [] } }
     })
-    getDatabase().usePlainFetch = true
+    getDatabase().useExperimentalGoogleTranslator = true
     speaker.gptSoVitsConfig.volume = 0.4
     await sayTTS(speaker, 'outside 「*hello*」')
     expect(events).toEqual([

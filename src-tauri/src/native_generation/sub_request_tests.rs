@@ -15,7 +15,7 @@ fn budget() -> Budget {
         max_values: 1 << 20, max_depth: 128, max_work: 32 << 20 }, Arc::new(AtomicBool::new(false))).unwrap()
 }
 fn context(budget: &Budget) -> transport::TransportContext {
-    transport::TransportContext { budget: budget.clone(), cancel: Cancellation::new(), interceptors: None }
+    transport::TransportContext { budget: budget.clone(), cancel: Cancellation::new(), interceptors: None, reply_id: None }
 }
 fn limits() -> TransportLimits {
     TransportLimits { decode: wire::limits(), max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,

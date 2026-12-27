@@ -4,12 +4,21 @@ vi.mock('../stores.svelte', () => ({
     DBState: { db: { characters: [] } },
     selIdState: { selId: -1 },
 }))
+const platform = vi.hoisted(() => ({ current: { runtime: 'web', os: 'windows' } as import('../platform.testSupport').PlatformShape }))
+vi.mock('src/ts/platform', async () => (await import('../platform.testSupport')).platformModule(() => platform.current))
 import type { Database } from '../storage/database.svelte'
 import { advancedSettingsItems } from './advancedSettingsData'
 import type { SettingContext } from './types'
 import { checkCondition, getFullSettingsData } from './utils'
 
 const inlayItems = advancedSettingsItems.filter((item) => item.labelKey?.startsWith('risuNest.inlay.') || item.bindKey === 'inlayPreserveMetadata')
+
+it.each([['web', true], ['tauri', false]] as const)('offers direct requests in the %s build: %s', (runtime, shown) => {
+    platform.current = { runtime, os: 'windows' }
+    const item = advancedSettingsItems.find(({ bindKey }) => bindKey === 'usePlainFetch')!
+    expect(checkCondition(item, { db: { showUnrecommended: true } } as SettingContext)).toBe(shown)
+    platform.current = { runtime: 'web', os: 'windows' }
+})
 
 describe('inlay image settings', () => {
     it.each([
