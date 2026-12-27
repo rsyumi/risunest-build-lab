@@ -18,8 +18,6 @@ import { isConversationStop } from './conversationStop'
 import { holdScriptRun } from './generationBackground'
 import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { getModuleMcps } from './modules'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { unsupportedInteractionMessage } from './nativeRefusalMessage'
@@ -168,7 +166,6 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     // The stored names and texts hold no lone surrogate either.
     const action = prepareNativePersistenceValue(interaction.kind === 'form'
         ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction, 'interaction')
-    if (getModuleMcps().length) serveNativeMcpPage()
     const page = startNativeInteractionHost(operation, {
         target: { characterId, conversationId },
         avatarTarget: { characterId, assertCurrent: requireCurrent },
