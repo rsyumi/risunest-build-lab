@@ -563,7 +563,7 @@ pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => unavailable(),
-        HostAnswer::Limit | HostAnswer::RequestLimit => failed("Local embedding exchange exceeded its size limit."),
+        HostAnswer::Limit => failed("Local embedding exchange exceeded its size limit."),
         HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid local embedding response."),
     }
 }
@@ -585,7 +585,7 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
             if let Some(lost) = lost { lost(); }
             return Err(StageError::Cancelled.into());
         }
-        HostAnswer::Limit | HostAnswer::RequestLimit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
+        HostAnswer::Limit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
         _ => Text::from_str("Invalid DistilBART response.", budget)?,
     };
     Ok(HostReply::Failed { message })
@@ -628,7 +628,7 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
         HostAnswer::Value(value) => Ok((HostReply::Value(value), None)),
         HostAnswer::Failed { message } => Ok((HostReply::Failed { message }, Some(("thrown", true)))),
         HostAnswer::Lost | HostAnswer::Cancelled => failed(PLUGIN_LOST, "lost", true),
-        HostAnswer::Limit | HostAnswer::RequestLimit => failed("plugin-limit", "limit", false),
+        HostAnswer::Limit => failed("plugin-limit", "limit", false),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
     }
 }
@@ -667,7 +667,7 @@ pub(super) async fn trigger_page_call(port: &HostPort, call: HostCall, cancel: &
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => Err(StageError::Cancelled),
-        HostAnswer::Limit | HostAnswer::RequestLimit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
+        HostAnswer::Limit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => Err(StageError::Invalid(Cow::Borrowed("page-call-result"))),
     }
 }

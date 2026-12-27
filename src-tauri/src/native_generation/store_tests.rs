@@ -361,13 +361,43 @@ async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_s
         let listed = commands::active(app.handle().clone()).await.unwrap();
         assert!(listed.len() == 1 && listed[0].recovering);
         let status = look().await.unwrap();
-        assert_eq!((status.phase, status.recovering), (Phase::Running, true));
+        assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Running, true, true));
         assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone(), None).await.unwrap().at, "issued");
     }
     with_store_mut(app.state(), |store| { accept_rows(store); Ok(()) }).unwrap();
     let status = look().await.unwrap();
-    assert_eq!((status.phase, status.recovering), (Phase::Interrupted, false));
+    assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Interrupted, false, false));
     assert_eq!(with_store(app.state(), |store| Ok(stored_rows(store))).unwrap(), whole);
+}
+
+// Throwaway: what the page is told, and what is stored afterwards, when the commit of the reply never reached the device store.
+#[tokio::test]
+async fn review_probe_reply_kept_without_an_intent() {
+    use crate::native_generation::commands;
+    use crate::persistent_store::commands::{with_store, with_store_mut, PersistentStoreState};
+    use tauri::Manager;
+    let mut seen = Vec::new();
+    for kind in ["choices", "stream"] {
+        for (lost, reopened) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (directory, mut store, _, owner, request, _) = given_up_reply(kind);
+            if lost {
+                for table in ["lww_intents", "lww_intent_rows", "lww_intent_failures", "lww_intent_proofs"] {
+                    store.device_store().unwrap().connection().execute(&format!("DELETE FROM {table} WHERE request_id=?1"), [&request]).unwrap();
+                }
+            }
+            if reopened { drop(store); store = PersistentStore::open(directory.path()).unwrap(); }
+            let app = crate::test_app::mock_app();
+            app.manage(PersistentStoreState::with_test_store(store));
+            let look = || commands::status(app.handle().clone(), owner.ticket.clone(), None);
+            let told = look().await.map(|status| (status.recovering, status.reply_kept)).map_err(|error| error.to_string());
+            with_store_mut(app.state(), |store| { accept_rows(store); Ok(()) }).unwrap();
+            let ended = look().await.map(|status| format!("{:?}", status.phase)).map_err(|error| error.to_string());
+            let rows = with_store(app.state(), |store| Ok(stored_rows(store))).unwrap();
+            let stored = rows.last().unwrap()["data"].as_str().unwrap().to_owned();
+            seen.push(format!("{kind} lost={lost} reopened={reopened}: told {told:?}, then {ended:?}, last row {stored:?}"));
+        }
+    }
+    panic!("REVIEW PROBE\n{}", seen.join("\n"));
 }
 
 // A record that no pass can settle ends as an interrupted send, in its own process and in the next one. The library keeps its
