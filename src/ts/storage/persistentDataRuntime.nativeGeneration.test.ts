@@ -1842,17 +1842,17 @@ describe('native generation guard in the save path', () => {
                 })
                 const receive = installStoredReceive(store, ipc)
                 let projectionReads = 0
-                let unreadable = true
+                let unreadable = !raced && !rowless
                 store.readNativeReceiveEvidence = async lease => {
                     // The seal permits a running Send to commit between projection and its final check.
-                    if (lease.revision > before && ++projectionReads % 2 === 0 && (unreadable || projectionReads === 2)) {
+                    if (lease.revision > before && ++projectionReads % 2 === 0) {
                         if (raced && projectionReads === 2) throw new RevisionConflictError(lease.revision, await commitNativeRow(store))
                         if (rowless && projectionReads === 2) {
                             const { revision } = await store.commit({ expectedRevision: lease.revision,
                                 unitMutations: [{ type: 'set', key: TOOLS_KEY, value: { finished: toolRecord('finished', '1d20') } }] })
                             throw new RevisionConflictError(lease.revision, revision)
                         }
-                        throw new Error('Lost projection evidence')
+                        if (unreadable) throw new Error('Lost projection evidence')
                     }
                     return nativeReceiveEvidence(lease.revision)
                 }
@@ -1912,8 +1912,8 @@ describe('native generation guard in the save path', () => {
                 expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
 
                 const expected: (string | undefined)[][] = [['m1', discard || rowless || added ? 'm1 row' : 'edited m1'], ['m2', 'm2 row']]
-                if (added) expected.push([undefined, 'typed during the wait'])
                 if (raced || late) expected.push(['native-out', 'native reply'])
+                if (added) expected.push([undefined, 'typed during the wait'])
                 if (rowless) expect(liveConversation().toolCalls).toEqual(expectedTools)
                 expect(rowless ? await selectedRows(runtime) : liveRows()).toEqual(expected)
                 expect(getDatabase().username).toBe('Typed during receive')

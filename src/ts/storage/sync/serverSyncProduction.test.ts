@@ -1112,7 +1112,7 @@ describe('production server LWW composition', () => {
             const { ConversationJournalConflictError } = await import('../conversationJournalRebase')
             throw new ConversationJournalConflictError(reason)
         })
-        await startServer()
+        await startServer(); visible(true)
         await vi.waitFor(() => expect(production.getServerSyncController().snapshot()).toMatchObject(expected))
     })
     it('leaves a superseded page unacknowledged and retries the offered page with its new capability', async () => {
