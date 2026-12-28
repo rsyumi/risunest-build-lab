@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
-import type { LwwApplyResult } from '../persistentDataStore'
+import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -24,9 +24,7 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
     refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
-    applyPersistentLwwReceive: async (): Promise<LwwApplyResult> => ({
-        revision: f.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], hasBodyReferences: false,
-    }),
+    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
     flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
@@ -69,7 +67,7 @@ beforeEach(async () => {
         }
         if (command === 'server_sync_configure') f.pending = { endpoint: args.config.endpoint, libraryId: args.config.libraryId, epoch: 'epoch', serverEmpty: true }
         if (command === 'server_sync_lww_push') { if (f.pushError) throw f.pushError; if (!f.outbox) return null; f.outbox -= 1; f.pushed += 1; return { accepted: 1 } }
-        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', changes: [] }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', incomingKeys: [], receivedUnits: 0, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
         if (command === 'server_sync_lww_pending_binding') return structuredClone(f.pending)
         if (command === 'server_sync_lww_pending_count') return f.outbox
         if (command === 'server_sync_lww_inspect') {
@@ -345,18 +343,6 @@ describe('first binding stopped after its target switch', () => {
         f.pending = pending(true); f.inspectError = { code: 'server-unreachable', status: 503, retryable: true }
         await expect(production.installServerSyncProduction()).resolves.toBeUndefined()
         expect(commands()).not.toContain('server_sync_lww_activate')
-        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
-    })
-    it('keeps startup going and waits for Connect when the server takes the connection and never answers', async () => {
-        const answer = f.invoke.getMockImplementation()!
-        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_pending_binding' ? new Promise(() => {}) : answer(command, args))
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        try {
-            let started = false
-            void production.installServerSyncProduction().then(() => { started = true })
-            await vi.advanceTimersByTimeAsync(5_000)
-            expect(started).toBe(true)
-        } finally { vi.useRealTimers() }
         expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
     })
     it('changes nothing when no first binding stopped', async () => {

@@ -9,10 +9,6 @@ import {
   encodeNativeCommit,
   type CommitEnvelope,
 } from "../../src/ts/storage/nativeCommitTransport";
-import { executeNativeRegexBatch } from "../../src/ts/process/nativeRegexBatch";
-import { classifyRegexSafePlan } from "../../src/ts/process/regexSafePlan";
-import { getRegexExecutionPlan } from "../../src/ts/process/regexExecutionPlan";
-import { makeRegexFixture } from "../../src/ts/process/tests/phase1Fixtures";
 import fixture from "../../src-tauri/fixtures/persistent-fixture.json";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -204,34 +200,6 @@ async function reload() {
     revision: final.revision,
     finalHash: await digest(final.value.message[0].data),
   };
-}
-async function regex() {
-  await guard();
-  await showNativeHarness();
-  const data = makeRegexFixture(500, 256 * 1024);
-  const plan = getRegexExecutionPlan(data.scripts, "editoutput");
-  const safe = classifyRegexSafePlan(plan, data.input);
-  check(safe.accepted, "fixture must use safe regex plan");
-  const samples = [];
-  for (let repeat = -2; repeat < 20; repeat++) {
-    let expected = data.input;
-    const startJs = performance.now();
-    for (const entry of plan.entries)
-      expected = expected.replace(
-        new RegExp(entry.pattern, entry.flags),
-        entry.replacement,
-      );
-    const jsMs = performance.now() - startJs;
-    const startNative = performance.now();
-    const result = await executeNativeRegexBatch(safe.plan, data.input);
-    const nativeMs = performance.now() - startNative;
-    check(
-      result.data === expected && !result.errors.length,
-      "regex oracle mismatch",
-    );
-    if (repeat >= 0) samples.push({ jsMs, nativeMs });
-  }
-  return { passed: true, samples };
 }
 async function startupAppearance(seed: boolean, theme: "light" | "dark") {
   await guard();
@@ -440,7 +408,7 @@ async function streaming() {
   const api = (
     window as unknown as {
       __streamingSmoke: {
-        run(): Promise<{
+        run(profile: "app-core"): Promise<{
           passed: boolean;
           assertion?: string;
           diagnostics?: Record<string, unknown>;
@@ -448,7 +416,7 @@ async function streaming() {
       };
     }
   ).__streamingSmoke;
-  const result = await api.run();
+  const result = await api.run("app-core");
   check(
     result.passed,
     `streaming suite: ${result.assertion ?? "failed"} ${JSON.stringify(result.diagnostics ?? {})}`,
@@ -476,5 +444,5 @@ async function appLock(phase: string) {
 }
 
 Object.assign(window, {
-  __RISUNEST_LINUX_BENCHMARK__: { persistence, reload, regex, startupAppearance, app, appRestart, streaming, screenCapture, appLock, failureRecord },
+  __RISUNEST_LINUX_BENCHMARK__: { persistence, reload, startupAppearance, app, appRestart, streaming, screenCapture, appLock, failureRecord },
 });

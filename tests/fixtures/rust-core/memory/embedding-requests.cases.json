@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "cases": [
+    {"id": "documents-openai3small-small", "model": "openai3small", "route": "documents", "texts": [["s", 1, 53]]},
+    {"id": "documents-openai3small-at-the-limit", "model": "openai3small", "route": "documents", "texts": [["a", 29997, 3], ["a", 19997, 1], ["a", 1, 2]]},
+    {"id": "documents-openai3small-multibyte", "model": "openai3small", "route": "documents", "texts": [["\uac00", 12000, 4]]},
+    {"id": "documents-openai3small-oversized", "model": "openai3small", "route": "documents", "texts": [["a", 1, 1], ["\uac00", 40000, 1], ["a", 1, 60]]},
+    {"id": "documents-openai3small-isolated-surrogates", "model": "openai3small", "route": "documents", "texts": [[55296, 18333, 2]]},
+    {"id": "documents-openai3small-decomposed", "model": "openai3small", "route": "documents", "texts": [["e\u0301", 1968, 40]]},
+    {"id": "documents-minilm-oversized", "model": "MiniLM", "route": "documents", "texts": [["a", 1, 1], ["\uac00", 40000, 1], ["a", 1, 60]]},
+    {"id": "documents-minilm-decomposed", "model": "MiniLM", "route": "documents", "texts": [["e\u0301", 1968, 40]]},
+    {"id": "documents-voyagecontext3-multibyte", "model": "voyageContext3", "route": "documents", "texts": [["\uac00", 12000, 4]]},
+    {"id": "documents-voyagecontext3-decomposed", "model": "voyageContext3", "route": "documents", "texts": [["e\u0301", 1968, 40]]},
+    {"id": "documents-voyagecontext4-decomposed", "model": "voyageContext4", "route": "documents", "texts": [["e\u0301", 1968, 40]]},
+    {"id": "chunks-openai3small-small", "model": "openai3small", "route": "chunks", "texts": [["s", 1, 53]]},
+    {"id": "chunks-openai3small-at-the-limit", "model": "openai3small", "route": "chunks", "texts": [["a", 29997, 3], ["a", 19997, 1], ["a", 1, 2]]},
+    {"id": "chunks-openai3small-multibyte", "model": "openai3small", "route": "chunks", "texts": [["\uac00", 12000, 4]]},
+    {"id": "chunks-openai3small-oversized", "model": "openai3small", "route": "chunks", "texts": [["a", 1, 1], ["\uac00", 40000, 1], ["a", 1, 60]]},
+    {"id": "chunks-minilm-small", "model": "MiniLM", "route": "chunks", "texts": [["s", 1, 53]]},
+    {"id": "chunks-minilm-multibyte", "model": "MiniLM", "route": "chunks", "texts": [["\uac00", 12000, 4]]},
+    {"id": "queries-openai3small-at-the-limit", "model": "openai3small", "route": "queries", "texts": [["a", 29997, 3], ["a", 19997, 1], ["a", 1, 2]]},
+    {"id": "queries-openai3small-oversized", "model": "openai3small", "route": "queries", "texts": [["a", 1, 1], ["\uac00", 40000, 1], ["a", 1, 60]]},
+    {"id": "queries-minilm-multibyte", "model": "MiniLM", "route": "queries", "texts": [["\uac00", 12000, 4]]},
+    {"id": "queries-voyagecontext3-small", "model": "voyageContext3", "route": "queries", "texts": [["s", 1, 53]]},
+    {"id": "queries-voyagecontext3-multibyte", "model": "voyageContext3", "route": "queries", "texts": [["\uac00", 12000, 4]]},
+    {"id": "queries-voyagecontext3-decomposed", "model": "voyageContext3", "route": "queries", "texts": [["e\u0301", 1968, 40]]},
+    {"id": "queries-voyagecontext4-decomposed", "model": "voyageContext4", "route": "queries", "texts": [["e\u0301", 1968, 40]]}
+  ]
+}

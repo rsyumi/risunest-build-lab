@@ -300,6 +300,20 @@ mod tests {
         }
     }
     #[test]
+    fn the_identity_covers_the_units_of_a_deleted_appearance_preset_as_app_1_7_0_writes_them() {
+        use sha2::Digest;
+        let records=[change(&["appearance-preset","deleted","name"],1,UnitValue::inline(b"\"Night\"").unwrap()),
+            change(&["exists","appearance-preset","deleted"],2,UnitValue::Deleted)];
+        let directory=tempfile::tempdir().unwrap(); let mut catalog=PublishedCatalog::create(&directory.path().join("units.sqlite")).unwrap();
+        let mut written=sha2::Sha256::new();
+        for record in &records {
+            catalog.merge(record).unwrap();
+            let bytes=risunest_sync_wire::canonical::encode(&serde_json::to_value(record).unwrap()).unwrap();
+            written.update((bytes.len() as u64).to_le_bytes()); written.update(&bytes);
+        }
+        assert_eq!(catalog.identity().unwrap(),hex::encode(written.finalize()));
+    }
+    #[test]
     fn two_deletion_stamps_have_the_same_retired_state_in_every_order() {
         let older=change(&["exists","character","c"],1,UnitValue::Deleted);
         let newer=change(&["exists","character","c"],2,UnitValue::Deleted);
@@ -341,6 +355,9 @@ mod tests {
         assert_eq!(catalog.changes().unwrap()[0].key,segment.changes[0].key); assert!(!catalog.include_segment(&segment).unwrap());
     }
 }
+/// These rules decide which units a checkpoint holds and so its state identity, which every device
+/// recomputes when it reads one. Released versions write checkpoints with these rules, so a kind added
+/// here makes this version refuse them as corrupt.
 fn parents(key: &UnitKey) -> Result<Vec<UnitKey>> {
     let p=key.components();
     let parts: Vec<Vec<&str>> = match p[0].as_str() {
