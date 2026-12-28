@@ -19,7 +19,6 @@
     import { language } from 'src/lang';
     import { getFetchData } from 'src/ts/globalApi.svelte';
     import { alertStore, selectedCharID } from "src/ts/stores.svelte";
-    import { isTauri } from "src/ts/platform";
     import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
@@ -122,12 +121,7 @@
         }, 1500)
     }
 
-    let shownDialog: object | undefined
     $effect.pre(() => {
-        const { dialog } = $alertStore
-        // The same dialog with more text stays as the person left it.
-        if (dialog && dialog === shownDialog) return
-        shownDialog = dialog
         showDetails = false;
         translatedStackTrace = '';
         stackTraceTranslationFailed = false;
@@ -202,12 +196,6 @@
         }
     }
 </script>
-
-{#snippet networkLog(replyId?: string)}
-    {#await import('../Setting/Pages/RisuNestNetworkLog.svelte') then { default: RisuNestNetworkLog }}
-        <RisuNestNetworkLog {replyId} />
-    {/await}
-{/snippet}
 
 <svelte:window onkeydown={(event) => {
     if (event.key === 'Escape' && $alertStore.type === 'checkboxConfirm') {
@@ -584,9 +572,7 @@
                     {/await}
                 </div>
                 {/if}
-                {#if generationInfoMenuIndex === 2 && isTauri}
-                    <div class="mt-4 w-2xl max-w-full">{@render networkLog($alertStore.msg)}</div>
-                {:else if generationInfoMenuIndex === 2}
+                {#if generationInfoMenuIndex === 2}
                     {#await getFetchData($alertStore.msg) then data} 
                         {#if !data}
                             <span class="text-textcolor text-lg mt-2">{language.errors.requestLogRemoved}</span>
@@ -989,20 +975,6 @@
                 </div>
             {/if}
         {/each}
-    </div>
-{:else if $alertStore.type === 'requestlogs' && isTauri}
-    <div class="fixed inset-0 z-modal bg-black/80 flex justify-center items-start overflow-y-auto p-4">
-        <div class="risunest-dialog bg-darkbg rounded-lg w-full max-w-4xl my-4 flex flex-col max-h-[90vh]">
-            <div class="flex items-center justify-between p-4 border-b border-darkborderc">
-                <h1 class="text-xl font-bold text-textcolor">{language.ShowLog}</h1>
-                <button class="text-textcolor2 hover:text-textcolor p-1" aria-label={language.close} onclick={() => {
-                    alertStore.set({ type: 'none', msg: '' })
-                }}>
-                    <XIcon />
-                </button>
-            </div>
-            <div class="flex-1 overflow-y-auto p-4 text-textcolor">{@render networkLog()}</div>
-        </div>
     </div>
 {:else if $alertStore.type === 'requestlogs'}
     {@const logs = getFetchLogs()}

@@ -163,11 +163,6 @@ export const system = {
     luaInputError: "Lua editInput 리스너 실행 중 오류가 발생했습니다.",
     luaOutputError: "Lua editOutput 리스너 실행 중 오류가 발생했습니다.",
     luaOutputTriggerError: "Lua onOutput 트리거 실행 중 오류가 발생했습니다.",
-    moreScriptErrors: "이 외에도 오류가 더 있습니다.",
-    leftFollowUps: {
-        notice: "답변을 받는 동안 채팅을 벗어나 다음 작업이 실행되지 않았습니다: {0}",
-        autoContinue: "자동 컨티뉴",
-    },
     nativeGeneration: {
         unsupported: "RisuNest에서 지원하지 않는 설정이나 내용({0})이 있어 응답을 생성하지 못했습니다. 해당 부분을 변경하거나 삭제한 후 다시 시도해주세요.",
         anyPart: "캐릭터, 모듈 또는 프리셋",
@@ -176,9 +171,8 @@ export const system = {
         newerData: "이 기기에 RisuNest 새 버전에서 저장한 데이터가 있습니다. 앱을 업데이트한 후 다시 시도해주세요.",
         requestHeader: "요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.",
         interaction: "RisuNest에서 지원하지 않는 내용({0})이 있어 트리거나 버튼을 실행하지 못했습니다. 해당 부분을 변경하거나 삭제한 후 다시 시도해주세요.",
-        receiveInterrupted: "동기화를 완료하지 못해 메시지를 보내지 못했습니다. 잠시 후 다시 시도하고, 계속 실패할 경우 앱을 다시 시작해주세요.",
+        receiveInterrupted: "동기화를 완료하지 못해 메시지를 보내지 못했습니다. 동기화를 다시 연결하거나 연결 해제한 후 다시 시도해주세요.",
         replyLimit: "응답이 앱에서 처리할 수 있는 한도를 넘어 끝까지 처리하지 못했습니다.",
-        replyNotStored: "답변을 저장하지 못했습니다. 저장 공간을 확인한 후 앱을 다시 시작해주세요. 다시 시작하면 답변이 저장됩니다.",
     },
     displayRecovery: {
         notice: "디스플레이 수정을 끄고 채팅을 열었습니다.",

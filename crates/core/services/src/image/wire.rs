@@ -19,11 +19,13 @@ pub(super) struct Fetched {
     pub data: Value,
 }
 
-/// `globalFetch(url, { body, headers })` on Tauri: a `POST` of `JSON.stringify(body)` through the HTTP plugin, with
-/// `Content-Type: application/json` first and the given headers over it. A URL `new URL` rejects, credentials or a
-/// header value `new Request` rejects, and a scheme `fetch` refuses end in a failed result.
-pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], budget: &Budget) -> Result<Request, Error> {
-    crate::fetch::global_fetch(url, HttpMethod::Post, headers, || lossy(body).into_bytes(), Transport::Native, MAX_RESPONSE_BYTES, budget)
+/// `globalFetch(url, { body, headers })` on Tauri: a `POST` of `JSON.stringify(body)` through the HTTP plugin, or the
+/// WebView's `fetch` when `usePlainFetch` is set, with `Content-Type: application/json` first and the given headers
+/// over it. A URL `new URL` rejects, credentials or a header value `new Request` rejects, and a scheme `fetch` refuses
+/// end in a failed result.
+pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
+    let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
+    crate::fetch::global_fetch(url, HttpMethod::Post, headers, || lossy(body).into_bytes(), transport, MAX_RESPONSE_BYTES, budget)
 }
 
 /// The result `globalFetch` resolves to for the reply: a body that is not JSON, or a request that did not complete,
@@ -382,7 +384,7 @@ mod tests {
         let b = Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16, max_depth: 64, max_work: 1 << 30 },
             Arc::new(AtomicBool::new(false))).unwrap();
         let invalid = [("Authorization", utf16("키"))];
-        let outcome = |url: &str, headers: &[(&str, Units)]| match global_fetch(url, headers, &[], &b).unwrap() {
+        let outcome = |url: &str, headers: &[(&str, Units)]| match global_fetch(url, headers, &[], false, &b).unwrap() {
             Request::Failed(message) => lossy(&message),
             Request::Need(_) => "need".to_owned(),
         };

@@ -22,7 +22,6 @@ import { selectedCharID } from '../stores.svelte'
 import type { CommandGeneration, CommandWindowChat } from './command'
 import type { ConversationOperationContext } from './conversationOperationContext'
 import { sendChat } from './index.svelte'
-import { holdFollowUp } from './leftFollowUps'
 
 /** `refused` sent nothing, and `left` covers a conversation that was left or changed. */
 export type MultiSendEnd = 'sent' | 'refused' | 'stopped' | 'left'
@@ -68,7 +67,7 @@ export async function multiSend(
     }
     let replacementPin: ActiveConversationPin | undefined
     try {
-        for (const [index, data] of parts.entries()) {
+        for (const data of parts) {
             if (generation?.signal.aborted) return 'stopped'
             if (!ownerIsCurrent() || !isConversationMutationTargetCurrent(target, ...current())) return 'left'
             const previousSession = target.session
@@ -88,15 +87,12 @@ export async function multiSend(
                 if (!follow(true)) return 'left'
             }
             // The caller of the trigger follows what the send writes, but nobody else's change.
-            const releaseRest = index < parts.length - 1 ? holdFollowUp('multisend') : undefined
-            try {
-                if (generation) await sendChat({
-                    signal: generation.signal,
-                    nativeIntent: ordinary ? 'ordinary' : undefined,
-                    onConversationCommit: operation?.onCommitted,
-                }, generation.reservation)
-                else await sendChat()
-            } finally { releaseRest?.() }
+            if (generation) await sendChat({
+                signal: generation.signal,
+                nativeIntent: ordinary ? 'ordinary' : undefined,
+                onConversationCommit: operation?.onCommitted,
+            }, generation.reservation)
+            else await sendChat()
             if (!follow(true)) return 'left'
             if (target.session !== previousSession) {
                 replacementPin?.release()

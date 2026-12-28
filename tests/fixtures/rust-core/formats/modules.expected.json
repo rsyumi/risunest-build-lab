@@ -7,12 +7,12 @@
     "src/ts/interchangeability.ts": "e5642066a1dfd630ef083b7ededfb66ea46d26bd08b582229911c8be15158e54",
     "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
     "src/ts/storage/nativeModuleContentActivation.ts": "16c16b5854f152d9ab455c4d1bd60ac48079baca8413b4c9a348d9ef1c97baac",
-    "src/ts/characters.ts": "3814f7a2bf9bbe3d89a9273beea796cb738acacb3072d139ea7af4213f22c4ad",
+    "src/ts/characters.ts": "4e6b03eb5261921f9d6a95e8a8f37feb9a250f4fcc67c2c83c3bdbd75f198328",
     "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45",
     "src/ts/process/moduleImportLocation.ts": "d090a557db74080ee931b043bf8aa0b03dd04462eaca49a9f8dc98498131c9f0",
     "src/ts/contentUpdate/merge.ts": "11c5545f61bfa7f75ce5a26fb27eb7ea97ffac3aed419a3a321c41fd20121b4d",
     "src/ts/contentUpdate/flow.svelte.ts": "3ac72a02292325ffda5a050b55cfbdc1fb20757fb3beb6d60254d429c9251224",
-    "src/ts/storage/databasePreparation.ts": "c9c5d9c73904615bd067f96ae9475729c2cc6b3982020b71736edf89cf00670c"
+    "src/ts/storage/databasePreparation.ts": "673d34f412aa30243c220a691581d90d9a9e26a7fc8d128268b062d1f5ea3969"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

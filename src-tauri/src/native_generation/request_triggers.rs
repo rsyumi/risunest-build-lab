@@ -4,7 +4,7 @@
 use super::{cbs, inputs::{array, PreparationSnapshot}, modules::Evaluation, ollama_decode::Cancellation, prepare, rng::RunEntropy, triggers};
 use crate::native_script::ConversationSnapshot;
 use risunest_ir::stage::{Effect, StageError, Step, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
-use risunest_ir::{json::stringify, parse_json_text, rng::OsEntropy, Budget, OwnedVec, Text, Value};
+use risunest_ir::{json::reparsed, rng::OsEntropy, Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::SelectedModules;
 use risunest_regex::runner::OutputLimits;
@@ -137,13 +137,14 @@ impl Rules {
         let text = cbs::scoped_processor(&self.input, budget, runtime.rng.clone(), runtime.clock, self.host.as_ref())?;
         let mut run = TriggerRun::new(trigger, text, triggers::NoOutputTokens, triggers::Patterns::new(self.limits.clone()), runtime.rng, RandomIds(OsEntropy));
         for write in &self.writes { run.apply(write, budget)?; }
-        let request = TriggerRequest { mode: TriggerMode::Request, display: stringify(raw, budget)?, manual_name: None, display_mode: true,
+        // The size of a request is checked where it is sent, so no text of all the messages is made here: their files stay
+        // held once and count against no limit of this run.
+        let request = TriggerRequest { mode: TriggerMode::Request, display: reparsed(raw, budget)?, manual_name: None, display_mode: true,
             temp_vars: None, trigger_id: None, cbs_variables: TriggerCbsVariables::Conversation };
         let Step::Done(output) = run.run(request, budget).map_err(triggers::route_error)? else {
             return Err(StageError::Invalid(Cow::Borrowed("request-trigger-step")));
         };
-        let Some(display) = output.display else { return Ok(None) };
-        Ok(Some(parse_json_text(&display, budget)?).filter(|value| matches!(value, Value::Array(_))))
+        Ok(output.display.filter(|value| matches!(value, Value::Array(_))))
     }
 }
 

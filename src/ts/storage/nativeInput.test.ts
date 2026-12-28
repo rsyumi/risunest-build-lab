@@ -164,21 +164,17 @@ describe('runNativeInput', () => {
 
     it('shows the timeout and ends without replay when the revision changes after Lua', async () => {
         const { runtime } = await inputRuntime()
-        native.invoke.mockResolvedValue({ kind: 'stale', reason: 'revision-after-lua', luaInputNotice: { timedOut: true } })
+        native.invoke.mockResolvedValue({ kind: 'stale', reason: 'revision-after-lua', luaInputNotice: { kind: 'timeout' } })
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
             message: language.chatConversationActionFailed })
         expect(requests()).toHaveLength(1)
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
     })
 
-    it.each(['goes on', 'was stopped meanwhile'])('tells the user that a limit left an input rule out of the stored row when the send %s', async send => {
+    it('tells the user that a limit left an input rule out of the stored row', async () => {
         const { store, runtime } = await inputRuntime()
-        const stop = new AbortController()
-        native.invoke.mockImplementation(async (_command, { request }) => {
-            if (send === 'was stopped meanwhile') stop.abort()
-            return { ...await commitInput(store, request), regexTimeoutNotice: true }
-        })
-        await expect(runNativeInput(runtime, { ...SUBMIT, generation: generation(stop.signal) })).resolves.toEqual({ kind: 'stored' })
+        native.invoke.mockImplementation(async (_command, { request }) => ({ ...await commitInput(store, request), regexTimeoutNotice: true }))
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
     })
 
@@ -216,16 +212,15 @@ describe('runNativeInput', () => {
         await expect(stored).resolves.toEqual({ kind: 'stored' })
     })
 
-    it.each(['stalled', 'stalled-reply'] as const)('keeps the input and says why while a send of an ended process cannot be settled (%s)', async outcome => {
+    it('keeps the input and says why while a send of an ended process cannot be settled', async () => {
         const { runtime } = await inputRuntime()
         vi.spyOn(runtime, 'waitForNativeGenerationTarget').mockReturnValue(new Promise(() => {}))
-        let report!: (reported: typeof outcome) => void
+        let report!: (outcome: 'stalled') => void
         vi.spyOn(runtime, 'waitForStalledNativeRecovery').mockReturnValue(new Promise(resolve => { report = resolve }))
         const input = runNativeInput(runtime, SUBMIT)
-        report(outcome)
+        report('stalled')
         const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
-        const message = outcome === 'stalled' ? `${title}: ${codeIntentQuarantinedHelp}` : language.risuNest.nativeGeneration.replyNotStored
-        await expect(input).resolves.toEqual({ kind: 'ended', stored: false, message })
+        await expect(input).resolves.toEqual({ kind: 'ended', stored: false, message: `${title}: ${codeIntentQuarantinedHelp}` })
         expect(native.invoke).not.toHaveBeenCalled()
     })
 
@@ -424,7 +419,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { errors: [{ message: '[string "..."]:3: input boom' }] }, redraw: { rows: [900] } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error', message: '[string "..."]:3: input boom' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
@@ -460,14 +455,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)
         native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text: '',
-            luaInputNotice: { errors: [{ script: 'Synthetic card', message: '[string "..."]:5: edit boom' }] } })
+            luaInputNotice: { kind: 'error', message: '[string "..."]:5: edit boom' } })
         const seen: unknown[] = []
         pluginV2.editinput.add(text => {
             seen.push([text, get(alertStore).msg])
             return text + 'hello {{user}}'
         })
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([['', `${language.risuNest.luaInputError}\nSynthetic card: [string "..."]:5: edit boom`]])
+        expect(seen).toEqual([['', `${language.risuNest.luaInputError}\n[string "..."]:5: edit boom`]])
         expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
     })
 

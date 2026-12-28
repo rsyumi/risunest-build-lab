@@ -188,7 +188,6 @@ describe('WaveSpeed model refresh', () => {
     })
 
     it('projects the models in the web build', async () => {
-        runtime.tauri = false
         getDatabase().usePlainFetch = true
         let sent: Request
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
