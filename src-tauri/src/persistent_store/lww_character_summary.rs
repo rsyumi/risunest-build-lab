@@ -9,7 +9,7 @@ const META_KEY: &str = "characterSummariesRepaired";
 const SUMMARY_FIELDS: [&str; 4] = ["name", "image", "creatorNotes", "trashTime"];
 
 /// The character whose row shows the field that `key` names.
-pub(super) fn summarized_character(key: &UnitKey) -> Option<String> {
+pub(in crate::persistent_store) fn summarized_character(key: &UnitKey) -> Option<String> {
     match key.components().as_slice() {
         [kind, id, field] if kind == "character" && SUMMARY_FIELDS.contains(&field.as_str()) => Some(id.clone()),
         _ => None,
@@ -88,7 +88,7 @@ pub(super) fn apply_waiting(tx: &Transaction<'_>, generation: &str, id: &str) ->
 /// Shows the newest values of an archived character on its row, and leaves nothing else in its
 /// marker. A detail that is not a marker stays as it is. Returns the keys the change stands for,
 /// none when the row stayed.
-pub(super) fn show_received(tx: &Transaction<'_>, generation: &str, id: &str) -> StoreResult<Vec<UnitKey>> {
+pub(in crate::persistent_store) fn show_received(tx: &Transaction<'_>, generation: &str, id: &str) -> StoreResult<Vec<UnitKey>> {
     if !archive::is_archived(tx, generation, id)? {
         return Ok(Vec::new());
     }

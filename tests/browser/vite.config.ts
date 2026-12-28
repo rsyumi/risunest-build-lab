@@ -58,6 +58,9 @@ export default defineConfig(({ mode }) => {
                         return resolve(import.meta.dirname, 'Empty.svelte').replaceAll('\\', '/')
                     }
                 }
+                if (owner.endsWith('/src/lib/SideBars/chatFolderFolds.svelte.ts') && /(^|\/)(alert|persistentDataRuntime\.svelte)$/.test(source)) {
+                    return adapter('chatListAdapters.svelte.ts')
+                }
                 if (owner.endsWith('/src/ts/plugins/apiV3/v3.svelte.ts') && adapters.has(source)) {
                     return adapter('hostAdapters.ts')
                 }
@@ -77,7 +80,7 @@ export default defineConfig(({ mode }) => {
             outDir: resolve(import.meta.dirname, '../../.tmp/test-results/browser/dist'), emptyOutDir: true,
             rollupOptions: {
                 preserveEntrySignatures: 'strict',
-                input: [resolve(import.meta.dirname, 'imageFormats.html'), resolve(import.meta.dirname, 'index.html'), resolve(import.meta.dirname, 'dragDrop.html'), resolve(import.meta.dirname, 'chatList.html'), resolve(import.meta.dirname, 'sidebarTouch.html'), resolve(import.meta.dirname, 'modalNavigation.html'), resolve(import.meta.dirname, 'lazyApp.html'), resolve(import.meta.dirname, 'monaco.html'), resolve(import.meta.dirname, 'settledThought.html'), resolve(import.meta.dirname, 'switchContainment.html'), resolve(import.meta.dirname, 'chatRendering.html'), resolve(import.meta.dirname, 'presetList.html'), resolve(import.meta.dirname, 'chatPane.html'), resolve(import.meta.dirname, 'elementInspection.html'), resolve(import.meta.dirname, 'screenCapture.html')],
+                input: [resolve(import.meta.dirname, 'imageFormats.html'), resolve(import.meta.dirname, 'index.html'), resolve(import.meta.dirname, 'dragDrop.html'), resolve(import.meta.dirname, 'chatList.html'), resolve(import.meta.dirname, 'sidebarTouch.html'), resolve(import.meta.dirname, 'modalNavigation.html'), resolve(import.meta.dirname, 'lazyApp.html'), resolve(import.meta.dirname, 'monaco.html'), resolve(import.meta.dirname, 'settledThought.html'), resolve(import.meta.dirname, 'switchContainment.html'), resolve(import.meta.dirname, 'chatRendering.html'), resolve(import.meta.dirname, 'presetList.html'), resolve(import.meta.dirname, 'chatPane.html'), resolve(import.meta.dirname, 'chatPlace.html'), resolve(import.meta.dirname, 'elementInspection.html'), resolve(import.meta.dirname, 'screenCapture.html')],
             },
         },
     }

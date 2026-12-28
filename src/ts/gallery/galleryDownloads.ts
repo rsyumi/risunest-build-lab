@@ -1,21 +1,25 @@
 import {isTauriDesktop, isTauriAndroid, isTauriIOS} from '../platform'
 import {save} from '../storage/fileSelection'
-import {runNativeContentExport, type NativeContentExportPickerDependencies} from '../storage/nativeContentExportPicker'
+import {runNativeContentExport, withNativeContentExportPin, type NativeContentExportPickerDependencies} from '../storage/nativeContentExportPicker'
 import type {NativeGalleryExportInput, NativeFileJobOptions, NativeFileJobResult} from '../storage/nativeFileJobs'
 import {getBlobStore} from '../storage/platformBlobStore'
+import type {PersistentRevisionLease} from '../storage/persistentDataStore'
+import type {ScopedRevisionReader} from '../storage/storeSelectors'
 import type {GalleryItem} from './types'
-import {RevisionConflictError} from '../storage/persistentDataStore'
 
 export interface GalleryDownloadEntry {key: string; name: string; section: string}
-export interface GalleryDownloadInput {
-    kind: 'asset' | 'inlay'
-    keys?: string[]
-    entries?: GalleryDownloadEntry[]
-    captureEntries?(revision: number): Promise<GalleryDownloadEntry[]>
+export type GalleryDownloadInput = {
     archive: boolean
     suggestedName: string
     item?: GalleryItem
-}
+} & ({
+    kind: 'inlay'
+    keys: string[]
+} | {
+    kind: 'asset'
+    /** Names the files from the same revision that their bytes come from. */
+    captureEntries(reader: ScopedRevisionReader): Promise<GalleryDownloadEntry[]>
+})
 export interface GalleryDownloadOptions {
     signal?: AbortSignal
     onProgress?(progress: {done: number; total: number}): void
@@ -25,6 +29,7 @@ export interface GalleryDownloadDependencies {
     isAndroid(): boolean
     isIOS(): boolean
     runtime(): {readonly revision: number; flushPendingData(reason: string): Promise<void>}
+    acquireCurrentRevision(): Promise<PersistentRevisionLease>
     reserveAndroidDestination?: NativeContentExportPickerDependencies['reserveAndroidDestination']
     chooseDestination(name: string): Promise<string | null>
     runExport(input: NativeGalleryExportInput, options: NativeFileJobOptions): Promise<NativeFileJobResult>
@@ -66,6 +71,7 @@ async function productionDependencies(): Promise<GalleryDownloadDependencies> {
     isAndroid: () => isTauriAndroid,
     isIOS: () => isTauriIOS,
     runtime: getPersistentDataRuntime,
+    acquireCurrentRevision: () => getPersistentDataRuntime().store.acquireCurrentRevision(),
     chooseDestination: name => save({defaultPath: name}),
     runExport: runNativeGalleryExport,
     async downloadWeb(item) {
@@ -90,33 +96,22 @@ export async function downloadGallery(input: GalleryDownloadInput, options: Gall
         if (options.signal?.aborted) return cancelled
         const suggestedName = !input.archive && input.item
             ? galleryDownloadName(input.item.name, input.item.key, input.item.ext) : input.suggestedName
-        // The retry keeps the destination the user already picked.
         const downloaded = await runNativeContentExport({suggestedName, flushReason: 'gallery-download',
             androidSourceKind: 'download', chooseDestination: name => deps.chooseDestination(name)},
         {signal: options.signal}, deps, 'inline', async (flow, jobOptions) => {
-            let revision = flow.expectedRevision
-            for (let attempt = 0; attempt < 2; attempt++) {
-                try {
-                    const selection: NativeGalleryExportInput['selection'] = input.kind === 'asset'
-                        ? {kind: 'asset', entries: input.captureEntries ? await input.captureEntries(revision) : input.entries ?? []}
-                        : {kind: 'inlay', keys: input.keys ?? []}
-                    const result = await deps.runExport({destination: flow.destination, expectedRevision: revision,
-                        archive: input.archive, selection}, {signal: jobOptions.signal,
-                        onStatus: status => {
-                            jobOptions.onStatus?.(status)
-                            options.onProgress?.({done: status.progress.completedItems, total: status.progress.totalItems ?? 0})
-                        }})
-                    const skipped = Number(result.warningCodes.find(code => code.startsWith('gallery-skipped:'))?.split(':')[1] ?? 0)
-                    return {cancelled: false, skipped}
-                } catch (error) {
-                    const staleRevision = error instanceof RevisionConflictError ||
-                        !!error && typeof error === 'object' && 'code' in error && error.code === 'revision-conflict'
-                    if (attempt !== 0 || !staleRevision) throw error
-                    await deps.runtime().flushPendingData('gallery-download-retry')
-                    revision = deps.runtime().revision
-                }
+            const run = async (selection: NativeGalleryExportInput['selection'], lease?: string) => {
+                const result = await deps.runExport({destination: flow.destination, lease, archive: input.archive, selection},
+                    {signal: jobOptions.signal,
+                    onStatus: status => {
+                        jobOptions.onStatus?.(status)
+                        options.onProgress?.({done: status.progress.completedItems, total: status.progress.totalItems ?? 0})
+                    }})
+                const skipped = Number(result.warningCodes.find(code => code.startsWith('gallery-skipped:'))?.split(':')[1] ?? 0)
+                return {cancelled: false, skipped}
             }
-            throw new Error('Gallery download failed')
+            if (input.kind === 'inlay') return run({kind: 'inlay', keys: input.keys})
+            return withNativeContentExportPin(deps.acquireCurrentRevision, async (reader, lease) =>
+                run({kind: 'asset', entries: await input.captureEntries(reader)}, lease))
         })
         if (downloaded === null) return cancelled
         if (downloaded === undefined) {

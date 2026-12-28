@@ -21,6 +21,30 @@ impl RequestBuilderExt for RequestBuilder {
         execute(&client, request?, source).await
     }
 }
+/// Record only the supplied display URL, method and status when the exchange can echo credentials.
+pub async fn execute_metadata(
+    client: &Client,
+    request: Request,
+    source: &str,
+    display_url: &str,
+) -> Result<Response, ::reqwest::Error> {
+    if !crate::enabled() {
+        return client.execute(request).await;
+    }
+    let empty = http::HeaderMap::new();
+    let capture = crate::begin(source, request.method().as_str(), display_url, &empty);
+    match client.execute(request).await {
+        Ok(response) => {
+            capture.response(response.status().as_u16(), display_url, &empty);
+            Ok(observe_response(response, capture, false))
+        }
+        Err(error) => {
+            capture.finish("error");
+            Err(error)
+        }
+    }
+}
+
 pub async fn execute(
     client: &Client,
     mut request: Request,
@@ -52,7 +76,7 @@ pub async fn execute(
                 response.url().as_str(),
                 response.headers(),
             );
-            Ok(observe_response(response, capture))
+            Ok(observe_response(response, capture, true))
         }
         Err(error) => {
             capture.finish("error");
@@ -60,7 +84,7 @@ pub async fn execute(
         }
     }
 }
-fn observe_response(response: Response, capture: CaptureGuard) -> Response {
+fn observe_response(response: Response, capture: CaptureGuard, capture_body: bool) -> Response {
     use ::reqwest::ResponseBuilderExt;
     let url = response.url().clone();
     let response: http::Response<Body> = response.into();
@@ -70,14 +94,18 @@ fn observe_response(response: Response, capture: CaptureGuard) -> Response {
     parts
         .extensions
         .extend(url_holder.into_parts().0.extensions);
-    http::Response::from_parts(parts, Body::wrap(ObservedBody::response(body, capture))).into()
+    let mut observed = ObservedBody::response(body, capture);
+    if !capture_body {
+        observed.side = None;
+    }
+    http::Response::from_parts(parts, Body::wrap(observed)).into()
 }
 
 pub struct ObservedBody<B: HttpBody + Unpin> {
     inner: B,
     capture: Capture,
     guard: Option<CaptureGuard>,
-    side: Side,
+    side: Option<Side>,
 }
 impl<B: HttpBody + Unpin> ObservedBody<B> {
     pub fn request(inner: B, capture: Capture) -> Self {
@@ -85,7 +113,7 @@ impl<B: HttpBody + Unpin> ObservedBody<B> {
             inner,
             capture,
             guard: None,
-            side: Side::Request,
+            side: Some(Side::Request),
         }
     }
     pub fn response(inner: B, guard: CaptureGuard) -> Self {
@@ -93,7 +121,7 @@ impl<B: HttpBody + Unpin> ObservedBody<B> {
             inner,
             capture: guard.0.clone(),
             guard: Some(guard),
-            side: Side::Response,
+            side: Some(Side::Response),
         }
     }
 }
@@ -107,8 +135,8 @@ impl<B: HttpBody<Data = bytes::Bytes> + Unpin> HttpBody for ObservedBody<B> {
         let result = Pin::new(&mut self.inner).poll_frame(cx);
         match &result {
             Poll::Ready(Some(Ok(frame))) => {
-                if let Some(bytes) = frame.data_ref() {
-                    self.capture.append(self.side, bytes);
+                if let (Some(side), Some(bytes)) = (self.side, frame.data_ref()) {
+                    self.capture.append(side, bytes);
                 }
             }
             Poll::Ready(Some(Err(_))) => self.capture.finish("error"),
