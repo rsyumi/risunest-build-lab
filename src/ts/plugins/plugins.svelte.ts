@@ -1,4 +1,5 @@
 import { configurePluginStartup, pausePluginReloadWhileIdle, pluginStartupGate } from './pluginStartupGate'
+import { configurePluginStartWait, pluginsStarted, restartPluginStartWait } from './pluginStartWait'
 import { setPluginStorageReloadHandler } from './pluginStorageProtection'
 import { derived, writable } from "svelte/store";
 import { language } from "../../lang";
@@ -11,9 +12,13 @@ import { markBootSuspect } from "../storage/bootAttempt";
 import type { BlobReadOptions } from "../storage/blobStore";
 import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
-import { DBState, hotReloading } from "../stores.svelte";
+import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
+import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import type { ModelModeExtended } from "../process/request/shared";
+import { prepareNativePersistenceValue } from "../storage/nativePersistenceValue";
+import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { ScriptMode } from "../process/scripts";
-import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity, waitForV3PluginStartup } from "./apiV3/v3.svelte";
+import { areV3PluginScriptsSettled, areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity, waitForV3PluginStartup } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import {
     createPluginLoadOrchestrator,
@@ -317,6 +322,7 @@ setPluginStorageReloadHandler(requestPluginReloadAfterSync)
 const applyPluginLoad = createPluginLoadOrchestrator<RisuPlugin>({
     resetRegistry: resetPluginRuntimeRegistry,
     loadV3: async (plugins, isCurrent, starts) => {
+        restartPluginStartWait()
         const started = await loadV3Plugins([...plugins], isCurrent)
         if (started && starts && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
     },
@@ -368,6 +374,9 @@ export function requestPluginReloadAfterSync(): void {
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
 }
+
+// A reload that only waits leaves the running plugins registered, and it cannot begin during a send.
+configurePluginStartWait(() => !pluginsOffForThisStart && (directLoads > 0 || !!syncReload?.replacing || !areV3PluginScriptsSettled()))
 
 class PluginStartupTimeout extends Error {}
 
@@ -537,6 +546,118 @@ export const pluginV2 = {
     unload: new Set<() => void | Promise<void>>(),
     loaded: false
 }
+const pluginParticipationRegistries = {
+    providers: 'reported',
+    providerOptions: 'reported',
+    editdisplay: 'outside-route',
+    editoutput: 'reported',
+    editprocess: 'reported',
+    editinput: 'outside-route',
+    replacerbeforeRequest: 'reported',
+    replacerafterRequest: 'reported',
+    chatOutput: 'reported',
+    unload: 'outside-route',
+    loaded: 'outside-route',
+} satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
+
+function selectedProvider(id: string) {
+    const custom = id === 'custom'
+    if (!custom && (typeof id !== 'string' || !id.startsWith('pluginmodel:::'))) return
+    const name = custom ? getDatabase().currentPluginProvider ?? '' : id.slice('pluginmodel:::'.length)
+    const registered = !pluginsOffForThisStart && pluginV2.providers.has(name)
+    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === id) : undefined
+    return { name, registered, model }
+}
+
+function captureProvider(id: string): NativePluginParticipation['requestProvider'] {
+    const selected = selectedProvider(id)
+    if (!selected) return
+    const { name, registered, model } = selected
+    return { name, registered, ...(model && { model: structuredClone(model) }) }
+}
+
+function providerTokenizer(name: string): { tokenizer?: string } {
+    const tokenizer: unknown = pluginV2.providerOptions.get(name)?.tokenizer
+    return tokenizer == null ? {} : { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }
+}
+
+function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
+    const provider = captureProvider(id)
+    return provider && { ...provider, ...(provider.registered && providerTokenizer(provider.name)) }
+}
+
+// The `custom` model can change its provider while a send runs.
+function captureTokenizers(): NonNullable<NativePluginParticipation['tokenizers']> {
+    if (pluginsOffForThisStart) return []
+    return [...pluginV2.providers.keys()].map(name => ({ name, registered: true, ...providerTokenizer(name) }))
+        .filter(provider => 'tokenizer' in provider)
+}
+
+// Request targets outside the base model need only the wrapper name, registration and model flags.
+function captureTargetProviders(ids: string[], base?: string, request?: string): NonNullable<NativePluginParticipation['auxProviders']> {
+    const providers: NonNullable<NativePluginParticipation['auxProviders']> = []
+    for (const id of new Set(ids)) {
+        if (id === base || id === request) continue
+        const entry = selectedProvider(id)
+        if (!entry) continue
+        const { name, registered, model } = entry
+        const flags = Array.isArray(model?.flags) ? [...model.flags] : []
+        providers.push({ name, registered, ...(model && { model: { id: model.id, flags } }) })
+    }
+    return providers
+}
+
+function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativePluginParticipation['auxProviders']> {
+    const db = getDatabase()
+    const ids: string[] = []
+    for (const mode of modes) {
+        const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
+        const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
+        const configured = db?.fallbackModels?.[mode]
+        const fallback = Array.isArray(configured) ? configured : []
+        ids.push(fallback[0] || selected)
+        for (let i = 1; i < fallback.length; i++) ids.push(fallback[i])
+    }
+    return captureTargetProviders(ids)
+}
+
+export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
+    fallbackModels?: string[], nestedRequests = false): NativePluginParticipation {
+    const count = (registry: {
+        [Key in keyof typeof pluginParticipationRegistries]:
+            typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
+    }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
+    // Compared with the stored `mcp.url`, so in the form the store keeps text.
+    const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
+    const baseModel = getDatabase()?.aiModel
+    const provider = captureBaseProvider(baseModel)
+    const selected = fallbackModels?.[0] ? undefined : requestModel
+    const requestProvider = selected && selected !== baseModel && captureProvider(selected)
+    const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
+    const auxProviders = auxMode && captureAuxProviders(auxMode)
+    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel', 'memory', 'emotion', 'otherAx', 'translate')
+    const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
+    const tokenizers = captureTokenizers()
+
+    return {
+        settled: pluginsOffForThisStart || pluginsStarted(),
+        editProcess: count('editprocess'),
+        editOutput: count('editoutput'),
+        replacerBeforeRequest: count('replacerbeforeRequest'),
+        replacerAfterRequest: count('replacerafterRequest'),
+        chatOutput: count('chatOutput'),
+        bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
+        ...(mcpIds.length ? { mcpIds } : {}),
+        ...(provider && { provider }),
+        ...(requestProvider && { requestProvider }),
+        ...(fallbackProviders?.length && { fallbackProviders }),
+        ...(auxProviders?.length && { auxProviders }),
+        ...(scriptProviders && scriptProviders.length && { scriptProviders }),
+        ...(viewProviders && viewProviders.length && { viewProviders }),
+        ...(tokenizers.length && { tokenizers }),
+    }
+}
+
 export const allowedDbKeys = [
     'characters',
     'modules',
