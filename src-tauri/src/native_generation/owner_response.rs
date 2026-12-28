@@ -258,8 +258,7 @@ impl Response {
         snapshot.history.messages = Vec::new();
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
             lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, waits: None, lua_transport: super::owner::OwnerLimits::production().transport,
-            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""),
-            output_limits: crate::render_display_regex::run_limits(None),
+            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
             asset_matches: OnceLock::new() }
     }
 

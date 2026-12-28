@@ -29,7 +29,6 @@ import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
 import { doingChat, generationCancellation, isGenerationReserved, noteNativeSend, reserveGeneration, watchForSend, type GenerationReservation } from './generationState'
-import { heldFollowUps } from './leftFollowUps'
 import { runChatInteraction, runInputInteraction, runTriggerCommand, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
@@ -347,20 +346,6 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toEqual({ 0: 2 })
     })
 
-    it.each(['another chat opened before the end', 'its last part waits for a refresh'])('shows a regex that ran too long when %s', async when => {
-        vi.spyOn(console, 'error').mockImplementation(() => {})
-        const dialog = deferred<void>()
-        const left = when === 'another chat opened before the end'
-        const run = native([[{ wait: dialog.promise, ...(!left && { variables: { $a: '1' } }), end: { regexTimedOut: true } }]])
-        if (!left) vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue').mockRejectedValue(new Error('Synthetic refusal'))
-        const running = runChatInteraction(press, () => 0, operations())
-        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
-        if (left) await open('char-a')
-        dialog.resolve()
-        await running
-        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
-    })
-
     it('runs a button whose text is no valid Unicode as the store keeps it', async () => {
         const run = native([[{ end: {} }], [{ end: {} }]])
         await runChatInteraction({ ...press, name: 'press \ud800' }, () => 0, operations())
@@ -409,11 +394,10 @@ describe('runChatInteraction', () => {
 describe('the /multisend of a native run', () => {
     /** What the store holds at each request, which the native send reads. */
     const requests = () => {
-        const sent: { rows: string[]; reserved: boolean; more: boolean }[] = []
+        const sent: { rows: string[]; reserved: boolean }[] = []
         boundary.send.mockImplementation(async ({ nativeIntent }: { nativeIntent?: string }, reservation: GenerationReservation) => {
             expect(nativeIntent).toBe('ordinary')
-            sent.push({ rows: (await stored()).message.map(({ data }) => data), reserved: reservation.isCurrent(),
-                more: heldFollowUps().includes('multisend') })
+            sent.push({ rows: (await stored()).message.map(({ data }) => data), reserved: reservation.isCurrent() })
             return true
         })
         return sent
@@ -427,10 +411,7 @@ describe('the /multisend of a native run', () => {
         native([[{ variables: { $a: '1' }, end: { ...end, sends: ['one|||two', 'clear|||three'] } }]])
         const press = runChatInteraction({ kind: 'button', data: 'go' }, () => 0, operations())
         await (message ? expect(press).rejects.toThrow(message) : expect(press).resolves.toBeUndefined())
-        // Each reply but the last knows that more waits for it.
-        expect(sent).toEqual([['m1 row', 'm2 row', 'one'], ['m1 row', 'm2 row', 'one', 'two'], ['three']]
-            .map((rows, index) => ({ rows, reserved: true, more: index < 2 })))
-        expect(heldFollowUps()).toEqual([])
+        expect(sent).toEqual([['m1 row', 'm2 row', 'one'], ['m1 row', 'm2 row', 'one', 'two'], ['three']].map(rows => ({ rows, reserved: true })))
         expect(live().scriptstate).toEqual({ $a: '1' })
         expect(isGenerationReserved()).toBe(false)
     })
@@ -477,7 +458,7 @@ describe('the /multisend of a native run', () => {
         const reservation = reserveGeneration()!
         const { signal } = new AbortController()
         await expect(runInputInteraction('Hello', { signal, reservation })).resolves.toEqual({ kind: 'ended', text: 'Edited' })
-        expect(sent).toEqual([{ rows: ['m1 row', 'm2 row', 'one'], reserved: true, more: false }])
+        expect(sent).toEqual([{ rows: ['m1 row', 'm2 row', 'one'], reserved: true }])
         expect(boundary.send.mock.calls[0][1]).toBe(reservation)
         expect(reservation.isCurrent()).toBe(true)
         reservation.release()
@@ -516,15 +497,13 @@ describe('the /multisend of a native run', () => {
 })
 
 describe('runInputInteraction', () => {
-    it('stores what the input scripts wrote, reports every failed listener and returns their text', async () => {
-        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerNotice: { errors: [
-            { script: 'Synthetic card', message: '[string "..."]:2: edit boom' }, { script: 'Synthetic module', message: '[string "..."]:3: edit boom' }] } } }], [{ end: {} }]])
+    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
+        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerError: '[string "..."]:2: edit boom' } }], [{ end: {} }]])
         const reservation = reserveGeneration()!
         const generation = { signal: new AbortController().signal, reservation }
         await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
         expect(live().scriptstate).toEqual({ $a: '1' })
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: [language.risuNest.luaInputError,
-            'Synthetic card: [string "..."]:2: edit boom', 'Synthetic module: [string "..."]:3: edit boom'].join('\n\n') })
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: `${language.risuNest.luaInputError}\n[string "..."]:2: edit boom` })
         expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
         await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Hello' })
         reservation.release()

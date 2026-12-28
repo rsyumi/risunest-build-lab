@@ -5,9 +5,9 @@
 use super::optional;
 use crate::render_display::{WireText, WireUnicode};
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, Text};
+use risunest_ir::Budget;
 use risunest_render::{find_math, locate_highlights, post_translation_lines, render_display_markdown, render_display_markdown_inline, render_markdown,
-    splice_highlights, Engine, Held, HighlightKind, JsEngine, QuoteSettings, UnicodeVersion};
+    splice_highlights, Engine, HighlightKind, JsEngine, QuoteSettings, UnicodeVersion};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -93,34 +93,27 @@ pub(super) fn render(request: &TextMarkdownRequest, budget: &Budget) -> Result<V
 fn render_one(request: &TextMarkdownRequest, text: &MarkdownText, engine: Engine, settings: &QuoteSettings, js: &JsEngine, budget: &Budget)
     -> Result<RenderedMarkdown, StageError> {
     let given = |values: &[Option<WireText>]| values.iter().map(|value| optional(value, budget)).collect::<Result<Vec<_>, _>>();
-    let whole = text.text.text(budget)?;
+    let mut source = text.text.text(budget)?;
     if request.release_notes {
-        return Ok(RenderedMarkdown::Html { html: WireText::of(&render_markdown(&whole, Engine::Notes, js, budget)?) });
+        return Ok(RenderedMarkdown::Html { html: WireText::of(&render_markdown(&source, Engine::Notes, js, budget)?) });
     }
-    // The steps read a short mark for each long run of Base64 data, and what the page gets has the run.
-    let (short, held) = Held::new(&whole, budget)?.unzip();
-    let restored = |text: Text| -> Result<WireText, StageError> {
-        let text = match &held { Some(held) => held.restore(text, &whole, budget)?, None => text };
-        Ok(WireText::of(&text))
-    };
-    let lines = if request.post_translation { Some(post_translation_lines(short.as_ref().unwrap_or(&whole), budget)?) } else { None };
-    let source = lines.as_ref().or(short.as_ref()).unwrap_or(&whole);
+    if request.post_translation { source = post_translation_lines(&source, budget)?; }
     let math = match &text.math {
         Some(math) => given(math)?,
         None => {
-            let tex = find_math(source, budget)?;
-            if !tex.is_empty() { return Ok(RenderedMarkdown::Math { tex: tex.into_iter().map(restored).collect::<Result<_, _>>()? }); }
+            let tex = find_math(&source, budget)?;
+            if !tex.is_empty() { return Ok(RenderedMarkdown::Math { tex: tex.iter().map(WireText::of).collect() }); }
             Vec::new()
         }
     };
     let render = if request.inline { render_display_markdown_inline } else { render_display_markdown };
-    let html = render(source, engine, settings, &math, js, budget)?;
-    if engine == Engine::Markdown { return Ok(RenderedMarkdown::Html { html: restored(html)? }); }
+    let html = render(&source, engine, settings, &math, js, budget)?;
+    if engine == Engine::Markdown { return Ok(RenderedMarkdown::Html { html: WireText::of(&html) }); }
     let found = locate_highlights(&html, budget)?;
-    let blocks = found.iter().filter_map(|block| match block.kind {
-        HighlightKind::Language { language, .. } => Some(block.code.copy(budget).map_err(StageError::from).and_then(restored).map(|code| HighlightCall { language, code })),
+    let blocks: Vec<_> = found.iter().filter_map(|block| match block.kind {
+        HighlightKind::Language { language, .. } => Some(HighlightCall { language, code: WireText::of(&block.code) }),
         _ => None,
-    }).collect::<Result<Vec<_>, _>>()?;
+    }).collect();
     let highlighted = match &text.highlights {
         Some(highlights) if highlights.len() == blocks.len() => given(highlights)?,
         Some(_) => return Err(StageError::Invalid("markdown-highlights".into())),
@@ -128,5 +121,5 @@ fn render_one(request: &TextMarkdownRequest, text: &MarkdownText, engine: Engine
         None => return Ok(RenderedMarkdown::Highlights { blocks }),
     };
     let error = optional(&request.error, budget)?.ok_or(StageError::Invalid("markdown-error".into()))?;
-    Ok(RenderedMarkdown::Html { html: restored(splice_highlights(&html, &found, &highlighted, &error, budget)?)? })
+    Ok(RenderedMarkdown::Html { html: WireText::of(&splice_highlights(&html, &found, &highlighted, &error, budget)?) })
 }

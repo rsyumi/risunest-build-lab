@@ -266,12 +266,12 @@ impl HostPort {
     /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
     /// output scripts keep their own mark.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: !self.follow_up, ..self.clone() }
+        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it.
     pub(super) fn follow_up(&self) -> Self {
-        Self { follow_up: true, preparing: false, main_request: false, ..self.clone() }
+        Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
     }
 
     /// For requests that are open at the same time: a call waits until the page has answered the others.
@@ -1133,6 +1133,7 @@ mod tests {
         assert!(matches!(limited.call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
 
         let port = HostPort::default().with_mcp();
+        assert!(matches!(port.preparing().call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
         assert!(matches!(step(&port, DOCUMENT, false, None, None).await, HostExchange::Idle));
         let pending = port.call(initialize(), &cancel, &budget);
         tokio::pin!(pending);
@@ -1340,7 +1341,6 @@ mod tests {
         for (label, call, after_reply) in [
             ("image", Some(HostCall::InlayImage(text("photo"))), false),
             ("tool", Some(HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }), false),
-            ("tool after the reply", Some(HostCall::Mcp { entry: text("plugin:synthetic"), action: McpAction::List, in_round: false }), true),
             ("caption", Some(HostCall::InlayCaption(text("photo"))), false),
             ("search after the reply", Some(HostCall::Embed { model: text("MiniLM"), texts: vec![text("memory")], phase: EmbeddingPhase::Tool }), true),
             ("hook", Some(hook()), false), ("hook after the reply", Some(hook()), true),

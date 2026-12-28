@@ -60,7 +60,7 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize = false
     signal?.throwIfAborted()
 
     if (settings.summarizationModel === 'subModel') {
-        const response = await requestChatData({ nativeAux: true, toolUse: 'memory', formated, bias: {}, useStreaming: false, noMultiGen: true }, 'memory', signal)
+        const response = await requestChatData({ nativeAux: true, formated, bias: {}, useStreaming: false, noMultiGen: true }, 'memory', signal)
         signal?.throwIfAborted()
         if (response.type === 'streaming' || response.type === 'multiline') throw new Error('Unexpected response type')
         if (response.type === 'fail') throw new Error(response.result)

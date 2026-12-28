@@ -554,3 +554,87 @@ fn stored_value_readers_keep_stored_units_and_slices() {
     assert!(std::ptr::eq(object.stored_fields(), object.object().unwrap()));
     assert_eq!(object.stored_fields().iter().map(|(key, _)| key.as_unicode().unwrap()).collect::<Vec<_>>(), ["b", "a"]);
 }
+
+#[test]
+fn review_reparsed_equals_the_round_trip() {
+    struct Random(u64);
+    impl Random { fn next(&mut self, below: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; (self.0 % below as u64) as usize } }
+    fn word(random: &mut Random, budget: &Budget) -> Text {
+        const UNITS: [u16; 12] = [0x22, 0x5c, 0x0a, 0x00, 0x41, 0x7f, 0xac00, 0x2028, 0xd83d, 0xde00, 0xdc00, 0xfeff];
+        let units: Vec<u16> = (0..random.next(6)).map(|_| UNITS[random.next(UNITS.len())]).collect();
+        Text::from_units(&units, budget).unwrap()
+    }
+    fn make(random: &mut Random, depth: usize, budget: &Budget) -> Value {
+        const NUMBERS: [f64; 12] = [0.0, -0.0, 1.0, -7.25, 1e21, 5e-324, f64::MAX, f64::NAN, f64::INFINITY, 9007199254740993.0, 0.1, -1e-7];
+        const KEYS: [&str; 11] = ["role", "content", "10", "2", "0", "01", "4294967295", "4294967294", "__proto__", "", "toJSON"];
+        match random.next(if depth > 4 { 5 } else { 8 }) {
+            0 => Value::Undefined, 1 => Value::Null, 2 => Value::Bool(random.next(2) == 0),
+            3 => Value::Number(NUMBERS[random.next(NUMBERS.len())]), 4 => Value::Text(word(random, budget)),
+            5 => { let mut list = OwnedVec::new(budget).unwrap(); for _ in 0..random.next(4) { list.push(make(random, depth + 1, budget)).unwrap(); } Value::Array(list) }
+            _ => {
+                let mut object = Value::Object(OwnedVec::new(budget).unwrap());
+                for _ in 0..random.next(6) {
+                    let key = if random.next(4) == 0 { word(random, budget) } else { Text::from_str(KEYS[random.next(KEYS.len())], budget).unwrap() };
+                    let value = make(random, depth + 1, budget);
+                    object.define(key, value, budget).unwrap();
+                }
+                object
+            }
+        }
+    }
+    fn read(value: &Value) -> String {
+        match value {
+            Value::Text(value) => format!("{:?}", value.units().collect::<Vec<_>>()),
+            Value::Number(value) => format!("n{:x}", value.to_bits()),
+            Value::Array(values) => format!("[{}]", values.as_slice().iter().map(|value| read(value) + ",").collect::<String>()),
+            Value::Object(values) => format!("{{{}}}", values.as_slice().iter().map(|(key, value)| format!("{:?}={};", key.units().collect::<Vec<_>>(), read(value))).collect::<String>()),
+            other => format!("{other:?}"),
+        }
+    }
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let (mut same, mut none) = (0, 0);
+    for _ in 0..40_000 {
+        let budget = Budget::new(Limits { max_owned_bytes: 1 << 26, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 20, max_depth: 64,
+            max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap();
+        let value = make(&mut random, 0, &budget);
+        let direct = reparsed(&value, &budget).unwrap();
+        match crate::json::stringify(&value, &budget).unwrap() {
+            None => { assert!(direct.is_none()); none += 1; }
+            Some(text) => { assert_eq!(read(&direct.unwrap()), read(&parse_json_text(&text, &budget).unwrap()), "{}", read(&value)); same += 1; }
+        }
+    }
+    println!("REVIEW reparsed same={same} none={none}");
+}
+
+#[test]
+fn review_charges_come_back_once_from_many_threads() {
+    let make = |owned: usize| Budget::new(Limits { max_owned_bytes: owned, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 20, max_depth: 64,
+        max_work: usize::MAX }, Arc::new(AtomicBool::new(false))).unwrap();
+    let empty = Budget::context_bytes();
+    const SIZE: usize = 80_000;
+    let source = make(1 << 26);
+    // Room for two different strings, never for three.
+    let holders: Arc<Vec<Budget>> = Arc::new((0..3).map(|_| make(empty + 2 * SIZE + 100)).collect());
+    let texts: Arc<Vec<Text>> = Arc::new((0..4).map(|at| Text::from_str(&char::from(b'a' + at).to_string().repeat(SIZE), &source).unwrap()).collect());
+    let results: Vec<_> = (0..8u64).map(|seed| {
+        let (holders, texts) = (holders.clone(), texts.clone());
+        std::thread::spawn(move || {
+            let mut state = seed * 7919 + 1;
+            let mut next = |below: usize| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; (state % below as u64) as usize };
+            let mut held: Vec<Text> = Vec::new();
+            let (mut copied, mut refused, mut over) = (0u32, 0u32, 0u32);
+            for _ in 0..20_000 {
+                let budget = &holders[next(3)];
+                let from = if held.is_empty() || next(2) == 0 { &texts[next(4)] } else { &held[next(held.len())] };
+                let made = if next(3) == 0 { from.part(0..SIZE - 1000, budget) } else { from.copy(budget) };
+                match made { Ok(text) => { held.push(text); copied += 1; } Err(Error::Limit("owned-bytes")) => refused += 1, Err(error) => panic!("{error:?}") }
+                over += u32::from(budget.owned_bytes() > empty + 2 * SIZE + 100);
+                while held.len() > 3 || !held.is_empty() && next(3) == 0 { held.swap_remove(next(held.len())); }
+            }
+            (copied, refused, over)
+        })
+    }).collect::<Vec<_>>().into_iter().map(|thread| thread.join().unwrap()).collect();
+    println!("REVIEW threads {results:?} left={:?} source={}", holders.iter().map(|budget| budget.owned_bytes() - empty).collect::<Vec<_>>(), source.owned_bytes() - empty);
+    drop(texts);
+    println!("REVIEW source after={}", source.owned_bytes() - empty);
+}

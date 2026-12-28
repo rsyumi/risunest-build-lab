@@ -121,26 +121,6 @@ defaults('defaults-translator-fraction', {
 })
 defaults('defaults-translator-legacy', { translatorPrompt: 'Translate {{slot}}', translatorMaxResponse: 300, translatorPresets: [] })
 defaults('defaults-translator-legacy-types', { translatorPrompt: 5, translatorMaxResponse: '300', translatorPresetId: -2, translatorPresets: {} })
-const colors = { type: 'light', bgcolor: '#101010', darkbg: '#111111', borderc: '#121212', selected: '#131313', draculared: '#141414', textcolor: '#151515', textcolor2: '#161616', darkBorderc: '#171717', darkbutton: '#181818' }
-defaults('defaults-appearance-empty', { appearancePresets: [], appearancePresetId: 3 })
-defaults('defaults-appearance-presets', {
-    appearancePresets: [
-        {
-            name: ' ', theme: 5, customCSS: null, waifuWidth: '3', radiusScale: 9, colorSchemeName: 'custom', customBackground: 'assets/a.png',
-            customColorScheme: { bgcolor: '#000000', type: 'light', other: 1 }, customQuotesData: ['a', 5], textScreenColor: '', textBorder: 'yes',
-        },
-        {
-            unknown: { kept: true }, name: 'Second', id: 'b', radiusScale: -1, textScreenColor: '#123456', customTextTheme: { FontColorBold: '#111111' },
-            colorScheme: colors, customColorScheme: { ...colors, type: 'dim' }, customQuotesData: ['a', 'b', 'c', 'd', 'e'], assetWidth: 40, menuSideBar: true,
-        },
-        { id: 'b', name: 'Third', colorSchemeName: 'custom', colorScheme: { ...colors, selected: 3 }, customQuotesData: ['a', 'b', 'c', 'd'], customQuotes: true },
-        { id: ' ', guiHTML: '<main></main>', colorSchemeName: 'custom', colorScheme: [], customColorScheme: 'text', radiusScale: 1.25, lineHeight: 0 },
-    ],
-    appearancePresetId: 'b',
-})
-for (const [name, selection] of [['fraction', 0.5], ['negative', -2], ['over', 7], ['unknown', 'gone'], ['kept', 1]]) {
-    defaults(`defaults-appearance-index-${name}`, { appearancePresets: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], appearancePresetId: selection })
-}
 defaults('defaults-anti-claude', { antiClaudeOverload: true })
 defaults('defaults-anti-claude-truthy', { antiClaudeOverload: 'yes', antiServerOverloads: false })
 defaults('defaults-hypa-custom', { hypaCustomSettings: { url: 'http://u', model: null, extra: 1, key: 0 } })
@@ -293,11 +273,6 @@ newFormat('new-format-old-paths', {
 })
 const oldPaths = (characters, extra = {}) => ({ characters, ...noAssets, ...extra })
 newFormat('new-format-old-paths-missing-background', { characters: [], userIcon: '' }, { decline: 'customBackground' })
-newFormat('new-format-old-paths-appearance', oldPaths([], {
-    appearancePresets: [{ customBackground: 'C:\\old\\assets\\background.png' }, { customBackground: '' }, null, 'text', {}, { customBackground: 'assets/kept.png' }],
-}))
-newFormat('new-format-old-paths-appearance-number', oldPaths([], { appearancePresets: [{ customBackground: 5 }] }), { decline: 'customBackground' })
-newFormat('new-format-old-paths-appearance-object', oldPaths([], { appearancePresets: { a: 1 } }), { decline: 'appearancePresets' })
 newFormat('new-format-old-paths-user-icon-number', oldPaths([], { userIcon: 5 }), { decline: 'userIcon' })
 newFormat('new-format-old-paths-image-number', oldPaths([{ image: 5 }]), { decline: 'image' })
 newFormat('new-format-old-paths-emotion-string-list', oldPaths([{ emotionImages: 'ab' }]), { decline: 'emotionImages' })
@@ -364,11 +339,6 @@ persistence('persistence-old-format', {
     characterOrder: ['gone', { name: 'folder', data: ['a', 'gone'] }, { data: [] }, 'missing'],
     personas: [{ name: 'p' }, { id: 'kept', name: 'q' }],
 })
-persistence('persistence-appearance', {
-    customBackground: 'old/assets/root.png', appearancePresetId: 1,
-    appearancePresets: ['text', { name: 'Old', customBackground: 'old/assets/preset.png', customCSS: 'a{}' }, null],
-})
-persistence('persistence-appearance-object', { appearancePresets: { a: 1 }, appearancePresetId: 'a' })
 persistence('persistence-old-prompt', { formatversion: 5 }, { oldPrompt: 'main' })
 persistence('persistence-unicode', {
     username: '사용자 😀', characters: [{ chaId: '캐릭터', name: '이름', chats: [{ id: '대화', message: [] }] }],

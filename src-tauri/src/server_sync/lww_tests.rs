@@ -479,7 +479,7 @@ fn receive_crash_replays_exact_page_and_refuses_ack_before_native_durability() {
     assert_eq!(target.read_root(None).unwrap().value["language"], "ja");
 }
 #[test]
-fn a_page_staged_again_after_a_restart_publishes_no_file_that_the_server_lost() {
+fn stored_batch_rechecks_remote_custody_after_restart_until_the_alias_is_published() {
     use crate::persistent_store::receive_batches::{AdvanceRequest, AdvanceResult, BeginRequest, BeginResult, Outcome, Phase, Source};
     let server = LocalServerFixture::new();
     let (_source_root, mut source) = local();
@@ -506,20 +506,24 @@ fn a_page_staged_again_after_a_restart_publishes_no_file_that_the_server_lost() 
     let mut target = PersistentStore::open(root.path()).unwrap();
     let mut b = LwwClient::new(root.path(), config).unwrap();
     b.client.retry_transient = false;
-    assert_eq!(b.stage_stored_receive(&mut target, &page.header).unwrap_err().code, "storage-io");
-    assert!(target.read_asset_alias("asset", &alias.key, None).unwrap().is_none());
-    assert_eq!(server_cursor(&target), None);
-    std::fs::write(&remote, &bytes).unwrap();
-    b.stage_stored_receive(&mut target, &page.header).unwrap();
+    let mut blocked = false;
     let mut published = false;
     for _ in 0..100 {
         let state = target.read_native_receive_state(&candidate).unwrap();
         if state.phase == Phase::Sealed { break; }
         let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![] };
         match b.advance_stored_receive(&mut target, &advance) {
+            Err(error) if !blocked => {
+                assert_eq!(error.code, "storage-io");
+                assert!(target.read_asset_alias("asset", &alias.key, None).unwrap().is_none());
+                assert_eq!(server_cursor(&target), None);
+                std::fs::write(&remote, &bytes).unwrap();
+                blocked = true;
+            }
             Ok(AdvanceResult::Advanced { .. }) => {
                 if published { continue; }
                 if let Some(record) = target.read_asset_alias("asset", &alias.key, None).unwrap() {
+                    assert!(blocked, "a lost remote body must block publication even after staging");
                     assert_eq!(record.value, alias);
                     // A retry can now use the committed effect even if the body leaves the server.
                     std::fs::remove_file(&remote).unwrap();

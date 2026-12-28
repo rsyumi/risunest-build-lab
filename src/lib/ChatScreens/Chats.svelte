@@ -6,7 +6,6 @@
     import { get } from 'svelte/store'
     import Chat from './Chat.svelte'
     import { chatScreenState } from 'src/ts/ui/chatScreenState.svelte'
-    import { generationDiagnostics } from 'src/ts/generationDiagnostics'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import ChatConversationStart from './ChatConversationStart.svelte'
     import { chatWindowLayerContext } from './ChatWindowLayer.svelte'
@@ -53,7 +52,7 @@
         LiveChatParserConversationStartRequest,
     } from 'src/ts/selectedConversationLiveParserProjection'
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
-    import { isDesktopWebKit, isIOS } from 'src/ts/platform'
+    import { isIOS } from 'src/ts/platform'
     import { supersededReason } from 'src/ts/abortSignals'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
@@ -234,7 +233,6 @@
     let destroyed = false
     const chatView = chatViewEvents.createReporter()
     let hasMountedUsableRow = false
-    let rowsStartedAt: number | null = null
     let initialRowsLoading = $state(false)
     let initialRowsLoadFailed = $state(false)
     let parserProjectionLoadFailed = $state(false)
@@ -280,13 +278,6 @@
         changes: { change: number; frames: number }[]
     } | null = null
     let scrollShiftFrame: number | null = null
-    // How long a turn of the wheel with corrections must rest before WebKit is asked for its place. Asked between two
-    // steps of a slow turn, WebKit would lose a part of the next one.
-    const WHEEL_REST_MS = 400
-    const PLACE_ANSWER_MS = 150
-    let wheelRestTimer: ReturnType<typeof setTimeout> | null = null
-    let askedPlace: { top: number; step: number } | null = null
-    let lastWheelStep = 0
     let sourceHandoffRuntimeKeys = new Set<string>()
     let sourceUnsubscribe: (() => void) | null = null
     let activeViewportSource: ConversationViewportSource | null = null
@@ -673,7 +664,6 @@
         playingMedia = new Map()
         sourceHandoffRuntimeKeys = new Set()
         hasMountedUsableRow = false
-        rowsStartedAt = currentMessageCount() > 0 ? performance.now() : null
         initialRowsLoading = false
         initialRowsLoadFailed = false
         parserProjectionLoadFailed = false
@@ -1245,51 +1235,11 @@
             scrollContainer.scrollTo({ top: scrollContainer.scrollTop + delta, behavior: 'instant' })
         } else scrollContainer.scrollBy({ top: delta, behavior: 'instant' })
         lastScrollTop = scrollContainer.scrollTop
-        waitForWheelRest()
         scheduleFrame(() => {
             if (correctionGeneration !== positionGeneration) return
             suppressScroll = false
             if (scrollContainer) lastScrollTop = scrollContainer.scrollTop
         })
-    }
-
-    /**
-     * Desktop WebKit scrolls outside the page. A correction overwrites the step of the wheel that the page was not told yet,
-     * and after the last step WebKit tells nothing more, so the page keeps another place than the screen shows.
-     */
-    function waitForWheelRest(): void {
-        if (performance.now() - lastWheelAt > USER_SCROLL_INTENT_MS || !isDesktopWebKit) return
-        cancelWheelRest()
-        wheelRestTimer = setTimeout(askForPlace, WHEEL_REST_MS)
-    }
-
-    function cancelWheelRest(): void {
-        if (wheelRestTimer) clearTimeout(wheelRestTimer)
-        wheelRestTimer = null
-        askedPlace = null
-    }
-
-    /** Has WebKit scroll one pixel by itself, against the turn of the wheel. It then tells the place that it has. */
-    function askForPlace(): void {
-        wheelRestTimer = null
-        if (!scrollContainer || scrollPointerHeld || initialLatestFollow || currentPendingJump()) return
-        const top = scrollContainer.scrollTop
-        if (top > -1) return
-        askedPlace = { top, step: -lastWheelStep }
-        wheelRestTimer = setTimeout(cancelWheelRest, PLACE_ANSWER_MS)
-        scrollContainer.scrollBy({ top: askedPlace.step, behavior: 'smooth' })
-    }
-
-    /** Takes the pixel back. Returns whether the place is the one that the page had, so that nobody has scrolled. */
-    function answerPlace(): boolean {
-        if (!askedPlace || !scrollContainer) return false
-        const { top, step } = askedPlace
-        cancelWheelRest()
-        scrollContainer.scrollBy({ top: -step, behavior: 'instant' })
-        wheelDeltaSinceScroll = 0
-        if (Math.abs(scrollContainer.scrollTop - top) > 1) return false
-        lastScrollEventTop = lastScrollTop = scrollContainer.scrollTop
-        return true
     }
 
     function beginViewportLayoutChange(): void {
@@ -2264,11 +2214,10 @@
         scrollShiftWatch = null
         if (typeof scrollContainer.scrollBy === 'function')
             scrollContainer.scrollBy({ top: change, behavior: 'instant' })
-        waitForWheelRest()
     }
 
     function handleScrollEvent(): void {
-        if (!scrollContainer || answerPlace()) return
+        if (!scrollContainer) return
         const now = performance.now()
         // The content's move since the previous scroll event, without the app's own corrections.
         const own = suppressScroll || !!finishViewportLayoutChange
@@ -2297,10 +2246,6 @@
             else releaseRowReservations([element])
         }
         if (element && !element.dataset.chatConversationStartSignature) {
-            if (rowsStartedAt !== null) {
-                generationDiagnostics.loadFinished('chat-rows', rowsStartedAt)
-                rowsStartedAt = null
-            }
             hasMountedUsableRow = true
             initialRowsLoading = false
             initialRowsLoadFailed = false
@@ -3226,7 +3171,6 @@
     function clearScheduledWork(): void {
         finishViewportLayoutChange?.()
         cancelRowReleaseHold()
-        cancelWheelRest()
         releasePlace()
         projectionReconcileGeneration += 1
         projectionReconcileQueued = false
@@ -3435,9 +3379,7 @@
             lastWheelAt = userScrollIntentAt
             const wheel = event as WheelEvent
             wheelDeltaSinceScroll += wheel.deltaMode === 0 ? wheel.deltaY : Number.NaN
-            lastWheelStep = Math.sign(wheel.deltaY)
-            if (wheelRestTimer) waitForWheelRest()
-        } else cancelWheelRest()
+        }
         finishViewportLayoutChange?.()
         if (event.type === 'pointerdown') {
             scrollPointerHeld = true

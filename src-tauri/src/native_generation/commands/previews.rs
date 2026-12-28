@@ -38,8 +38,8 @@ impl ScriptNotices {
     fn raise(&mut self, notice: RequestListenerNotice) {
         let text = match notice {
             RequestListenerNotice::Timeout => { self.timed_out = true; return; }
-            RequestListenerNotice::Error { message, .. } => handler_error("editRequest", &message),
-            RequestListenerNotice::Trigger { name, message, .. } => handler_error(&name, &message),
+            RequestListenerNotice::Error { message } => handler_error("editRequest", &message),
+            RequestListenerNotice::Trigger { name, message } => handler_error(&name, &message),
         };
         if self.errors.len() < MAX_SCRIPT_ALERTS && !self.errors.contains(&text) { self.errors.push(text); }
     }

@@ -204,30 +204,6 @@ impl Text {
         let value = self.copy(budget)?;
         if value.as_unicode().is_some() { Ok(value) } else { Err(Error::IsolatedUtf16) }
     }
-    /// An empty text with room for `bytes` of UTF-8, for [`Text::push_str`].
-    pub fn with_capacity(bytes: usize, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { data: TextData::Utf8(OwnedString::with_capacity(bytes, budget)?), units: 0 })
-    }
-    pub fn push_str(&mut self, value: &str) -> Result<(), Error> {
-        let added = if value.is_ascii() { value.len() } else { value.encode_utf16().count() };
-        let units = self.units.checked_add(added).ok_or(Error::Limit("text-units"))?;
-        let budget = match &self.data {
-            TextData::Utf8(value) => value.budget(), TextData::Shared(value) => value.budget(), TextData::Utf16(value) => value.budget(),
-        };
-        if units > budget.0.limits.max_text_units { return Err(Error::Limit("text-units")); }
-        self.unshare()?;
-        match &mut self.data {
-            TextData::Utf8(data) => data.extend(value)?,
-            TextData::Shared(_) => unreachable!("a text is its own after unshare"),
-            TextData::Utf16(data) => {
-                data.budget().work(added)?;
-                data.reserve(added)?;
-                data.data.extend(value.encode_utf16());
-            }
-        }
-        self.units = units;
-        Ok(())
-    }
     // The string of this text alone, for a change that no copy may see.
     fn unshare(&mut self) -> Result<(), Error> {
         let TextData::Shared(shared) = &mut self.data else { return Ok(()) };
