@@ -483,6 +483,34 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
     });
 }
 
+/// Card makers put whole images into their rules.
+#[test]
+fn rules_past_the_memory_of_a_display_apply_to_every_text_of_the_chat() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat((1 << 20) / 12));
+        let rules = |pattern: &str, out: &str| json!([rule(&format!("no {pattern}"), &image), rule(&format!("no other {pattern}"), &image), rule(pattern, out)]);
+        file["base"]["preset"]["regex"] = rules("Hi", "Hey");
+        file["base"]["root"]["modules"][0]["regex"] = rules("Hey", "Hello");
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":rules("\\.", "!")}, "lua":[]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        for index in [1, -1] {
+            let shown = page.show(index, &case["text"]).value;
+            assert_eq!((&shown["text"], shown.get("skipped")), (&json!("Hello!"), None), "{index}");
+        }
+        let context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
+            "totalMessages":page.messages.len(), "index":1, "nativeHistory":{"edits":[]}});
+        let text = crate::text_service::tests::display_text(&page.sessions, &page.access, json!({"context":context, "host":display_host(&expected()),
+            "text":"Hi.", "live":true, "scripts":{"regexExcluded":false, "displayRecovery":false, "pluginEditDisplay":0}}));
+        assert_eq!(text["step"]["text"], "Hello!", "{text}");
+
+        // What a text shows still counts for it.
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule("Hi", &image.repeat(4))]}, "lua":[]});
+        let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi."), &json!(["regex"])));
+    });
+}
+
 /// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
 #[test]
 fn rows_of_one_revision_read_the_records_once() {
@@ -990,6 +1018,39 @@ fn review_measure_ordinary_cards() {
             unsafe { libc::malloc_trim(0) };
             println!("ROW {name}: first {:.1} ms, later {:.2} ms, 24 rows three at a time {together:.0} ms; resident {before} -> {held} MB, after leaving {}",
                 firsts[2], times[times.len() / 2], resident());
+        }
+    });
+}
+
+/// Messages with large images in them up to the HTML that the page gets.
+#[test]
+#[ignore]
+fn review_measure_large_messages() {
+    on_stack(|| {
+        let image = |kilobytes: usize| format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(kilobytes * 1024 / 12));
+        let data = json!(format!("\"Good evening,\" she says. {}", "The rain goes on and on. ".repeat(150)));
+        for (count, kilobytes) in [(1usize, 1024usize), (1, 4096), (1, 8192), (1, 12288), (1, 15360), (2, 1024), (4, 1024), (6, 1024), (8, 1024), (10, 1024), (11, 1024), (12, 1024)] {
+            let mut rules: Vec<Value> = (0..count).map(|_| rule("\"Good", &format!("$&{}", image(kilobytes)))).collect();
+            rules.push(rule("evening", "MARK"));
+            let page = Page::open(&json!({"index":3, "text":data, "stored":Value::Null, "character":{"customscript":rules}, "lua":[]}));
+            drop(rules);
+            let mut line = String::new();
+            for _ in 0..2 {
+                let (request, run) = (page.request(3, &data), page.run_scripts());
+                let started = Instant::now();
+                let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
+                let Some(session) = start["session"].as_u64() else { line = start.to_string().chars().take(100).collect(); continue };
+                let ran = page.resume(session as u32, run);
+                let scripts = started.elapsed().as_millis();
+                let step = &ran["step"]["value"];
+                let text = step["text"].clone();
+                let done = page.resume(session as u32, json!({"kind":"scripts", "text":text}));
+                let html = done["step"]["html"].as_str().map_or(0, str::len);
+                line = format!("scripts {scripts} ms, skipped {}, failed {}, text {} KB; then step {} failed {} declined {}, html {} KB, {} ms", step["skipped"], ran["failed"],
+                    text.as_str().map_or(0, str::len) >> 10, done["step"]["kind"], done["failed"], done["declined"], html >> 10, started.elapsed().as_millis());
+                page.sessions.cancel(session as u32);
+            }
+            println!("ROW {count} of {kilobytes} KB: {line}");
         }
     });
 }
