@@ -224,15 +224,6 @@ pub(in crate::persistent_store) fn edit_record_body(
     put_record_body(store, owner, &serde_json::to_string(&body).expect("encode record body"));
 }
 
-/// Makes every row that holds `field` apart from its record unreadable, so that a read which touches it fails, and
-/// returns how many there are.
-pub(crate) fn damage_field(store: &PersistentStore, field: &str) -> usize {
-    [("root_fields", "value"), ("record_fields", "payload")].iter().map(|(table, value)| {
-        store.connection.execute(&format!("UPDATE {table} SET {value} = CAST('damaged' AS BLOB), byte_size = 7 WHERE field = ?1"), [field])
-            .expect("damage a stored field")
-    }).sum()
-}
-
 /// Runs a root write on the active generation, below the commit checks.
 pub(in crate::persistent_store) fn edit_root(
     store: &mut PersistentStore,
@@ -289,8 +280,6 @@ fn stage_root(store: &mut PersistentStore, username: &str) -> String {
 
 #[path = "tests/activation_golden_tests.rs"]
 mod activation_golden_tests;
-#[path = "tests/all_chats_import_tests.rs"]
-mod all_chats_import_tests;
 #[path = "tests/message_staging_tests.rs"]
 mod message_staging_tests;
 #[path = "tests/archive_tests.rs"]
