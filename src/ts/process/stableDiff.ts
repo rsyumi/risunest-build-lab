@@ -35,7 +35,6 @@ export async function stableDiff(currentChar:character,prompt:string){
     ]
 
     const rq = await requestChatData({
-        nativeAux: true,
         formated: promptbody,
         currentChar: currentChar,
         temperature: 0.2,
@@ -64,21 +63,8 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string,
-    options?:ImageGenerationOptions, signal?: AbortSignal,
-    view?: { ownsReply: () => Promise<boolean>, onAccountRestored: () => void }):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:character, neg:string, returnSdData:string, options?:ImageGenerationOptions):Promise<string|false>{
     const db = getDatabase()
-    let fallbackAccount: typeof db.account | null = null
-    if(db.sdProvider === 'kei' && !db.account?.token){
-        fallbackAccount = JSON.parse(localStorage.getItem("fallbackRisuToken"))
-        // never replace an existing account (e.g. a sionyw login) or set it to null
-        if(fallbackAccount && !db.account){
-            db.account = fallbackAccount
-            view?.onAccountRestored()
-        }
-    }
-    if(view && !await view.ownsReply()) return false
-    signal?.throwIfAborted()
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 
@@ -601,7 +587,16 @@ export async function generateAIImage(genPrompt:string, currentChar:Pick<charact
         }
     }
     if(db.sdProvider === 'kei'){
-        const auth = db.account?.token || fallbackAccount?.token
+        const db = getDatabase()
+        let auth = db?.account?.token
+        if(!auth){
+            const fallbackAccount = JSON.parse(localStorage.getItem("fallbackRisuToken"))
+            // never replace an existing account (e.g. a sionyw login) or set it to null
+            if(fallbackAccount && !db.account){
+                db.account = fallbackAccount
+            }
+            auth = fallbackAccount?.token
+        }
         const da = await globalFetch(keiServerURL() + '/imaggen', {
             body: {
                 "prompt": genPrompt,

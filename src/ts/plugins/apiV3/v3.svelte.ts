@@ -1,7 +1,6 @@
 import { userScriptConsole } from '../../userScriptConsole'
 import { pluginStartupGate } from '../pluginStartupGate'
 import { parseRisuChat } from '../parseRisuChat'
-import { bindNativeOutputHandler } from '../../process/generationRequestPhase'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
@@ -40,7 +39,8 @@ import { reserveGeneration } from "src/ts/process/generationState";
 import { beginGenerationEndRun, type GenerationEndRun } from "src/ts/process/generationEnd";
 import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
-import { requestPluginModel } from "src/ts/process/request/request";
+import { requestChatDataMain } from "src/ts/process/request/request";
+import { holdModelCall } from "src/ts/process/generationBackground";
 import { joinAbortSignals } from "src/ts/abortSignals";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
@@ -71,8 +71,6 @@ import type { CompleteConversationLease } from "src/ts/storage/activeWorkingSet.
 import { getPersistentRevision, commitPersistentUnitIntent } from "src/ts/storage/persistentDataRuntime.svelte";
 import { invalidatePluginDeviceKeyspaces } from '../pluginDeviceKeyspace';
 import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from "src/ts/storage/selectedConversationLifecycle";
-import { rollbackAppendedMessage, rollbackGenerationMessage } from '../generationConversationOwner';
 import {
     registerChatOutputListener,
     removeChatOutputListener,
@@ -944,7 +942,6 @@ const makeRisuaiAPIV3 = (
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
-        permissionEpoch: () => permissionEpoch,
         hostTools: hostToolBridge.forPlugin(plugin.name),
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
@@ -1097,10 +1094,7 @@ const makeRisuaiAPIV3 = (
             registerTTSPostprocessor(func);
             addPluginUnloadCallback(plugin.name, () => unregisterTTSPostprocessor(func));
         },
-        addRisuScriptHandler: (...args: Parameters<typeof oldApis.addRisuScriptHandler>) => {
-            oldApis.addRisuScriptHandler(...args)
-            if (args[0] === 'output' || args[0] === 'editoutput') bindNativeOutputHandler(args[1], pluginLifetime.signal)
-        },
+        addRisuScriptHandler: oldApis.addRisuScriptHandler,
         removeRisuScriptHandler: oldApis.removeRisuScriptHandler,
         addRisuReplacer: async (name:string,func:Function) => {
             //permission check for replacer
@@ -1805,7 +1799,7 @@ const makeRisuaiAPIV3 = (
             const linked = options.abortSignal
                 ? joinAbortSignals([options.abortSignal, pluginLifetime.signal])
                 : { signal: pluginLifetime.signal, dispose() {} }
-            return requestPluginModel({
+            return holdModelCall(signal => requestChatDataMain({
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1818,7 +1812,7 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, linked.signal).then(response => {
+            }, options.mode, signal), linked.signal).then(response => {
                 // A streamed answer can still be cancelled while it is read.
                 if (response.type !== 'streaming') linked.dispose()
                 return response
@@ -1863,32 +1857,47 @@ const makeRisuaiAPIV3 = (
             let completeLease: CompleteConversationLease | null = null;
             let endRun: GenerationEndRun | null = null;
             let completed = false;
-            const reservation = reserveGeneration(undefined, 'plugin-v3');
+            const reservation = reserveGeneration();
             if(!reservation){
                 throw new Error("A chat is already in progress");
             }
-            const currentChat = () => {
+            let appendedMessageId: string | null = null;
+            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
+            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
+            const rollbackAppendedMessage = () => {
+                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
-                if(!isCurrentTarget()) return;
-                const current = DBState.db.characters[get(selectedCharID)];
-                return current?.chats[current.chatPage];
+                const currentCharacter = DBState.db.characters[get(selectedCharID)];
+                if(currentCharacter !== appendedCharacter){
+                    return;
+                }
+                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
+                if(currentChat !== appendedChat){
+                    return;
+                }
+                const messageIndex = currentChat.message.findIndex(
+                    (candidate) => candidate.chatId === appendedMessageId,
+                );
+                if(messageIndex < 0) return;
+                const currentSession = getActiveConversationSession();
+                if(currentSession?.matchesConversation(currentCharacter.chaId, currentChat)){
+                    currentSession.delete(currentSession.locate(messageIndex));
+                }
+                else if(!currentSession){
+                    currentChat.message.splice(messageIndex, 1);
+                }
             };
-            let rollback: (() => void | Promise<void>) | undefined;
             try {
                 const target = captureSelectedConversationTarget();
-                const runtime = getPersistentDataRuntime();
-                const authority = target && runtime.captureSelectedConversationAuthority();
-                if(target && (target.characterId !== characterId || target.conversationId !== conversationId)) return false;
-                // The send engine owns promotion if the chosen route needs complete history.
-                if(target && !authority){
+                if(target){
                     completeLease = await acquireCompleteConversation('plugin-v3-send-chat', target);
                 }
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!isCurrentTarget() || !reservation.isCurrent()) return false;
+                if(!isCurrentTarget()) return false;
                 const charId = get(selectedCharID);
                 const char = DBState.db.characters[charId];
                 if(!char){
@@ -1899,51 +1908,43 @@ const makeRisuaiAPIV3 = (
                 if(!chat){
                     throw new Error("No active chat found");
                 }
-                if(isMetadataOnlySelectedConversation(chat) !== !!authority) return false;
-                if(target && authority && target.navigationGeneration !== navigationGeneration) return false;
-                if(completeLease && !completeLease.session.matchesConversation(char.chaId, chat)){
+                const activeSession = completeLease?.session ?? getActiveConversationSession();
+                if(completeLease && !activeSession.matchesConversation(char.chaId, chat)){
                     return false;
                 }
                 if(message){
-                    const chatId = v4();
-                    const row = { role: 'user' as const, data: message, time: Date.now(), chatId };
-                    if(target && authority){
-                        const tail = { ...cloneConversationMetadata(chat), message: [] };
-                        const controller = runtime.captureWindowedConversationMutationController(target, tail, authority.totalMessages);
-                        if(!controller) return false;
-                        try {
-                            if(!controller.applyRange(0, 0, [row], 'append')) return false;
-                        } finally {
-                            controller.release();
-                        }
-                    } else {
-                        appendCurrentConversationMessage(char, chat, completeLease?.session ?? getActiveConversationSession(), row);
-                    }
-                    const pending = authority?.overlay && {
-                        overlay: authority.overlay, version: authority.overlay.version,
-                        sessionVersion: authority.sessionVersion + 1, index: authority.totalMessages,
-                    };
-                    rollback = () => {
-                        if(target) return rollbackGenerationMessage(target, chatId, runtime, currentChat, pending);
-                        const selected = currentChat();
-                        if(selected) rollbackAppendedMessage(characterId, selected, getActiveConversationSession(), chatId);
-                    };
+                    appendedMessageId = v4();
+                    appendedCharacter = char;
+                    appendedChat = chat;
+                    appendCurrentConversationMessage(char, chat, activeSession, {
+                        role: 'user',
+                        data: message,
+                        time: Date.now(),
+                        chatId: appendedMessageId,
+                    });
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
-                completed = await (endRun ? endRun.capture(generate) : generate());
+                const generate = () => processSendChat({}, reservation);
+                const sent = await (endRun ? endRun.capture(generate) : generate());
+                completed = sent;
                 assertPersistentMutationAllowed(authorityEpoch);
-                return completed;
-            } finally {
-                try {
-                    if(!completed && rollback) await rollback();
-                } finally {
-                    reservation.release();
-                    completeLease?.release();
-                    endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                if(!sent){
+                    rollbackAppendedMessage();
+                    return false;
                 }
+            } catch(error) {
+                rollbackAppendedMessage();
+                throw error;
+            } finally {
+                // Plugin API path does not pass through the UI unlock logic,
+                // so release doingChat here on both success and failure.
+                reservation.release();
+                completeLease?.release();
+                endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
             }
+
+            return true;
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             let channels = pluginChannel.get(plugin.name);
@@ -2018,8 +2019,6 @@ const makeRisuaiAPIV3 = (
     }
 }
 
-export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
-
 type V3PluginInstance = {
     name: string;
     host: SandboxHost;
@@ -2049,11 +2048,6 @@ export function canInterruptV3Plugins(): boolean {
 export function areV3PluginsIdle(): boolean {
     return canInterruptV3Plugins()
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
-}
-
-export function areV3PluginScriptsSettled(): boolean {
-    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
-        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
 /** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
