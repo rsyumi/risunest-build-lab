@@ -118,8 +118,6 @@ impl Budget {
         }).ok().map(|_| taken)
     }
 
-    /// Whether both count the same.
-    pub(crate) fn is(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
     pub fn context_bytes() -> usize { size_of::<BudgetState>() + 2 * size_of::<usize>() }
     pub fn reserve_owned(&self, bytes: usize) -> Result<Charge, Error> { self.charge(bytes) }
     pub fn owned_bytes(&self) -> usize { self.0.owned.load(Ordering::Relaxed) }
@@ -128,9 +126,6 @@ impl Budget {
 
 #[derive(Debug)]
 pub struct Charge { budget: Budget, bytes: usize }
-impl Charge {
-    pub(crate) fn budget(&self) -> &Budget { &self.budget }
-}
 impl Drop for Charge {
     fn drop(&mut self) { if self.bytes != 0 { self.budget.0.owned.fetch_sub(self.bytes, Ordering::Relaxed); } }
 }
@@ -287,25 +282,6 @@ impl OwnedString {
         Ok(empty)
     }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
-    /// Makes room for `bytes` in an empty string at once, and no more than that.
-    pub(crate) fn reserve_exact(&mut self, bytes: usize) -> Result<(), Error> {
-        debug_assert_eq!(self.data.capacity(), 0);
-        let charge = self.budget().charge(bytes)?;
-        let mut data = String::new();
-        data.try_reserve_exact(bytes).map_err(|_| Error::Allocation)?;
-        *self = Self { data, charge };
-        Ok(())
-    }
-    /// `data` as it is, with a charge for its capacity.
-    pub(crate) fn adopt(data: String, budget: &Budget) -> Result<Self, Error> {
-        let charge = budget.charge(data.capacity())?;
-        Ok(Self { data, charge })
-    }
-    /// The string with its charge, which leaves an empty one behind.
-    pub(crate) fn take(&mut self) -> Result<Self, Error> {
-        let empty = Self::new(self.budget())?;
-        Ok(std::mem::replace(self, empty))
-    }
     /// `data` with the charge for its capacity, as [`Budget::grown`] made it.
     pub(crate) fn charged(data: String, charge: Charge) -> Self {
         debug_assert_eq!(data.capacity(), charge.bytes);

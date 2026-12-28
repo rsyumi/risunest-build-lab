@@ -71,9 +71,6 @@ impl StopWait {
 
     pub(super) fn none(cancel: &Cancellation) -> Self { Self::new(cancel.clone(), Duration::ZERO) }
 
-    /// The same limit with a time of its own. A call that comes late in its round still has to find its client.
-    fn again(&self) -> Self { Self::new(self.cancel.clone(), self.limit) }
-
     async fn over(&self) {
         self.cancel.cancelled().await;
         tokio::time::sleep_until(*self.stopped.get_or_init(Instant::now) + self.limit).await;
@@ -210,7 +207,6 @@ impl Tools {
         budget.check()?;
         check_cancel(&self.cancel)?;
         self.registry.select(&self.selected);
-        let wait = self.stop.again();
         let mut visits = Vec::with_capacity(self.slots.len());
         for Slot { key, client } in &mut self.slots {
             budget.check()?;
@@ -223,7 +219,7 @@ impl Tools {
                     let admission = tokio::select! {
                         biased;
                         _ = self.cancel.cancelled() => return Err(Error::Cancelled.into()),
-                        admission = wait.answer(Box::pin(self.registry.admit(key, server, tool, self.cancel.flag()))) => admission?,
+                        admission = Box::pin(self.registry.admit(key, server, tool, self.cancel.flag())) => admission,
                     };
                     match admission {
                         Admission::Visit(found) => visit = Some(found),
@@ -253,11 +249,10 @@ impl Tools {
             Client::Own { .. } => return Ok(None),
             Client::Server { .. } => {
                 let Some(list) = lists[index].take() else { return Ok(None) };
-                let wait = self.stop.again();
                 let list = tokio::select! {
                     biased;
                     _ = self.cancel.cancelled() => return Err(Error::Cancelled.into()),
-                    list = wait.answer(list) => list?,
+                    list = list => list,
                 };
                 return Ok(list.ok().flatten().map(|list| json::parse_json(&list, budget)).transpose()?);
             }
@@ -396,7 +391,7 @@ impl PageExecutor {
             HostAnswer::Failed { message } => Ok(Err(message)),
             HostAnswer::Cancelled => Err(Error::Cancelled.into()),
             HostAnswer::Lost => Err(ToolsError::Page("lost")),
-            HostAnswer::Limit | HostAnswer::RequestLimit => Err(Error::Limit("tools-page").into()),
+            HostAnswer::Limit => Err(Error::Limit("tools-page").into()),
             HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ToolsError::Page("result")),
         }
     }
@@ -619,30 +614,6 @@ mod tests {
         let result = run(tools.call(&text("missing", &budget), &Value::Undefined, &budget)).unwrap().unwrap();
         assert_eq!(as_json(&result, &budget), r#"[{"type":"text","text":"Tool missing not found on any MCP"}]"#);
         assert_eq!(*log.lock().unwrap(), ["a:initialize", "a:tools"]);
-    }
-
-    // A round can outlive its wait for silent servers, as while a page tool is open. The servers that are connected must not
-    // end the next call.
-    #[cfg(desktop)]
-    #[tokio::test]
-    async fn a_call_after_the_wait_for_servers_still_finds_its_client() {
-        let budget = budget();
-        let (registry, _log) = crate::native_mcp::tests::stdio(Some(true), false, &serde_json::json!({
-            "tools": [{"name":"lookup","description":"","inputSchema":{"type":"object"}}], "content": []
-        }));
-        let local = r#"stdio:{"command":"node","args":[]}"#.to_owned();
-        let entries = vec![Entry { key: local.clone(), kind: Kind::StdioCommand }, Entry { key: "internal:dice".into(), kind: Kind::Internal(Internal::Dice) }];
-        let mut tools = Tools::new(registry.as_ref().clone(), vec![local, "internal:dice".into()], vec![], entries,
-            Box::new(Tape::new(vec![0.5, 0.0])), None, None).unwrap();
-        assert_eq!(tools.list(&budget).await.unwrap().len(), 2);
-        let (stopped, limit) = (Cancellation::new(), Duration::from_secs(20));
-        tools.begin_calls(&Cancellation::new(), &StopWait::new(stopped.clone(), limit));
-        stopped.cancel();
-        tools.stop.stopped.set(Instant::now() - 2 * limit).unwrap();
-        let arguments = json::parse_json(r#"{"notation":"2d6"}"#, &budget).unwrap();
-        let result = tools.call(&text("rollDice", &budget), &arguments, &budget).await.unwrap().unwrap();
-        registry.reset();
-        assert_eq!(as_json(&result, &budget), r#"[{"type":"text","text":"Rolled 2d6: 5 (Details: 2d6: [4, 1] = 5)"}]"#);
     }
 
     // `internal:dice` lists `rollDice` and rolls with the send's `Math.random`.

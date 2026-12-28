@@ -8,7 +8,7 @@ use crate::native_generation::Patterns;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
-use crate::render_display_regex::{display_limits, run_limits, shown_text};
+use crate::render_display_regex::{display_limits, run_limits};
 use crate::script_records::{self, ChatScripts};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptRequest,
@@ -116,14 +116,14 @@ fn display_triggers<R: Rng + Send>(text: &mut TextCbs<R>, records: &TextRecords,
     input.history_start = first;
     input.previous_trigger_id = optional(&host.trigger_id, budget)?;
     let request = TriggerRequest {
-        mode: TriggerMode::Display, display_mode: true, display: Some(Value::Text(shown.copy(budget)?)), manual_name: None,
+        mode: TriggerMode::Display, display_mode: true, display: Some(shown.copy(budget)?), manual_name: None,
         trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
     };
     let draws = text.draws();
     let patterns = Patterns::new(Some(display_limits())).with_untold(untold);
     let step = TriggerRun::new(input, TriggerText(text), NoTokens, patterns, draws, RandomIds(OsEntropy)).run(request, budget);
     match step {
-        Ok(Step::Done(output)) if output.effects.is_empty() => Ok(shown_text(output.display)),
+        Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
         Ok(_) => Err(StageError::Invalid("display-trigger".into())),
 
         // `processScriptFull` goes on with the text it has when `runTrigger` throws.
