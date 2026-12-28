@@ -21267,8 +21267,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 107016,
-      "sha256": "17dbee0f08f5ac51d3eb419377db75b6afd23be8e8a1fe02ee9c8dc2a7f43bba"
+      "bytes": 107076,
+      "sha256": "195eabb30b5724bd138b35c393ad5a1ecfb3c15afdc92d6f579e4fa09a92938c"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
