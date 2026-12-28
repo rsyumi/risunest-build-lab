@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { App, holdInPage, startHolds, until } from '../app.mjs'
+import { App, until } from '../app.mjs'
 import { installPageTools } from '../page.mjs'
 import { observePage } from './observe.mjs'
 
@@ -68,8 +68,7 @@ export class AppleApp extends App {
         const source = `(${observePage})();(${installPageTools})()`
         await this.act('observe', { source })
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
-        await this.evaluate(`(() => { ${startHolds(this.atStart)}${source} })()`)
-        this.atStart = undefined
+        await this.evaluate(`(() => { ${source} })()`)
         const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
         this.checkRoots(roots)
         await this.placed()
@@ -154,7 +153,17 @@ export class AppleApp extends App {
         return { reached }
     }
 
-    holdAt(commands, options) { return holdInPage(this, commands, options) }
+    async holdAt(command) {
+        await this.evaluate(name => { globalThis.__appRunHold = { command: name, calls: [] } }, command)
+        return {
+            held: () => until(() => this.evaluate(() => globalThis.__appRunHold.calls.length), `the call of ${command}`, 60_000),
+            release: () => this.evaluate(() => {
+                const { calls } = globalThis.__appRunHold
+                globalThis.__appRunHold = undefined
+                for (const release of calls) release()
+            }),
+        }
+    }
 
     async placed() {}
 }
@@ -180,7 +189,7 @@ export class MacApp extends AppleApp {
     }
 
     checkRoots(roots) { assert.equal(roots.data, this.data, 'The app opened its own synthetic profile') }
-    async placed() { this.display = await this.act('frame', { left: this.left ?? 0, width: 1400, height: 1000 }) }
+    async placed() { this.display = await this.act('frame', { width: 1400, height: 1000 }) }
     askToClose() { this.act('quit').catch(() => {}) }
     /** Accepts the panel that asks for a file. Another process draws it and takes only real keys, once its content is there. */
     async saveDialog() {
