@@ -141,12 +141,6 @@ export interface SettingItem {
      * @param ctx - Contains db, modelInfo, and subModelInfo
      */
     condition?: (ctx: SettingContext) => boolean;
-
-    /**
-     * Whether this build has what the item sets. An item it does not have is neither shown nor offered for the custom sidebar.
-     * What depends on other settings belongs in `condition`.
-     */
-    available?: () => boolean;
     
     /** Type-specific options */
     options?: SettingOptions;
@@ -177,9 +171,6 @@ export interface SettingItem {
      * TODO: Consider making SettingItem generic or using discriminated unions to eliminate `any` from accessor signatures.
      */
     getValue?: (db: Database, ctx?: SettingContext) => any;
-
-    /** The value of a `bindKey` that the library does not hold. */
-    defaultValue?: unknown;
 
     /** Subscribe to value changes outside the reactive database, returning cleanup. */
     subscribeValue?: (listener: () => void) => () => void;
