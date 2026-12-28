@@ -182,9 +182,6 @@ struct Attempt {
     // This Output attempt also stores message edits that move the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_place: Option<ReplyPlace>,
-    // The entries of the memory graph in the reply's plan, when this attempt writes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    graph_entries: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1081,9 +1078,6 @@ struct Record {
     // Tool receipts can also cover the selected conversation's variables.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tool_variables: bool,
-    // The entries of the reply's graph plan that a write has settled. A tool still running after a Stop can add more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    graph_entries: Option<usize>,
     #[serde(deserialize_with = "required")]
     attempt: Option<Attempt>,
     #[serde(deserialize_with = "required")]
@@ -1127,6 +1121,26 @@ impl Record {
 
     fn tool_receipt(&self) -> Option<&EffectReceipt> {
         match &self.tool_write { Some(ToolWrite::Committed(receipt)) => Some(receipt), _ => None }
+    }
+
+    fn tool_variable_request(&self) -> Option<&str> {
+        if !self.tool_variables { return None; }
+        self.tool_receipt().map(|receipt| receipt.request_id.as_str())
+            .or_else(|| self.execution.as_ref()?.output_receipt.as_ref().map(|receipt| receipt.request_id.as_str()))
+    }
+
+    fn owns_tool_variables(&self, library: &Connection) -> StoreResult<bool> {
+        let Some(request) = self.tool_variable_request() else { return Ok(false); };
+        let fence = unit_fence(library, &["conversation", &self.target.character_id, &self.target.conversation_id, "scriptstate"])?;
+        Ok(fence.is_some_and(|unit| unit.version == request))
+    }
+
+    fn clear_unapplied_attempt(&mut self, library: &Connection) -> StoreResult<()> {
+        // A rejected late write can leave a prior Stop receipt with or without a graph.
+        if matches!(self.attempt.take().map(|attempt| attempt.kind), Some(AttemptKind::ToolCalls)) {
+            self.tool_variables = self.owns_tool_variables(library)?;
+        }
+        Ok(())
     }
 }
 
@@ -1771,7 +1785,7 @@ pub(super) fn settle_unapplied_attempt(device: &Connection, library: &Connection
     let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [request_id], |row| row.get(0))?;
     if receipt { return Ok(()); }
     let mut next = record;
-    next.attempt = None;
+    next.clear_unapplied_attempt(library)?;
     if (end_stale || super::lww::authority(device)? != next.target.binding_authority) && !next.phase.terminal() {
         next.phase = Phase::Stale;
     }
@@ -2498,7 +2512,7 @@ impl PersistentStore {
             target, phase: Phase::Reserved, session: None, owner: None, message_id: uuid::Uuid::new_v4().to_string(),
             message_time: now, initial_count: fence.count, fence, checkpoint: 0, staged_choices: false, output_hash: None,
             committed_revision: None, listener_receipts: BTreeMap::new(), request_receipts: BTreeMap::new(), output_record_receipts: BTreeMap::new(),
-            tool_write: None, tool_variables: false, graph_entries: None, attempt: None, preparation, execution: None, preparing: None, reroll: None, continued_hash: None, stream_place: None,
+            tool_write: None, tool_variables: false, attempt: None, preparation, execution: None, preparing: None, reroll: None, continued_hash: None, stream_place: None,
             reply_place: None, joined: None,
         });
         journal.prune();
@@ -3228,7 +3242,7 @@ impl PersistentStore {
                 conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count), edited_tail, reroll_rows, joined, continued_hash: None,
-                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written, reply_place: None, graph_entries: None };
+                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written, reply_place: None };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
@@ -3441,7 +3455,7 @@ impl PersistentStore {
         let request_id = uuid::Uuid::new_v4().to_string();
         let commit = normalization_commit(&previous, messages, &assignments, revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
-            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None, graph_entries: None };
+            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
@@ -3952,10 +3966,6 @@ impl PersistentStore {
             if digest != attempt.intent_digest || attempt.expected_revision.checked_add(1) != Some(revision) { return Err(invalid("receipt-integrity")); }
             if pending { return Err(StoreError::CommitBusy); }
             next.committed_revision = Some(revision);
-            if attempt.graph_entries.is_some() {
-                next.graph_entries = attempt.graph_entries;
-                if matches!(attempt.kind, AttemptKind::ToolCalls) { next.tool_variables = true; }
-            }
             if matches!(attempt.kind, AttemptKind::Listener { .. } | AttemptKind::Output { .. }) {
                 for key in &attempt.records_written {
                     next.output_record_receipts.insert(key.clone(), EffectReceipt {
@@ -4086,7 +4096,7 @@ impl PersistentStore {
                     Err(error) => return Err(error),
                 }
             }
-            next.attempt = None;
+            next.clear_unapplied_attempt(&self.connection)?;
             if retargeted && !next.phase.terminal() { next.phase = Phase::Stale; }
         }
         if retire_graph && next.phase == Phase::Running {
@@ -4476,7 +4486,7 @@ impl PersistentStore {
             [&attempt.request_id], |row| row.get(0))?;
         if intent || receipt || journal.records.get(&sequence) != Some(previous) { return Ok(false); }
         let mut next = previous.clone();
-        next.attempt = None;
+        next.clear_unapplied_attempt(library)?;
         if !next.phase.terminal() { next.phase = Phase::Stale; }
         store_record(&tx, &mut journal, sequence, &next)?;
         tx.commit()?;
@@ -4573,7 +4583,10 @@ impl PersistentStore {
         let closing = previous.execution.as_ref().is_some_and(|run| run.cancel.is_some() || run.terminal.is_some());
         // An end before any text stores no row, as it does in the process that sent the request.
         if closing && checkpoint.text.is_empty() { return Ok(previous); }
-        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
+        // The Stop may have stored the graph alone. What another writer changed since stays.
+        let changed = previous.tool_variable_request().is_some() && !previous.owns_tool_variables(&self.connection)?;
+        let graph = variables.or(saved.as_ref()).filter(|_| !changed);
+        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, graph, Some(partial.info.as_ref()),
             rows, CheckpointWrite::Partial { closing, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() }) {
             Err(StoreError::Validation { .. }) if closing || stored => {}
             written => { written?; }
@@ -4718,25 +4731,26 @@ impl PersistentStore {
         let device = self.device_store()?.connection();
         let variables = variables.filter(|plan| !previous.applied_tool_graph() && !retired_graph(device, &owner.ticket, &previous, plan));
         let fields = variables.map(GuardedFields::of).unwrap_or_default().with_tool_calls(records);
-        self.generation_commit_rowless(owner, previous, false, &fields, variables.map(merge::graph_entries), |store, record, mut snapshot, _, _| {
+        self.generation_commit_rowless(owner, previous, false, &fields, variables.is_some(), |store, record, mut snapshot, _, _| {
             let mut mutations = Vec::new();
             if let Some(plan) = variables {
                 let target = &record.target;
                 let keys = send_effect_unit_keys(target)?;
-                if let Some(written) = record.graph_entries {
-                    // An in-flight writeMemory may extend the graph after Stop. The stored entries are the store's now,
-                    // where others can change or remove them, so only the added ones join it.
+                if record.tool_variable_request().is_some() {
+                    // An in-flight writeMemory may extend the graph after Stop. The plan still has
+                    // the first read's guard, so only our own frozen write may replace that guard. A graph
+                    // another writer changed since stays.
                     let [(name, value)] = plan.assignments.as_slice() else { return Err(invalid("tool-variables")); };
                     let key = format!("${name}");
                     let state = &mut snapshot.conversation["scriptstate"];
-                    let newer = || Ok(match plan.written_at.get(name) {
-                        Some(at) => *at >= unit_written_at(&store.connection, &keys.variables)?,
-                        None => false,
-                    });
-                    if let Some(graph) = merge::extended_graph(value, written, state.get(&key), newer)? {
-                        if !state.is_object() { *state = json!({}); }
-                        state[key] = graph;
-                        mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
+                    if state.is_object() && record.owns_tool_variables(&store.connection)? {
+                        // The first write may have joined the entries of another writer.
+                        let graph = merge::merged_graph(plan.original.get(&key).and_then(Option::as_ref), value, state.get(&key))
+                            .unwrap_or_else(|| value.clone());
+                        if state.get(&key) != Some(&graph) {
+                            state[key] = graph;
+                            mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
+                        }
                     }
                 } else {
                     match variable_mutation(&store.connection, &snapshot, None, plan, &keys, record, record.fence.count)? {
@@ -4774,7 +4788,7 @@ impl PersistentStore {
     fn generation_commit_request_patch(&mut self, owner: &Owner, previous: Record, commit: WorkingSetCommit,
         units: BTreeSet<ListenerUnit>, request_digest: Option<String>, graph_changed: bool) -> StoreResult<i64> {
         let kind = AttemptKind::RequestPatch { units, request_digest, graph_changed };
-        let (resolved, failure) = self.generation_issue_rowless(owner, &previous, &commit, kind, None)
+        let (resolved, failure) = self.generation_issue_rowless(owner, &previous, &commit, kind, false)
             .map_err(request_patch_resolution_error)?;
         let id = commit.request_id.as_deref().ok_or_else(|| invalid("request-id"))?;
         resolved.request_receipts.values().find(|receipt| receipt.request_id == id).map(|receipt| receipt.revision)
@@ -4782,7 +4796,7 @@ impl PersistentStore {
     }
 
     // Keep a refusal of the write distinct from an error resolving a possibly committed attempt.
-    fn generation_issue_rowless(&mut self, owner: &Owner, previous: &Record, commit: &WorkingSetCommit, kind: AttemptKind, graph_entries: Option<usize>)
+    fn generation_issue_rowless(&mut self, owner: &Owner, previous: &Record, commit: &WorkingSetCommit, kind: AttemptKind, tool_variables: bool)
         -> StoreResult<(Record, Option<StoreError>)> {
         let request_id = commit.request_id.clone().ok_or_else(|| invalid("request-id"))?;
         let records_written = if matches!(kind, AttemptKind::Listener { .. }) {
@@ -4792,8 +4806,9 @@ impl PersistentStore {
         let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(commit)?,
             kind, expected_revision: commit.expected_revision, edited_count: None, edited_tail: None, reroll_rows: None, joined: None,
             continued_hash: previous.continued_text_in(commit),
-            settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place: None, graph_entries };
+            settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place: None };
         let mut issued = previous.clone();
+        issued.tool_variables |= tool_variables;
         issued.attempt = Some(attempt.clone());
         let journal = |tx: &Connection| replace_record_in(tx, &owner.ticket, previous, &issued, None);
         self.waiting_for_admission(|store| {
@@ -4804,7 +4819,7 @@ impl PersistentStore {
     }
 
     // Only an unapplied revision conflict can retry these owner-prepared writes.
-    fn generation_commit_rowless(&mut self, owner: &Owner, mut previous: Record, read_tail: bool, fields: &GuardedFields, graph_entries: Option<usize>,
+    fn generation_commit_rowless(&mut self, owner: &Owner, mut previous: Record, read_tail: bool, fields: &GuardedFields, tool_variables: bool,
         prepare: impl Fn(&Self, &Record, StoredHistory, Option<Value>, Option<&Value>) -> StoreResult<Option<RowlessWrite>>)
         -> StoreResult<Record> {
         let mut retries = 0;
@@ -4826,7 +4841,7 @@ impl PersistentStore {
             let commit = WorkingSetCommit { expected_revision: revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: (!units.is_empty()).then_some(units),
                 conversations: messages.map(|messages| vec![messages]), ..Default::default() };
-            let (resolved, failure) = self.generation_issue_rowless(owner, &previous, &commit, kind, graph_entries)?;
+            let (resolved, failure) = self.generation_issue_rowless(owner, &previous, &commit, kind, tool_variables)?;
             if resolved.phase != Phase::Running || resolved.tool_receipt().into_iter().chain(resolved.listener_receipts.values())
                 .chain(resolved.output_record_receipts.values())
                 .any(|receipt| receipt.request_id == request_id) { return Ok(resolved); }
