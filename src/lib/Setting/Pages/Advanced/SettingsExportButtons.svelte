@@ -2,7 +2,7 @@
     import { language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { alertConfirm, alertMd, alertNormal } from "src/ts/alert";
+    import { alertConfirm, alertMd, alertNormal, alertRequestLogs } from "src/ts/alert";
     import { downloadFile, getRequestLog } from "src/ts/globalApi.svelte";
     import { getDatabase } from "src/ts/storage/database.svelte";
     import { isTauri } from "src/ts/platform";
@@ -12,7 +12,8 @@
 <Button
     className="mt-4"
     onclick={async () => {
-        alertMd(getRequestLog())
+        if (isTauri) alertRequestLogs()
+        else alertMd(getRequestLog())
     }}
 >
     {language.ShowLog}

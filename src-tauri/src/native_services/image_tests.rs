@@ -152,10 +152,6 @@ async fn stability_sends_the_form_and_resumes_with_the_webview_bytes() {
     assert_eq!(result["outcome"]["returned"], expected["outcome"]["resolved"]);
 }
 
-fn response(bytes: &[u8]) -> WireReply {
-    WireReply::Response { status: 200, headers: Vec::new(), body: STANDARD.encode(bytes) }
-}
-
 fn model_request() -> ImageRequest {
     serde_json::from_value(json!({
         "wavespeedModels": "synthetic-key", "url": "https://unused.invalid"
@@ -226,23 +222,37 @@ async fn wavespeed_models_fail_without_echoing_provider_data() {
 
 #[tokio::test(start_paused = true)]
 async fn wavespeed_waits_between_polls_and_can_be_cancelled_while_waiting() {
-    let Example { mut request, replies, context, .. } = example("wavespeed", None);
-    let ImageRequest::Generate(generation) = &mut request else { panic!() };
-    let mut db: Value = serde_json::from_str(&generation.settings).unwrap();
-    db["usePlainFetch"] = true.into();
-    generation.settings = db.to_string();
+    // A paused clock jumps to the next timer when nothing runs, except while a blocking task is running.
+    let (_held, hold) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || { let _ = hold.recv(); });
+    // Real time in small steps for the requests, against far more time on the clock.
+    async fn advance(step: Duration) {
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::time::advance(step).await;
+    }
+    const STEP: Duration = Duration::from_millis(50);
+    let Example { request, replies, context, .. } = example("wavespeed", None);
+    let server = Server::start(move |_| Answer::Respond { status: 200, body: replies[0].0.clone() });
+    let port = server.port;
+    let http = NativeHttp::resolving(move |url| local(port, url));
     let app = crate::test_app::mock_app();
-    app.manage(webview(context));
-    let (id, _) = fetch(native_image_start(app.state(), request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap());
-    let (_, first) = fetch(native_image_resume(app.state(), id, response(&replies[0].0)).await.unwrap());
-    let start = tokio::time::Instant::now();
-    let (_, second) = fetch(native_image_resume(app.state(), id, response(&replies[0].0)).await.unwrap());
-    assert_eq!(first, second);
-    assert!(start.elapsed() >= Duration::from_secs(3));
-    let mut waiting = Box::pin(native_image_resume(app.state(), id, response(&replies[0].0)));
-    assert!(tokio::time::timeout(Duration::from_millis(500), &mut waiting).await.is_err());
-    native_image_cancel(app.state(), id).await.unwrap();
-    assert!(matches!(waiting.await.unwrap(), ServiceResponse::Failed { failed: "services-cancelled" }));
+    app.manage(ImageState::with_server(context, http, CAPS, Arc::new(super::super::Unserved)));
+    let (send, mut ids) = tokio::sync::mpsc::unbounded_channel();
+    let started = tauri::ipc::Channel::new(move |body| {
+        send.send(body.deserialize::<u32>().unwrap()).unwrap();
+        Ok(())
+    });
+    let running = app.handle().clone();
+    let task = tokio::spawn(async move { native_image_start(running.state(), request, started).await.unwrap() });
+    // The submit and the first poll, then the wait before the next one.
+    while server.received().len() < 2 { advance(Duration::ZERO).await; }
+    let first = tokio::time::Instant::now();
+    while server.received().len() < 3 { advance(STEP).await; }
+    assert!(first.elapsed() >= Duration::from_secs(3), "polled again after {:?}", first.elapsed());
+    for _ in 0..20 { advance(STEP).await; }
+    native_image_cancel(app.state(), ids.recv().await.unwrap()).await.unwrap();
+    assert!(matches!(task.await.unwrap(), ServiceResponse::Failed { failed: "services-cancelled" }));
+    assert_eq!(server.received().len(), 3);
 }
 
 #[tokio::test]

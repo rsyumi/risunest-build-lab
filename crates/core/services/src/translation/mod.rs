@@ -37,8 +37,6 @@ pub struct Settings {
     pub input_language: Text,
     /// `aiModel`: a `novellist` model writes Japanese, which becomes the other language.
     pub ai_model: Text,
-    /// `usePlainFetch`: DeepL and the experimental page go through the WebView's `fetch`.
-    pub use_plain_fetch: bool,
     /// `deeplOptions.key` and `deeplOptions.freeApi`.
     pub deepl_key: Text,
     pub deepl_free_api: bool,
@@ -93,7 +91,6 @@ impl Session {
 struct Db {
     translator_type: Units,
     input_language: Units,
-    use_plain_fetch: bool,
     deepl_key: Units,
     deepl_free_api: bool,
     deeplx_url: Option<Units>,
@@ -236,7 +233,6 @@ impl Translation {
         let db = Db {
             translator_type: held.text(&settings.translator_type, budget)?,
             input_language: held.text(&settings.input_language, budget)?,
-            use_plain_fetch: settings.use_plain_fetch,
             deepl_key: held.text(&settings.deepl_key, budget)?,
             deepl_free_api: settings.deepl_free_api,
             deeplx_url: settings.deeplx_url.as_ref().map(|url| held.text(url, budget)).transpose()?,
@@ -338,8 +334,7 @@ impl Translation {
         let url = utf16(&format!("https://translate.google.com/m?tl={}&sl={}&q={query}", lossy(&self.destination), lossy(&self.source)));
         budget.work(url.len() + 1)?;
         let headers = [("User-Agent", self.db.user_agent.clone()), ("Accept", utf16("*/*"))];
-        let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match global_fetch(&lossy(&url), HttpMethod::Get, &headers, Vec::new, transport, MAX_RESPONSE_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Get, &headers, Vec::new, Transport::Native, MAX_RESPONSE_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Page { text };
                 Ok(Main::Need(need))
@@ -457,8 +452,7 @@ impl Translation {
         let mut authorization = utf16("DeepL-Auth-Key ");
         authorization.extend_from_slice(&self.db.deepl_key);
         let headers = [("Authorization", authorization), ("Content-Type", utf16("application/json"))];
-        let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || json_text(&body), transport, MAX_RESPONSE_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || json_text(&body), Transport::Native, MAX_RESPONSE_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Deepl;
                 Ok(Main::Need(need))

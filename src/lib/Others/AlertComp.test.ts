@@ -9,6 +9,8 @@ import { alertStore } from 'src/ts/stores.svelte'
 const branchMocks = vi.hoisted(() => ({
     getChatBranches: vi.fn(),
 }))
+const platform = vi.hoisted(() => ({ current: { runtime: 'web', os: 'windows' } as import('src/ts/platform.testSupport').PlatformShape }))
+const networkLog = vi.hoisted(() => vi.fn())
 
 vi.mock('src/ts/gui/branches', () => branchMocks)
 vi.mock('src/ts/stores.svelte', async () => (await import('./AlertComp.testSupport')).storesModule())
@@ -25,7 +27,8 @@ vi.mock('src/ts/globalApi.svelte', () => ({
 vi.mock('src/ts/tokenizer', async () => (await import('./AlertComp.testSupport')).tokenizerModule())
 vi.mock('src/ts/gui/colorscheme', async () => (await import('./AlertComp.testSupport')).colorschemeModule())
 vi.mock('../../ts/sourcemap', async () => (await import('./AlertComp.testSupport')).sourcemapModule())
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => platform.current))
+vi.mock('../Setting/Pages/RisuNestNetworkLog.svelte', () => ({ default: (_anchor: unknown, props: { replyId?: string }) => { networkLog(props.replyId) } }))
 vi.mock('src/ts/storage/officialAccountMessage', async () => (await import('./AlertComp.testSupport')).officialAccountMessageModule())
 vi.mock('@lucide/svelte', async () => (await import('./AlertComp.testSupport')).lucideModule())
 vi.mock('../SideBars/BarIcon.svelte', async () => (await import('./AlertComp.testSupport')).componentModule())
@@ -122,6 +125,22 @@ describe('AlertComp branch view', () => {
         expect(report).toContain('\n\nSynthetic string failure')
         target.querySelector<HTMLButtonElement>('.stack-trace-copy')!.click()
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(report))
+    })
+
+    it('keeps the details of an error open while its dialog gains text, and closed in another dialog', async () => {
+        const dialog = {}
+        alertStore.set({ type: 'error', msg: 'Synthetic first error', dialog })
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
+        alertStore.set({ type: 'error', msg: 'Synthetic first error\n\nSynthetic second error', dialog })
+        await tick()
+        expect(target.querySelector('pre.stack-trace')!.textContent).toContain('Synthetic second error')
+        alertStore.set({ type: 'error', msg: 'Synthetic other error', dialog: {} })
+        await tick()
+        expect(target.querySelector('pre.stack-trace')).toBeNull()
     })
 
     afterEach(async () => {
@@ -298,6 +317,41 @@ describe('AlertComp branch view', () => {
         vi.mocked(tokenize).mockRejectedValueOnce(new Error('unreadable'))
         alertGenerationInfoStore.update(info => ({ ...info!, message: { ...info!.message, data: 'a text the tokenizer cannot read' } }))
         await vi.waitFor(() => expect(shown()).toContain('Tokens ?'))
+    })
+
+    it('shows the network log in the app, of one reply in its log tab and of every request in the request log', async () => {
+        const target = document.createElement('div')
+        document.body.appendChild(target)
+        const openLogTab = async () => {
+            alertGenerationInfoStore.set({
+                idx: 1, genInfo: { model: 'test-model', generationId: 'generation-a' }, message: { role: 'char', data: 'reply', chatId: 'message-a' },
+            })
+            alertStore.set({ type: 'requestdata', msg: 'generation-a' })
+            await tick()
+            ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === language.log)!.click()
+            await tick()
+        }
+        mounted = mount(AlertComp, { target })
+        await openLogTab()
+        expect(target.textContent).toContain(language.errors.requestLogRemoved)
+        alertStore.set({ type: 'requestlogs', msg: '' })
+        await tick()
+        expect(target.textContent).toContain(language.noRequestLogs)
+        expect(networkLog).not.toHaveBeenCalled()
+
+        await unmount(mounted)
+        platform.current = { runtime: 'tauri', os: 'windows' }
+        try {
+            mounted = mount(AlertComp, { target })
+            await openLogTab()
+            await vi.waitFor(() => expect(networkLog.mock.calls).toEqual([['generation-a']]))
+            expect(target.textContent).not.toContain(language.errors.requestLogRemoved)
+            alertStore.set({ type: 'requestlogs', msg: '' })
+            await vi.waitFor(() => expect(networkLog.mock.calls).toEqual([['generation-a'], [undefined]]))
+            expect(target.textContent).not.toContain(language.noRequestLogs)
+        } finally {
+            platform.current = { runtime: 'web', os: 'windows' }
+        }
     })
 
     it('lists the sources of the input tokens when their row is pressed', async () => {

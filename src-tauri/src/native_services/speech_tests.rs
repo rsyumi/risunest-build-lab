@@ -11,7 +11,7 @@ fn say(settings: Json, text: &str) -> SpeechRequest {
         "kind": "say", "settings": settings.to_string(), "text": text, "httpError": "HTTP error",
         "translation": {
             "translatorType": "google", "translator": "en", "inputLanguage": "auto", "aiModel": "novellist",
-            "usePlainFetch": false, "deeplKey": "", "deeplFreeApi": false, "deeplxUrl": null,
+            "deeplKey": "", "deeplFreeApi": false, "deeplxUrl": null,
             "deeplxToken": "", "experimentalGoogle": false, "userAgent": "Synthetic/1.0"
         },
         "cache": { "generation": 0, "bytes": 1 << 20 }
