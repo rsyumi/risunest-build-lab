@@ -5,7 +5,6 @@
 use crate::native_generation::root_defaults::loaded_lorebook;
 use crate::persistent_store::asset_lists::{long_list, member};
 use crate::render_display_cbs::history::StoredConversation;
-use crate::rule_lists::{RuleList, RuleOwner};
 use risunest_cbs_experimental::cbs::processor::{AssetEntries, AssetReader};
 use risunest_ir::stage::StageError;
 use risunest_ir::{budget::Charge, json::{parse_json, stringify}, Budget, Limits, Text, Value};
@@ -125,7 +124,7 @@ fn distance(left: &[u16], right: &[u16], budget: &Budget) -> Result<usize, Stage
 }
 
 /// A budget for the parts of a list that never reach an evaluation; `MAX_BYTES` bounds them.
-pub(crate) fn scratch() -> Result<Budget, StageError> {
+fn scratch() -> Result<Budget, StageError> {
     Ok(Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: MAX_BYTES, max_text_units: MAX_BYTES, max_values: usize::MAX,
         max_depth: 128, max_work: usize::MAX }, Arc::default())?)
 }
@@ -396,27 +395,16 @@ impl AssetIndex {
     }
 }
 
-/// The lists that the page sent in place of stored ones.
-#[derive(Default)]
-pub(crate) struct UnsavedLists { pub(crate) assets: Vec<Arc<AssetList>>, pub(crate) rules: Vec<Arc<RuleList>> }
-
 /// Where the lists that the records of one evaluation refer to are read.
 #[derive(Clone)]
-pub(crate) struct AssetLists { stored: Arc<StoredConversation>, unsaved: Arc<UnsavedLists> }
+pub(crate) struct AssetLists { stored: Arc<StoredConversation>, unsaved: Arc<Vec<Arc<AssetList>>> }
 
 impl AssetLists {
-    pub(crate) fn new(stored: Arc<StoredConversation>, unsaved: UnsavedLists) -> Self { Self { stored, unsaved: Arc::new(unsaved) } }
-
-    pub(crate) fn rules(&self, owner: RuleOwner) -> Result<Arc<RuleList>, StageError> {
-        match owner {
-            RuleOwner::Stored(position) => self.stored.rules().get(position),
-            RuleOwner::Unsaved(position) => self.unsaved.rules.get(position),
-        }.cloned().ok_or_else(invalid)
-    }
+    pub(crate) fn new(stored: Arc<StoredConversation>, unsaved: Vec<Arc<AssetList>>) -> Self { Self { stored, unsaved: Arc::new(unsaved) } }
 
     pub(crate) fn list(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
         match owner {
-            AssetOwner::Unsaved(position) => self.unsaved.assets.get(position).cloned().ok_or_else(invalid),
+            AssetOwner::Unsaved(position) => self.unsaved.get(position).cloned().ok_or_else(invalid),
             owner => self.stored.list(owner),
         }
     }
@@ -517,4 +505,4 @@ pub(crate) fn unsaved_settings(json: &str, known: &KnownLists, unsaved: &mut Vec
 
 #[cfg(test)]
 #[path = "asset_lists_tests.rs"]
-pub(crate) mod tests;
+mod tests;

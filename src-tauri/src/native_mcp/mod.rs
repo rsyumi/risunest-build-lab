@@ -25,7 +25,7 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tauri::State;
 #[cfg(desktop)]
@@ -136,6 +136,8 @@ pub(crate) struct McpOwner {
     login: Arc<tokio::sync::Mutex<()>>,
 }
 
+static APP: OnceLock<McpOwner> = OnceLock::new();
+
 impl Default for McpOwner {
     fn default() -> Self { Self::with_connector(Arc::new(Http::product), LIMITS) }
 }
@@ -182,8 +184,12 @@ impl McpOwner {
     pub(crate) fn for_app() -> Self {
         let owner = Self::default();
         crate::native_generation::page_model::initialize(&owner);
+        let _ = APP.set(owner.clone());
         owner
     }
+
+    /// The owner of [`Self::for_app`], for a request that has no app handle.
+    pub(crate) fn app() -> Self { APP.get().cloned().unwrap_or_default() }
 
     /// The requests this owner's page serves.
     pub(crate) fn page(&self) -> Arc<PageQueue> { self.page.clone() }

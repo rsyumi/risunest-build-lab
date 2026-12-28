@@ -11,6 +11,9 @@ import { nativeGenerationHostInit, retryNativeEnd } from '../../storage/nativeGe
 import { prepareNativePersistenceValue } from '../../storage/nativePersistenceValue'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
 import { newInlayMetadata } from '../files/inlays'
+import { serveNativeMcpPage } from '../mcp/nativeMcp'
+import { mcpToolsEnabled } from '../mcp/toolUse'
+import { getModuleMcps } from '../modules'
 import { captureStartedHost, templateMonthNames } from '../nativeHostCapture'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
@@ -167,12 +170,15 @@ async function sendNativeAux(
         }
         // A plugin model answers in this page. `requestChatDataMain` blocks only the models plugins register by ID.
         const pluginModel = direct && (selected === 'custom' || (!arg.blockPlugins && selected.startsWith('pluginmodel:::')))
+        const moduleTools = !direct && !arg.risuAccess && (!arg.toolUse || mcpToolsEnabled(db, arg.toolUse)) && getModuleMcps().length > 0
+        const characterId = (arg.currentChar ?? getCurrentCharacter())?.chaId
+        const conversationId = getCurrentChat()?.id
         const request = {
             // A plugin can name any mode or none. `selected` is already the model of what it named.
             requestId: '', mode: requestModes.includes(mode) ? mode : 'submodel', expectedRevision,
             messages: prepareNativePersistenceValue(arg.formated, 'model request'),
             // A caller can still ask for its character after another one was opened.
-            characterId: (arg.currentChar ?? getCurrentCharacter())?.chaId, conversationId: getCurrentChat()?.id,
+            characterId, conversationId,
             effectivePresetId: peekEffectivePresetId(db),
             options: prepareNativePersistenceValue({
                 maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming,
@@ -181,8 +187,8 @@ async function sendNativeAux(
                     genTime: db.genTime ?? 1, nOverrides,
                 }),
                 ...(onText && { acceptStream: true }),
-                // A nested call is never offered the tools of the conversation's MCP modules.
                 ...(arg.risuAccess && { risuAccess: true }),
+                ...(moduleTools && { mcpTools: true }),
                 ...(arg.schema && { schema: arg.schema }),
                 hasCurrentChar: !!arg.currentChar, banCharacterset: sentBans,
             }, 'model request'),
@@ -192,10 +198,11 @@ async function sendNativeAux(
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        const needsHost = arg.risuAccess || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
+        const needsHost = arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
         // A reply in an excluded script is asked again without a limit, by the rules that hold when it is in.
         if (!direct) unwatch = toStore(liveBans).subscribe(() => { void publishBans() })
+        if (moduleTools) serveNativeMcpPage()
         let reply: Reply
         for (let tries = 0; ; tries++) {
             requestId = request.requestId = crypto.randomUUID()
@@ -203,6 +210,7 @@ async function sendNativeAux(
             if (needsHost) {
                 pluginHost = startNativeAuxHost(requestId, {
                     streams: !!onText, beforePlugin: arg.pluginDispatch?.beforePlugin, risuAccess: arg.risuAccess, inlayMetadata,
+                    ...(moduleTools && { moduleTools, target: characterId && conversationId ? { characterId, conversationId } : undefined }),
                 })
                 void pluginHost.finished.catch(error => {
                     if (cancelled) return
