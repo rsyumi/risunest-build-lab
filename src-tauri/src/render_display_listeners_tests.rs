@@ -483,6 +483,34 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
     });
 }
 
+/// Card makers put whole images into their rules.
+#[test]
+fn rules_past_the_memory_of_a_display_apply_to_every_text_of_the_chat() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat((1 << 20) / 12));
+        let rules = |pattern: &str, out: &str| json!([rule(&format!("no {pattern}"), &image), rule(&format!("no other {pattern}"), &image), rule(pattern, out)]);
+        file["base"]["preset"]["regex"] = rules("Hi", "Hey");
+        file["base"]["root"]["modules"][0]["regex"] = rules("Hey", "Hello");
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":rules("\\.", "!")}, "lua":[]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        for index in [1, -1] {
+            let shown = page.show(index, &case["text"]).value;
+            assert_eq!((&shown["text"], shown.get("skipped")), (&json!("Hello!"), None), "{index}");
+        }
+        let context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
+            "totalMessages":page.messages.len(), "index":1, "nativeHistory":{"edits":[]}});
+        let text = crate::text_service::tests::display_text(&page.sessions, &page.access, json!({"context":context, "host":display_host(&expected()),
+            "text":"Hi.", "live":true, "scripts":{"regexExcluded":false, "displayRecovery":false, "pluginEditDisplay":0}}));
+        assert_eq!(text["step"]["text"], "Hello!", "{text}");
+
+        // What a text shows still counts for it.
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule("Hi", &image.repeat(4))]}, "lua":[]});
+        let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi."), &json!(["regex"])));
+    });
+}
+
 /// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
 #[test]
 fn rows_of_one_revision_read_the_records_once() {
@@ -927,5 +955,69 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
+    });
+}
+
+
+/// Ordinary cards: many small rules, long chats, one row after another and three at a time.
+#[test]
+#[ignore]
+fn review_measure_ordinary_cards() {
+    on_stack(|| {
+        let long = format!("\"Good evening,\" she says. {}", "The rain goes on and on. ".repeat(320));
+        let small = |count: usize, matched: usize| -> Vec<Value> {
+            (0..count).map(|index| if index < matched { rule(&format!("(rain|{index}x) goes (on)"), "<b class=\"c$2\">$1</b> goes $2") } else { rule(&match index % 4 {
+                0 => format!("<status{index}>([\\s\\S]*?)</status{index}>"), 1 => format!("\\[img:{index}:(.+?)\\]"),
+                2 => format!("(?<=x{index})\\w+"), _ => format!("word{index}\\b"),
+            }, "<div class=\"panel\" style=\"padding: 4px\">$1</div>") }).collect()
+        };
+        let resident = || std::fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines()
+            .find_map(|line| line.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<usize>().ok())).unwrap_or(0) >> 10;
+        let cases = [("no rule", 30usize, Vec::new()), ("40 rules, 3 match", 30, small(40, 3)), ("240 rules, 3 match", 30, small(240, 3)),
+            ("240 rules, 3 match, 3000 messages", 3000, small(240, 3)), ("1000 rules, none matches", 30, small(1000, 0))];
+        for (name, count, rules) in cases {
+            let messages: Vec<Value> = (0..count).map(|index| json!({"role": if index % 2 == 0 { "user" } else { "char" }, "chatId": format!("m{index}"),
+                "data": format!("{long} {index}")})).collect();
+            let case = json!({"stored":Value::Null, "messages":messages, "character":{"customscript":rules}, "lua":[]});
+            unsafe { libc::malloc_trim(0) };
+            let before = resident();
+            let rows: Vec<i64> = (count as i64 - 24..count as i64).collect();
+            let show = |page: &Page, index: i64| {
+                let data = page.messages[index as usize]["data"].clone();
+                let (request, run) = (page.request(index, &data), page.run_scripts());
+                let started = Instant::now();
+                let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
+                let session = start["session"].as_u64().unwrap_or_else(|| panic!("{start}")) as u32;
+                let ran = page.resume(session, run);
+                let time = started.elapsed().as_secs_f64() * 1000.0;
+                let step = &ran["step"]["value"];
+                assert!(ran["failed"].is_null() && step["skipped"].is_null(), "{}", ran.to_string().chars().take(200).collect::<String>());
+                page.sessions.cancel(session);
+                time
+            };
+            // The first display after the records changed.
+            let mut firsts: Vec<f64> = (0..5).map(|_| { let page = Page::open(&case); let time = show(&page, rows[0]); page.sessions.reset_renderer_session(); time }).collect();
+            firsts.sort_by(f64::total_cmp);
+            let page = Page::open(&case);
+            let mut times: Vec<f64> = rows.iter().map(|index| show(&page, *index)).skip(1).collect();
+            times.sort_by(f64::total_cmp);
+            let started = Instant::now();
+            std::thread::scope(|scope| for worker in 0..3usize {
+                let (page, rows, show) = (&page, &rows, &show);
+                std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || {
+                    for index in rows.iter().skip(worker).step_by(3) {
+                        // Each display of the app has a thread of its own.
+                        std::thread::scope(|scope| { std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, || show(page, *index)).unwrap(); });
+                    }
+                }).unwrap();
+            });
+            let together = started.elapsed().as_secs_f64() * 1000.0;
+            unsafe { libc::malloc_trim(0) };
+            let held = resident();
+            page.sessions.reset_renderer_session();
+            unsafe { libc::malloc_trim(0) };
+            println!("ROW {name}: first {:.1} ms, later {:.2} ms, 24 rows three at a time {together:.0} ms; resident {before} -> {held} MB, after leaving {}",
+                firsts[2], times[times.len() / 2], resident());
+        }
     });
 }
