@@ -36,7 +36,7 @@ fn fixture(family: &str) -> Json {
 
 // The stored records of the database TS read: every setting in the root, and each preset mirror in the bound preset
 // under its preset name, as `setPreset` would leave it.
-fn records(settings: &Json) -> Json {
+pub(crate) fn records(settings: &Json) -> Json {
     let mut preset = json!({});
     for (key, value) in settings.as_object().unwrap() {
         if let Some((_, name)) = MIRRORS.iter().find(|(field, _)| field == key) { preset[*name] = value.clone(); }
@@ -1510,6 +1510,29 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
             assert!(sent.body == requests[0].body, "{model}: a repeat differs");
         }
     }
+}
+
+#[tokio::test]
+async fn a_request_of_the_page_takes_a_large_file_through_a_trigger() {
+    let mut db = database(&records(&json!({"subModel":"gpt4om","openAIKey":"synthetic"})));
+    db["characters"][0]["triggerscript"] = crate::native_generation::owner_tests::first_message_trigger();
+    let (_directory, mut store, intent) = stored(&db);
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]}).to_string();
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.into_bytes()], End::Finish)]).await;
+    // More than one text of a preparation may hold.
+    let url = format!("data:image/png;base64,{}", "A".repeat((60 << 20) / 3 * 4));
+    let messages = json!([{"role":"system","content":"Guide"}, {"role":"user","content":"Look","multimodals":[{"type":"image","base64":url}]}]);
+    let request = page_request("large-file", intent.target.expected_revision, "submodel", &messages, &json!({}));
+    drop(messages);
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("a request with a file");
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let result = prepared.execute(&Cancellation::new(), None).await;
+    assert_eq!(json!(result)["result"], "Seen", "{}", json!(result));
+    let requests = server.requests();
+    let [sent] = requests.as_slice() else { panic!("{} requests", requests.len()) };
+    let body: Json = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["messages"][0]["content"], "Edited");
+    assert!(body["messages"][1]["content"].as_array().unwrap().iter().any(|part| part["image_url"]["url"] == url), "{} bytes", sent.body.len());
 }
 
 #[tokio::test]
