@@ -2521,7 +2521,6 @@ export function createPersistentDataRuntime(
                     // Both sides changed the same place in the open chat. As in a save, its messages are merged by ID, and
                     // an edit made here wins.
                     await coordinator.prepareWindowedRevision(lease.revision, lease)
-                    workingSet.releaseReplacedMessageEditors()
                     if (recovery.owner) coordinator.advanceCommittedRefreshFence(recovery.owner)
                     return project(true)
                 })

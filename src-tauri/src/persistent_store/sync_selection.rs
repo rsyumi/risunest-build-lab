@@ -701,6 +701,31 @@ mod binding_tests {
         assert_eq!(counts.into_iter().collect::<Vec<_>>(), [0, 1], "the stops lie on both sides of the new character");
     }
 
+    // Throwaway: the page that queues the library, while another connection saves between its first read and its first write.
+    #[test]
+    fn review_the_first_publication_is_queued_while_another_connection_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = super::super::PersistentStore::open(dir.path()).unwrap();
+        let mut worker = store.open_native_job_store().unwrap();
+        pending_root_value(&mut store, "before");
+        pending_plugin_value(&mut worker, "before");
+        let old = store.lww_binding_state().unwrap();
+        let header = super::super::lww::Header { binding_authority: old.target_authority, request_id: "first".into() };
+        let target = SyncTarget::Server("server".into());
+        let inspection = inspect(&store, &target);
+        let bound = store.switch_lww_binding(&SwitchBindingRequest {
+            header, expected_selection_epoch: old.selection_epoch, target,
+            inspection_id: Some(inspection), initial_publication: true,
+        }).unwrap();
+        let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
+        let reached = crate::sqlite_open::save_beside_next_write(&store.connection);
+        let queued = store.lww_finish_initial_publication(&header);
+        println!("REVIEW reached {} result {:?}", reached.load(std::sync::atomic::Ordering::Acquire), queued.as_ref().map_err(|error| error.to_string()));
+        println!("REVIEW owed after it {:?}", store.lww_owed_initial_publication().unwrap());
+        println!("REVIEW again {:?}", store.lww_finish_initial_publication(&header).map_err(|error| error.to_string()));
+        assert!(queued.is_ok());
+    }
+
     #[test]
     fn the_first_publication_queues_the_library_and_device_units_saved_before_binding() {
         let dir = tempfile::tempdir().unwrap();
