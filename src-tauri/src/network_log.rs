@@ -115,4 +115,20 @@ mod tests {
         assert!(current.settings().retain);
         current.shutdown();
     }
+
+    #[test]
+    fn review_the_page_shapes_of_a_list_are_read() {
+        let query = |replies: Value| {
+            let mut query = serde_json::json!({ "retained": false, "search": "", "status": "all", "offset": 0 });
+            if !replies.is_null() { query["replies"] = replies; }
+            match serde_json::from_value::<Operation>(serde_json::json!({ "op": "list", "query": query })).unwrap() {
+                Operation::List { query } => format!("{:?}", query.replies),
+                _ => panic!(),
+            }
+        };
+        assert_eq!(query(Value::Null), "Any");
+        assert_eq!(query(serde_json::json!("any")), "Any");
+        assert_eq!(query(serde_json::json!("all")), "All");
+        assert_eq!(query(serde_json::json!({ "one": "reply-a" })), "One(\"reply-a\")");
+    }
 }

@@ -89,6 +89,70 @@ fn retry_operation_survives_storage_and_old_records_remain_readable() {
     assert!(listing.items.iter().all(|item| item.operation_id.as_deref() == Some(operation.to_string().as_str())));
 }
 
+fn reply(f: &Fixture, reply_id: Option<&str>) -> String {
+    let source = Source { name: "synthetic", reply_id };
+    let capture = f.recorder.begin(source, "POST", "https://synthetic.example", &http::HeaderMap::new()).guard();
+    capture.finish("complete");
+    f.detail(&capture).id
+}
+
+#[test]
+fn a_reply_finds_its_own_requests_however_many_others_were_recorded_since() {
+    let f = Fixture::new();
+    f.recorder.configure(Settings { enabled: true, retain: true, recent_count: 100, ..Settings::default() }).unwrap();
+    let first = reply(&f, Some("reply-a"));
+    let other = reply(&f, Some("reply-b"));
+    f.recorder.configure(Settings { enabled: true, recent_count: 100, ..Settings::default() }).unwrap();
+    for _ in 0..100 {
+        reply(&f, None);
+    }
+    let retry = reply(&f, Some("reply-a"));
+    let ids = |replies: Replies| -> Vec<String> {
+        f.recorder.list(Query { replies, ..Query::default() }).unwrap().items.into_iter().map(|item| item.id).collect()
+    };
+    let recent = ids(Replies::Any);
+    assert!(recent.contains(&retry) && !recent.contains(&first));
+    let mut found = ids(Replies::One("reply-a".into()));
+    found.sort();
+    let mut expected = vec![first.clone(), retry.clone()];
+    expected.sort();
+    assert_eq!(found, expected);
+    let mut all = ids(Replies::All);
+    all.sort();
+    expected.push(other);
+    expected.sort();
+    assert_eq!(all, expected);
+    assert!(ids(Replies::One("reply-c".into())).is_empty());
+    let kept = f.recorder.list(Query { retained: true, replies: Replies::One("reply-a".into()), ..Query::default() }).unwrap();
+    assert_eq!(kept.items.iter().map(|item| (item.id.as_str(), item.reply_id.as_deref())).collect::<Vec<_>>(), [(first.as_str(), Some("reply-a"))]);
+}
+
+#[test]
+fn a_kept_log_file_works_in_an_earlier_app_and_back() {
+    let f = Fixture::new();
+    f.enable(true, true);
+    let new = reply(&f, Some("reply-a"));
+    f.recorder.shutdown();
+    let index = f.root.path().join("kept/index.sqlite");
+    let db = rusqlite::Connection::open(&index).unwrap();
+    let mut detail: serde_json::Value = serde_json::from_str(
+        &db.query_row("SELECT detail FROM records WHERE id=?1", [&new], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+    assert_eq!(detail["replyId"], "reply-a");
+    // An earlier app writes nine values without column names, and a record without the reply.
+    let old = uuid::Uuid::new_v4().to_string();
+    detail.as_object_mut().unwrap().remove("replyId");
+    detail["id"] = old.clone().into();
+    db.execute("INSERT OR REPLACE INTO records VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        rusqlite::params![old, 1, "synthetic", "POST", "https://synthetic.example", None::<u16>, "complete", 0, detail.to_string()]).unwrap();
+    drop(db);
+    let reopened = Recorder::open(f.root.path().join("recent"), f.root.path().join("kept")).unwrap();
+    assert_eq!(reopened.record(old).unwrap().reply_id, None);
+    assert_eq!(reopened.list(Query { retained: true, ..Query::default() }).unwrap().items.len(), 2);
+    let replies = reopened.list(Query { replies: Replies::All, ..Query::default() }).unwrap().items;
+    assert_eq!(replies.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), [new.as_str()]);
+    reopened.shutdown();
+}
+
 #[test]
 fn defaults_are_opt_in_and_disabled_capture_does_not_copy_or_enqueue() {
     let f = Fixture::new();
@@ -1336,4 +1400,47 @@ fn oversized_metadata_is_reported_without_stopping_capture() {
     assert_eq!(record.response.status, Some(200));
     assert_eq!(record.capture_error.as_deref(), Some("metadata-limit"));
     assert_eq!(f.snapshot(&c).copy_body(Side::Response).unwrap(), "data: kept\n\n");
+}
+
+// ---- Review: throwaway ----
+#[test]
+fn review_time_of_a_reply_filter_in_a_large_kept_log() {
+    for count in [2_000u64, 4_000, 8_000, 16_000] {
+        let f = Fixture::new();
+        f.enable(true, true);
+        let first = reply(&f, Some("reply-first"));
+        f.recorder.shutdown();
+        let index = f.root.path().join("kept/index.sqlite");
+        let mut db = rusqlite::Connection::open(&index).unwrap();
+        let mut detail: serde_json::Value = serde_json::from_str(
+            &db.query_row("SELECT detail FROM records WHERE id=?1", [&first], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+        // A usual provider answer: about 30 headers, 2.5 KB in all.
+        detail["response"]["headers"] = serde_json::Value::Array((0..30).map(|i| serde_json::json!({"name": format!("x-header-{i}"), "value": "v".repeat(40), "encoding": null})).collect());
+        let transaction = db.transaction().unwrap();
+        for index in 0..count {
+            let id = uuid::Uuid::new_v4().to_string();
+            detail["id"] = id.clone().into();
+            // One request in ten belongs to a reply, the others are sync and page requests.
+            if index % 10 == 0 { detail["replyId"] = format!("reply-{index}").into(); } else { detail.as_object_mut().unwrap().remove("replyId"); }
+            transaction.execute("INSERT INTO records VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                rusqlite::params![id, 2_000_000_000_000i64 + index as i64, "synthetic", "POST", "https://synthetic.example", 200, "complete", 0, detail.to_string()]).unwrap();
+        }
+        transaction.commit().unwrap();
+        drop(db);
+        let reopened = Recorder::open(f.root.path().join("recent"), f.root.path().join("kept")).unwrap();
+        let time = |replies: Replies| {
+            let mut best = f64::MAX;
+            let mut items = 0;
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                items = reopened.list(Query { replies: replies.clone(), ..Query::default() }).unwrap().items.len();
+                best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            (items, best)
+        };
+        println!("REVIEW kept={count} any={:?} one={:?} all={:?} size={} KiB", time(Replies::Any), time(Replies::One("reply-first".into())), time(Replies::All),
+            fs::metadata(&index).unwrap().len() / 1024);
+        assert_eq!(time(Replies::One("reply-first".into())).0, 1);
+        reopened.shutdown();
+    }
 }

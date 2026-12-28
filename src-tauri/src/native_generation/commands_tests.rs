@@ -6922,3 +6922,83 @@ async fn abandoning_execute_during_a_start_trigger_lua_call_stops_the_wait() {
     assert_eq!(server.requests(), 0);
     drop(release);
 }
+
+// ---- Review: throwaway ----
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_a_continued_reply_its_stop_and_a_recorder_that_is_off() {
+    use crate::native_generation::hypa_http_tests::isolate_loopback_test;
+    use risunest_network_log::{Query, Recorder, Replies, Settings, Side};
+    if isolate_loopback_test(concat!(module_path!(), "::review_a_continued_reply_its_stop_and_a_recorder_that_is_off")) { return; }
+    const SECRET: &str = "sk-review-synthetic-abcdefghijklmnopqrstuvwxyz";
+    let directory = tempfile::tempdir().unwrap();
+    let recorder = Recorder::open(directory.path().join("recent"), directory.path().join("retained")).unwrap();
+    recorder.configure(Settings { enabled: true, ..Default::default() }).unwrap();
+    risunest_network_log::install(recorder.clone());
+    let server = serve("200 OK", "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" more\"}}]}\n\ndata: [DONE]\n\n", true).await;
+    let mut seed = fixture();
+    seed["root"]["useStreaming"] = json!(true);
+    seed["root"]["customTokenizer"] = json!("tik");
+    seed["preset"]["aiModel"] = json!("reverse_proxy");
+    seed["preset"]["customAPIFormat"] = json!(0);
+    seed["preset"]["proxyRequestModel"] = json!("custom");
+    seed["preset"]["customProxyRequestModel"] = json!("synthetic-continue");
+    seed["preset"]["proxyKey"] = json!(SECRET);
+    seed["root"]["proxyKey"] = json!(SECRET);
+    seed["preset"]["forceReplaceUrl"] = json!(format!("{}/v1/chat/completions?key={SECRET}", server.origin));
+    seed["conversation"]["message"] = json!([{"role":"user","data":"A little","chatId":"target","time":42}]);
+    seed["character"]["chats"] = json!([seed["conversation"]]);
+    let harness = setup_database(seed["root"].take(), seed["preset"].take(), seed["character"].take());
+    let of = |id: &str| recorder.list(Query { replies: Replies::One(id.into()), ..Query::default() }).unwrap().items;
+    let all = || recorder.list(Query { replies: Replies::All, ..Query::default() }).unwrap().items.len();
+    let any = || recorder.list(Query::default()).unwrap().items.len();
+    let mut ids = Vec::<String>::new();
+    for round in 0..2 {
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({"kind":"continue"});
+        let Reservation::Ticket { ticket, .. } = harness.reserve_request_value(request).await.unwrap() else { panic!() };
+        harness.execute(&ticket).await;
+        server.requested(round + 1).await;
+        server.release_through(round + 1);
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+        let id = harness.messages()[0]["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+        assert!(!ids.contains(&id));
+        let rows = of(&id);
+        assert_eq!(rows.len(), 1, "round {round}");
+        println!("REVIEW url {} status {:?}", rows[0].url, rows[0].status);
+        assert!(!rows[0].url.contains(SECRET));
+        let detail = recorder.record(rows[0].id.clone()).unwrap();
+        println!("REVIEW headers {:?}", detail.request.headers.iter().map(|h| (h.name.as_str(), h.value.as_str())).collect::<Vec<_>>());
+        assert!(!serde_json::to_string(&detail).unwrap().contains(SECRET));
+        for side in [Side::Request, Side::Response] {
+            let text = recorder.snapshot(rows[0].id.clone()).unwrap().copy_body(side).unwrap();
+            assert!(!text.is_empty() && !text.contains(SECRET), "{text}");
+        }
+        ids.push(id);
+    }
+    // The message now names the second round. The first round's request is no longer reached from it.
+    println!("REVIEW first round still recorded: {}, all {}, any {}", of(&ids[0]).len(), all(), any());
+    // A continue that is stopped before its first text leaves the message with the requests it had.
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({"kind":"continue"});
+    let Reservation::Ticket { ticket, .. } = harness.reserve_request_value(request).await.unwrap() else { panic!() };
+    harness.execute(&ticket).await;
+    server.requested(3).await;
+    commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Cancelled);
+    let kept = harness.messages()[0]["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+    println!("REVIEW after the stop the message names round {:?}, its requests {}", ids.iter().position(|id| *id == kept), of(&kept).len());
+    assert_eq!(of(&kept).len(), 1);
+    server.release();
+    // Recording off: nothing is added.
+    recorder.configure(Settings::default()).unwrap();
+    let (before_all, before_any) = (all(), any());
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({"kind":"continue"});
+    let Reservation::Ticket { ticket, .. } = harness.reserve_request_value(request).await.unwrap() else { panic!() };
+    harness.execute(&ticket).await;
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    assert_eq!((all(), any()), (before_all, before_any));
+    let last = harness.messages()[0]["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+    assert!(of(&last).is_empty());
+    recorder.shutdown();
+}
