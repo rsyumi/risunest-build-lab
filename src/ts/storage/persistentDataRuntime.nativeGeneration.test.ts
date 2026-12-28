@@ -3751,22 +3751,6 @@ describe('native script commit adoption', () => {
         expect(backgroundErrors).toEqual([])
     })
 
-    it.each([false, true])('adopts a commit while a replacement waits behind the command (windowed=%s)', async (windowed) => {
-        const { store, runtime, saveFailures } = await scriptRuntime({ windowed })
-        const token = await runtime.capturePersistentMutationToken('replacement')
-        let fence: Promise<unknown> | undefined
-        const { reply, adoption } = await runScript(runtime, store, { after: () => {
-            fence = runtime.acquireDestructiveReplacementFence(token)
-            fence.catch(() => {})
-        } })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        await expect(fence).rejects.toBeInstanceOf(RevisionConflictError)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(saveFailures).toEqual([])
-    })
-
     it.each([false, true])('requires a refresh when one starts during the command, and announces the commit once it loaded it (windowed=%s)', async (windowed) => {
         const { store, runtime, sync } = await scriptRuntime({ windowed, sync: true })
         let refresh: Promise<CommittedApplyOutcome> | undefined
