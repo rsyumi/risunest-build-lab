@@ -1,8 +1,7 @@
-import { language } from 'src/lang'
-import { alertConfirm } from 'src/ts/alert'
 import { DBState } from 'src/ts/stores.svelte'
 import { pickHashRand } from 'src/ts/util'
-import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from '../mcplib'
+import type { MCPTool, RPCToolCallContent } from '../mcplib'
+import { RisuAccessHandler } from './handler'
 
 const moduleNotFound = (id: string): RPCToolCallContent[] => [
   {
@@ -11,11 +10,7 @@ const moduleNotFound = (id: string): RPCToolCallContent[] => [
   }
 ]
 
-export class ModuleHandler extends MCPToolHandler {
-  private promptAccess(tool: string, action: string) {
-    return alertConfirm(language.mcpAccessPrompt.replace('{{tool}}', tool).replace('{{action}}', action))
-  }
-
+export class ModuleHandler extends RisuAccessHandler {
   getTools(): MCPTool[] {
     return [
       {
