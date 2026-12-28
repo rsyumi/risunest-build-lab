@@ -559,7 +559,7 @@ impl Entry {
                     else { return Err(wrong_reply()) };
                 let delivered = row.delivery_text(budget)?;
                 if let (Some(current), Some(native), Some(open)) = (history, &self.native, &records.history) {
-                    let mut renewed = open.renew(&native.shared.conversations, &current).map_err(read_error)?;
+                    let mut renewed = open.renew(&native.shared.conversations, &current, budget).map_err(read_error)?;
                     *conversation = Some(renewed.stored().clone());
                     match row {
                         DisplayRow::Stored(index) => if !renewed.is_message(index, native.chat_id.as_deref())? {
@@ -730,6 +730,9 @@ impl RenderDisplaySessions {
         self.0.conversations.reset();
         self.0.lua.reset();
     }
+
+    /// Lets go of what is kept for the next displays, since a suspended app is ended sooner the more memory it holds.
+    pub(crate) fn release_kept_records(&self) { self.0.conversations.release(); }
 
     pub(crate) fn texts(&self) -> MutexGuard<'_, TextPasses> { self.0.texts.lock().unwrap_or_else(PoisonError::into_inner) }
 

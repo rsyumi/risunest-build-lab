@@ -494,7 +494,7 @@ async fn every_press_does_what_the_typescript_press_did() {
             continue;
         };
         // The page shows it once the run has ended.
-        if let Some(message) = &end.listener_error { events.push(json!({ "kind": "dialog", "type": "error", "msg": format!("Lua (editInput)\n{message}") })); }
+        for error in &end.listener_notice.errors { let message = &error.message; events.push(json!({ "kind": "dialog", "type": "error", "msg": format!("Lua (editInput)\n{message}") })); }
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
@@ -665,12 +665,17 @@ async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
         script("listenEdit('editInput', function(id, text) alertNormal(id, text)\nerror('edit boom') end)"),
         script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
     ]);
+    let module = script("listenEdit('editInput', function() error('module boom') end)");
+    database["modules"] = json!([{ "id": "failing", "name": "Synthetic module", "trigger": [module] }]);
+    database["enabledModules"] = json!(["failing"]);
+    let name = database["characters"][0]["name"].clone();
     let (_directory, store) = stored_database(database);
     let (page, _, capture) = page(&store, case);
     let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
     let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_error.as_deref(), end.timed_out, end.stopped),
-        (Some("Hello [next]"), Some("[string \"...\"]:2: edit boom"), false, false));
+    assert_eq!((end.text.as_deref(), end.timed_out, end.stopped), (Some("Hello [next]"), false, false));
+    assert_eq!(json!(end.listener_notice), json!({ "errors": [{ "script": name, "message": "[string \"...\"]:2: edit boom" },
+        { "script": "Synthetic module", "message": "[string \"...\"]:1: module boom" }] }));
     assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 
@@ -755,6 +760,38 @@ async fn a_trigger_search_past_a_limit_is_reported_and_the_trigger_goes_on() {
     let end = ended(&reply);
     assert_eq!((end.text.as_deref(), end.regex_timed_out, &end.error, &end.failed), (Some("Hello"), true, &None, &None));
     assert_eq!(conversation(&lock(&store))["scriptstate"]["$found"], "0");
+}
+
+/// A press that ends without a word of a stopped search leaves it to the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_stopped_in_a_press_that_was_left_is_reported_by_the_next_press() {
+    use crate::{native_generation::stopped_search, render_display_regex::run_limits};
+    let _documents = DOCUMENTS.read().await;
+    let oracle = Oracle::read();
+    let (case, result) = oracle.find("during-leave");
+    let expected = [("stopped", false), ("ran", true), ("ran", false)].map(|(end, told)| (json!(end), told));
+    let mut seen = Vec::new();
+    // A page that another test loads in between empties the memory.
+    for attempt in 0..3 {
+        let pattern = format!("(?=a)a|#press {attempt}");
+        let mut database = oracle.database(result);
+        let mut triggers = case["character"]["triggerscript"].clone();
+        triggers[0]["effect"].as_array_mut().unwrap().insert(0, json!({ "type": "v2RegexTest", "valueType": "value", "value": "ab", "regexType": "value",
+            "regex": pattern, "flagsType": "value", "flags": "", "outputVar": "found", "indent": 0 }));
+        database["characters"][0]["triggerscript"] = triggers;
+        let (_directory, store) = stored_database(database);
+        stopped_search::pattern(run_limits(None), &pattern, "", "ab", 0);
+        let mut presses = Vec::new();
+        for leaves in [true, false, false] {
+            let (page, action, capture) = page(&store, case);
+            if !leaves { *page.during.lock().unwrap() = None; }
+            let reply = page.press(&action, capture).await;
+            presses.push((outcome(ended(&reply)), ended(&reply).regex_timed_out));
+        }
+        if presses == expected { return; }
+        seen.push(presses);
+    }
+    panic!("{seen:?}");
 }
 
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.

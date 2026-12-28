@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { get } from 'svelte/store'
 import { language } from '../../lang'
-import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
@@ -13,6 +12,7 @@ import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
 import { interruptedMessage, unsupportedInteractionMessage } from '../process/nativeRefusalMessage'
 import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
+import { showScriptErrors } from '../process/scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings } from './deviceSettings'
@@ -97,17 +97,11 @@ function errorName(error: unknown): string {
 }
 
 function reportInputNotices(reply: NativeInputReply) {
-    for (const [notice, message] of [
-        [reply.luaInputTriggerNotice, language.risuNest.luaInputTriggerError],
-        [reply.luaInputNotice, language.risuNest.luaInputError],
-    ] as const) {
-        if (!notice) continue
-        try {
-            if (notice.kind === 'timeout') noticeScriptTimeout(false)
-            else alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
-        } catch (error) { console.error(error) }
-    }
-    if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
+    try {
+        showScriptErrors(language.risuNest.luaInputTriggerError, reply.luaInputTriggerNotice)
+        showScriptErrors(language.risuNest.luaInputError, reply.luaInputNotice)
+        if (reply.luaInputTriggerNotice?.timedOut || reply.luaInputNotice?.timedOut) noticeScriptTimeout(false)
+    } catch (error) { console.error(error) }
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -144,7 +138,7 @@ async function untilWritable(runtime: PersistentDataRuntime, submit: NativeInput
         runtime.waitForNativeGenerationTarget(submit.target), runtime.waitForStalledNativeRecovery(submit.target),
     ]), submit.generation?.signal)
     if (stopped(submit)) return ended(null)
-    if (held === 'stalled') return ended(stalledRecoveryMessage())
+    if (held === 'stalled' || held === 'stalled-reply') return ended(stalledRecoveryMessage(held))
     if (held === 'fenced') return ended(language.chatConversationActionFailed)
     return await runtime.receiveInterrupted() ? ended(language.risuNest.nativeGeneration.receiveInterrupted) : null
 }
@@ -201,6 +195,8 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
             reportInputNotices(reply)
         }
+        // Native tells this once, so it is shown also when the send was stopped meanwhile.
+        if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.

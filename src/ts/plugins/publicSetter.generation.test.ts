@@ -442,7 +442,11 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         })
         const sending = generate()
         await projected.promise
-        const session = getActiveConversationSession()!
+        // A setter that changes only fields leaves a partly loaded chat as it is, so the edit loads the chat itself.
+        const loading = getActiveConversationSession() ? null : acquireCompleteConversation('edit-message', captureSelectedConversationTarget()!)
+        if (loading) releaseProjection.resolve()
+        const lease = await loading
+        const session = lease?.session ?? getActiveConversationSession()!
         const before = session.generationInvalidationVersion
         if (change === 'an unrelated edit') {
             session.replaceRange(session.positionAt(2), 1, [{ ...initialChat.message[2], data: 'Unrelated edit' }])
@@ -454,6 +458,7 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
             expect(session.version).toBeGreaterThan(version)
             expect(session.generationInvalidationVersion).toBe(before)
         }
+        lease?.release()
         releaseProjection.resolve()
         provider.resolve()
         await expect(pendingWrite).resolves.toBeUndefined()

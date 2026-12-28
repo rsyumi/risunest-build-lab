@@ -187,7 +187,7 @@ impl OwnerHost {
     }
 
     pub(super) fn with_regex_notice(mut self, notice: Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.regex_limits = Some(Arc::new(OutputLimits::new(Some(notice))));
+        self.regex_limits = Some(crate::render_display_regex::run_limits(Some(notice)));
         self
     }
 
