@@ -49,7 +49,6 @@ fn settings(fixture: &Value, layers: &[&Value], b: &Budget) -> Settings {
         translator: text(pick("translator"), b),
         input_language: text(pick("translatorInputLanguage"), b),
         ai_model: text(pick("aiModel"), b),
-        use_plain_fetch: flag(pick("usePlainFetch")),
         deepl_key: text(need(deepl, "key", b), b),
         deepl_free_api: flag(need(deepl, "freeApi", b)),
         deeplx_url: get(deeplx, "url", b).filter(|url| !matches!(url, Value::Null)).map(|url| text(url, b)),

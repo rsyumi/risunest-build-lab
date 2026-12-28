@@ -6,17 +6,17 @@ use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::{modules::{module_lorebooks, SelectedModules}, preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::{engine::JsPatternEngine, runner::{OutputLimits, Untold}};
+use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
 use std::borrow::Cow;
 use std::sync::Arc;
 
 /// The patterns of lorebook keys. A key past a native limit matches nothing for the rest of the run, as a script rule
-/// past one is left out, and the notice of `limits` tells of it, or else the reply of the run.
-pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits>, untold: Untold }
+/// past one is left out, and `limits` give the notice.
+#[derive(Default)]
+pub(crate) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
 
 impl KeyPatterns {
-    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { engine: JsPatternEngine::default(), limits, untold: Untold::default() } }
-    pub(crate) fn with_untold(self, untold: &Untold) -> Self { Self { untold: untold.clone(), ..self } }
+    pub(crate) fn new(limits: Arc<OutputLimits>) -> Self { Self { limits, ..Self::default() } }
 }
 
 struct KeyPattern { pattern: Option<LimitedPattern> }
@@ -35,8 +35,8 @@ impl Pattern for KeyPattern {
 impl PatternEngine for KeyPatterns {
     fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
         let pattern = match self.engine.compile(source, flags, budget) {
-            Ok(pattern) => Some(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.untold.clone())),
-            Err(StageError::Unsupported(_)) => { self.limits.tell(&self.untold); None }
+            Ok(pattern) => Some(LimitedPattern::new(pattern, source, flags, self.limits.clone(), Arc::default())),
+            Err(StageError::Unsupported(_)) => { self.limits.tell(); None }
             Err(error) => return Err(error),
         };
         Ok(Box::new(KeyPattern { pattern }))
