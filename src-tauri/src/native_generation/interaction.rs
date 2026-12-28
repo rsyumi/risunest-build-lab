@@ -45,7 +45,6 @@ use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, L
 use risunest_ir::writes::Writes;
 use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
-use risunest_regex::runner::Untold;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, LuaSource, SimilaritySearch, TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -253,8 +252,6 @@ struct Run {
     note: OnceLock<StoredNote>,
     /// The message edits of a segment before the last one were refused.
     refused: AtomicBool,
-    /// The searches of the trigger that a limit left out, which the end tells of.
-    untold: Untold,
     shared: Mutex<Shared>,
     changed: Condvar,
     notify: Notify,
@@ -289,12 +286,6 @@ impl Run {
     }
 
     fn cancelled(&self) -> bool { self.operation.cancel().is_cancelled() }
-
-    /// `end` as the page gets it. A run that was left tells of no stopped search, so a later one does.
-    fn ending(&self, end: End) -> End {
-        let regex_timed_out = !end.stopped && self.untold.tell();
-        End { regex_timed_out, ..end }
-    }
 
     /// Hands a segment over and waits until it is stored. The last one ends the run without the wait.
     fn publish(&self, segment: Segment) -> Result<(), StageError> {
@@ -350,15 +341,14 @@ impl Drop for Taken<'_> {
 impl Taken<'_> {
     fn stored(mut self, revision: Option<(i64, Vec<String>)>) -> InteractionReply {
         let segment = self.segment.take().expect("the segment is taken once");
-        let end = segment.end.map(|end| self.run.ending(end));
-        let reply = match (revision, end.clone()) {
+        let reply = match (revision, segment.end.clone()) {
             (Some((revision, affected_unit_keys)), end) => InteractionReply::Committed { revision, affected_unit_keys, end },
             (None, Some(end)) => InteractionReply::Done { end },
             (None, None) => InteractionReply::Pending,
         };
         let mut shared = self.run.lock();
         shared.committed = Some((segment.number, reply.clone()));
-        shared.stage = match end {
+        shared.stage = match segment.end {
             Some(end) => Stage::Done(Outcome::End(end)),
             None if self.run.cancelled() => Stage::Done(Outcome::End(End::stopped())),
             None => Stage::Running,
@@ -654,13 +644,13 @@ struct Handler { trigger: usize, code: Text, low_level: bool }
 struct Listeners { codes: Vec<(Text, bool)>, text: String }
 
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, cut: DependencyCut, input: Option<Listeners> },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, regex_stopped: Arc<AtomicBool>, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
 type ManualRun = TriggerRun<super::cbs::ScopedText, Counter, triggers::Patterns, super::rng::SharedRng, RandomIds<OsEntropy>>;
 
-struct Program { work: Work, records: LuaRecords, ran: bool, untold: Untold }
+struct Program { work: Work, records: LuaRecords, ran: bool }
 
 fn manual_request(name: &str, id: Option<&str>, budget: &Budget) -> Result<TriggerRequest, StageError> {
     Ok(TriggerRequest { mode: TriggerMode::Manual, display: None, manual_name: Some(Text::from_str(name, budget)?), display_mode: false,
@@ -764,8 +754,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let untold = Untold::default();
-            let patterns = triggers::Patterns::new(None).with_untold(&untold);
+            let patterns = triggers::Patterns::new(None);
+            let regex_stopped = patterns.stopped();
             let run = TriggerRun::new(trigger, text, counter, patterns, runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls().with_loop_pauses();
             let run = if searches {
@@ -773,11 +763,11 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                     env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
                 run.with_similarity(search)
             } else { run };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran, untold });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), regex_stopped, cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
-    Ok(Program { work, records, ran, untold: Untold::default() })
+    Ok(Program { work, records, ran })
 }
 
 /// How far a finished run's writes go.
@@ -889,10 +879,11 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
-        let Program { work, mut records, ran, .. } = program;
-        let mut text = None;
+        let Program { work, mut records, ran } = program;
+        let (mut text, mut regex_stopped) = (None, Arc::default());
         let verdict = match work {
-            Work::Trigger { request, run, cut, input } => {
+            Work::Trigger { request, run, regex_stopped: stopped, cut, input } => {
+                regex_stopped = stopped;
                 match self.trigger(request, *run, cut, &mut records)
                     .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
                     Ok(edited) => { text = edited; Verdict::Whole(None) }
@@ -909,7 +900,8 @@ impl Thread {
         let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
+        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire),
+            regex_timed_out: regex_stopped.load(Ordering::Relaxed), text,
             listener_notice: self.listener_notice.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
@@ -1546,7 +1538,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
         ledger.note = Note::read(stored_note(&snapshot.history.conversation), snapshot.root.get("authorNotePresets"), operation.budget())?;
         ledger.fences = record_units(selected_persona_id(&snapshot.root, &snapshot.history.conversation)).map(|unit| (unit, None)).collect();
         let user_name = prepare::names(&snapshot, &db, operation.budget()).map_err(admission_error)?.user_name;
-        let port = finish.port();
+        let port = Arc::new(HostPort::clone(&finish.port()).with_mcp());
         let env = Env { page: port.preparing(), port, snapshot, db, user_name, operation: operation.clone(), host, cache,
             transport: OwnerLimits::production().transport, reads };
         let program = admit(&env, action, RunEntropy::new(&draws))?;
@@ -1554,7 +1546,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     })();
     let (env, program) = match admitted { Ok(admitted) => admitted, Err(error) => return Ok(Err(declined(failure_name(&error)))) };
     let run = Arc::new(Run { target, existence, base: Mutex::new(base), operation, halt: Arc::default(), note: OnceLock::new(),
-        refused: AtomicBool::new(false), untold: program.untold.clone(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
+        refused: AtomicBool::new(false), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger, rows: None, timed_out: Arc::default(),
         listener_notice: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }),
@@ -1566,9 +1558,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
             .unwrap_or_else(|_| Outcome::End(End { ran: true, failed: Some("panic".into()), ..End::default() }));
         let mut shared = thread.run.lock();
         // The last segment, once handed over, ends the run when it is stored.
-        if matches!(shared.stage, Stage::Running | Stage::Waiting) {
-            shared.stage = Stage::Done(match outcome { Outcome::End(end) => Outcome::End(thread.run.ending(end)), declined => declined });
-        }
+        if matches!(shared.stage, Stage::Running | Stage::Waiting) { shared.stage = Stage::Done(outcome); }
         drop(shared);
         thread.run.tell();
     }))))

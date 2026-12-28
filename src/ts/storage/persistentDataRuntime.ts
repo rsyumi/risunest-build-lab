@@ -5,7 +5,7 @@ import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection
 import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { mergeUnsavedMessages } from './unsavedMessageMerge'
 import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasCommittedWorkingSetContinuation, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
-import { captureEntryValue, captureRootEntries, changedRootKeys, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
+import { captureEntryValue, captureRootEntries, changedRootKeys, derivedBaselineValue, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import {
     NativeGenerationGuard,
@@ -2860,7 +2860,7 @@ export function createPersistentDataRuntime(
                 derivedKeys = changedRootKeys(beforeDerive, afterDerive)
                 for (const key of derivedKeys) {
                     const root = projectionBaseline.root as unknown as Record<string, unknown>
-                    if (afterDerive.has(key)) root[key] = afterDerive.get(key)
+                    if (afterDerive.has(key)) root[key] = derivedBaselineValue(key, root[key], beforeDerive.get(key), afterDerive.get(key))
                     else delete root[key]
                 }
                 coordinator.ensureDefaultPersona()

@@ -1,13 +1,33 @@
 //! The tool entries of a send: the selected modules' `mcp.url` values that `connectMCPs`
 //! (`src/ts/process/mcp/mcp.ts`) tries to use, classified from the stored records before any effect.
 
-use super::inputs::{PreparationError, PreparationSnapshot};
-use super::prepare::AdmissionStage;
+use super::cbs::HostCapture;
+use super::inputs::{array, budget_error, effective_settings, PreparationError, PreparationSnapshot};
+use super::prepare::{ir_value, AdmissionStage, PREPARATION_LIMITS};
 use super::profile::{Profile, SendTarget};
 use risunest_ir::json::parse_json_text;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
-use risunest_records::modules::SelectedModules;
+use risunest_records::modules::{ModuleSources, SelectedModules};
+use std::sync::{atomic::AtomicBool, Arc};
+
+/// The kinds of native requests that each have a switch for the tools of the modules. The page has the switches of the
+/// requests it makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolUse { Chat, Script, Memory, Emotion }
+
+impl ToolUse {
+    /// The stored switch, or its value in a library without one (`src/ts/process/mcp/toolUse.ts`).
+    pub(super) fn enabled(self, root: &serde_json::Value) -> bool {
+        let (key, default) = match self {
+            Self::Chat => ("risunestMcpChat", true),
+            Self::Script => ("risunestMcpScript", true),
+            Self::Memory => ("risunestMcpMemory", false),
+            Self::Emotion => ("risunestMcpEmotion", false),
+        };
+        root[key].as_bool().unwrap_or(default)
+    }
+}
 
 /// The `internal:` clients `createInternalMCP` creates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,15 +172,67 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
     Ok(Some(if http { Kind::Remote { url: String::from_utf16_lossy(&client.units().collect::<Vec<_>>()) } } else { Kind::Unusable(NOT_HTTP) }))
 }
 
-/// The selection the send's tool owner starts from.
-pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, targets: &[SendTarget<'_>], stage: AdmissionStage, budget: &Budget)
-    -> Result<ToolSelection, PreparationError> {
-    let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
-    let mut selection = selection(modules, registered, budget).map_err(|error| match error {
+fn selection_error(error: StageError) -> PreparationError {
+    match error {
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("tool-entries".into()),
-    })?;
+    }
+}
+
+fn registered(host: Option<&HostCapture>) -> Option<&[String]> {
+    host.and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice())
+}
+
+/// The tools of a request beside the chat reply, with `db` the effective settings. It adds no call-only entry.
+pub(super) fn auxiliary(snapshot: &PreparationSnapshot, db: &serde_json::Value, host: Option<&HostCapture>)
+    -> Result<ToolSelection, PreparationError> {
+    use serde_json::{json, Value as Json};
+    let (modules, personas) = (array(&snapshot.root["modules"]), array(&snapshot.root["personas"]));
+    if !modules.iter().chain(personas.iter().map(|persona| &persona["embeddedModule"])).any(|module| module["mcp"].is_object()) {
+        return Ok(ToolSelection::default());
+    }
+    // Only what selects a module and names its server, not the contents of every stored module.
+    let pick = |value: &Json, names: &[&str]| match value.as_object() {
+        Some(record) => Json::Object(names.iter().filter_map(|name| Some(((*name).to_owned(), record.get(*name)?.clone()))).collect()),
+        None => Json::Null,
+    };
+    let module = |module: &Json| pick(module, &["id", "namespace", "mcp"]);
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
+    let stored = |value: Json| ir_value(&value, 0, &budget).map_err(budget_error);
+    let root = stored(json!({
+        "enabledModules": snapshot.root["enabledModules"], "modules": modules.iter().map(module).collect::<Vec<_>>(),
+        "personas": personas.iter().map(|persona| {
+            let mut record = pick(persona, &["id"]);
+            if persona["embeddedModule"].is_object() { record["embeddedModule"] = module(&persona["embeddedModule"]); }
+            record
+        }).collect::<Vec<_>>(),
+    }))?;
+    let character = stored(pick(&snapshot.history.character, &["modules"]))?;
+    let conversation = stored(pick(&snapshot.history.conversation, &["modules", "bindedPersona"]))?;
+    let integration = stored(db["moduleIntergration"].clone())?;
+    let sources = ModuleSources::for_conversation(&root, &character, &conversation, &budget).map_err(budget_error)?;
+    let modules = SelectedModules::capture(&sources, Some(&integration), &budget).map_err(selection_error)?;
+    selection(&modules, registered(host), &budget).map_err(selection_error)
+}
+
+/// Whether the requests of `tool_use` offer a tool in the conversation of `snapshot`.
+pub(super) fn offered(tool_use: ToolUse, snapshot: &PreparationSnapshot) -> bool {
+    tool_use.enabled(&snapshot.root) && effective_settings(snapshot).and_then(|db| auxiliary(snapshot, &db, snapshot.host.as_ref()))
+        .is_ok_and(|tools| !tools.entries.is_empty())
+}
+
+/// Whether a request beside the chat reply has the page serve the MCP owner's requests.
+pub(super) fn auxiliary_needs_mcp_page(snapshot: &PreparationSnapshot, db: &serde_json::Value) -> bool {
+    [ToolUse::Script, ToolUse::Memory, ToolUse::Emotion].into_iter().any(|tool_use| tool_use.enabled(&snapshot.root))
+        && auxiliary(snapshot, db, snapshot.host.as_ref()).is_ok_and(|tools| tools.needs_mcp_page())
+}
+
+/// The selection the send's tool owner starts from. A send without tools keeps the clients of the selected servers.
+pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, targets: &[SendTarget<'_>], stage: AdmissionStage, budget: &Budget)
+    -> Result<ToolSelection, PreparationError> {
+    let mut selection = selection(modules, registered(snapshot.host.as_ref()), budget).map_err(selection_error)?;
+    if !ToolUse::Chat.enabled(&snapshot.root) { selection.entries.clear(); }
     if let AdmissionStage::Preview { body } = stage {
         // Only the request of a body preview shows tools, and only these transports write them. A later target is
         // reached when an earlier one answers with a blank or a failure.

@@ -69,7 +69,7 @@ import { capturePersistentRoot, createPersistentDataRuntime as createRuntime, ty
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
-import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
+import { keepRootChangeLog, nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
 import { createAppearancePreset } from '../gui/appearancePresets'
 import { PluginStorageObservation, setPluginStorageReloadHandler, StalePluginStorageError } from '../plugins/pluginStorageProtection'
 import { prepareUpstreamImport } from './importedIdentity'
@@ -1549,6 +1549,7 @@ function installNativeReceive(store: PersistentDataStore, invoke: (command: stri
     onTestFinished(() => { receiveInvoke.mockReset() })
     const sqlite = new SqlitePersistentDataStore()
     Object.assign(store, { nativeReceive: sqlite.nativeReceive })
+    keepRootChangeLog(store)
     store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
     store.lwwBindingState = async () => ({ targetAuthority: '1' })
     return sqlite
@@ -1667,6 +1668,7 @@ describe('received changes around the selected character or conversation', () =>
      * So does a kept receive whose records cannot be read.
      */
     function refuseCommitsBesideReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
+        keepRootChangeLog(store)
         const write = store.commit.bind(store)
         store.commit = async commit => {
             const kept = await ipc('pds_native_receive_recover') as { state: { phase: string }; damaged?: boolean }[]
@@ -2463,6 +2465,45 @@ describe('received changes around the selected character or conversation', () =>
         const root = (await store.readRoot()).value
         expect(root.appearancePresets).toMatchObject([preset])
         expect(root.appearancePresets).toHaveLength(1)
+    })
+
+    it.each([
+        ['preset', 'presets', 'botPresetsId'], ['persona', 'personas', 'selectedPersona'], ['appearance-preset', 'appearancePresets', 'appearancePresetId'],
+    ] as const)('stays on the %s it fell back to when a later receive reorders them', async (kind, order, selection) => {
+        const { store, runtime } = await receiveRuntime(false, 0)
+        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
+        const remove = (id: string): PersistentUnitMutation => ({ key: JSON.stringify(['exists', kind, id]), type: 'delete' })
+        const receive = (unitMutations: PersistentUnitMutation[]) => receiveNativeCommit(store, runtime, { unitMutations }, unitMutations.map(unit => unit.key))
+        const existing = kind === 'appearance-preset' ? [] : [kind]
+        await receive([
+            ...['a', 'b', 'c'].flatMap(id => [set(['exists', kind, id], true), set([kind, id, 'name'], id)]),
+            ...existing.map(remove), set(['order', order], ['a', 'b', 'c']), set(['root', selection], 'b'),
+        ])
+        const list = () => getDatabase()[order === 'presets' ? 'botPresets' : order] as { id?: string }[]
+        const selected = () => list()[getDatabase()[selection]].id
+        expect(selected()).toBe('b')
+        await receive([remove('b'), set(['order', order], ['a', 'c'])])
+        expect(selected()).toBe('a')
+        await receive([set(['order', order], ['c', 'a']), set(['root', 'classicMaxWidth'], true)])
+        expect(getDatabase().classicMaxWidth).toBe(true)
+        expect(list().map(({ id }) => id)).toEqual(['c', 'a'])
+        expect(selected()).toBe('a')
+    })
+
+    it('keeps the look of the last appearance preset when another device deletes it', async () => {
+        const { store, runtime } = await receiveRuntime(false, 0)
+        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
+        const receive = (unitMutations: PersistentUnitMutation[]) => receiveNativeCommit(store, runtime, { unitMutations }, unitMutations.map(unit => unit.key))
+        const { id, ...fields } = createAppearancePreset('Last', { id: 'last', customCSS: '.last{}' })
+        await receive([
+            set(['exists', 'appearance-preset', id], true), set(['order', 'appearancePresets'], [id]), set(['root', 'appearancePresetId'], id),
+            ...Object.entries(fields).map(([field, value]) => set(['appearance-preset', id, field], value)),
+        ])
+        expect(getDatabase().customCSS).toBe('.last{}')
+        await receive([{ key: JSON.stringify(['exists', 'appearance-preset', id]), type: 'delete' }, set(['order', 'appearancePresets'], [])])
+        expect(getDatabase()).toMatchObject({ appearancePresets: [], customCSS: '.last{}' })
+        await receive([set(['root', 'customCSS'], '.received{}')])
+        expect(getDatabase().customCSS).toBe('.received{}')
     })
 
     it.each([['root', false], ['history', false], ['history', true]] as const)('rebases a pending windowed message edit across a native %s change (generation drain=%s)', async (change, drain) => {
