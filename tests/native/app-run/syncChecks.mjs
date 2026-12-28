@@ -29,15 +29,24 @@ async function startWay(port) {
             })
         }
     })
-    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
+    const listen = at => new Promise((accept, reject) => { server.once('error', reject); server.listen(at, '127.0.0.1', accept) })
+    await listen(0)
+    const own = server.address().port
     const drop = () => { for (const pair of pairs) for (const socket of pair) socket.destroy(); pairs.clear() }
     return {
-        endpoint: `http://127.0.0.1:${server.address().port}`,
+        endpoint: `http://127.0.0.1:${own}`,
         /** `open`, `closed` or `silent`. What was lost on the way does not come later. */
         set(next) {
             const before = state
             state = next
             if (before === 'silent' || next === 'closed') drop()
+        },
+        /** Nobody listens at the address until the returned call. */
+        async leave() {
+            const left = new Promise(accept => server.close(accept))
+            drop()
+            await left
+            return () => listen(own)
         },
         close() { drop(); server.close() },
     }
@@ -171,6 +180,7 @@ async function works(s, name) {
     await timed('setting', () => stillSaves(s))
     return times
 }
+const unavailable = 'The sync server is unavailable.'
 const quick = times => assert.ok(Object.values(times).every(ms => ms < 12_000), `everything works at once: ${JSON.stringify(times)}`)
 const syncNow = async s => {
     await syncPage(s)
@@ -257,7 +267,7 @@ const receives = [
             await s.clear()
             const times = await works(s, 'ENDED')
             quick(times)
-            await s.dialog('The sync server is unavailable.', () => s.choose('OK'), 40_000)
+            await s.dialog(unavailable, () => s.choose('OK'), 40_000)
             const toldMs = Date.now() - from
             s.way.set('open')
             await syncNow(s)
@@ -296,6 +306,35 @@ const receives = [
             return { endMs }
         } finally {
             s.way.set('open')
+            await done()
+        }
+    }],
+    ['19.6 the app starts beside a server that refuses the connection', async s => {
+        await s.at('long', 'long-b')
+        await quiet(s)
+        const done = s.expect()
+        await s.app.close()
+        const back = await s.way.leave()
+        try {
+            const from = Date.now()
+            await s.app.launch()
+            await s.ready([[unavailable, 'OK']])
+            const startMs = Date.now() - from
+            assert.ok(startMs < 15_000, `the start took ${startMs} ms`)
+            await until(async () => {
+                await s.clear([[unavailable, 'OK']])
+                return s.app.evaluate(text => __appRun.dialogs.some(dialog => dialog.text.includes(text)), unavailable)
+            }, 'the notice about the server')
+            await until(() => s.app.evaluate(() => __appRun.all('[data-plugin-startup]').length === 0), 'the plugins, which need no server now')
+            const times = await works(s, 'REFUSED')
+            quick(times)
+            await back()
+            await s.peer.app.placed?.()
+            await syncNow(s)
+            await same(s)
+            return { startMs, times }
+        } finally {
+            await back().catch(() => {})
             await done()
         }
     }],
