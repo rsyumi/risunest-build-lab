@@ -10,6 +10,10 @@ import {
   encodeNativeCommit,
   type CommitEnvelope,
 } from "../../src/ts/storage/nativeCommitTransport";
+import { executeNativeRegexBatch } from "../../src/ts/process/nativeRegexBatch";
+import { classifyRegexSafePlan } from "../../src/ts/process/regexSafePlan";
+import { getRegexExecutionPlan } from "../../src/ts/process/regexExecutionPlan";
+import { makeRegexFixture } from "../../src/ts/process/tests/phase1Fixtures";
 import fixture from "../../src-tauri/fixtures/persistent-fixture.json";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -212,5 +216,32 @@ async function reload() {
     finalHash: await digest(final.value.message[0].data),
   };
 }
+async function regex() {
+  await guard();
+  const data = makeRegexFixture(500, 256 * 1024);
+  const plan = getRegexExecutionPlan(data.scripts, "editoutput");
+  const safe = classifyRegexSafePlan(plan, data.input);
+  check(safe.accepted, "fixture must use safe regex plan");
+  const samples = [];
+  for (let repeat = -2; repeat < 20; repeat++) {
+    let expected = data.input;
+    const startJs = performance.now();
+    for (const entry of plan.entries)
+      expected = expected.replace(
+        new RegExp(entry.pattern, entry.flags),
+        entry.replacement,
+      );
+    const jsMs = performance.now() - startJs;
+    const startNative = performance.now();
+    const result = await executeNativeRegexBatch(safe.plan, data.input);
+    const nativeMs = performance.now() - startNative;
+    check(
+      result.data === expected && !result.errors.length,
+      "regex oracle mismatch",
+    );
+    if (repeat >= 0) samples.push({ jsMs, nativeMs });
+  }
+  return { passed: true, samples };
+}
 
-export { persistence, reload, guard, check, pause, initialize };
+export { persistence, reload, regex, guard, check, pause, initialize };
