@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "formats-seoul",
+      "timeZone": "Asia/Seoul",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-summer-seoul",
+      "timeZone": "Asia/Seoul",
+      "now": 1784133296789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-new-york",
+      "timeZone": "America/New_York",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-summer-new-york",
+      "timeZone": "America/New_York",
+      "now": 1784133296789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-adelaide",
+      "timeZone": "Australia/Adelaide",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-summer-adelaide",
+      "timeZone": "Australia/Adelaide",
+      "now": 1784133296789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-kathmandu",
+      "timeZone": "Asia/Kathmandu",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-summer-kathmandu",
+      "timeZone": "Asia/Kathmandu",
+      "now": 1784133296789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-utc",
+      "timeZone": "UTC",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "formats-summer-utc",
+      "timeZone": "UTC",
+      "now": 1784133296789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor _, days in ipairs({ 0, -150, -300, 20 }) do\n    local time = os.time() + days * 86400\n    for option in ('aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYz%'):gmatch('.') do show(os.date('%' .. option, time)) end\n    for option in ('Ec EC Ex EX Ey EY Od Oe OH OI Om OM OS Ou OU OV Ow OW Oy'):gmatch('%S+') do show(os.date('%' .. option, time)) end\n    show(os.date('!%c %z %Z', time), os.date('100%% %H-%M', time), os.date('', time))\nend\nshow(os.date() == os.date('%c'), os.date('%c', tostring(os.time())) == os.date('%c'))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "times-seoul",
+      "timeZone": "Asia/Seoul",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nlocal names = { 'year', 'month', 'day', 'hour', 'min', 'sec', 'yday', 'wday', 'isdst' }\nlocal function fields(parts) for _, name in ipairs(names) do show(parts[name]) end end\nfor _, days in ipairs({ 0, -150, -200, 25 }) do\n    local time = os.time() + days * 86400\n    local parts = os.date('*t', time)\n    fields(parts) fields(os.date('!*t', time))\n    show(os.time(parts) - time, math.type(os.time(parts)))\nend\nfor _, parts in ipairs({\n    { year = 2026, month = 1, day = 1 },\n    { year = 2026, month = 6, day = 30, hour = 0 },\n    { year = 2025, month = 14, day = -3, hour = 25, min = -5, sec = 3700 },\n    { year = '2026', month = ' 3 ', day = 4.0, hour = '0x10' },\n    { year = 2026, month = 1, day = 15, isdst = true },\n    { year = 2026, month = 7, day = 15, isdst = false },\n    { year = 2026, month = 7, day = 15, isdst = true },\n    { year = 2026, month = 1, day = 15, isdst = false } }) do show(os.time(parts)) fields(parts) end\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "times-new-york",
+      "timeZone": "America/New_York",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nlocal names = { 'year', 'month', 'day', 'hour', 'min', 'sec', 'yday', 'wday', 'isdst' }\nlocal function fields(parts) for _, name in ipairs(names) do show(parts[name]) end end\nfor _, days in ipairs({ 0, -150, -200, 25 }) do\n    local time = os.time() + days * 86400\n    local parts = os.date('*t', time)\n    fields(parts) fields(os.date('!*t', time))\n    show(os.time(parts) - time, math.type(os.time(parts)))\nend\nfor _, parts in ipairs({\n    { year = 2026, month = 1, day = 1 },\n    { year = 2026, month = 6, day = 30, hour = 0 },\n    { year = 2025, month = 14, day = -3, hour = 25, min = -5, sec = 3700 },\n    { year = '2026', month = ' 3 ', day = 4.0, hour = '0x10' },\n    { year = 2026, month = 1, day = 15, isdst = true },\n    { year = 2026, month = 7, day = 15, isdst = false },\n    { year = 2026, month = 7, day = 15, isdst = true },\n    { year = 2026, month = 1, day = 15, isdst = false },\n    { year = 2026, month = 3, day = 8, hour = 2, min = 30 },\n    { year = 2026, month = 11, day = 1, hour = 1, min = 30 },\n    { year = 2026, month = 11, day = 1, hour = 1, min = 30, isdst = true },\n    { year = 2026, month = 11, day = 1, hour = 1, min = 30, isdst = false } }) do show(os.time(parts)) fields(parts) end\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "times-adelaide",
+      "timeZone": "Australia/Adelaide",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nlocal names = { 'year', 'month', 'day', 'hour', 'min', 'sec', 'yday', 'wday', 'isdst' }\nlocal function fields(parts) for _, name in ipairs(names) do show(parts[name]) end end\nfor _, days in ipairs({ 0, -150, -200, 25 }) do\n    local time = os.time() + days * 86400\n    local parts = os.date('*t', time)\n    fields(parts) fields(os.date('!*t', time))\n    show(os.time(parts) - time, math.type(os.time(parts)))\nend\nfor _, parts in ipairs({\n    { year = 2026, month = 1, day = 1 },\n    { year = 2026, month = 6, day = 30, hour = 0 },\n    { year = 2025, month = 14, day = -3, hour = 25, min = -5, sec = 3700 },\n    { year = '2026', month = ' 3 ', day = 4.0, hour = '0x10' },\n    { year = 2026, month = 1, day = 15, isdst = true },\n    { year = 2026, month = 7, day = 15, isdst = false },\n    { year = 2026, month = 7, day = 15, isdst = true },\n    { year = 2026, month = 1, day = 15, isdst = false },\n    { year = 2026, month = 10, day = 4, hour = 2, min = 30 },\n    { year = 2026, month = 4, day = 5, hour = 2, min = 30 } }) do show(os.time(parts)) fields(parts) end\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "weeks",
+      "timeZone": "UTC",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nfor year = 2015, 2042 do\n    for _, day in ipairs({ { 1, 1 }, { 1, 2 }, { 1, 3 }, { 1, 4 }, { 2, 29 }, { 12, 28 }, { 12, 29 }, { 12, 30 }, { 12, 31 } }) do\n        show(os.date('!%G-%V-%u %g %U %W %j %D', os.time({ year = year, month = day[1], day = day[2] })))\n    end\nend\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "errors",
+      "timeZone": "UTC",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\ntry(function() local time = os.time({}) return time end)\ntry(function() local time = os.time({ year = 2026, day = 1 }) return time end)\ntry(function() local time = os.time({ year = 2026, month = 1, day = 'x' }) return time end)\ntry(function() local time = os.time({ year = 2026, month = 1, day = 1.5 }) return time end)\ntry(function() local time = os.time({ year = 1 << 40, month = 1, day = 1 }) return time end)\ntry(function() local time = os.time({ year = 2026, month = 1, day = 1, hour = {} }) return time end)\ntry(function() local time = os.time({ year = 400000, month = 1, day = 1 }) return time end)\ntry(function() local time = os.time({ year = 1969, month = 12, day = 31, hour = 23, min = 59, sec = 59 }) return time end)\ntry(function() local time = os.time('x') return time end)\nfor _, format in ipairs({ '%Ez', '%Q and more', '%', '%O', '%E' }) do try(function() local text = os.date(format) return text end) end\ntry(function() local text = os.date({}) return text end)\ntry(function() local text = os.date('*t', 'x') return text end)\ntry(function() local text = os.date('%Y', 1.5) return text end)\ntry(function() local text = os.date('*tx', 0) return text end)\ntry(function() local text = os.date(7, 0) return text end)\ntry(function() local span = os.difftime(5) return span end)\nshow(os.difftime(9, 4), math.type(os.difftime(9, 4)), math.type(os.time()), math.type(os.clock()), os.clock() >= 0)\nshow(os.time({ year = 50, month = 1, day = 1 }), os.time({ year = 2000, month = 1, day = 1, hour = 0 }), os.date('!%c', 0), os.date('!%c', -86400 * 400))\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "libraries",
+      "timeZone": "UTC",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\nshow(io.write('a', 1, 2.5):write('b') ~= nil, io.stdout:write('c') ~= nil, io.stderr:write('d') ~= nil)\ntry(function() local file = io.write({}) return file end)\ntry(function() local file = io.write('a', nil) return file end)\nshow((debug.traceback('boom'):gsub('\\n.*', '')), debug.traceback('boom'):match('\\n([^\\n]*)'), type(debug.traceback()), type(debug.traceback({})))\nshow((select(2, xpcall(function() error('inside', 0) end, debug.traceback)):gsub('\\n%s.*', '')))\nshow(collectgarbage('count') > 0, math.type(collectgarbage('count')), type(collectgarbage('step')), collectgarbage(), collectgarbage('collect'))\nshow(collectgarbage('isrunning'), collectgarbage('stop'), collectgarbage('isrunning'), collectgarbage('restart'), collectgarbage('isrunning'))\nshow(collectgarbage('incremental'), collectgarbage('generational'), collectgarbage('incremental'))\nshow(collectgarbage('setpause', 150), collectgarbage('setpause', 200), collectgarbage('setstepmul', 100))\ntry(function() local result = collectgarbage('x') return result end)\ntry(function() local result = collectgarbage({}) return result end)\nreturn table.concat(out, '|')"
+    },
+    {
+      "id": "modules",
+      "timeZone": "UTC",
+      "now": 1796871845789,
+      "code": "local out = {}\nlocal function show(...) for index = 1, select('#', ...) do out[#out + 1] = tostring((select(index, ...))) end end\nlocal function try(run) local ok, message = pcall(run) show(ok, (tostring(message):gsub('^[^\\n]-:%d+: ', ''))) end\ntry(function() local module = require('nope') return module end)\nout[#out] = out[#out]:match('^[^\\n]*\\n[^\\n]*')\ntry(function() local module = require({}) return module end)\npackage.preload['synthetic.one'] = function(name) return { name = name } end\npackage.preload.two = function() end\nshow(require('synthetic.one').name, require('synthetic.one') == require('synthetic.one'), require('two'), package.loaded.two)\nshow(package.loaded.json == require('json'), package.loaded.string == string, package.loaded.os == os, type(package.path))\npackage.loaded.held = 'value' show(require('held'))\nshow(dofile('json.lua').encode({ 1, 'a' }), type(loadfile('json.lua')))\nshow(loadfile('nope.lua'))\ntry(function() local result = dofile('nope.lua') return result end)\nreturn table.concat(out, '|')"
+    }
+  ]
+}
