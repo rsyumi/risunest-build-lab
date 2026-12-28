@@ -87,7 +87,7 @@ impl SyncError {
 }
 /// Client-side waits, another library operation that has not finished yet and
 /// ordering outcomes, whatever their status.
-pub(crate) const TRANSIENT_CODES: [&str; 15] = [
+pub(crate) const TRANSIENT_CODES: [&str; 16] = [
     "cancelled",
     "library-operation-busy",
     "server-sync-busy",
@@ -103,6 +103,8 @@ pub(crate) const TRANSIENT_CODES: [&str; 15] = [
     "operation-history-expired",
     "state-pin-expired",
     "journal-floor",
+    // A file of a received page has no grant of the server any more. The next receive asks for one.
+    "receive-needs-custody",
 ];
 /// Transport failures, client-side waits, server load, another library
 /// operation that has not finished yet and ordering outcomes are worth another
@@ -159,7 +161,8 @@ impl From<crate::persistent_store::StoreError> for SyncError {
             crate::persistent_store::StoreError::RevisionConflict { .. } => {
                 Self::new("local-revision-changed", 409)
             }
-            crate::persistent_store::StoreError::Validation { message } if matches!(message.as_str(), "accepted-clock-correction-required" | "incoming-clock-skew" | "clock-skew" | "equal-stamp-integrity" | "writer-collision" | "binding-authority-changed") => Self::new(message,409),
+            crate::persistent_store::StoreError::Validation { message } if message.starts_with("native-receive-") ||
+                matches!(message.as_str(), "accepted-clock-correction-required" | "incoming-clock-skew" | "clock-skew" | "equal-stamp-integrity" | "writer-collision" | "binding-authority-changed") => Self::new(message,409),
             crate::persistent_store::StoreError::DiskFull { message, .. } => Self::caused("local-storage-full", 507, message),
             crate::persistent_store::StoreError::Store { message } => Self::caused("local-storage", 503, message),
             crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::AssetInventoryBusy => Self::new("library-operation-busy", 409),
@@ -239,6 +242,7 @@ mod classification_tests {
             ("local-revision-changed", 409),
             ("remote-catch-up-required", 409),
             ("device-operation-active", 409),
+            ("receive-needs-custody", 409),
         ] {
             assert!(
                 SyncError::new(code, status).retryable,
