@@ -6,7 +6,7 @@ use super::{
     memory_retrieval::local_chat,
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
-    owner::{HypaProgress, HypaProgressSink, OwnerHost},
+    owner::{HypaProgress, HypaProgressSink, OwnerHost, OwnerLimits},
     lua_admission::{self, LuaRecords},
     lua_models::ModelHost,
     prepare::{self, AdmissionStage, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
@@ -14,7 +14,7 @@ use super::{
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Limits, OwnedVec, Text, Value};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
@@ -32,6 +32,12 @@ fn operation_slots() -> Arc<Semaphore> {
 
 pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
     Operation::new_with_liveness(operation_slots(), prepare::PREPARATION_LIMITS, live)
+}
+
+/// For the model request of a script, which may be as large as every other request.
+pub(super) fn admit_request() -> Result<Operation, Failure> {
+    let Limits { max_json_bytes, max_text_units, .. } = OwnerLimits::production().compat;
+    Operation::new(operation_slots(), Limits { max_json_bytes, max_text_units, ..prepare::PREPARATION_LIMITS })
 }
 
 pub(super) fn admit_tool(budget: &Budget) -> Result<Operation, Failure> {
@@ -563,7 +569,7 @@ pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => unavailable(),
-        HostAnswer::Limit => failed("Local embedding exchange exceeded its size limit."),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("Local embedding exchange exceeded its size limit."),
         HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid local embedding response."),
     }
 }
@@ -585,7 +591,7 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
             if let Some(lost) = lost { lost(); }
             return Err(StageError::Cancelled.into());
         }
-        HostAnswer::Limit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
+        HostAnswer::Limit | HostAnswer::RequestLimit => Text::from_str("DistilBART exchange exceeded its size limit.", budget)?,
         _ => Text::from_str("Invalid DistilBART response.", budget)?,
     };
     Ok(HostReply::Failed { message })
@@ -628,7 +634,7 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
         HostAnswer::Value(value) => Ok((HostReply::Value(value), None)),
         HostAnswer::Failed { message } => Ok((HostReply::Failed { message }, Some(("thrown", true)))),
         HostAnswer::Lost | HostAnswer::Cancelled => failed(PLUGIN_LOST, "lost", true),
-        HostAnswer::Limit => failed("plugin-limit", "limit", false),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("plugin-limit", "limit", false),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
     }
 }
@@ -667,7 +673,7 @@ pub(super) async fn trigger_page_call(port: &HostPort, call: HostCall, cancel: &
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
         HostAnswer::Lost | HostAnswer::Cancelled => Err(StageError::Cancelled),
-        HostAnswer::Limit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
+        HostAnswer::Limit | HostAnswer::RequestLimit => Err(StageError::Limit(Cow::Borrowed("page-call"))),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => Err(StageError::Invalid(Cow::Borrowed("page-call-result"))),
     }
 }

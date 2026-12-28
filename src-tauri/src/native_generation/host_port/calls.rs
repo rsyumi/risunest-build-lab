@@ -139,6 +139,9 @@ impl fmt::Debug for HostCall {
     }
 }
 
+/// The failure detail of a [`HostAnswer::RequestLimit`], which the page words with the size that fits.
+pub(in crate::native_generation) const REQUEST_LIMIT: &str = "request-limit";
+
 pub(crate) enum HostAnswer {
     Unchanged,
     Value(Value),
@@ -146,6 +149,8 @@ pub(crate) enum HostAnswer {
     Fallback { text: Text },
     Invalid,
     Limit,
+    /// The request that a plugin was to read does not fit in one call. The page never saw it.
+    RequestLimit,
     Lost,
     Cancelled,
 }
@@ -163,6 +168,7 @@ impl fmt::Debug for HostAnswer {
             Self::Fallback { text } => f.debug_struct("Fallback").field("text_units", &text.len_units()).finish(),
             Self::Invalid => f.write_str("Invalid"),
             Self::Limit => f.write_str("Limit"),
+            Self::RequestLimit => f.write_str("RequestLimit"),
             Self::Lost => f.write_str("Lost"),
             Self::Cancelled => f.write_str("Cancelled"),
         }

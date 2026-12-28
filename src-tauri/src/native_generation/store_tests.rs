@@ -845,7 +845,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(), reply_place: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None,
+            records_written: Vec::new(), reply_place: None, graph_entries: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None,
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -5862,7 +5862,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
-        edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
+        edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None, graph_entries: None });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
@@ -6043,27 +6043,52 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
     run_in_restarted_process(TEST, directory.path());
 }
 
-const SCRIPT_GRAPH: &str = r#"[{"name":"S","summary":"script","connections":[]}]"#;
+fn graph_of(names: &str) -> String {
+    let entries = names.chars().map(|name| {
+        let summary = match name { 'A' => "first", 'B' => "second", _ => "script" };
+        format!(r#"{{"name":"{name}","summary":"{summary}","connections":[]}}"#)
+    });
+    format!("[{}]", entries.collect::<Vec<_>>().join(","))
+}
 
 fn graph_names(chat: &Value) -> Vec<String> {
     let graph: Value = serde_json::from_str(chat["scriptstate"]["$graphmem_graph"].as_str().unwrap()).unwrap();
     graph.as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect()
 }
 
-// Another writer stored an entry before the Stop. The settle after it writes the graph again, with what a running tool added.
+// Another writer changes the variables before the Stop and between it and the end of the round, in which a running tool can
+// add B. `later`: B was written after that change.
 #[test]
-fn the_settle_after_a_stop_keeps_the_graph_entry_of_another_writer() {
-    for (preview, second) in [(true, false), (false, false), (true, true), (false, true)] {
-        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
-        let (owner, _) = issued(&mut store, &intents[0]);
-        variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
-        let closing = graph_stream_closing(preview, true, false);
-        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
-        assert_eq!(graph_names(&effects_conversation(&store)), ["S", "A"], "at the Stop, preview={preview}");
-        let late = graph_stream_closing(false, true, second);
-        store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
-            closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
-        assert_eq!(graph_names(&effects_conversation(&store)), if second { &["S", "A", "B"][..] } else { &["S", "A"] }, "preview={preview}");
+fn the_settle_after_a_stop_keeps_what_another_writer_changed_and_the_late_entry() {
+    let cases = [
+        // Before the Stop, after it, another variable, later, without B, with B.
+        ("S", None, false, false, "SA", "SAB"), ("S", None, true, false, "SA", "SAB"), ("A", None, true, false, "A", "AB"),
+        ("S", Some("SAT"), false, false, "SAT", "SATB"), ("S", Some("S"), false, false, "S", "SB"), ("", Some("AT"), false, false, "AT", "ATB"),
+        ("S", Some(""), false, false, "", ""), ("S", Some(""), false, true, "", "B"),
+    ];
+    for (before, after, other, later, alone, extended) in cases {
+        for (preview, second) in [(true, false), (false, false), (true, true), (false, true)] {
+            let row = format!("before={before} after={after:?} other={other} later={later} preview={preview}");
+            let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+            let (owner, _) = issued(&mut store, &intents[0]);
+            if !before.is_empty() { variable_map(&mut store, json!({"$graphmem_graph":graph_of(before)})); }
+            let closing = graph_stream_closing(preview, true, false);
+            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+            let stopped = effects_conversation(&store);
+            assert_eq!(graph_names(&stopped).concat(), if before == "A" { "A".into() } else { format!("{before}A") }, "at the Stop, {row}");
+            let mut variables = stopped["scriptstate"].clone();
+            if let Some(after) = after { variables["$graphmem_graph"] = json!(graph_of(after)); }
+            if other { variables["$other"] = json!("changed"); }
+            if after.is_some() || other { variable_map(&mut store, variables); }
+            let mut late = graph_stream_closing(false, true, second);
+            Arc::make_mut(late.variables.as_mut().unwrap()).written_at.insert("graphmem_graph".into(), if later { u64::MAX } else { 1 });
+            store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
+                closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
+            let chat = effects_conversation(&store);
+            assert_eq!(graph_names(&chat).concat(), if second { extended } else { alone }, "{row}");
+            assert_eq!(chat["scriptstate"].get("$other").is_some(), other, "{row}");
+            assert_eq!(chat["toolCalls"].get("write_b").is_some(), second, "{row}");
+        }
     }
 }
 
@@ -6098,7 +6123,7 @@ fn a_restart_keeps_the_graph_entries_of_the_reply_and_what_another_writer_change
         let save = |store: &mut PersistentStore, sequence, saved: StreamClosing|
             assert!(store.generation_save_stream_partial(&owner, &lifecycle, sequence, saved.output.as_ref().unwrap(), saved.variables.as_deref()).unwrap());
         save(&mut store, 1, closing(true, false));
-        set_graph(&mut store, SCRIPT_GRAPH);
+        set_graph(&mut store, &graph_of("S"));
         if stop { store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing(false, false)))).unwrap(); }
         else { save(&mut store, 2, closing(true, true)); }
         if cleared { set_graph(&mut store, "[]"); }
