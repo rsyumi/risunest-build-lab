@@ -33145,6 +33145,12 @@
       "sha256": "4c0918f1154d928d1a0c4abcc6a9d9164711e7d8c7bc1768fcea3d162dbafd3f"
     },
     {
+      "path": "tests/browser/zzv/try2.txt",
+      "mode": "100644",
+      "bytes": 209679,
+      "sha256": "03d465c9dfe33de442db670adf2cfab0a3ab0d6e94672a6d7bcfe33a115fb380"
+    },
+    {
       "path": "tests/buildLocal.node-test.mjs",
       "mode": "100644",
       "bytes": 2848,
