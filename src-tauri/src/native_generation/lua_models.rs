@@ -12,7 +12,7 @@ use risunest_ir::stage::{HostReply, InlayAnswer, InlayMedia, StageError, SubRequ
 use risunest_ir::{json, provider::OutputShape, Budget, OwnedVec, Text, Value as Ir};
 use risunest_native_lua_experimental::HostValue;
 use serde_json::Value;
-use std::{borrow::Cow, cell::OnceCell, future::Future, pin::Pin, rc::Rc, sync::Arc, task::{Context, Poll}};
+use std::{borrow::Cow, cell::OnceCell, future::Future, pin::Pin, rc::Rc, task::{Context, Poll}};
 
 type Answer = Result<HostAnswer, StageError>;
 
@@ -119,7 +119,7 @@ pub(super) fn serve<'a>(mut call: ModelCall, snapshot: &'a PreparationSnapshot, 
     let operation = Rc::new(OnceCell::new());
     let started = operation.clone();
     let pending = async move {
-        let operation = preparation_owner::admit(Arc::new(())).map_err(|_| StageError::Limit("lua-model".into()))?;
+        let operation = preparation_owner::admit_request().map_err(|_| StageError::Limit("lua-model".into()))?;
         let _ = started.set(operation.clone());
         request(call, plan, &user_name, host, transport, &operation).await
     }.boxed_local();
@@ -237,12 +237,14 @@ fn stage_error(error: OwnerError) -> StageError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_generation::{aux_request::tests::plugin_capture, cbs::{HostCapture, PluginCapture}, host_port::HostExchange,
-        owner::OwnerLimits, prepare::PREPARATION_LIMITS};
+    use crate::native_generation::{aux_request::tests::{plugin_capture, records}, cbs::{HostCapture, PluginCapture}, host_port::HostExchange,
+        ollama_transport_tests::generation::loopback::{self, respond, End}, owner::OwnerLimits, owner_tests::first_message_trigger,
+        prepare::PREPARATION_LIMITS};
+    use crate::native_media::SendMedia;
     use crate::persistent_store::generation::preparation_tests::{database, stored};
     use risunest_ir::chat::Role;
     use serde_json::json;
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     #[tokio::test]
     async fn a_call_its_script_has_left_gives_the_page_back() {
@@ -276,5 +278,37 @@ mod tests {
         }
         assert_eq!(ended, [asked[0]]);
         assert_ne!(asked[0], asked[1]);
+    }
+
+    #[tokio::test]
+    async fn a_script_sends_a_file_as_large_as_every_other_request_may() {
+        let reply = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]}).to_string();
+        let server = loopback::serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.into_bytes()], End::Finish)]).await;
+        let mut db = database(&records(&json!({"subModel":"gpt4om","openAIKey":"synthetic"})));
+        db["characters"][0]["triggerscript"] = first_message_trigger();
+        let (_directory, mut store, intent) = stored(&db);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        // As base64 more than one text of a preparation may hold.
+        const FILE: usize = 60 << 20;
+        let mut host = OwnerHost::new("Synthetic").unwrap();
+        host.openai_test_url = Some(format!("{}/v1/chat/completions", server.origin));
+        host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(SendMedia::Stored { kind: "image".into(), mime: "image/png".into(), bytes: vec![0; FILE],
+            width: Some(1), height: Some(1) })));
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+        let text = |value: &str| Text::from_str(value, &budget).unwrap();
+        let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(), view: None,
+            messages: vec![ModelMessage { role: Role::System, content: text("Guide"), inlays: Vec::new() },
+                ModelMessage { role: Role::User, content: text("Look"), inlays: vec![text("photo")] }] };
+        let cancel = Cancellation::new();
+        let served = serve(call, &snapshot, ModelHost { host: &host, port: None, lost: None }, &budget, OwnerLimits::production().transport, &cancel, None);
+        let Served::Pending(answer) = served else { panic!("the model answers without the page") };
+        let answer = answer.await;
+        assert!(matches!(answer, Ok(HostAnswer::ModelObject { success: true, .. })), "{answer:?}");
+        let requests = server.requests();
+        let [sent] = requests.as_slice() else { panic!("{} requests", requests.len()) };
+        let body: Value = serde_json::from_slice(&sent.body).unwrap();
+        assert_eq!(body["messages"][0]["content"], "Edited");
+        let url = body["messages"][1]["content"].as_array().unwrap().iter().find_map(|part| part["image_url"]["url"].as_str()).unwrap();
+        assert_eq!(url.len(), "data:image/png;base64,".len() + FILE / 3 * 4);
     }
 }
