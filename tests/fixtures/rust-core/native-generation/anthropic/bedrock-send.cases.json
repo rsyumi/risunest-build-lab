@@ -1,0 +1,223 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        {
+          "id": "persona-a",
+          "name": "Synthetic user",
+          "personaPrompt": "Synthetic persona.",
+          "note": "",
+          "icon": ""
+        }
+      ],
+      "aiModel": "inactive-root-model",
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "loadouts": []
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "claude-sonnet-4-6",
+      "mainPrompt": "Synthetic main.",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 1000,
+      "temperature": 100,
+      "top_p": 1,
+      "top_k": 0,
+      "thinkingTokens": null,
+      "thinkingType": "budget",
+      "adaptiveThinkingEffort": "high",
+      "promptTemplate": null,
+      "promptPreprocess": false,
+      "formatingOrder": [
+        "main",
+        "description",
+        "personaPrompt",
+        "chats",
+        "lastChat",
+        "jailbreak",
+        "lorebook",
+        "globalNote",
+        "authorNote"
+      ]
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "Synthetic description.",
+      "firstMessage": "Synthetic greeting.",
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": [],
+      "scriptstate": {}
+    },
+    "messages": [
+      {
+        "role": "user",
+        "data": "First question.",
+        "chatId": "message-a"
+      },
+      {
+        "role": "char",
+        "data": "First answer.",
+        "chatId": "message-b"
+      },
+      {
+        "role": "user",
+        "data": "Second question.",
+        "chatId": "message-c"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "bedrock-us",
+      "nowMs": 1767225600000,
+      "preset": {
+        "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0"
+      },
+      "root": {
+        "requestRetrys": 0
+      },
+      "expectPath": "/model/us.anthropic.claude-opus-4-1-20250805-v1:0/invoke"
+    },
+    {
+      "id": "bedrock-global-thinking",
+      "preset": {
+        "aiModel": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "maxContext": 8192,
+        "maxResponse": 4096,
+        "thinkingTokens": 2048,
+        "temperature": 45,
+        "top_k": 20,
+        "top_p": 0.75
+      },
+      "root": {
+        "requestRetrys": 0,
+        "useStreaming": true,
+        "claudeRetrivalCaching": true
+      },
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Synthetic thought."
+              },
+              {
+                "type": "text",
+                "text": "Synthetic reply."
+              }
+            ]
+          }
+        }
+      ],
+      "nowMs": 1767225600000,
+      "expectPath": "/model/global.anthropic.claude-sonnet-4-5-20250929-v1:0/invoke"
+    },
+    {
+      "id": "bedrock-non-ok",
+      "failure": true,
+      "root": {
+        "requestRetrys": 1,
+        "antiServerOverloads": true
+      },
+      "replies": [
+        {
+          "kind": "json",
+          "status": 529,
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Synthetic overload."
+            }
+          }
+        }
+      ],
+      "attempts": 2,
+      "repeatReply": true,
+      "nowMs": 1767225600000,
+      "preset": {
+        "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0"
+      },
+      "expectPath": "/model/us.anthropic.claude-opus-4-1-20250805-v1:0/invoke"
+    },
+    {
+      "id": "bedrock-error",
+      "failure": true,
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "error": {
+              "message": "Synthetic failure."
+            }
+          }
+        }
+      ],
+      "nowMs": 1767225600000,
+      "preset": {
+        "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0"
+      },
+      "root": {
+        "requestRetrys": 0
+      },
+      "expectPath": "/model/us.anthropic.claude-opus-4-1-20250805-v1:0/invoke"
+    },
+    {
+      "id": "bedrock-empty",
+      "failure": true,
+      "replies": [
+        {
+          "kind": "json",
+          "body": {
+            "content": []
+          }
+        }
+      ],
+      "nowMs": 1767225600000,
+      "preset": {
+        "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0"
+      },
+      "root": {
+        "requestRetrys": 0
+      },
+      "expectPath": "/model/us.anthropic.claude-opus-4-1-20250805-v1:0/invoke"
+    },
+    {
+      "id": "bedrock-invalid-key",
+      "failure": true,
+      "credential": "invalid",
+      "attempts": 0,
+      "nowMs": 1767225600000,
+      "preset": {
+        "aiModel": "anthropic.claude-opus-4-1-20250805-v1:0"
+      },
+      "root": {
+        "requestRetrys": 0
+      },
+      "expectPath": "/model/us.anthropic.claude-opus-4-1-20250805-v1:0/invoke"
+    }
+  ]
+}

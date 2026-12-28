@@ -78,7 +78,7 @@ export async function bootstrapPersistentDatabase(
                 pluginStorageMeta: _pluginStorageMeta,
                 ...storedRoot
             } = database
-            return projectScalableRevision(dependencies, storedRoot, revision)
+            return await projectScalableRevision(dependencies, storedRoot, revision)
         }
         return { database, revision }
     }
@@ -92,28 +92,9 @@ export async function bootstrapPersistentDatabase(
         return { database, revision: active.revision }
     }
 
-    const preparedRoot = await dependencies.prepareRoot(active.value)
+    const root = await dependencies.prepareRoot(active.value)
     trace?.phase('projection', active.revision)
-    return projectScalableRevision(dependencies, preparedRoot, active.revision)
-}
-
-function canonicalizePresetSelection(
-    catalog: PresetCatalog,
-    root: PersistentRoot,
-): PersistentRoot {
-    if (
-        (typeof root.botPresetsId === 'number' && root.botPresetsId < 0) ||
-        catalog.items.some((item) => typeof root.botPresetsId === 'string' ? item.id === root.botPresetsId : item.configuredIndex === root.botPresetsId)
-    ) {
-        return root
-    }
-    const first = [...catalog.items].sort(
-        (left, right) => left.configuredIndex - right.configuredIndex,
-    )[0]
-    return {
-        ...root,
-        botPresetsId: first?.id ?? '',
-    }
+    return await projectScalableRevision(dependencies, root, active.revision)
 }
 
 async function projectScalableRevision(
@@ -121,14 +102,16 @@ async function projectScalableRevision(
     root: PersistentRoot,
     revision: DataRevision,
 ): Promise<{ database: Database; revision: DataRevision }> {
-    const [characters, presets] = await Promise.all([
-        queryAllCharacterSummaries(dependencies.store, revision, dependencies.catalogPageSize ?? BOOTSTRAP_CATALOG_PAGE_SIZE),
-        readSelectedPreset(dependencies.store, revision, root),
-    ])
+    const characters = await queryAllCharacterSummaries(
+        dependencies.store,
+        revision,
+        dependencies.catalogPageSize ?? BOOTSTRAP_CATALOG_PAGE_SIZE,
+    )
+    const presets = await readSelectedPreset(dependencies.store, revision, root.botPresetsId)
     return {
         revision,
         database: dependencies.projectScalableWorkingSet!({
-            root: presets.root,
+            root: presets.selection === root.botPresetsId ? root : { ...root, botPresetsId: presets.selection },
             characters,
             presetCatalog: presets.catalog,
             activePreset: presets.active,
@@ -163,27 +146,32 @@ async function queryAllCharacterSummaries(
     return characters
 }
 
+/** Reads the preset catalog and the selected body. A selection the catalog lacks falls back to the first preset. */
 async function readSelectedPreset(
     store: PersistentDataStore,
     revision: DataRevision,
-    prepared: PersistentRoot,
+    selection: PersistentRoot['botPresetsId'],
 ): Promise<{
-    root: PersistentRoot
     catalog: PresetCatalog
+    selection: PersistentRoot['botPresetsId']
     active: ScalableBootstrapProjection['activePreset']
 }> {
     const catalog = await store.queryPresets()
     assertRevision(revision, catalog.revision)
-    const root = canonicalizePresetSelection(catalog, prepared)
-    const configuredIndex = root.botPresetsId
-    const summary = catalog.items.find((item) => typeof configuredIndex === 'string' ? item.id === configuredIndex : item.configuredIndex === configuredIndex)
-    if (!summary) return { root, catalog, active: null }
+    let summary = catalog.items.find((item) => typeof selection === 'string' ? item.id === selection : item.configuredIndex === selection)
+    if (!summary && !(typeof selection === 'number' && selection < 0)) {
+        summary = [...catalog.items].sort(
+            (left, right) => left.configuredIndex - right.configuredIndex,
+        )[0]
+        selection = summary?.id ?? ''
+    }
+    if (!summary) return { catalog, selection, active: null }
     const preset = await store.readPreset(summary.id)
     if (!preset) throw new Error(`Preset ${summary.id} was not found`)
     assertRevision(revision, preset.revision)
     return {
-        root,
         catalog,
+        selection,
         active: { summary, value: preset.value },
     }
 }

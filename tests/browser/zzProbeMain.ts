@@ -4,7 +4,7 @@ import ZzHost from './ZzHost.svelte'
 import { extra, host } from './zzState.svelte'
 import { PersistentConversationViewportSource, SynchronousSessionConversationViewportSource } from '../../src/ts/conversationViewportSource'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
-const startNativeLiveReply: any = () => { throw new Error('no live reply here') }
+import { startNativeLiveReply } from '../../src/ts/process/nativeLiveReply.svelte'
 import { DBState } from '../../src/ts/stores.svelte'
 
 type Row = { id: string; height: number; role?: string; kind?: string; ms?: number }
