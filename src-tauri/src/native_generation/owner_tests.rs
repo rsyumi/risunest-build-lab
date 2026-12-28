@@ -5859,7 +5859,8 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
 fn begin_receive(store: &mut PersistentStore) -> receive_batches::Capability {
     let source = receive_batches::Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
     let candidate = store.prepare_native_receive(&source).unwrap();
-    store.begin_local_native_receive(&receive_batches::BeginRequest { candidate: candidate.clone(), source, native_baseline: None }).unwrap();
+    let request = receive_batches::BeginRequest { candidate: candidate.clone(), source, native_baseline: None };
+    store.waiting_for_admission(|store| store.begin_local_native_receive(&request)).unwrap();
     assert!(store.generation_blocking_receive().unwrap().is_some());
     candidate
 }
@@ -5942,6 +5943,41 @@ async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it
         }
         assert_send_effects(&harness, since);
     }
+}
+
+// A receive that starts after a segment has looked for one would refuse the commit of that segment.
+#[tokio::test]
+async fn no_receive_starts_between_the_look_of_a_send_and_its_commit() {
+    let server = serve(vec![reply(r#""Done.""#, None)]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let since = now_millis();
+    let ticket = harness.reserve();
+    let started = Arc::new(Mutex::new(Vec::new()));
+    harness.faults((0..32).map(|_| {
+        let started = started.clone();
+        Some(Fault::Before(Box::new(move |store: &mut PersistentStore| {
+            let mut other = store.open_native_job_store().unwrap();
+            lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_commit| {
+                let source = receive_batches::Source::Drain { binding_authority: other.lww_binding_authority().unwrap() };
+                let candidate = other.prepare_native_receive(&source).unwrap();
+                let begun = other.begin_local_native_receive(&receive_batches::BeginRequest { candidate, source, native_baseline: None });
+                started.lock().unwrap().push(begun.is_ok());
+            })));
+        })))
+    }).collect());
+    let ready = prepared(harness.preparing(&ticket)).await;
+    assert!(matches!(ready, Ok(ReadyPreparation::Ready(_))), "{:?}", started.lock().unwrap());
+    let Ok(ReadyPreparation::Ready(ready)) = ready else { unreachable!() };
+    let execution = finish(harness.execute_with(ready, OwnerLimits::production())).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", started.lock().unwrap());
+    harness.faults(Vec::new());
+    let started = started.lock().unwrap().clone();
+    assert!(started.len() > 1 && !started.contains(&true), "{started:?}");
+    assert_output_row(&harness, &ticket, &execution, "Done.");
+    assert_eq!(server.requests().len(), 1);
+    assert_send_effects(&harness, since);
+    let receive = begin_receive(&mut harness.store);
+    finish_receive(&harness.store, &receive);
 }
 
 #[tokio::test]

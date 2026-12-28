@@ -185,16 +185,6 @@ export const system = {
         notice: "Opened this chat with Modify Display turned off.",
         turnBackOn: "Turn back on",
     },
-    receiveConflict: {
-        title: "Unsaved chat changes",
-        unsaved: "Changes to this chat have not been saved. Choose how to handle them before closing the app.",
-        archived: "This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.",
-        copyHelp: "Save the unsaved chat as a new character and chat.",
-        saveCopy: "Save as new character",
-        discard: "Discard unsaved changes",
-        discardConfirm: "Discard these unsaved chat changes and load the current data?",
-        failed: "The action could not finish. Choose an action to try again.",
-    },
     localSaveFailure: {
         failed: "Changes could not be saved. Retry saving before closing the app.",
         invalid: "{0} could not be saved. Check this data, then retry saving.",
