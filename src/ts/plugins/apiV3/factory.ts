@@ -825,10 +825,6 @@ export class SandboxHost {
         this.activityListener = listener;
     }
 
-    public hasScriptSettled(): boolean {
-        return this.scriptSettledReported;
-    }
-
     /** Called for trusted user input inside the plugin frame. */
     public onUserInput(listener: (at: number) => void) {
         this.userInputListener = listener;

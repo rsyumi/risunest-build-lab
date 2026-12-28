@@ -204,10 +204,6 @@ async function decodeEncryptedTranslatorPresetFile(data: Uint8Array): Promise<Tr
 
     const parsedPreset: unknown = decodeMsgpack(new Uint8Array(decryptedPreset));
 
-    return normalizeImportedTranslatorPreset(parsedPreset);
-}
-
-export function normalizeImportedTranslatorPreset(parsedPreset: unknown): TranslatorPreset {
     if (!isTranslatorPresetValue(parsedPreset)) {
         throw new Error("Invalid translator preset file.");
     }
@@ -218,15 +214,11 @@ export function normalizeImportedTranslatorPreset(parsedPreset: unknown): Transl
     );
 }
 
-export function normalizeExportedTranslatorPreset(preset: TranslatorPreset): TranslatorPreset {
-    return createTranslatorPreset(
+export async function encodeTranslatorPresetFile(preset: TranslatorPreset): Promise<Uint8Array> {
+    const normalizedPreset = createTranslatorPreset(
         preset.name.trim().length > 0 ? preset.name : "Preset",
         preset
     );
-}
-
-export async function encodeTranslatorPresetFile(preset: TranslatorPreset): Promise<Uint8Array> {
-    const normalizedPreset = normalizeExportedTranslatorPreset(preset);
     const encryptedPreset = new Uint8Array(
         await encryptBuffer(encodeMsgpack(normalizedPreset), translatorPresetEncryptionKey)
     );

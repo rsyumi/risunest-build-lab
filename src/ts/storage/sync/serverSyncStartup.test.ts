@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
-import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
+import type { LwwApplyResult } from '../persistentDataStore'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -24,7 +24,9 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
     refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
-    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
+    applyPersistentLwwReceive: async (): Promise<LwwApplyResult> => ({
+        revision: f.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], hasBodyReferences: false,
+    }),
     flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
@@ -67,7 +69,7 @@ beforeEach(async () => {
         }
         if (command === 'server_sync_configure') f.pending = { endpoint: args.config.endpoint, libraryId: args.config.libraryId, epoch: 'epoch', serverEmpty: true }
         if (command === 'server_sync_lww_push') { if (f.pushError) throw f.pushError; if (!f.outbox) return null; f.outbox -= 1; f.pushed += 1; return { accepted: 1 } }
-        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', incomingKeys: [], receivedUnits: 0, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', changes: [] }
         if (command === 'server_sync_lww_pending_binding') return structuredClone(f.pending)
         if (command === 'server_sync_lww_pending_count') return f.outbox
         if (command === 'server_sync_lww_inspect') {
@@ -498,6 +500,33 @@ describe('review of the late activation', () => {
         await production.connectServerSync(config); await flush(); await vi.advanceTimersByTimeAsync(120_000); await flush()
         expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '' })
         expect(new Set(transfers())).toEqual(new Set(transferNames))
+    })
+    it.each([false, true])('A2 syncs again after a registration for the known library (registration changed: %s)', async registrationChanged => {
+        await silentStart()
+        fail({ code: 'unauthorized', status: 401, retryable: false }); await installed; await flush()
+        const base = f.invoke.getMockImplementation()!
+        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_inspect'
+            ? Promise.resolve({ inspectionId: 'inspection', targetId: 'target', libraryId: 'library', empty: false, previouslyBoundLibrary: true, registrationChanged, serverRestored: false }) : base(command, args))
+        f.invoke.mockClear()
+        const outcome = await production.connectServerSync(config).then(value => value, error => ({ error: String(error) })); await flush(); await vi.advanceTimersByTimeAsync(120_000); await flush()
+        const { paused, error } = production.getServerSyncController().snapshot()
+        console.log('REVIEW-A2', registrationChanged, JSON.stringify({ outcome, paused, error }), commands().includes('pds_lww_switch_target'), JSON.stringify([...new Set(transfers())]))
+        expect(paused).toBe(false)
+        expect(new Set(transfers())).toEqual(new Set(transferNames))
+    })
+    it('A3 syncs again after a refusal in mid-session and a new registration', async () => {
+        vi.useFakeTimers()
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+        f.offline = false
+        await production.installServerSyncProduction(); await flush()
+        const base = f.invoke.getMockImplementation()!
+        let revoked = true
+        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_pull' && revoked ? Promise.reject({ code: 'unauthorized', status: 401, retryable: false }) : base(command, args))
+        await vi.advanceTimersByTimeAsync(120_000); await flush()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: true, error: 'unauthorized' })
+        revoked = false; f.invoke.mockClear()
+        await production.connectServerSync(config); await flush(); await vi.advanceTimersByTimeAsync(120_000); await flush()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '' })
     })
     it('B releases waiting plugins after Sync now during the silent start', async () => {
         await silentStart()

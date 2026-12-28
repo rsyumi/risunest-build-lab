@@ -106,11 +106,6 @@
         translated = value
     }
 
-    let retranslate = $state(false)
-    export function requestRetranslation() {
-        retranslate = true
-    }
-
     export function setAssetWidth(value: number) {
         assetWidth = value
     }
@@ -127,7 +122,7 @@
             liveCharacter}
         bind:translated
         translating={false}
-        bind:retranslate
+        retranslate={false}
         modelShortName=""
         renderRawStreaming={raw}
         rawStreamingText={previewThoughts ? message : 'streaming'}
