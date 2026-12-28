@@ -30,7 +30,7 @@ export function createMutationGatedPersistentDataStore(
         return gate.runWrite(() => operation(captured))
     }
     const nativeReceive: PersistentDataStore['nativeReceive'] = native ? {
-        stageStored: (request, offline) => queueReceiveWrite(request, captured => native.stageStored(captured, offline)),
+        stageStored: (request) => queueReceiveWrite(request, captured => native.stageStored(captured)),
         recover: () => native.recover(),
         prepare: (source, nativeBaseline) => native.prepare(prepareNativePersistenceValue(source, 'commit'), nativeBaseline && prepareNativePersistenceValue(nativeBaseline, 'commit')),
         begin: (request) => queueReceiveWrite(request, captured => native.begin(captured)),

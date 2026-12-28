@@ -456,7 +456,8 @@ pub(crate) fn advance_stored_receive<R: tauri::Runtime>(app: &AppHandle<R>, stor
     request: &AdvanceRequest, epoch: u64, renderer: ReceiveRenderer<'_>) -> Result<AdvanceResult> {
     receive_job(app, epoch, |cancelled| {
         let log = super::lww_client::OperationLog::open(store.repository_root())?;
-        log.advance_stored_receive(store, request, Some(renderer), || check_receive(&cancelled))
+        log.advance_stored_receive(store, request, Some(renderer), || check_receive(&cancelled), |store, page|
+            with_lww_client(store, Some(cancelled.clone()), |core, store| core.renew_remote_custody(store, page)))
     })
 }
 fn check_receive(cancelled: &AtomicBool) -> Result<()> {
@@ -485,11 +486,10 @@ pub(crate) async fn server_sync_lww_pull(app:AppHandle,request:crate::persistent
     })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::persistent_store::lww::Header,offline:Option<bool>)->Result<()> {
+pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
     let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
     receive_command(app, "stage-receive", move |app, store, _| receive_job(app, epoch, |cancelled| {
         let log = super::lww_client::OperationLog::open(store.repository_root())?;
-        if offline.unwrap_or(false) { return log.stage_open_receive(store, &request, || check_receive(&cancelled)); }
         log.stage_stored_receive(store, &request, || check_receive(&cancelled), |store, page|
             with_lww_client(store, Some(cancelled.clone()), |core, store| core.ensure_custody(store, page)))
     })).await

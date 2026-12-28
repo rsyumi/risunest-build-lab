@@ -87,7 +87,7 @@ impl SyncError {
 }
 /// Client-side waits, another library operation that has not finished yet and
 /// ordering outcomes, whatever their status.
-pub(crate) const TRANSIENT_CODES: [&str; 16] = [
+pub(crate) const TRANSIENT_CODES: [&str; 15] = [
     "cancelled",
     "library-operation-busy",
     "server-sync-busy",
@@ -103,8 +103,6 @@ pub(crate) const TRANSIENT_CODES: [&str; 16] = [
     "operation-history-expired",
     "state-pin-expired",
     "journal-floor",
-    // A file of a received page has no grant of the server any more. The next receive asks for one.
-    "receive-needs-custody",
 ];
 /// Transport failures, client-side waits, server load, another library
 /// operation that has not finished yet and ordering outcomes are worth another
@@ -242,7 +240,6 @@ mod classification_tests {
             ("local-revision-changed", 409),
             ("remote-catch-up-required", 409),
             ("device-operation-active", 409),
-            ("receive-needs-custody", 409),
         ] {
             assert!(
                 SyncError::new(code, status).retryable,

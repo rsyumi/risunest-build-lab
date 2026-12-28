@@ -171,7 +171,7 @@ export const system = {
         newerData: "Este dispositivo tiene datos de una versión más reciente de RisuNest. Actualiza la aplicación y vuelve a intentarlo.",
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
         interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
-        receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
+        receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
         replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
     },
     displayRecovery: {
