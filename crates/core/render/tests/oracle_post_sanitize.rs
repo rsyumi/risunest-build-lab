@@ -169,11 +169,10 @@ fn replay_style(case: &Case, recorded: &Value) -> Result<bool, String> {
     let scoped = scope_style(&text(&parsed, &budget), return_css_error, &budget).map_err(|error| format!("{error:?}"))?;
     check_outcome("scope_style", &scoped, &recorded)?;
     let payload = text(&recorded.payload.units(), &budget);
-    let payloads = [payload.copy(&budget).unwrap(), payload];
-    let table = style_table(&payloads, return_css_error, &budget).map_err(|error| format!("{error:?}"))?;
+    let table = style_table(&[payload.copy(&budget).unwrap(), payload], return_css_error, &budget).map_err(|error| format!("{error:?}"))?;
     if table.len() != 1 { return Err(format!("{} table entries for one payload", table.len())); }
     let entry = &table[0];
-    if units(entry.payload) != recorded.payload.units() { return Err(differ("payload", &units(entry.payload), &recorded.payload.units())); }
+    if units(&entry.payload) != recorded.payload.units() { return Err(differ("payload", &units(&entry.payload), &recorded.payload.units())); }
     let decoded = units(&entry.decoded);
     match &entry.outcome {
         None => {
