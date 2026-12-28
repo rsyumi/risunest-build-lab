@@ -151,7 +151,7 @@ export const edited = () => character('edited', 'Edited', [
 end)`)] })
 /** A character whose card puts a message above all others. */
 export const crowned = () => character('crowned', 'Crowned', [
-    chat('crowned-chat', 'Crowned chat', [...longChat('ZC', 7), { role: 'char', chatId: 'zc-card', time: start + 3_600_000, data: 'A crown [[crown]]' }]),
+    chat('crowned-chat', 'Crowned chat', [...longChat('ZC', 60), { role: 'char', chatId: 'zc-card', time: start + 3_600_000, data: 'A crown [[crown]]' }]),
 ], {
     customscript: [{ comment: 'crown', type: 'editdisplay', in: '\\[\\[crown\\]\\]', flag: 'g', ableFlag: true, out: '<button risu-btn="crown">Crown</button>' }],
     triggerscript: [lua(`function onButtonClick(id, data)

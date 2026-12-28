@@ -612,7 +612,7 @@ const pages = [
         const at = await saveOpen(s, place, text)
         const { message } = await s.conversation(...place)
         assert.deepEqual(message.map(({ data }) => data), ['A message above all others.', ...before.map(({ data }, row) => row === index ? text : data)])
-        await storedOnScreen(s, place, message[0].data, text)
+        await storedOnScreen(s, place, text)
         await same(s, place)
         return { from: index, at }
     }],
