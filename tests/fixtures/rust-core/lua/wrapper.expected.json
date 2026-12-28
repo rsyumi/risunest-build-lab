@@ -10,7 +10,7 @@
     "src/ts/process/scriptConversationAccess.ts": "6d00d004af84c76c5660a1db4582426dfb3242f53e1af6e7bed58e415c222507",
     "src/ts/storage/activeConversationSession.ts": "0ebae0038328936a26c53f7793a10d9809040c2577814e12b2baecbae1326e1c",
     "src/ts/storage/saveCoordinatorHelpers.ts": "940363ed788bfb97a4b089d8e4d103d98ffc6ef0456ceecc1e20e28efd044b80",
-    "src/ts/storage/indexedDbPersistentDataStore.ts": "d866fe9bce061a770b3b7d77e49f81401e396970be00cbd610c8f09ce801774f",
+    "src/ts/storage/indexedDbPersistentDataStore.ts": "808b7891e996b96fe6d02e20512a6395703becb44255179269fdd5e52d77eff4",
     "src/ts/process/conversationOperationContext.ts": "e7c41fd6380b0a20795d1fd31ceabf5db692e3fb603f26a9211f4c20b1f80575",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
     "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",

@@ -409,7 +409,7 @@ fn a_null_effect_entry_is_skipped_and_the_effects_after_it_run() {
     let tape = SharedTape::new(Vec::new());
     let mut run = runner(&database, input, &tape, &budget);
     let shown = drive(&mut run, request(TriggerMode::Display, None, None, &budget), &budget);
-    assert_eq!(shown.result.unwrap().display.as_ref().map(string).as_deref(), Some("pass"));
+    assert!(matches!(shown.result.unwrap().display, Some(Value::Text(text)) if string(&text) == "pass"));
     assert_eq!(written(&start_case(&format!("null,{SET_A}"), ""), "a"), r#""1""#);
 }
 

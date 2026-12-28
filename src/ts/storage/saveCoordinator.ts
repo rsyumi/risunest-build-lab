@@ -1057,8 +1057,8 @@ function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
         if (kind === 'persona' || ((kind === 'exists' || kind === 'order') && (scope === 'persona' || scope === 'personas'))) scopes.add('personas')
         else if (kind === 'record' || kind === 'exists' || kind === 'order') {
             if (scope === 'modules' || scope === 'plugins') scopes.add(scope)
-            else if (scope === 'loadouts' || scope === 'customModels' || scope === 'appearance-preset' || scope === 'appearancePresets') scopes.add('settings')
-        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected' || kind === 'appearance-preset') scopes.add('settings')
+            else if (scope === 'loadouts' || scope === 'customModels') scopes.add('settings')
+        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected') scopes.add('settings')
     }
     return scopes.has('modules') ? 'module-save' : scopes.has('plugins') ? 'plugin-save'
         : scopes.has('personas') ? 'persona-save' : scopes.has('settings') ? 'settings-save' : null
@@ -6024,7 +6024,6 @@ export class SaveCoordinator {
         if (isTauri) delete rootValue.account
         if (typeof rootValue.botPresetsId === 'number' && typeof botPresets?.[rootValue.botPresetsId]?.['id'] === 'string') (rootValue as RootDatabase).botPresetsId = botPresets[rootValue.botPresetsId]['id'] as string
         if (typeof rootValue.selectedPersona === 'number' && typeof rootValue.personas?.[rootValue.selectedPersona]?.id === 'string') (rootValue as RootDatabase).selectedPersona = rootValue.personas[rootValue.selectedPersona].id
-        if (typeof rootValue.appearancePresetId === 'number' && typeof rootValue.appearancePresets?.[rootValue.appearancePresetId]?.id === 'string') (rootValue as RootDatabase).appearancePresetId = rootValue.appearancePresets[rootValue.appearancePresetId].id
         const rootEntries = this.rootEntriesOf(rootValue)
         const pluginStorageUnavailable =
             !Object.prototype.hasOwnProperty.call(database, 'pluginCustomStorage') &&
@@ -6382,33 +6381,12 @@ export class SaveCoordinator {
         return ids
     }
 
-    // Receiving a deletion adopts the fallback locally without echoing a selection. A later
-    // reorder could change that fallback on reload. Check the stored ID again on each retry.
-    private async preserveAppearanceSelection(commit: WorkingSetCommit, selected: string): Promise<WorkingSetCommit> {
-        const { fields, orders } = await readRootSelection({
-            revision: commit.expectedRevision,
-            readRootSelection: selection => this.dependencies.store.readRootSelection(selection),
-        }, { fields: ['appearancePresetId'], orders: ['appearancePresets'] })
-        const ids = orders.appearancePresets ?? []
-        if (!ids.includes(selected) || (typeof fields.appearancePresetId === 'string' && ids.includes(fields.appearancePresetId))) return commit
-        return { ...commit, rootMutations: [...(commit.rootMutations ?? []), { type: 'set', key: 'appearancePresetId', value: selected }] }
-    }
-
     private async commitRoutine(input: WorkingSetCommit, replanWindowed = false, holdNativeConflict = replanWindowed): Promise<{ revision: DataRevision }> {
         const captured = canonicalClone(input)
         const replacedChange = replacedRecordChange(captured)
-        const selected = this.rootBaseline?.get('appearancePresetId')
-        const preserveSelection = typeof selected === 'string' && !captured.root
-            && captured.unitMutations?.some(unit => unit.key === '["order","appearancePresets"]' && unit.type === 'set'
-                && Array.isArray(unit.value) && unit.value.includes(selected))
-            && !captured.rootMutations?.some(mutation => mutation.key === 'appearancePresetId')
-            && !captured.unitMutations.some(unit => unit.key === '["root","appearancePresetId"]')
         while (true) {
             await this.completeConversationOrders(input, captured)
-            try {
-                const commit = preserveSelection ? await this.preserveAppearanceSelection(captured, selected) : captured
-                return await this.commitAtRevision(commit)
-            } catch (error) {
+            try { return await this.commitAtRevision(captured) } catch (error) {
                 if (!(error instanceof RevisionConflictError)) throw error
                 if (error.actualRevision <= captured.expectedRevision) throw error
                 // Resending past a guarded target's commit would advance the working set without adopting it.

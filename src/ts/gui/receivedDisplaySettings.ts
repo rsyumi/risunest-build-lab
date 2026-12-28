@@ -17,8 +17,7 @@ export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>):
         const { changeLanguage } = await import('src/lang')
         await changeLanguage(getDatabase().language)
     }
-    const presetChanged = fields.has('appearancePresets') || fields.has('appearancePresetId')
-    const colors = presetChanged || [...fields].some((field) => colorFields.has(field))
+    const colors = [...fields].some((field) => colorFields.has(field))
     // The standard text colors follow the color scheme's light or dark type.
     const text = (colors || [...fields].some((field) => textFields.has(field))) && !isThemeExcluded()
     if (colors || text) {
@@ -26,11 +25,11 @@ export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>):
         if (colors) updateColorScheme()
         if (text) updateTextThemeAndCSS()
     }
-    if (presetChanged || fields.has('animationSpeed')) {
+    if (fields.has('animationSpeed')) {
         const { updateAnimationSpeed } = await import('./animation')
         updateAnimationSpeed()
     }
-    if (presetChanged || fields.has('radiusScale')) {
+    if (fields.has('radiusScale')) {
         const { updateRadiusScale } = await import('./radius')
         updateRadiusScale()
     }
@@ -38,7 +37,7 @@ export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>):
         const { updateHeightMode } = await import('./heightMode')
         updateHeightMode()
     }
-    if (presetChanged || [...fields].some((field) => sizeFields.has(field))) {
+    if ([...fields].some((field) => sizeFields.has(field))) {
         const { updateGuisize } = await import('./guisize')
         updateGuisize()
     }

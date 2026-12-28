@@ -243,8 +243,7 @@ export async function loadData() {
     let interactive = false
     let accountSyncNeedsLogin = false
     let stage: BootStage = 'startup'
-    const bootStart = performance.now()
-    LoadingStatusState.startedAt = bootStart
+    LoadingStatusState.startedAt = performance.now()
     bootFailure.set(null)
     const transition = async (nextStage: BootStage, text: string) => {
         stage = nextStage
@@ -430,7 +429,6 @@ export async function loadData() {
         installPersistentWorkingSet(local.database)
         startup.phase('settled', local.revision)
         performance.mark('boot:local-data-ready')
-        const localReady = performance.now()
         const uncachedNativeAccountStorage: AccountStorageCache = {
             getItem: async () => null,
             setItem: async () => undefined,
@@ -699,7 +697,6 @@ export async function loadData() {
             configureNativeOfficialAccountFlow(null)
         }
         performance.mark('boot:account-ready')
-        const accountReady = performance.now()
         if (isTauri) {
             initializeNativeSyncBindings()
             window.addEventListener('pagehide', disposeNativeSyncBindings, { once: true })
@@ -924,7 +921,6 @@ export async function loadData() {
 
         await transition('format-update', language.risuNest.startup.data)
         performance.mark('boot:cold-storage-ready')
-        const servicesReady = performance.now()
         await transition('plugins', language.risuNest.startup.plugins)
         if (recoveredNativeRestoreJobs.length > 0) {
             if (excluded('plugins')) {
@@ -940,7 +936,6 @@ export async function loadData() {
         try { if (!excluded('plugins')) await loadPlugins() }
         catch (error) { console.error(error) }
         performance.mark('boot:plugins-ready')
-        const pluginsReady = performance.now()
         if (!isTauri && !excluded('account') && (getDatabase().account || isSionywActive())) {
             await transition('account-data', language.risuNest.startup.account)
             try {
@@ -999,7 +994,6 @@ export async function loadData() {
         }, 0)
         void finishBoot()
         performance.mark('boot:interactive')
-        generationDiagnostics.loadFinished('startup', bootStart, { boot: [localReady, accountReady, servicesReady, pluginsReady] })
         if (!excluded('account')) {
             void nativePublicationRecovery?.reconcile(true).catch(error => {
                 console.error('Official publication recovery failed', error)
