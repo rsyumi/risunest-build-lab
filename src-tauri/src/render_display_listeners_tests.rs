@@ -614,7 +614,7 @@ fn a_listener_reads_the_greetings_the_conversation_does_not_show() {
 #[test]
 fn a_lorebook_too_long_to_print_is_reported() {
     on_stack(|| {
-        let lorebook = json!([lore_entry("entry", &"x".repeat(5 << 20))]);
+        let lorebook = json!([lore_entry("entry", &"x".repeat(4 << 20))]);
         for (text, rules, skipped, limited) in [("Hi.", vec![rule("Hi", "{{lorebook}}")], json!(["regex"]), true),
             ("Hi. {{lorebook}}", vec![], json!(["regex", "cbs"]), false)] {
             let case = json!({"index":1, "text":text, "character":{"globalLore":lorebook, "customscript":rules}, "lua":[]});

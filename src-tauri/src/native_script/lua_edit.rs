@@ -24,8 +24,6 @@ const JSON_MODULE: &str = include_str!("../../../public/lua/json.lua");
 /// The files Wasmoon mounts, which `require` loads by name.
 pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 
-/// The messages of a request, with their files, are too large to be given to an `editRequest` listener.
-pub(crate) const REQUEST_LIMIT: &str = "lua-request-limit";
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
 /// A Lua listener or trigger handler can fail and still leave the send and its earlier writes valid.
@@ -2242,10 +2240,7 @@ impl LuaHost {
                 let value = match (&*data, display) {
                     (Value::Text(text), true) => units(text),
                     (_, true) => return Err("lua-edit-display-data".into()),
-                    (_, false) => units(&json::stringify(data, budget).map_err(|error| match (batch.mode, error) {
-                        (EditMode::Request, IrError::Limit(_)) => REQUEST_LIMIT.into(),
-                        (_, error) => ir(error),
-                    })?.ok_or("lua-edit-undefined-data")?),
+                    (_, false) => units(&json::stringify(data, budget).map_err(ir)?.ok_or("lua-edit-undefined-data")?),
                 };
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
