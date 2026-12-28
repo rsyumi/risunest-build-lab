@@ -233,27 +233,6 @@ fn patched(db: &Connection, target: &Target, plan: &PreparedVariablePlan, start:
     Ok((restored == plan.patched_rows.len()).then_some(messages))
 }
 
-/// The entries the chat reply wrote to the memory graph and those a model call of its scripts wrote meanwhile. `None` when
-/// one of the two did not only add entries to `original`.
-pub(super) fn merged_graph(original: Option<&Value>, planned: &Value, current: Option<&Value>) -> Option<Value> {
-    fn entries(value: Option<&Value>) -> Option<Vec<&str>> {
-        let entries: Vec<&RawValue> = serde_json::from_str(value?.as_str()?).ok()?;
-        Some(entries.into_iter().map(RawValue::get).collect())
-    }
-    // The tool starts a new graph in place of anything but a list.
-    let read = entries(original).unwrap_or_default();
-    let (planned, mut merged) = (entries(Some(planned))?, entries(current)?);
-    if [&planned, &merged].into_iter().any(|graph| graph.len() <= read.len() || !graph.starts_with(&read)) { return None; }
-    // Earlier writes of the same reply can be stored already, in their order, with entries of others between them.
-    let mut missing = &planned[read.len()..];
-    for entry in &merged[read.len()..] {
-        if missing.first() == Some(entry) { missing = &missing[1..]; }
-    }
-    if missing.is_empty() { return current.cloned(); }
-    merged.extend(missing);
-    Some(Value::String(format!("[{}]", merged.join(","))))
-}
-
 /// A memory field this send wrote that another writer changed since the send read it. The newer data stays, and the
 /// summaries this send made join it where their messages have none. `None` leaves the field alone.
 pub(super) fn merged_memory(field: &str, planned: &PreparedMemory, current: Option<&Value>) -> Option<Value> {
@@ -336,73 +315,5 @@ mod tests {
         assert_eq!(memory("supaMemoryData", json!("read"), json!("paid"), json!("newer")), None);
         assert_eq!(memory("supaMemoryData", json!("read"), json!("paid"), json!("")), Some(json!("paid")));
         assert_eq!(memory("lastMemory", json!("read"), json!("paid"), json!("newer")), None);
-    }
-}
-
-#[cfg(test)]
-mod review_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn graph(names: &[String]) -> Value { json!(format!("[{}]", names.iter().map(|name| format!("{{\"name\":\"{name}\"}}")).collect::<Vec<_>>().join(","))) }
-
-    fn names(graph: &Value) -> Vec<String> {
-        let entries: Vec<Value> = serde_json::from_str(graph.as_str().unwrap()).unwrap();
-        entries.iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect()
-    }
-
-    fn within(part: &[String], whole: &[String]) -> bool {
-        let mut rest = whole.iter();
-        part.iter().all(|name| rest.any(|found| found == name))
-    }
-
-    // Several writers append, the reply stores its plan at any time and any number of times.
-    #[test]
-    fn review_a_merge_can_be_repeated_at_any_time() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = |limit: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % limit };
-        let (mut runs, mut shorter, mut merged_runs) = (0, 0, 0);
-        for round in 0..60_000 {
-            let unique = round % 2 == 0;
-            let mut made = 0;
-            let mut name = |next: &mut dyn FnMut(u64) -> u64, writer: &str| {
-                made += 1;
-                if unique { format!("{writer}{made}") } else { ["x", "y"][next(2) as usize].to_owned() }
-            };
-            let original: Vec<String> = (0..next(3)).map(|_| name(&mut next, "o")).collect();
-            let (mut planned, mut current, mut truth) = (original.clone(), original.clone(), original.clone());
-            let (mut own, mut others) = (Vec::new(), Vec::new());
-            let store = |planned: &Vec<String>, current: &Vec<String>, merged_runs: &mut u32| -> Vec<String> {
-                if planned.len() == original.len() { return current.clone(); }
-                if *current == original { return planned.clone(); }
-                *merged_runs += 1;
-                names(&merged_graph(Some(&graph(&original)), &graph(planned), Some(&graph(current))).expect("both only added"))
-            };
-            for _ in 0..1 + next(8) {
-                match next(4) {
-                    0 | 1 => {
-                        let writer = ["s", "t"][next(2) as usize];
-                        let entry = name(&mut next, writer);
-                        for list in [&mut current, &mut truth, &mut others] { list.push(entry.clone()); }
-                    }
-                    2 => {
-                        let entry = name(&mut next, "r");
-                        for list in [&mut planned, &mut truth, &mut own] { list.push(entry.clone()); }
-                    }
-                    _ => for _ in 0..1 + next(2) { current = store(&planned, &current, &mut merged_runs); },
-                }
-            }
-            current = store(&planned, &current, &mut merged_runs);
-            assert_eq!(store(&planned, &current, &mut merged_runs), current, "a repeat changes nothing");
-            assert!(current.starts_with(&original));
-            assert!(within(&own, &current[original.len()..]) && within(&others, &current[original.len()..]), "{original:?} {own:?} {others:?} {current:?}");
-            assert!(current.len() <= truth.len(), "an entry was stored twice: {truth:?} {current:?}");
-            if unique {
-                let sorted = |list: &Vec<String>| { let mut list = list.clone(); list.sort(); list };
-                assert_eq!(sorted(&current), sorted(&truth));
-            } else if current.len() < truth.len() { shorter += 1; }
-            runs += 1;
-        }
-        println!("REVIEW merge: runs={runs} merges={merged_runs} with equal entries of two writers joined={shorter} of {}", runs / 2);
     }
 }

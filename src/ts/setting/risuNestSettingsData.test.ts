@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest'
-import { risuNestMcpSettingsItems, risuNestSettingsItems, risuNestStreamingSettingsItems, risuNestUiSettingsItems } from './risuNestSettingsData'
+import { risuNestSettingsItems, risuNestStreamingSettingsItems, risuNestUiSettingsItems } from './risuNestSettingsData'
 import { MobileGUI } from '../gui/mobileGui'
 
 it('renders every aggregate control in a settings group', () => {
-    expect(risuNestSettingsItems).toEqual([...risuNestUiSettingsItems, ...risuNestStreamingSettingsItems, ...risuNestMcpSettingsItems])
+    expect(risuNestSettingsItems).toEqual([...risuNestUiSettingsItems, ...risuNestStreamingSettingsItems])
     // The sync status components read this field; the web build has no sync to show.
     const syncUi = risuNestUiSettingsItems.find(item => item.id === 'risunest.ui.syncStatusUi')!
     expect(syncUi).toMatchObject({ type: 'check', bindKey: 'risunestSyncStatusUi' })

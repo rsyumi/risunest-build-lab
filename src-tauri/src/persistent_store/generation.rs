@@ -342,9 +342,9 @@ fn effect_error(error: GenerationError) -> StoreError {
 }
 
 // The chat variables, author note, summaries, record writes and message edits share a write that compares the values the
-// stage read. A note or record another writer changed after that read keeps the live value, a lorebook and the memory graph take
-// the new entries, a variable keeps the value written last, and the other writes still land. The effect's fence holds the messages
-// unchanged until the write, `count` of them without a stored reply. `root` is the current root, which a persona write reads.
+// stage read. A note or record another writer changed after that read keeps the live value, a lorebook takes the new entries, a
+// variable keeps the value written last, and the other writes still land. The effect's fence holds the messages unchanged until the write, `count`
+// of them without a stored reply. `root` is the current root, which a persona write reads.
 fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys,
     record: &Record, count: i64) -> StoreResult<EffectPlan> {
     if plan.is_empty() { return Ok(EffectPlan::Settled); }
@@ -362,15 +362,10 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
             let assigned: BTreeMap<_, _> = plan.assignments.iter().map(|(name, value)| (name, value)).collect();
             let mut changed_at = None;
             let mut kept = BTreeSet::new();
-            let mut graph = None;
             for (name, value) in assigned {
                 let key = format!("${name}");
                 let original = plan.original.get(&key).and_then(Option::as_ref);
                 if before.get(&key) == original { continue; }
-                if key == "$graphmem_graph" && !plan.removed.contains(name) {
-                    graph = merge::merged_graph(original, value, before.get(&key));
-                    if graph.is_some() { continue; }
-                }
                 // Another writer changed it. Only a value the send set later replaces that one.
                 let set = (!plan.removed.contains(name)).then_some(value) != original;
                 if set && match plan.written_at.get(name) {
@@ -385,7 +380,6 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
             for (name, value) in &plan.assignments {
                 if !kept.contains(name) { current.insert(format!("${name}"), value.clone()); }
             }
-            if let Some(graph) = graph { current.insert("$graphmem_graph".into(), graph); }
             // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
             for name in &plan.removed {
                 if !kept.contains(name) { current.shift_remove(&format!("${name}")); }
@@ -4583,10 +4577,7 @@ impl PersistentStore {
         let closing = previous.execution.as_ref().is_some_and(|run| run.cancel.is_some() || run.terminal.is_some());
         // An end before any text stores no row, as it does in the process that sent the request.
         if closing && checkpoint.text.is_empty() { return Ok(previous); }
-        // The Stop may have stored the graph alone. What another writer changed since stays.
-        let changed = previous.tool_variable_request().is_some() && !previous.owns_tool_variables(&self.connection)?;
-        let graph = variables.or(saved.as_ref()).filter(|_| !changed);
-        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, graph, Some(partial.info.as_ref()),
+        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
             rows, CheckpointWrite::Partial { closing, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() }) {
             Err(StoreError::Validation { .. }) if closing || stored => {}
             written => { written?; }
@@ -4743,14 +4734,9 @@ impl PersistentStore {
                     let [(name, value)] = plan.assignments.as_slice() else { return Err(invalid("tool-variables")); };
                     let key = format!("${name}");
                     let state = &mut snapshot.conversation["scriptstate"];
-                    if state.is_object() && record.owns_tool_variables(&store.connection)? {
-                        // The first write may have joined the entries of another writer.
-                        let graph = merge::merged_graph(plan.original.get(&key).and_then(Option::as_ref), value, state.get(&key))
-                            .unwrap_or_else(|| value.clone());
-                        if state.get(&key) != Some(&graph) {
-                            state[key] = graph;
-                            mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
-                        }
+                    if state.get(&key) != Some(value) && state.is_object() && record.owns_tool_variables(&store.connection)? {
+                        state[key] = value.clone();
+                        mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
                     }
                 } else {
                     match variable_mutation(&store.connection, &snapshot, None, plan, &keys, record, record.fence.count)? {
