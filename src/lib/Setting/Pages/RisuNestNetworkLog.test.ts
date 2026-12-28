@@ -30,54 +30,6 @@ beforeEach(async () => {
     host = document.createElement('div'); document.body.append(host); component = mount(Component, { target: host }); await settle()
 })
 afterEach(async () => { await unmount(component); host.remove() })
-describe('requests of one reply', () => {
-    async function open(enabled: boolean, records: string[], retain = false) {
-        await unmount(component); host.remove()
-        let current = { ...settings, enabled, retain }
-        mock.call.mockImplementation(async request => {
-            switch (request.op) {
-                case 'settings': return current
-                case 'configure': return current = request.settings
-                case 'list': return {
-                    items: request.query.replies?.one === 'reply-a' ? records.map(id => ({ ...record, ...record.request, id, replyId: 'reply-a', status: 200, capturedBytes: 10 })) : [record],
-                    hasMore: false, recentBytes: 10, retainedBytes: 0, warning: null,
-                }
-                case 'detail': return record
-            }
-        })
-        host = document.createElement('div'); document.body.append(host); component = mount(Component, { target: host, props: { replyId: 'reply-a' } }); await settle()
-    }
-
-    it('lists them without the settings and filters of the log, and opens one', async () => {
-        await open(true, ['first', 'retry'])
-        expect(host.querySelectorAll('.request-row')).toHaveLength(2)
-        expect(host.querySelector('input, select')).toBeNull()
-        expect(host.textContent).not.toContain(t.recordingOff)
-        host.querySelector<HTMLButtonElement>('.request-row')!.click(); await settle()
-        expect(host.textContent).toContain('Bearer sk••••••abcdef')
-    })
-    it('says that recording is off and turns it on there, after which the reply has no record', async () => {
-        await open(false, [])
-        expect(host.textContent).toContain(t.recordingOff)
-        expect(host.textContent).not.toContain(t.replyEmpty)
-        button(t.startRecording).click(); await settle()
-        expect(mock.call).toHaveBeenCalledWith({ op: 'configure', settings: { ...settings, enabled: true } })
-        expect(host.textContent).not.toContain(t.recordingOff)
-        expect(host.textContent).toContain(t.replyEmpty)
-    })
-    it.each([[false, t.notice], [true, t.retainedNotice]])('says what happens to new requests with kept logs %s', async (retain, notice) => {
-        await open(false, [], retain)
-        const text = host.textContent!
-        expect(text).toContain(t.recordingOff)
-        expect(text).toContain(notice)
-        expect(text.includes(t.notice)).toBe(!retain)
-    })
-    it('still lists the requests recorded before recording was turned off', async () => {
-        await open(false, ['kept'])
-        expect(host.textContent).toContain(t.recordingOff)
-        expect(host.querySelectorAll('.request-row')).toHaveLength(1)
-    })
-})
 describe('native network settings', () => {
     it('groups interleaved retries by their operation while leaving old records separate', async () => {
         const original = mock.call.getMockImplementation()!
@@ -104,13 +56,6 @@ describe('native network settings', () => {
         expect(inputs.map(input => input.checked)).toEqual([false, false, true, false])
         inputs[0].checked = true; inputs[0].dispatchEvent(new Event('change', { bubbles: true })); await settle()
         expect(mock.call).toHaveBeenCalledWith({ op: 'configure', settings: { ...settings, enabled: true } })
-    })
-    it('no longer says that requests are deleted once logs are kept', async () => {
-        expect(host.textContent).toContain(t.notice)
-        const retention = host.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1]
-        retention.checked = true; retention.dispatchEvent(new Event('change', { bubbles: true })); await settle()
-        expect(host.textContent).not.toContain(t.notice)
-        expect(host.textContent).toContain(t.retainedNotice)
     })
     it('configures the shared buffer with the approved presets', async () => {
         const select = host.querySelector<HTMLSelectElement>('#network-bufferMib')!

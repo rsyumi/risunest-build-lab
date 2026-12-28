@@ -5,15 +5,13 @@ use super::classifier::probe_charx;
 use super::FormatErrorKind;
 use crate::native_file_jobs::charx::CharXLimits;
 use crate::native_file_jobs::{
-    detect, open_intake_path, open_job_source, BackupSourceFormat, JobSource, NativeFileJobState,
-    NativeJobError, OpenedJobSource,
+    detect, open_job_source, BackupSourceFormat, JobSource, NativeFileJobState,
 };
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-#[cfg(test)]
 use std::path::Path;
 use tauri::State;
 
@@ -111,31 +109,27 @@ enum Found {
 /// Classifies each source in request order. A source that cannot be read is
 /// refused on its own; the call fails only when the request does not parse.
 #[tauri::command(async)]
-pub(crate) fn import_intake_classify<R: tauri::Runtime>(
-    webview: tauri::Webview<R>,
+pub(crate) fn import_intake_classify(
     state: State<'_, NativeFileJobState>,
     request: ImportIntakeClassifyRequest,
 ) -> Vec<ImportIntakeClassification> {
-    classify_sources(&request.sources, &|source| match source {
-        JobSource::DesktopPath { path } => open_intake_path(&webview, path),
-        _ => open_job_source(state.job_root(), source),
-    })
+    classify_sources(state.job_root(), &request.sources)
 }
 
 fn classify_sources(
+    job_root: &Path,
     sources: &[ImportIntakeClassifySource],
-    open: &impl Fn(&JobSource) -> Result<OpenedJobSource, NativeJobError>,
 ) -> Vec<ImportIntakeClassification> {
     sources
         .iter()
-        .map(|item| classify_source(&item.source, &item.display_name, open))
+        .map(|item| classify_source(job_root, &item.source, &item.display_name))
         .collect()
 }
 
 fn classify_source(
+    job_root: &Path,
     source: &JobSource,
     display_name: &str,
-    open: &impl Fn(&JobSource) -> Result<OpenedJobSource, NativeJobError>,
 ) -> ImportIntakeClassification {
     match source {
         // Opening an Android spool only resolves it, so a later import can still claim it.
@@ -146,7 +140,7 @@ fn classify_source(
             return read_failed(None, UNCLASSIFIED_SOURCE_MESSAGE.to_owned())
         }
     }
-    let mut opened = match open(source) {
+    let mut opened = match open_job_source(job_root, source) {
         Ok(opened) => opened,
         Err(error) => return read_failed(None, error.message),
     };
@@ -843,8 +837,7 @@ mod tests {
     fn respond(job_root: &Path, sources: Vec<Value>) -> Vec<Value> {
         let request: ImportIntakeClassifyRequest =
             serde_json::from_value(json!({ "sources": sources })).unwrap();
-        let items = classify_sources(&request.sources, &|source| open_job_source(job_root, source));
-        match serde_json::to_value(items).unwrap() {
+        match serde_json::to_value(classify_sources(job_root, &request.sources)).unwrap() {
             Value::Array(items) => items,
             other => panic!("response is not an array: {other}"),
         }

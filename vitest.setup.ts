@@ -36,7 +36,7 @@ if (happyDOM?.settings?.fetch) {
 afterEach(() => testNetwork.finish())
 
 // The global polyfill.ts installs, without its drag-drop, stream and Buffer side effects.
-globalThis.safeStructuredClone = safeStructuredClone
+vi.stubGlobal('safeStructuredClone', safeStructuredClone)
 
 // Most gated waits settle within a few microtasks, so poll every 2 ms instead of every 50 ms.
 // A call that passes its own interval keeps it.
