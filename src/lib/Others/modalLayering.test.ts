@@ -120,7 +120,7 @@ describe('modal layering', () => {
             expect(count(source, 'z-modal'), name).toBeGreaterThan(0)
             expect(/\bz-50\b/.test(source), `${name} still uses z-50`).toBe(false)
         }
-        expect(count(alertComp, 'z-modal')).toBe(8)
+        expect(count(alertComp, 'z-modal')).toBe(7)
         const checkboxDialog = alertComp.slice(
             alertComp.indexOf("{#if $alertStore.type === 'checkboxConfirm'"),
             alertComp.indexOf("{:else if $alertStore.type === 'pluginPermissions'"),

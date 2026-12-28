@@ -96,7 +96,7 @@ describe('saveDbKei', () => {
             const runtime = {
                 revision: 7,
                 flushPendingData: vi.fn(async () => undefined),
-                store: { acquireCurrentRevision: vi.fn(async () => lease) },
+                store: { acquireRevision: vi.fn(async () => lease) },
             }
             getPersistentDataRuntime.mockReturnValue(runtime)
             const actual = await vi.importActual<typeof import('./nativeBackup')>('./nativeBackup')
