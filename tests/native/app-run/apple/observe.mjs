@@ -27,8 +27,8 @@ export function observePage() {
         } else if (init?.body) call.raw = init.body.byteLength
         const id = `${prefix}-${++sequence}`
         post({ kind: 'call', id, at: Date.now(), ...call })
-        const held = globalThis.__appRunHolds?.[call.command]
-        if (held) await new Promise(accept => held.push(accept))
+        const hold = globalThis.__appRunHold
+        if (hold?.command === call.command) await new Promise(accept => hold.calls.push(accept))
         const end = globalThis.__appRunEnd
         if (end?.command === call.command) {
             globalThis.__appRunEnd = undefined
@@ -40,10 +40,9 @@ export function observePage() {
         try {
             const response = await original.call(globalThis, input, init)
             const answer = response.headers.get('Tauri-Response') ?? undefined
-            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/.test(call.command)
+            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/.test(call.command)
             const text = wanted ? await textOf(response) : undefined
-            // A display with pictures answers with megabytes, and sending those out holds the app up.
-            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text: text?.length > 256 * 1024 ? undefined : text })
+            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text })
             return response
         } catch (error) {
             post({ kind: 'answer', id, at: Date.now(), failed: String(error) })

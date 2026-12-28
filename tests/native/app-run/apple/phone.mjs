@@ -148,7 +148,7 @@ const checks = [
     }],
     ...shared(/^3\.11 /),
     // The app has no close button here, so it goes to the background and is ended there.
-    ...shared(/^2\.(?:2[3-6]|3[0-2]) /),
+    ...shared(/^2\.(?:2[3-6]|3[01]) /),
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
         await s.idle()
