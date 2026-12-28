@@ -35733,8 +35733,8 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 22984,
-      "sha256": "4d1bb84c50d5f4f7ec34f0d888bc459e17b96072f29553dbd4f0112f1651fa48"
+      "bytes": 22982,
+      "sha256": "9dd6b5706893732752e9b417573a27928385724febdc7c6e2df340a44e2d08cd"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",

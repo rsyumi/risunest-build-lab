@@ -245,7 +245,7 @@ export const pictured = () => character('pictured', 'Pictured', [chat('pictured-
 })
 
 /** High pictures, each a file of its own that loads after the text of its message. */
-export const tall = Array.from({ length: 12 }, (_, index) => ({ key: `assets/app-run-tall-${index}.png`, data: pixel(20 * index, 140, 90, undefined, 1_000_000, 240) }))
+export const tall = Array.from({ length: 12 }, (_, index) => ({ key: `assets/app-run-tall-${index}.png`, data: pixel(20 * index, 140, 90, undefined, 200_000, 240) }))
 /** A chat whose messages differ in height. Every fifth holds a picture. */
 export const uneven = () => character('uneven', 'Uneven', [
     chat('uneven-chat', 'Uneven chat', longChat('ZU', 60, index => `${index % 5 === 2 ? ` {{img::tall${(index - 2) / 5}}}` : ''}${`\n\n${filler.join(' ')}`.repeat([0, 3, 1, 6, 0, 9, 2][index % 7])}`)),
