@@ -1,7 +1,7 @@
 import { beginReceivePluginFences } from '../plugins/pluginStorageProtection'
 import { ConversationJournalConflictError } from './conversationJournalRebase'
 import type { Database } from './database.svelte'
-import { LwwWorkingSetConflictError, type ReceiveProjectionScope } from './lwwWorkingSetApply'
+import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { RevisionConflictError } from './persistentDataStore'
 import type {
     GeneratingConversation, LwwReceiveHeader, LwwStageReceive, NativeReceiveBegin, NativeReceiveCapability, NativeReceiveCompletion,
@@ -61,7 +61,7 @@ export function storeBusy(error: unknown): boolean {
 }
 /** A refusal that no retry changes, because it compares edits and stored rows that both stay as they are. */
 export function isLastingConflict(error: unknown): boolean {
-    return error instanceof LwwWorkingSetConflictError || error instanceof ConversationJournalConflictError &&
+    return error instanceof ConversationJournalConflictError &&
         !['journal-changed', 'active-generation', 'receive-authority-changed'].includes(error.reason)
 }
 /**
@@ -70,12 +70,12 @@ export function isLastingConflict(error: unknown): boolean {
  * - `again`: nothing was taken over, and the next try starts from the revision the store has then.
  * - `leave`: nothing was taken over. The rows wait for the next receive or drain.
  * - `resume`: the operation is still there, and taking it up again can show its rows beside every edit.
- * - `ask`: its rows cannot be shown beside an edit, a running reply or a replacement of the library.
+ * - `ask`: its rows cannot be shown now, because the library was replaced or a running reply is in the way.
  */
 export function receiveFailure(error: unknown, pending: boolean): 'again' | 'leave' | 'resume' | 'ask' {
     const conflict = error instanceof ConversationJournalConflictError ? error.reason : undefined
     if (!pending) return storeBusy(error) || error instanceof RevisionConflictError || conflict === 'receive-authority-changed' ? 'again' : 'leave'
-    return error instanceof LwwWorkingSetConflictError || error instanceof PersistentMutationFencedError ||
+    return error instanceof PersistentMutationFencedError ||
         conflict !== undefined && conflict !== 'journal-changed' ? 'ask' : 'resume'
 }
 const BUSY_NOTICE_MS = 30_000

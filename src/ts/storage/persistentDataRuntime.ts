@@ -21,7 +21,7 @@ import {
 import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
-import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createNativeReceiveDriver, invalidateReceiveGaps, isLastingConflict, prepareStoredReceive, receiveFailure, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
@@ -2563,14 +2563,24 @@ export function createPersistentDataRuntime(
             if (!database || (!recovery && result.affectedKeys.length === 0)) {
                 coordinator.adoptAppliedUnitState(revision, null, null, [])
             } else {
-                reopen = await projectPinnedUnits(database, lease, result, baseline, localIntent, projectionObserver, recovery)
+                const project = (merged = false) => projectPinnedUnits(database, lease, result, baseline, localIntent, projectionObserver, recovery, merged)
+                reopen = await project().catch(async error => {
+                    if (!recovery || recovery.discard || !isLastingConflict(error) ||
+                        !workingSet.captureSelectedConversationAuthority()?.overlay) throw error
+                    // Both sides changed the same place in the open chat. As in a save, its messages are merged by ID, and
+                    // an edit made here wins.
+                    await coordinator.prepareWindowedRevision(lease.revision, lease)
+                    workingSet.releaseReplacedMessageEditors()
+                    if (recovery.owner) coordinator.advanceCommittedRefreshFence(recovery.owner)
+                    return project(true)
+                })
             }
         } finally { if (!recovery) await releasePersistentRevisionLease(lease) }
         // Only the reported keys were projected, even if we had to read them at a newer head.
         if (!recovery?.provisional) await commitContentCursor(result.revision)
         if (!recovery?.afterPause) openProjectedSelection(reopen, database, result, recovery)
     }
-    const projectPinnedUnits = async (database: Database, lease: PersistentRevisionLease, result: UnitProjection, baseline: UnitProjectionBaseline | LwwWorkingSetBaseline | undefined, localIntent: boolean, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery): Promise<string | null> => {
+    const projectPinnedUnits = async (database: Database, lease: PersistentRevisionLease, result: UnitProjection, baseline: UnitProjectionBaseline | LwwWorkingSetBaseline | undefined, localIntent: boolean, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery, merged = false): Promise<string | null> => {
         // The pinned handoff can retire an owner or change its metadata before the received units are applied.
         const characters = recovery && baseline && 'characters' in baseline ? baseline.characters : coordinator.captureMaterializedBaseline()
         const projectionBaseline = baseline ? { ...baseline, characters } : captureLwwWorkingSetBaseline(
@@ -2636,9 +2646,6 @@ export function createPersistentDataRuntime(
                 return !allowSettled || entry.state !== 'fenced' || !status || !settledNativeStatus(status) ||
                     status.output !== 'none' || status.committedRevision != null
             })
-        }
-        const reportConflict = (error: unknown, kind: PersistentReceiveConflict['kind']) => {
-            if (selectedTarget) recovery?.onConflict?.(error, kind, selectedTarget, () => generationBlocksDiscard(selectedTarget))
         }
         const rootFields = [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, field] = JSON.parse(key) as string[]
@@ -2721,24 +2728,13 @@ export function createPersistentDataRuntime(
             const removedWindow = journalAuthority && (discardedOwners.has(journalAuthority.characterId) ||
                 discardedConversations.some(target => target.characterId === journalAuthority.characterId &&
                     target.conversationId === journalAuthority.conversationId))
-            if (recovery && journalAuthority && !recovery.discard && !removedWindow) {
+            if (recovery && journalAuthority && !recovery.discard && !removedWindow && !merged) {
                 const changed = result.affectedKeys.some(key => {
                     const [kind, owner, conversation] = JSON.parse(key) as string[]
                     return kind === 'messages' && owner === journalAuthority.characterId && conversation === journalAuthority.conversationId
                 })
-                try {
-                    journalPlan = await coordinator.prepareWindowedJournalRebase(recovery.baselineLease, lease,
-                        { changed, verifyMetadataHistory: !adoptingNativeTarget })
-                } catch (error) {
-                    if (selectedTarget && error instanceof ConversationJournalConflictError) {
-                        if (['history-budget', 'journal-budget'].includes(error.reason)) {
-                            reportConflict(error, 'history-budget')
-                        } else if (['ambiguous-history', 'overlapping-history', 'changed-insertion-gap'].includes(error.reason)) {
-                            reportConflict(error, 'history-conflict')
-                        }
-                    }
-                    throw error
-                }
+                journalPlan = await coordinator.prepareWindowedJournalRebase(recovery.baselineLease, lease,
+                    { changed, verifyMetadataHistory: !adoptingNativeTarget })
             }
             applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, projectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
@@ -2758,18 +2754,6 @@ export function createPersistentDataRuntime(
                     if (generationBlocksDiscard(recovery.discard.captured, copy?.targetCharacterId, !copy)) {
                         throw new ConversationJournalConflictError('active-generation')
                     }
-                } else if (recovery) {
-                    // The archive of a different owner can raise the same journal error.
-                    if (selectedArchived && selectedTarget && recovery.onConflict) {
-                        try { coordinator.assertReceiveArchiveHasNoPendingEdits(new Set([selectedTarget.characterId])) }
-                        catch (error) {
-                            if (error instanceof ConversationJournalConflictError && error.reason === 'journal-owner-changed') {
-                                reportConflict(error, 'archived-owner')
-                            }
-                            throw error
-                        }
-                    }
-                    coordinator.assertReceiveArchiveHasNoPendingEdits(archivedOwners)
                 }
                 if (journalPlan) {
                     journalPlan.assertCurrent()
@@ -2886,18 +2870,13 @@ export function createPersistentDataRuntime(
                         generationInvalidationVersion: session?.generationInvalidationVersion ?? null,
                     })
                 }
-            }, recovery !== undefined, adoptingNativeTarget, verifyProjection, recovery && (recovery.verifyProjection || pendingStoredReceiveRecovery) && nativeTickets.size ? {
-                targets: nativeGuard.snapshot().filter(target =>
+            }, recovery !== undefined, adoptingNativeTarget, verifyProjection, recovery && (recovery.verifyProjection || pendingStoredReceiveRecovery) ? {
+                // The messages of a window follow its own journal.
+                targets: [...nativeGuard.snapshot(), ...selectedTarget && selectedSession ? [selectedTarget] : []].filter(target =>
                     (target.characterId !== recovery.discard?.captured.characterId || target.conversationId !== recovery.discard?.captured.conversationId) &&
                     (target.characterId !== adoptingNativeTarget?.characterId || target.conversationId !== adoptingNativeTarget?.conversationId)),
                 replay: mergeUnsavedMessages,
             } : undefined)
-        } catch (error) {
-            if (selectedArchived && selectedTarget && error instanceof LwwWorkingSetConflictError &&
-                error.kind === 'archived-owner' && error.characterId === selectedTarget.characterId) {
-                reportConflict(error, 'archived-owner')
-            }
-            throw error
         } finally {
             // A retry after publication sees the new baseline, even if mirror derivation failed.
             if (receivedPublication) notifyReceivedChanges()

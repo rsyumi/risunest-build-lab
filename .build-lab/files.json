@@ -29469,8 +29469,8 @@
     {
       "path": "src/ts/storage/lwwWorkingSetApply.ts",
       "mode": "100644",
-      "bytes": 52454,
-      "sha256": "27b59ea907793f46aaecb75065893b179934e0509a0e5c387cd36ea2cace496c"
+      "bytes": 51757,
+      "sha256": "57642dfe3f5e54454327c00b34ec0bd54d24ea30e89ded7a3e95125d16faae9f"
     },
     {
       "path": "src/ts/storage/macosLifecycle.test.ts",
@@ -30003,8 +30003,8 @@
     {
       "path": "src/ts/storage/nativeReceiveDriver.ts",
       "mode": "100644",
-      "bytes": 28211,
-      "sha256": "6c48fa0d6c3a4a7b243e44414437e1302eb3c5999372637bbca7aaefeac33549"
+      "bytes": 28096,
+      "sha256": "7a1d7ea99178c620a1050d6df8dd44507f52d5c5b111e297fa759384ebaca0a5"
     },
     {
       "path": "src/ts/storage/nativeRestoreDeadline.ts",
@@ -30129,14 +30129,14 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 261821,
-      "sha256": "fc407c5b4db4e11b1de9b39e8a1a4c4d2bf6977173dd46e553e49684d7e62e69"
+      "bytes": 261029,
+      "sha256": "337adb5f65e3feb0f6d2dd60b7ac79f3e59189b32c2840b9d7336ccb91b2942c"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 419264,
-      "sha256": "115540f1fcd9235c7ee1dd0beeb88c4354d6522eda4b484abe2ae4109606d839"
+      "bytes": 391253,
+      "sha256": "d5a80ebe33bc5e77023839e858bf1d43890c8bffdf2ed99115eb62ae23010242"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -30153,8 +30153,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 261194,
-      "sha256": "3392dfa632b308461aa5e55cb8f43b7b2af74da6d1b57e4826ac70fbaeb61e77"
+      "bytes": 260102,
+      "sha256": "0a790de2f7d3a5e530ff2bffac7cd92ac0286f1550f5647386ae7b15408a049d"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -30615,8 +30615,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 409782,
-      "sha256": "e5265d68c70a23caf217a10ade1b9f58416f0e0c5a2169fbdbd2ef9791f2582a"
+      "bytes": 408966,
+      "sha256": "69c15dd18b39e751ce76ec910212b9390192f5e328c5d8e6ee1d2519dccd94ea"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",

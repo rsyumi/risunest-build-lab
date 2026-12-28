@@ -2087,8 +2087,8 @@ describe('native generation guard in the save path', () => {
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         })
 
-        it('resolves a sibling history conflict while a restored native reply waits for adoption', async () => {
-            const { store, runtime, native, conflict, saveFailures } = await nativeRuntime({
+        it('keeps the edit of the open chat over a received change while the reply of a sibling runs, and adopts that reply', async () => {
+            const { store, runtime, native, saveFailures } = await nativeRuntime({
                 windowed: true, active: [routeStatus('running', 'none')],
             })
             const sibling = { characterId: TARGET.characterId, conversationId: 'b-chat-2' }
@@ -2117,28 +2117,21 @@ describe('native generation guard in the save path', () => {
                 expect(rows((await current.readConversation(characterId, conversationId))!.value.message)).toEqual([['n1', 'received']])
                 return { kind: 'mapped', originalCount: 1, currentCount: 1, spans: [] } satisfies ConversationHistoryMapping
             }
-            await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'sibling-overlap', incomingKeys: [key] }))
-                .rejects.toThrow('overlapping-history')
+            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'sibling-overlap', incomingKeys: [key] })
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
+            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
 
             const revision = await commitNativeRow(store)
             native.proofs.set('1', proofAt(revision))
             native.publish(routeStatus('completed', 'committed', revision))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
-            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
-            expect(conflict()).toMatchObject({ kind: 'history-conflict', canDiscard: true })
-            expect(runtime.captureStoredReceiveDiscard(TARGET.characterId, TARGET.conversationId)).toBeNull()
-            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('local')
-            await expect(runtime.resolveStoredReceiveConflict({ id: conflict()!.id, action: 'discard-covered-edits' }))
-                .resolves.toEqual({ kind: 'resolved' })
-            expect(conflict()).toBeNull()
+            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(runtime.getNativeGenerationGuards()).toEqual([])
-            expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
             expect(runtime.captureSelectedConversationTarget()).toMatchObject(sibling)
-            expect(await selectedRows(runtime)).toEqual([['n1', 'received']])
-            await runtime.flushPendingDataLocally('after-sibling-discard')
+            expect(await selectedRows(runtime)).toEqual([['n1', 'local']])
+            await runtime.flushPendingDataLocally('after-sibling-overlap')
             expect((await store.readRoot()).value.username).toBe('Independent edit')
-            expect(await storedRows(store, sibling.conversationId)).toEqual([['n1', 'received']])
+            expect(await storedRows(store, sibling.conversationId)).toEqual([['n1', 'local']])
             await expect(runtime.activateConversation(TARGET.conversationId)).resolves.toBe(true)
             expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
             expect(native.cancels).toEqual([])
@@ -2963,8 +2956,8 @@ describe('native generation guard in the save path', () => {
 
     it.each([
         { reply: 'before', windowed: true }, { reply: 'before', windowed: false }, { reply: 'after', windowed: false },
-    ])('reloads on a refresh when a receive archived the open character over an unsaved edit and a reply stored $reply it settles (windowed=$windowed)', async ({ reply, windowed }) => {
-        const { store, runtime, native, conflict } = await nativeRuntime({ windowed })
+    ])('closes the open character that a receive archived over an unsaved edit, and adopts a reply stored $reply it (windowed=$windowed)', async ({ reply, windowed }) => {
+        const { store, runtime, native, saveFailures } = await nativeRuntime({ windowed })
         const target = { characterId: 'char-a', conversationId: 'a-chat' }
         const key = JSON.stringify(['archive', 'char-b'])
         // The summary of an archived character stays, its chats are gone, and its detail is refused.
@@ -3013,16 +3006,13 @@ describe('native generation guard in the save path', () => {
         store.lwwBindingState = async () => ({ targetAuthority: '1' })
         store.readNativeReceiveEvidence = async (lease) => nativeReceiveEvidence(lease.revision)
         runtime.installNativeGenerationGuard(ticket(), target)
-        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive', incomingKeys: [key] }))
-            .rejects.toThrow('Received archive conflicts with unsaved character edits')
+        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive', incomingKeys: [key] })
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         if (reply === 'after') await commitReply()
         const settled = { ...routeStatus('completed', 'committed', revision), ...target }
         native.proofs.set('1', { ...proofAt(revision, 'completed', [JSON.stringify(['messages', target.characterId, target.conversationId])]), outputMessageId: 'native-out' })
         native.publish(settled)
-        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
-        expect(conflict()).toBeNull()
-
-        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('adopted')
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         // The archived character is closed, so nothing is typed into it that the store would refuse.
@@ -3033,6 +3023,7 @@ describe('native generation guard in the save path', () => {
         await runtime.flushPendingDataLocally('after-reload')
         expect((await store.readRoot()).value.username).toBe('Edited after reload')
         expect(await storedRows(store, target.conversationId, target.characterId)).toEqual([['a1', 'a1 row'], ['native-out', 'native reply']])
+        expect(saveFailures).toEqual([])
     })
 
     it('fences a ticket that does not settle within the close bound, and a refresh stops it and reloads the target', async () => {
