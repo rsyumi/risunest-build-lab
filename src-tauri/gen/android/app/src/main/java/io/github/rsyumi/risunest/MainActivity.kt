@@ -1598,9 +1598,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           )
           launchSafSourcePicker(
             launch = {
-              if (content && importDestination?.isPickerOnlyPreset != true) {
-                contentSourcePicker.launch(arrayOf("*/*"))
-              }
+              if (content) contentSourcePicker.launch(arrayOf("*/*"))
               else legacyBackupSourcePicker.launch(arrayOf("*/*"))
             },
             onFailure = {
@@ -1992,8 +1990,6 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
     }
     safScope.launch {
       val copyContext = currentCoroutineContext()
-      // Reserve a live preset before its copy becomes visible to startup replay.
-      val pickerTokens = deliveredSpoolTokens.takeIf { pending.importDestination?.isPickerOnlyPreset == true }
       val batch = try {
         val store = safSpoolStore()
         val sources = withContext(Dispatchers.IO) {
@@ -2006,7 +2002,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             contentResolverSource(uri, displayName, totalBytes)
           }
         }
-        val (supported, unsupported) = partitionDocumentSources(sources, pending.content, pending.importDestination)
+        val (supported, unsupported) = partitionDocumentSources(sources, pending.content)
         if (supported.isEmpty()) {
           SafSpoolBatch(emptyList(), unsupported)
         } else {
@@ -2014,7 +2010,6 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             store,
             supported,
             importDestination = pending.importDestination,
-            pickerTokens = pickerTokens,
             isCancelled = { pending.cancellation.get() || !copyContext.isActive },
             onProgress = { progress ->
               dispatchSafProgress(
@@ -2047,7 +2042,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           remaining,
           remaining.map { SafSpoolFailure(it.displayName, "cleanup-failed") },
         )
-      } else if (pickerTokens != null || (pending.content && pending.restored)) {
+      } else if (pending.content && pending.restored) {
         batch
       } else {
         handOffSpools(batch)

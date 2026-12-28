@@ -1,4 +1,3 @@
-import type { OutputPluginDispatch } from "../request/request";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
 import { withLibraryFileSelection } from '../../storage/libraryFileOperation';
@@ -12,15 +11,6 @@ export class FileSystemClient extends MCPClientLike {
         this.serverInfo.serverInfo.name = "File System Access MCP";
         this.serverInfo.serverInfo.version = "1.0.0";
         this.serverInfo.instructions = "FProvides file system access using the File System Access API";
-    }
-
-    destroy() {
-        this.directoryHandle = null;
-    }
-
-    private assertActive(signal?: AbortSignal) {
-        signal?.throwIfAborted();
-        if (!this.directoryHandle) throw new Error('File MCP is no longer selected');
     }
 
     async checkHandshake() {
@@ -260,27 +250,25 @@ export class FileSystemClient extends MCPClientLike {
         ];
     }
 
-    async callTool(toolName: string, args: any, dispatch?: OutputPluginDispatch): Promise<RPCToolCallContent[]> {
-        const signal = dispatch?.signal;
+    async callTool(toolName: string, args: any): Promise<RPCToolCallContent[]> {
         try {
-            signal?.throwIfAborted();
             switch (toolName) {
                 case "fs_read_file":
                     return await this.readFile(args.path);
                 case "fs_write_file":
-                    return await this.writeFile(args.path, args.content, signal);
+                    return await this.writeFile(args.path, args.content);
                 case "fs_list_directory":
                     return await this.listDirectory(args.path || "");
                 case "fs_create_directory":
-                    return await this.createDirectory(args.path, signal);
+                    return await this.createDirectory(args.path);
                 case "fs_delete_file":
-                    return await this.deleteFile(args.path, signal);
+                    return await this.deleteFile(args.path);
                 case "fs_search_files":
                     return await this.searchFiles(args);
                 case "fs_copy_file":
-                    return await this.copyFile(args.source, args.destination, signal);
+                    return await this.copyFile(args.source, args.destination);
                 case "fs_move_file":
-                    return await this.moveFile(args.source, args.destination, signal);
+                    return await this.moveFile(args.source, args.destination);
                 case "fs_get_file_info":
                     return await this.getFileInfo(args.path);
                 case "fs_find_duplicates":
@@ -458,23 +446,7 @@ export class FileSystemClient extends MCPClientLike {
         ];
     }
 
-    // A directory can be deselected or the calling page lost while a handle or a write is pending.
-    private async writeContent(path: string, content: string | ArrayBuffer, signal?: AbortSignal) {
-        const fileHandle = await this.getFileHandle(path, true, signal);
-        this.assertActive(signal);
-        const writable = await fileHandle.createWritable();
-        try {
-            this.assertActive(signal);
-            await writable.write(content);
-            this.assertActive(signal);
-            await writable.close();
-        } catch (error) {
-            await writable.abort().catch(() => {});
-            throw error;
-        }
-    }
-
-    private async writeFile(path: string, content: string, signal?: AbortSignal): Promise<RPCToolCallContent[]> {
+    private async writeFile(path: string, content: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [{
                 type: 'text',
@@ -482,7 +454,10 @@ export class FileSystemClient extends MCPClientLike {
             }];
         }
 
-        await this.writeContent(path, content, signal);
+        const fileHandle = await this.getFileHandle(path, true);
+        const writable = await fileHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
 
         return [{
             type: 'text',
@@ -512,7 +487,7 @@ export class FileSystemClient extends MCPClientLike {
         }];
     }
 
-    private async createDirectory(path: string, signal?: AbortSignal): Promise<RPCToolCallContent[]> {
+    private async createDirectory(path: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [{
                 type: 'text',
@@ -520,7 +495,7 @@ export class FileSystemClient extends MCPClientLike {
             }];
         }
 
-        await this.getDirectoryHandle(path, true, signal);
+        await this.getDirectoryHandle(path, true);
 
         return [{
             type: 'text',
@@ -528,7 +503,7 @@ export class FileSystemClient extends MCPClientLike {
         }];
     }
 
-    private async deleteFile(path: string, signal?: AbortSignal): Promise<RPCToolCallContent[]> {
+    private async deleteFile(path: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [{
                 type: 'text',
@@ -541,11 +516,9 @@ export class FileSystemClient extends MCPClientLike {
         
         let currentDir = this.directoryHandle;
         for (const part of pathParts) {
-            this.assertActive(signal);
             currentDir = await currentDir.getDirectoryHandle(part);
         }
 
-        this.assertActive(signal);
         await currentDir.removeEntry(fileName);
 
         return [{
@@ -554,26 +527,23 @@ export class FileSystemClient extends MCPClientLike {
         }];
     }
 
-    private async getFileHandle(path: string, create = false, signal?: AbortSignal): Promise<FileSystemFileHandle> {
+    private async getFileHandle(path: string, create = false): Promise<FileSystemFileHandle> {
         const pathParts = path.split('/').filter(part => part.length > 0);
         const fileName = pathParts.pop()!;
         
         let currentDir = this.directoryHandle!;
         for (const part of pathParts) {
-            this.assertActive(signal);
             currentDir = await currentDir.getDirectoryHandle(part, { create });
         }
 
-        this.assertActive(signal);
         return await currentDir.getFileHandle(fileName, { create });
     }
 
-    private async getDirectoryHandle(path: string, create = false, signal?: AbortSignal): Promise<FileSystemDirectoryHandle> {
+    private async getDirectoryHandle(path: string, create = false): Promise<FileSystemDirectoryHandle> {
         const pathParts = path.split('/').filter(part => part.length > 0);
         
         let currentDir = this.directoryHandle!;
         for (const part of pathParts) {
-            this.assertActive(signal);
             currentDir = await currentDir.getDirectoryHandle(part, { create });
         }
 
@@ -666,7 +636,7 @@ export class FileSystemClient extends MCPClientLike {
         return new RegExp(`^${escaped}$`, flags);
     }
 
-    private async copyFile(source: string, destination: string, signal?: AbortSignal): Promise<RPCToolCallContent[]> {
+    private async copyFile(source: string, destination: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [{
                 type: 'text',
@@ -674,12 +644,14 @@ export class FileSystemClient extends MCPClientLike {
             }];
         }
 
-        const sourceHandle = await this.getFileHandle(source, false, signal);
-        this.assertActive(signal);
+        const sourceHandle = await this.getFileHandle(source);
         const file = await sourceHandle.getFile();
-        this.assertActive(signal);
         const content = await file.arrayBuffer();
-        await this.writeContent(destination, content, signal);
+
+        const destHandle = await this.getFileHandle(destination, true);
+        const writable = await destHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
 
         return [{
             type: 'text',
@@ -687,7 +659,7 @@ export class FileSystemClient extends MCPClientLike {
         }];
     }
 
-    private async moveFile(source: string, destination: string, signal?: AbortSignal): Promise<RPCToolCallContent[]> {
+    private async moveFile(source: string, destination: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [{
                 type: 'text',
@@ -706,11 +678,10 @@ export class FileSystemClient extends MCPClientLike {
         }
 
         // Copy the file first
-        await this.copyFile(source, destination, signal);
+        await this.copyFile(source, destination);
         
         // Then delete the source
-        this.assertActive(signal);
-        await this.deleteFile(source, signal);
+        await this.deleteFile(source);
 
         return [{
             type: 'text',
