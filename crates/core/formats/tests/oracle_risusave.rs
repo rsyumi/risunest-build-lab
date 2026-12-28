@@ -34,12 +34,12 @@ impl Ids for Counter {
 
 fn budget() -> Budget {
     let limits = Limits {
-        max_owned_bytes: 1 << 33,
-        max_json_bytes: 1 << 28,
-        max_text_units: 1 << 28,
-        max_values: 1 << 26,
+        max_owned_bytes: 1 << 30,
+        max_json_bytes: 1 << 24,
+        max_text_units: 1 << 24,
+        max_values: 1 << 22,
         max_depth: 128,
-        max_work: 1 << 36,
+        max_work: 1 << 30,
     };
     Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
 }
@@ -135,7 +135,7 @@ fn replay() {
         };
         if let Some(failure) = failure { failures.push(format!("{id}: {failure}")); }
     }
-    assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), cases.len(), failures.iter().map(|f| f.chars().take(20000).collect::<String>()).take(6).collect::<Vec<_>>().join("\n"));
+    assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), cases.len(), failures.join("\n"));
     for kind in ["constants", "external", "upstream", "route", "chain", "assign-ids", "char-order"] {
         assert!(matched.get(kind).copied().unwrap_or(0) > 0, "no {kind} case matched");
     }
