@@ -727,40 +727,6 @@ export interface NativeReceiveStore {
     cleanup(capability: NativeReceiveCapability): Promise<boolean>
 }
 
-export type NativeConflictCopyField = { type: 'set'; field: string; value: unknown } | { type: 'delete'; field: string }
-export interface NativeConflictCopySource {
-    lease: string
-    identity: NativeReceiveEvidence['identity']
-    characterId: string
-    conversationId: string
-    messageCount: number
-}
-export type NativeConflictCopyAssetScope = { type: 'character-field'; mutation: number }
-    | { type: 'conversation-field'; mutation: number } | { type: 'message'; range: number; message: number }
-export interface NativeConflictCopyRequest {
-    header: LwwReceiveHeader
-    expectedRevision: DataRevision
-    source: NativeConflictCopySource
-    targetCharacterId: string
-    targetConversationId: string
-    characterFields: NativeConflictCopyField[]
-    conversationFields: NativeConflictCopyField[]
-    ranges: Array<{ start: number; deleteCount: number; messages: Message[] }>
-    introducedAssetBindings: Array<{ scope: NativeConflictCopyAssetScope; location: { pointer: string; tokenIndex: number | null }; alias: AssetAlias; witnessLease: string }>
-    introducedOwnerHead: { mutation: number; head: AssetOwnerHead; witnessLease: string } | null
-}
-interface NativeConflictCopyIdentity {
-    sourceCharacterId: string
-    sourceConversationId: string
-    targetCharacterId: string
-    targetConversationId: string
-}
-export type NativeConflictCopyResult =
-    | ({ status: 'committed'; revision: DataRevision } & NativeConflictCopyIdentity)
-    | ({ status: 'replayed'; committedRevision: DataRevision; requiresCurrentRecovery: boolean; currentIdentityMatches: boolean } & NativeConflictCopyIdentity)
-    | { status: 'historical-status-unavailable' }
-    | { status: 'conflict'; kind: 'identity' | 'source-history' | 'range' | 'asset-binding' | 'target-collision' | 'unsupported-field' | 'cancelled' }
-
 export interface LwwApplyResult {
     hasBodyReferences?: boolean
     pluginStorageChangedKeys?: string[]
@@ -975,10 +941,6 @@ export interface PersistentDataStore {
     ): Promise<{ revision: DataRevision }>
     commit(input: WorkingSetCommit): Promise<{ revision: DataRevision }>
     readNativeReceiveEvidence?(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence>
-    readConflictCopySource?(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource>
-    verifyConflictCopyTarget?(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void>
-    hydrateConflictCopy?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void>
-    copyConflictedConversation?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult>
     archiveReconcileHistories?(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]>
     hydrateArchiveReconcile?(characterId: string, signal?: AbortSignal): Promise<void>
     reconcileArchivedCharacter?(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult>

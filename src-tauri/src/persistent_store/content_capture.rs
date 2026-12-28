@@ -212,7 +212,7 @@ impl PreparedContentCapture {
             return Err(missing_source("native capture spool path"));
         }
         let fingerprint = catalog.content_fingerprint(scope_id)?;
-        let tx = store.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&store.connection)?;
         let id = super::external_storage_state::register_capture(
             &tx,
             &self.capture_id,

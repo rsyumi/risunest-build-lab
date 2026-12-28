@@ -379,7 +379,7 @@ pub(crate) fn carry_operation_log(
         return Ok(());
     }
     let log = OperationLog::open(root)?;
-    let tx = log.0.unchecked_transaction()?;
+    let tx = crate::sqlite_open::write_transaction(&log.0)?;
     let unacknowledged: Vec<(String, String, bool, String)> = {
         let mut query = tx.prepare(
             "SELECT id,intent,receipt IS NULL,digest FROM publications WHERE acknowledged=0",
