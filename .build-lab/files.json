@@ -30117,8 +30117,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 286946,
-      "sha256": "7416ccc66a1015fd511a1dc0a9221fed1b31bde5fafb0b10dc86139aa06d32ff"
+      "bytes": 287264,
+      "sha256": "ffa93e155cae64d5807c79607a0be3491f4bd68e8103c14d3911f6bb68270534"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",

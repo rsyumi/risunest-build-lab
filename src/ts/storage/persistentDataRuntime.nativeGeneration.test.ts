@@ -2138,10 +2138,12 @@ describe('native generation guard in the save path', () => {
             /** What the core or the person does next. Each step runs between two calls of the page. */
             const steps: (() => void | Promise<void>)[] = []
             let receiving = false, committing = false, stepping = false, paused = false, editing = false, replacing = false
-            let sends = 0, pages = 0, edits = 0, running = 0, width: boolean | undefined, edited: string | undefined
+            let sends = 0, pages = 0, edits = 0, running = 0, width: boolean | undefined, edited: string | null | undefined
             /** The rows of both chats that no later step may lose. */
             const kept = new Set(['m1', 'm2', 'n1'])
             const library = await store.materializeDatabase()
+            // The user name is the name of the selected persona.
+            const replacement = { ...library, username: 'Replaced', personas: library.personas.map(persona => ({ ...persona, name: 'Replaced' })) }
             const pause = () => new Promise(resolve => setTimeout(resolve, 0))
             const point = async (chance = 0.5) => {
                 if (stepping) return
@@ -2293,11 +2295,12 @@ describe('native generation guard in the save path', () => {
                     throw error
                 })
                 if (!held) return replace()
-                const { revision } = await store.replaceFromDatabase(library)
+                const { revision } = await store.replaceFromDatabase(replacement)
                 kept.clear()
                 for (const id of ['m1', 'm2', 'n1']) kept.add(id)
                 waiting.length = 0
-                width = edited = undefined
+                width = undefined
+                edited = null
                 ipc = newIpc()
                 await held.refreshCommittedWorkingSet(revision, { forceScalableProjection: false })
                 held.release()
@@ -2339,6 +2342,7 @@ describe('native generation guard in the save path', () => {
             expect(stored.flat().map(([id]) => id).sort()).toEqual([...kept].sort())
             for (const [id, text] of stored.flat()) if (id!.startsWith('reply-')) expect(text).toMatch(new RegExp(`^(completed|cancelled) ${id}$`))
             const root = (await store.readRoot()).value
+            if (edited === null) expect(root.username).toBe('Replaced')
             if (edited) expect([stored[0].find(([id]) => id === 'm1')![1], root.username]).toEqual([edited, edited])
             if (width !== undefined) expect([root.classicMaxWidth, getDatabase().classicMaxWidth]).toEqual([width, width])
             expect(getDatabase().username).toBe(root.username)
