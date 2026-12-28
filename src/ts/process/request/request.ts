@@ -12,6 +12,7 @@ import { sleep } from "../../util";
 import type { OpenAIChat } from "../index.svelte";
 import { getTools, type ToolCallTarget } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
+import type { McpToolUse } from "../mcp/toolUse";
 import { NovelAIBadWordIds, stringlizeNAIChat } from "../models/nai";
 import { OobaParams } from "../prompt";
 import { getStopStrings, stringlizeAINChat, unstringlizeAIN, unstringlizeChat } from "../stringlize";
@@ -68,6 +69,8 @@ interface requestDataArgument{
     tools?: MCPTool[]
     /** `tools` are those of `RisuAccessClient`, which the native engine lists and calls through the page. */
     risuAccess?: true
+    /** The switch that keeps the tools of the modules from this request in the app. Without one the request goes with them. */
+    toolUse?: McpToolUse
     rememberToolUsage?: boolean
     toolCallTarget?: ToolCallTarget
     blockPlugins?:boolean

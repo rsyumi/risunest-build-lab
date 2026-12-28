@@ -269,18 +269,9 @@ impl<T: Copy> OwnedVec<T> {
 
 #[derive(Debug)]
 pub(crate) struct OwnedString { pub(crate) data: String, charge: Charge }
-/// The bytes from which the first room of a text has no spare.
-const LONG_TEXT: usize = 1 << 20;
-
 impl OwnedString {
     pub(crate) fn new(budget: &Budget) -> Result<Self, Error> { Ok(Self { data: String::new(), charge: budget.charge(0)? }) }
     pub(crate) fn budget(&self) -> &Budget { &self.charge.budget }
-    /// An empty string with room for `capacity` bytes and no more.
-    pub(crate) fn with_capacity(capacity: usize, budget: &Budget) -> Result<Self, Error> {
-        let mut empty = Self::new(budget)?;
-        empty.grow(capacity)?;
-        Ok(empty)
-    }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
     /// `data` with the charge for its capacity, as [`Budget::grown`] made it.
     pub(crate) fn charged(data: String, charge: Charge) -> Self {
@@ -297,11 +288,7 @@ impl OwnedString {
         let needed = self.data.len().checked_add(additional).ok_or(Error::Limit("owned-bytes"))?;
         if needed <= self.data.capacity() { return self.budget().check(); }
         self.budget().work(self.data.len())?;
-        // A long text is mostly only read after it is made.
-        if self.data.is_empty() && needed >= LONG_TEXT { return self.grow(needed); }
-        self.grow(needed.checked_next_power_of_two().unwrap_or(needed))
-    }
-    fn grow(&mut self, target: usize) -> Result<(), Error> {
+        let target = needed.checked_next_power_of_two().unwrap_or(needed);
         let mut charge = self.budget().charge(target)?;
         let mut next = String::new();
         next.try_reserve_exact(target).map_err(|_| Error::Allocation)?;

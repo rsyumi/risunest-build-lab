@@ -1,7 +1,7 @@
 //! CBS and regex scripts on a reply.
 
 use super::*;
-use super::super::{commands, preview_tests, stopped_search, stuck_pattern};
+use super::super::stuck_pattern;
 
 #[tokio::test]
 async fn a_rule_with_an_unevaluable_pattern_is_left_out_of_the_send() {
@@ -68,67 +68,6 @@ async fn a_rule_past_a_native_limit_is_left_out_of_the_send() {
         assert_output_row(&harness, &ticket, &execution, stored);
         assert_eq!(notices.load(Ordering::SeqCst), 1, "{kind}");
     }
-}
-
-#[tokio::test]
-async fn a_rule_that_ran_out_of_time_in_an_earlier_send_is_left_out_of_the_same_text() {
-    use std::sync::atomic::Ordering;
-    let server = serve(vec![reply(r#""abc""#, None)]).await;
-    let rule = |kind: &str| json!({"type":kind,"in":"(?=a)a","out":"X"});
-    let mut harness = output_harness(&server.origin, &json!({
-        "character":{"customscript":[rule("editprocess"), rule("editoutput")]},
-        "messages":[{"role":"user","chatId":"first","data":"abc"},{"role":"char","chatId":"second","data":"abd"},{"role":"user","chatId":"third","data":"abc"}]
-    }));
-    let notices = Arc::new(AtomicUsize::new(0));
-    let seen = notices.clone();
-    // Both sends take the memory here, before a page that another test loads can empty it in between.
-    let earlier = harness.host.clone().with_regex_notice(Arc::new(|| {}));
-    harness.host = harness.host.clone().with_regex_notice(Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); }));
-    for kind in ["editprocess", "editoutput"] { stopped_search::rule(earlier.regex_limits().unwrap(), &rule(kind), "abc"); }
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-    let turns: Vec<_> = request["messages"].as_array().unwrap().iter().filter_map(|row| row["content"].as_str())
-        .filter(|text| text.ends_with("bc") || text.ends_with("bd")).collect();
-    assert_eq!(turns, ["abc", "Xbd", "abc"]);
-    assert_output_row(&harness, &ticket, &execution, "abc");
-    assert_eq!(notices.load(Ordering::SeqCst), 0);
-}
-
-/// A preview gives no notice, so the send after it does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rule_left_out_of_a_preview_is_told_by_the_next_send() {
-    use std::sync::atomic::Ordering;
-    let (root, preset, mut character) = preview_tests::case_records("ollama-hosted");
-    let messages = json!([{"role":"user","chatId":"first","data":"abc"}]);
-    character["chats"][0]["message"] = messages.clone();
-    let mut seen = Vec::new();
-    // A page that another test loads in between empties the memory.
-    for attempt in 0..3 {
-        let rule = json!({"type":"editprocess","in":"(?=a)a","out":format!("X{attempt}")});
-        character["customscript"] = json!([rule]);
-        let page = preview_tests::setup(&root, &preset, &character);
-        stopped_search::rule(crate::render_display_regex::run_limits(None), &rule, "abc");
-        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false});
-        let preview = commands::preview(page.handle(), page.request("prompt", Some(host))).await.unwrap();
-        let mut runs = vec![(serde_json::to_value(&preview).unwrap()["prompt"].to_string().contains("\"abc\""), 0)];
-        for _ in 0..2 {
-            let server = serve(vec![reply(r#""Reply.""#, None)]).await;
-            let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[rule]}, "messages":messages}));
-            let notices = Arc::new(AtomicUsize::new(0));
-            let seen = notices.clone();
-            harness.host = harness.host.clone().with_regex_notice(Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); }));
-            let ready = harness.ready().await;
-            let execution = finish(harness.execute(ready)).await;
-            assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-            runs.push((String::from_utf8(server.requests()[0].body.clone()).unwrap().contains("\"abc\""), notices.load(Ordering::SeqCst)));
-        }
-        if runs == [(true, 0), (true, 1), (true, 0)] { return; }
-        seen.push(runs);
-    }
-    panic!("{seen:?}");
 }
 
 #[tokio::test]

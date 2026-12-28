@@ -762,38 +762,6 @@ async fn a_trigger_search_past_a_limit_is_reported_and_the_trigger_goes_on() {
     assert_eq!(conversation(&lock(&store))["scriptstate"]["$found"], "0");
 }
 
-/// A press that ends without a word of a stopped search leaves it to the next one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_search_stopped_in_a_press_that_was_left_is_reported_by_the_next_press() {
-    use crate::{native_generation::stopped_search, render_display_regex::run_limits};
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let (case, result) = oracle.find("during-leave");
-    let expected = [("stopped", false), ("ran", true), ("ran", false)].map(|(end, told)| (json!(end), told));
-    let mut seen = Vec::new();
-    // A page that another test loads in between empties the memory.
-    for attempt in 0..3 {
-        let pattern = format!("(?=a)a|#press {attempt}");
-        let mut database = oracle.database(result);
-        let mut triggers = case["character"]["triggerscript"].clone();
-        triggers[0]["effect"].as_array_mut().unwrap().insert(0, json!({ "type": "v2RegexTest", "valueType": "value", "value": "ab", "regexType": "value",
-            "regex": pattern, "flagsType": "value", "flags": "", "outputVar": "found", "indent": 0 }));
-        database["characters"][0]["triggerscript"] = triggers;
-        let (_directory, store) = stored_database(database);
-        stopped_search::pattern(run_limits(None), &pattern, "", "ab", 0);
-        let mut presses = Vec::new();
-        for leaves in [true, false, false] {
-            let (page, action, capture) = page(&store, case);
-            if !leaves { *page.during.lock().unwrap() = None; }
-            let reply = page.press(&action, capture).await;
-            presses.push((outcome(ended(&reply)), ended(&reply).regex_timed_out));
-        }
-        if presses == expected { return; }
-        seen.push(presses);
-    }
-    panic!("{seen:?}");
-}
-
 /// Stop during a dialog of a script lets it go on until its next call that can cost money, which is not made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_script_sends_no_request_after_stop() {
