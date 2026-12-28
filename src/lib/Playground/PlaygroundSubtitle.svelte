@@ -98,7 +98,6 @@
             }],
             bias: {},
             nativeAux: 'stream',
-            toolUse: 'translation',
             useStreaming: true,
             noMultiGen: true
         }, 'model')
@@ -313,7 +312,6 @@
             }],
             bias: {},
             nativeAux: 'stream',
-            toolUse: 'translation',
             useStreaming: true,
             noMultiGen: true
         }, 'model')

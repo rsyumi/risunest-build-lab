@@ -233,27 +233,6 @@ fn patched(db: &Connection, target: &Target, plan: &PreparedVariablePlan, start:
     Ok((restored == plan.patched_rows.len()).then_some(messages))
 }
 
-/// The entries the chat reply wrote to the memory graph and those a model call of its scripts wrote meanwhile. `None` when
-/// one of the two did not only add entries to `original`.
-pub(super) fn merged_graph(original: Option<&Value>, planned: &Value, current: Option<&Value>) -> Option<Value> {
-    fn entries(value: Option<&Value>) -> Option<Vec<&str>> {
-        let entries: Vec<&RawValue> = serde_json::from_str(value?.as_str()?).ok()?;
-        Some(entries.into_iter().map(RawValue::get).collect())
-    }
-    // The tool starts a new graph in place of anything but a list.
-    let read = entries(original).unwrap_or_default();
-    let (planned, mut merged) = (entries(Some(planned))?, entries(current)?);
-    if [&planned, &merged].into_iter().any(|graph| graph.len() <= read.len() || !graph.starts_with(&read)) { return None; }
-    // Earlier writes of the same reply can be stored already, in their order, with entries of others between them.
-    let mut missing = &planned[read.len()..];
-    for entry in &merged[read.len()..] {
-        if missing.first() == Some(entry) { missing = &missing[1..]; }
-    }
-    if missing.is_empty() { return current.cloned(); }
-    merged.extend(missing);
-    Some(Value::String(format!("[{}]", merged.join(","))))
-}
-
 /// A memory field this send wrote that another writer changed since the send read it. The newer data stays, and the
 /// summaries this send made join it where their messages have none. `None` leaves the field alone.
 pub(super) fn merged_memory(field: &str, planned: &PreparedMemory, current: Option<&Value>) -> Option<Value> {

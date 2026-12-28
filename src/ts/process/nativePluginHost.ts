@@ -127,15 +127,15 @@ export function startNativeInferenceHost(
 }
 
 /**
- * An emotion or image view has its own port after the send's hosts have closed. It serves the plugins and MCP tools of the
- * view's request with `request`, and a MiniLM search without.
+ * An emotion or image view has its own port after the send's hosts have closed. It serves the plugins of the view's
+ * request with `preparingProviders`, and a MiniLM search without.
  */
 export function startNativeEmotionHost(ticket: NativeGenerationTicket, assertCurrent: () => void,
-    request?: Required<Pick<NativePluginHostOptions, 'preparingProviders' | 'target'>>): NativePluginHost {
+    preparingProviders?: NativePluginHostOptions['preparingProviders']): NativePluginHost {
     const send: HostSend = request => nativeGenerationHostExchange({ ticket, ...request, emotion: true })
     return startPump(JSON.stringify([ticket.epoch, ticket.sequence, 'emotion']), send, undefined,
-        request ? undefined : { localEmbedding: true, localSummary: undefined, assertCurrent },
-        request && { ...request, async beforePlugin() { assertCurrent() } })
+        preparingProviders ? undefined : { localEmbedding: true, localSummary: undefined, assertCurrent },
+        preparingProviders && { preparingProviders, async beforePlugin() { assertCurrent() } })
 }
 
 function startHost(
