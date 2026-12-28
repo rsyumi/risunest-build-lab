@@ -2236,6 +2236,76 @@ describe('received changes around the selected character or conversation', () =>
         expect((await store.readRoot()).value).toMatchObject(both)
     })
 
+    /** Asks for a replacement once the next change is stored, or while that change is read to be shown. */
+    async function replacementBesideCommit({ store, runtime }: { store: PersistentDataStore; runtime: PersistentDataRuntime }, when: 'stored' | 'being shown') {
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        let stored = false
+        let fence: Promise<unknown> | undefined
+        const ask = () => {
+            if (fence) return
+            fence = runtime.acquireDestructiveReplacementFence(token)
+            fence.catch(() => {})
+        }
+        const commit = store.commit.bind(store)
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'commit').mockImplementation(async input => {
+            const committed = await commit(input)
+            stored = true
+            if (when === 'stored') ask()
+            return committed
+        })
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            if (stored) ask()
+            return lease
+        })
+        return { refused: () => expect(fence, 'the replacement was prepared for the library before the change').rejects.toBeInstanceOf(RevisionConflictError) }
+    }
+
+    it.each((['stored', 'being shown'] as const).flatMap(when => [true, false].map(windowed => [when, windowed] as const)))(
+        'keeps editing open when a replacement is asked for while a local write is %s (windowed=%s)', async (when, windowed) => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { store, runtime, saveFailures } = fixture
+        const width = !getDatabase().classicMaxWidth
+        const replacement = await replacementBesideCommit(fixture, when)
+        await runtime.commitPersistentUnitIntent('plugin-write', [{ key: '["root","classicMaxWidth"]', type: 'set', value: width }])
+        await replacement.refused()
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after the replacement'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-asked-replacement')
+        expect(saveFailures).toEqual([])
+        const both = { username: 'Typed after the replacement', classicMaxWidth: width }
+        expect(getDatabase()).toMatchObject(both)
+        expect((await store.readRoot()).value).toMatchObject(both)
+    })
+
+    it.each((['asked for during the drain', 'held', 'held and storing a change'] as const).flatMap(replacement => [true, false].map(windowed => [replacement, windowed] as const)))(
+        'shows the rows of a refused drain once the replacement is done (%s, windowed=%s)', async (replacement, windowed) => {
+        const { runtime, store, width, receive, stopAfter, backgroundErrors } = await stoppableReceive('drain', windowed)
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        let fence: ReturnType<typeof runtime.acquireDestructiveReplacementFence> | undefined
+        const ask = () => { fence = runtime.acquireDestructiveReplacementFence(token) }
+        if (replacement === 'asked for during the drain') stopAfter('first advance', ask)
+        else {
+            ask()
+            await fence
+        }
+        await expect(receive()).rejects.toBeInstanceOf(PersistentMutationFencedError)
+        const held = await fence!
+        expect(getDatabase().classicMaxWidth).toBe(!width)
+        if (replacement === 'held and storing a change') {
+            const { revision } = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'theme', value: 'replaced' }] })
+            await held.refreshCommittedWorkingSet(revision, { forceScalableProjection: false })
+        }
+        held.release()
+        await vi.waitFor(() => expect(getDatabase().classicMaxWidth).toBe(width))
+        await runtime.flushPendingDataLocally('after-refused-drain')
+        expect((await store.readRoot()).value).toMatchObject({ classicMaxWidth: width, ...replacement === 'held and storing a change' && { theme: 'replaced' } })
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(backgroundErrors).toEqual([])
+    })
+
     it.each([
         ['sync stops', 'left open by an earlier process'], ['a replacement is asked for', 'left open by an earlier process'],
         ['sync stops', 'refused by a busy library'], ['a replacement is asked for', 'refused by a busy library'],

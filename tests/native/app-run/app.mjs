@@ -13,7 +13,7 @@ const normal = path => resolve(path).toLowerCase()
 const pageUrl = /^https?:\/\/tauri\.localhost(?:\/|$)/
 const ipcUrl = /^https?:\/\/ipc\.localhost\/(.+)$/
 // The answers that say which route ran, why another one did not and what an earlier process left open.
-export const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/
+export const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/
 
 export async function until(read, label, timeoutMs = 30_000) {
     const end = Date.now() + timeoutMs

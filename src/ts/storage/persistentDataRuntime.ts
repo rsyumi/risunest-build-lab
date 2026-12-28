@@ -1499,7 +1499,9 @@ export function createPersistentDataRuntime(
     const adoptNativeScriptCommit = async (commit: NativeScriptCommit, token: PersistentMutationToken): Promise<DataRevision> => {
         const target = { characterId: commit.characterId, conversationId: commit.conversationId }
         const assertCurrent = () => {
-            coordinator.assertPersistentMutationAllowed(commit.authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(commit.authorityEpoch)
+            // A refresh that waits loads the commit itself.
+            if (coordinator.hasCommittedWorkingSetRefreshFence) throw new PersistentMutationFencedError()
             coordinator.assertPausedPersistentWrites(token)
         }
         assertCurrent()
@@ -2489,6 +2491,8 @@ export function createPersistentDataRuntime(
             // if its navigation gate is closed or if it starts while the content is read.
             void Promise.resolve().then(async () => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
+                // No chat can be opened until a replacement that waits behind this operation had its turn.
+                if (coordinator.hasDestructiveReplacementFence) return coordinator.afterReplacement(open)
                 if (!isClosed()) {
                     const sendStarted = dependencies.state.watchForSend?.() ?? (() => false)
                     if (await activate({ onNavigation: own => { generation = own }, sendStarted }) || !isClosed() && !sendStarted()) return
@@ -2740,8 +2744,7 @@ export function createPersistentDataRuntime(
             }
             applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, projectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
-                else if (recovery?.verifyProjection) coordinator.assertQueuedMutationAllowed(authorityEpoch)
-                else coordinator.assertPersistentMutationAllowed(authorityEpoch)
+                else coordinator.assertQueuedMutationAllowed(authorityEpoch)
                 if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
                 dependencies.state.beforeCapture?.()
                 if (recovery?.verifyProjection && workingSet.navigationGenerationToken !== navigation) {
@@ -3397,22 +3400,25 @@ export function createPersistentDataRuntime(
         const result = deferred ? coordinator.enqueueWithoutFlush(() => receive())
             : coordinator.withPausedPersistentWrites(input ? 'lww-receive' : 'generation-deferred-drain', receive)
         return result.finally(() => {
-            if (pendingStoredReceiveRecovery) return
-            // No chat can be opened until the replacement that waited behind the receive had its turn.
-            if (openings.length && coordinator.hasDestructiveReplacementFence) {
-                void coordinator.enqueueWithoutFlush(async () => {}).then(openAfterPause)
-            } else openAfterPause()
+            if (!pendingStoredReceiveRecovery) openAfterPause()
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
+    const drainAgain = async () => {
+        try { await drainLwwDeferred() }
+        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+    }
     /** A drain that found the store busy received nothing, so its rows wait for the next one. */
     const drainWhenFree = async (authorityEpoch: number) => {
         await waitForNativeRetry(2)
-        if (authorityEpoch !== coordinator.storageAuthorityEpoch) return
-        try { await drainLwwDeferred(authorityEpoch) }
-        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+        if (authorityEpoch === coordinator.storageAuthorityEpoch) await drainAgain()
     }
-    const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
+    const drainLwwDeferred = (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => runLwwDrain(authorityEpoch).catch(error => {
+        // A replacement refused it. Nothing else would show its rows until the next reply ends.
+        if (error instanceof PersistentMutationFencedError && error.replacing) coordinator.afterReplacement(() => { void drainAgain() })
+        throw error
+    })
+    const runLwwDrain = async (authorityEpoch: number): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
         if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
         if (dependencies.store.nativeReceive) {
@@ -3443,9 +3449,9 @@ export function createPersistentDataRuntime(
                 throw error
             }
             fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
             await projectReceivedUnits(result, baseline)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
         })
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
