@@ -339,27 +339,6 @@ fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions(
 }
 
 #[test]
-fn rules_past_the_memory_of_an_evaluation_apply_from_the_store_and_the_page() {
-    on_stack(|| {
-        let rules = |pattern: &str, out: &str| json!([script("no cat", &"x".repeat(2 << 20)), script(pattern, out)]);
-        let mut data = database();
-        data["botPresets"][0]["regex"] = rules("cat", "dog");
-        data["characters"][0]["customscript"] = rules("dog", "bird");
-        let (_directory, _, store) = opened(&data);
-        let run = |target: Json| {
-            let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host(), "text": "cat"})).unwrap();
-            let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, ..limits() }, Arc::default()).unwrap();
-            let reply = scripts::run(&store, &request, Tape::new(vec![]), &budget).map_err(TextFailure::from);
-            let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
-            text.clone()
-        };
-        assert_eq!(run(target()), "bird");
-        assert_eq!(run(unsaved(json!({"character": {"customscript": rules("dog", "fish")}}))), "fish");
-        assert_eq!(run(unsaved(json!({"settings": {"presetRegex": rules("cat", "frog")}}))), "frog");
-    });
-}
-
-#[test]
 fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apart() {
     on_stack(|| {
         let mut data = database();
@@ -523,54 +502,6 @@ fn a_lore_key_past_a_search_limit_matches_nothing() {
     });
 }
 
-#[test]
-fn a_search_that_ran_out_of_time_before_is_left_out_of_the_same_text() {
-    use crate::{native_generation::stopped_search, render_display_regex::run_limits};
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        // The call that asks for the strings of a time and the call that asks for the counts tell nothing, the call after them does.
-        let scripts = |rule: &Json| {
-            let mut request = json!({"target": unsaved(json!({"character": {"customscript": [rule, script("d", "{{messagetime}}")]}})),
-                "host": host(), "text": "abcd", "index": 1});
-            let run = |request: &Json| {
-                let request: TextScriptsRequest = serde_json::from_value(request.clone()).unwrap();
-                attempt(false, |budget| scripts::run(&store, &request, Tape::new(vec![]), budget))
-            };
-            let reply = run(&request);
-            let Ok(TextScriptsReply::MessageTimes { .. }) = reply else { panic!("{reply:?}") };
-            request["messageTime"] = json!({"timestamp": 2000.0, "date": "D", "time": "T"});
-            let reply = run(&request);
-            let Ok(TextScriptsReply::Text { text: WireText::Text(text), skipped, .. }) = reply else { panic!("{reply:?}") };
-            (text, skipped)
-        };
-        let lore = |pattern: &str| {
-            let mut target = unsaved(json!({"messages": [{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": "abcd"}]}],
-                "character": {"globalLore": [entry(&format!("/{pattern}/"), "Stopped"), entry("/(?=a)a/", "Kept")]}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-            let reply = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
-            let Ok(TextLoreReply::Count { revision, count, draws }) = reply else { panic!("{reply:?}") };
-            let counted = serde_json::to_string(&count).unwrap();
-            target["revision"] = json!(revision);
-            let reply = run_lore(&store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![]);
-            let Ok(TextLoreReply::Lore { skipped, .. }) = reply else { panic!("{reply:?}") };
-            (counted.contains("Stopped"), counted.contains("Kept"), skipped)
-        };
-        let left_out = |attempt: usize| {
-            let pattern = format!("(?=abcd)a|#{attempt}");
-            let rule = script(&pattern, "X");
-            stopped_search::rule(run_limits(None), &rule, "abcd");
-            let texts = [scripts(&rule), scripts(&rule)];
-            stopped_search::pattern(run_limits(None), &pattern, "", "abcd", 0);
-            (texts, [lore(&pattern), lore(&pattern)])
-        };
-        let expected = ([true, false].map(|told| ("abcT".to_owned(), told)), [true, false].map(|told| (false, true, told)));
-        // A page that another test loads in between empties the memory.
-        let mut seen = Vec::new();
-        assert!((0..3).any(|attempt| { seen.push(left_out(attempt)); seen.last() == Some(&expected) }), "{seen:?}");
-    });
-}
-
 /// The lore tool and a text get the same from lorebooks that stay out of the records, stored or typed on the page.
 #[test]
 fn a_text_and_the_lore_tool_read_long_lorebooks() {
@@ -635,23 +566,5 @@ fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
         let inline = render_markdown(json!([{"text": "one *two*"}, {"text": "- $$x$$"}, {"text": "- $$x$$", "math": ["<math>x</math>"]}]), "inline").unwrap();
         assert_eq!(inline, [json!({"kind": "html", "html": "one <em>two</em>"}), json!({"kind": "math", "tex": ["x"]}),
             json!({"kind": "html", "html": "- <math>x</math>"})]);
-    });
-}
-
-/// The page's second way for a message that the display session could not finish.
-#[test]
-#[ignore]
-fn review_measure_markdown_of_large_messages() {
-    on_stack(|| {
-        for (count, megabytes) in [(1usize, 3usize), (1, 4), (1, 6), (1, 8), (1, 10), (1, 12), (1, 15), (4, 1), (6, 1), (8, 1), (11, 1)] {
-            let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(megabytes * 1024 * 1024 / 12));
-            let text = format!("\"Good{}\n\n**evening**,\" she says.", image.repeat(count));
-            let started = std::time::Instant::now();
-            let line = match render_markdown(json!([{ "text": text }]), "highlight") {
-                Ok(replies) => { let html = replies[0]["html"].as_str().unwrap_or(""); format!("{} KB, bold {}", html.len() >> 10, html.contains("<strong>")) }
-                Err(error) => format!("{error:?}"),
-            };
-            println!("ROW markdown {count} of {megabytes} MB: {line}, {} ms", started.elapsed().as_millis());
-        }
     });
 }

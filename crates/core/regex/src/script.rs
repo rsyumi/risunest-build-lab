@@ -1,12 +1,9 @@
 //! `customscript` fields, ordering and `ableFlag`.
 
-use crate::cache::Compiled;
 use crate::flags;
 use risunest_ir::budget::{Budget, Charge, Error};
 use risunest_ir::stage::{ScriptMode, StageError};
 use risunest_ir::{Text, Value};
-use std::ops::Deref;
-use std::sync::Arc;
 
 /// The `ScriptMode` string TS compares `customscript.type` with.
 pub fn mode_name(mode: ScriptMode) -> &'static str {
@@ -62,30 +59,16 @@ impl CustomScript {
     }
 }
 
-/// One entry of `getRegexExecutionPlan` (`src/ts/process/regexExecutionPlan.ts`), whose rule the runners of several
-/// texts can share.
-#[derive(Debug, Clone)]
+/// One entry of `getRegexExecutionPlan` (`src/ts/process/regexExecutionPlan.ts`).
+#[derive(Debug)]
 pub struct PlanEntry {
     /// Index of the script in the list the runner was built with.
     pub source_index: usize,
-    pub(crate) rule: Arc<PlanRule>,
-    /// The pattern, when it was compiled for every runner.
-    pub(crate) compiled: Option<Compiled>,
-}
-
-impl Deref for PlanEntry {
-    type Target = PlanRule;
-    fn deref(&self) -> &PlanRule { &self.rule }
-}
-
-/// What a plan entry takes from its script.
-#[derive(Debug)]
-pub struct PlanRule {
     /// `script.in`.
     pub pattern: Vec<u16>,
     /// `script.out` after `$n`, `{{data}}` and the trailing-newline rewrite.
     pub replacement: Vec<u16>,
-    /// `script.out` as stored for an `@@emo`, which reads it; empty for any other script.
+    /// `script.out` as stored, which `@@emo` reads.
     pub out: Vec<u16>,
     /// The normalized flags, a subset of `dgimsuvy` in first-seen order.
     pub flags: String,
@@ -95,28 +78,20 @@ pub struct PlanRule {
     pub dynamic_pattern: bool,
 }
 
-impl PlanRule {
-    pub fn has_action(&self, name: &str) -> bool { self.actions.iter().any(|action| equals(action, name)) }
-}
-
 impl PlanEntry {
-    pub(crate) fn read(script: &CustomScript, source_index: usize, budget: &Budget) -> Result<Self, StageError> {
-        budget.work(script.pattern.len_units() + script.replacement.len_units() + script.flag.len_units() + 1)?;
-        Ok(Self { source_index, rule: Arc::new(flags::parse_rule(script, budget)?), compiled: None })
-    }
+    pub fn has_action(&self, name: &str) -> bool { self.actions.iter().any(|action| equals(action, name)) }
 }
 
 /// `getRegexExecutionPlan(scripts, mode).entries`.
 pub fn plan(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Vec<PlanEntry>, StageError> {
-    let entries = scripts.iter().enumerate().filter(|(_, script)| script.mode == Some(mode))
-        .map(|(source_index, script)| PlanEntry::read(script, source_index, budget)).collect::<Result<_, _>>()?;
-    Ok(ordered(entries))
-}
-
-/// The entries of a list in the order they run.
-pub(crate) fn ordered(mut entries: Vec<PlanEntry>) -> Vec<PlanEntry> {
+    let mut entries = Vec::new();
+    for (source_index, script) in scripts.iter().enumerate() {
+        if script.mode != Some(mode) { continue; }
+        budget.work(script.pattern.len_units() + script.replacement.len_units() + script.flag.len_units() + 1)?;
+        entries.push(flags::parse_entry(script, source_index, budget)?);
+    }
     if entries.iter().any(|entry| entry.order != 0.0) { sort(&mut entries); }
-    entries
+    Ok(entries)
 }
 
 /// `(left, right) => right.order - left.order || left.sourceIndex - right.sourceIndex`.
