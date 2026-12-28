@@ -347,6 +347,24 @@ fn a_given_up_reply_that_the_library_shows_ends_with_the_stored_rows() {
     ready_owned(&mut store, &intents[1]);
 }
 
+// Without the commit, only the text that was saved from the stream can still be stored.
+#[test]
+fn a_reply_is_kept_while_its_commit_or_its_saved_text_is_there() {
+    for (kind, saved) in [("choices", false), ("stream", true)] {
+        let (_directory, store, _, owner, request, _) = given_up_reply(kind);
+        assert!(store.generation_keeps_reply(&owner.ticket).unwrap(), "{kind}");
+        for table in ["lww_intent_failures", "lww_intents"] {
+            store.device_store().unwrap().connection().execute(&format!("DELETE FROM {table} WHERE request_id=?1"), [&request]).unwrap();
+        }
+        assert_eq!(store.generation_keeps_reply(&owner.ticket).unwrap(), saved, "{kind}");
+    }
+    let (_directory, mut store) = fixture();
+    let (owner, _) = start(&mut store);
+    checkpoint_with_lagging_journal(&mut store, &owner);
+    store.device_store().unwrap().connection().execute("DELETE FROM lww_intents", []).unwrap();
+    assert!(store.generation_keeps_reply(&owner.ticket).unwrap());
+}
+
 // The page follows such a send without holding itself for it.
 #[tokio::test]
 async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_stored() {
@@ -361,12 +379,12 @@ async fn a_send_of_an_ended_process_is_listed_as_recovering_until_its_reply_is_s
         let listed = commands::active(app.handle().clone()).await.unwrap();
         assert!(listed.len() == 1 && listed[0].recovering);
         let status = look().await.unwrap();
-        assert_eq!((status.phase, status.recovering), (Phase::Running, true));
+        assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Running, true, true));
         assert_eq!(commands::proof(app.handle().clone(), owner.ticket.clone(), None).await.unwrap().at, "issued");
     }
     with_store_mut(app.state(), |store| { accept_rows(store); Ok(()) }).unwrap();
     let status = look().await.unwrap();
-    assert_eq!((status.phase, status.recovering), (Phase::Interrupted, false));
+    assert_eq!((status.phase, status.recovering, status.reply_kept), (Phase::Interrupted, false, false));
     assert_eq!(with_store(app.state(), |store| Ok(stored_rows(store))).unwrap(), whole);
 }
 

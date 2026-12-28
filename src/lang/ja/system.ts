@@ -163,6 +163,11 @@ export const system = {
     luaInputError: "LuaのeditInputリスナーの実行中にエラーが発生しました。",
     luaOutputError: "LuaのeditOutputリスナーの実行中にエラーが発生しました。",
     luaOutputTriggerError: "LuaのonOutputトリガーの実行中にエラーが発生しました。",
+    moreScriptErrors: "このほかにもエラーがあります。",
+    leftFollowUps: {
+        notice: "応答の受信中にチャットを離れたため、次の処理は実行されませんでした: {0}",
+        autoContinue: "自動継続",
+    },
     nativeGeneration: {
         unsupported: "RisuNestが対応していない設定や内容（{0}）が含まれているため、応答を生成できませんでした。該当する部分を変更または削除してから、もう一度お試しください。",
         anyPart: "キャラクター、モジュール、またはプリセット",
@@ -173,6 +178,7 @@ export const system = {
         interaction: "RisuNestが対応していない内容（{0}）が含まれているため、トリガーまたはボタンを実行できませんでした。該当する部分を変更または削除してから、もう一度お試しください。",
         receiveInterrupted: "同期が完了しなかったため、メッセージを送信できませんでした。同期を再接続するか接続を解除してから、もう一度お試しください。",
         replyLimit: "応答がアプリで処理できる上限を超えたため、最後まで処理できませんでした。",
+        replyNotStored: "応答を保存できませんでした。空き容量を確認してから、アプリを再起動してください。再起動すると応答が保存されます。",
     },
     displayRecovery: {
         notice: "「表示を編集」をオフにしてチャットを開きました。",

@@ -291,6 +291,10 @@ fn setup(origin: &str, root: Value, messages: Option<Value>) -> Harness { setup_
 
 // `character` replaces the fixture character's fields it names.
 fn setup_character(origin: &str, root: Value, messages: Option<Value>, character_fields: Value) -> Harness {
+    setup_character_with_preset(origin, root, json!({}), messages, character_fields)
+}
+
+fn setup_character_with_preset(origin: &str, root: Value, preset_fields: Value, messages: Option<Value>, character_fields: Value) -> Harness {
     let fixture = fixture();
     let mut database = fixture["root"].clone();
     database["ollamaURL"] = json!(origin);
@@ -300,7 +304,9 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
     let mut character = fixture["character"].clone();
     for (key, value) in character_fields.as_object().unwrap() { character[key] = value.clone(); }
     character["chats"] = json!([conversation]);
-    setup_database(database, with_sub_model(&root, fixture["preset"].clone()), character)
+    let mut preset = with_sub_model(&root, fixture["preset"].clone());
+    for (key, value) in preset_fields.as_object().unwrap() { preset[key] = value.clone(); }
+    setup_database(database, preset, character)
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
@@ -2532,7 +2538,17 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     "#), json!({"comment":"named","type":"manual","conditions":[],
         "effect":[{"type":"triggerlua","code":"function named(id) error('Synthetic named failure.') end"}]}),
         json!({"comment":"","type":"start","conditions":[],"effect":[{"type":"v2RunTrigger","target":"named","indent":0}]})]});
-    let harness = setup_character(&server.origin, json!({}), None, character);
+    // Each way that turns a module on. One copy of a module is off, and two others are both on.
+    let module = |id: &str, name: &str, message: &str| json!({"id":id,"namespace":format!("{id}-space"),"name":name,"trigger":[
+        card(&format!(r#"listenEdit("editRequest", function() error("{message}") end)"#))]});
+    let mut character = character;
+    character["modules"] = json!(["first"]);
+    let root = json!({"enabledModules":["second"],"modules":[
+        module("off", "Synthetic module that is off", "Synthetic module failure."),
+        module("failing", "Synthetic module", "Synthetic module failure."),
+        module("first", "Synthetic first copy", "Synthetic copied failure."),
+        module("second", "Synthetic second copy", "Synthetic copied failure.")]});
+    let harness = setup_character_with_preset(&server.origin, root, json!({"moduleIntergration":"failing-space"}), None, character);
     let revision = harness.revision();
     let initial = harness.conversation();
     let ticket = harness.reserve().await;
@@ -2546,8 +2562,10 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     let issued = harness.issued(&ticket).await;
     assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
     let shown = serde_json::to_value(&issued).unwrap();
-    assert_eq!(shown["luaRequestNotice"],
-        json!({"kind":"error","message":"[string \"...\"]:4: Synthetic request listener failure."}));
+    assert_eq!(shown["luaRequestNotice"], json!({"errors":[
+        {"script":"Synthetic character","message":"[string \"...\"]:4: Synthetic request listener failure."},
+        {"script":"Synthetic module","message":"[string \"...\"]:1: Synthetic module failure."},
+        {"message":"[string \"...\"]:1: Synthetic copied failure."}]}));
     assert_eq!(shown["toolAlerts"], json!(["Lua (start)\n[string \"...\"]:7: Synthetic start failure.",
         "Lua (named)\n[string \"...\"]:1: Synthetic named failure."]));
     assert!(issued.failure.is_none());
@@ -6073,7 +6091,7 @@ async fn command_restart_after_issued_reports_interrupted_and_never_redispatches
             let status = &active[0];
             assert_eq!((&status.ticket, &status.phase, status.dispatch, status.output),
                 (&ticket, &Phase::Running, RouteDispatch::Issued, RouteOutput::None));
-            assert!(status.recovering && !status.streaming);
+            assert!(status.recovering && !status.reply_kept && !status.streaming);
             assert_eq!(with_store(app.state(), |store| store.revision()).unwrap(), revision);
         }
         let status = commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap();
@@ -6189,7 +6207,7 @@ async fn a_preparation_that_cannot_be_stored_holds_only_its_own_chat_while_the_p
     refuse_messages(&harness);
     let _ = bounded(commands::execute(harness.handle(), ticket.clone())).await;
     let status = harness.wait_until(&ticket, |status| status.recovering).await;
-    assert_eq!((&status.phase, status.dispatch, status.pending_commit), (&Phase::Running, RouteDispatch::None, true));
+    assert_eq!((&status.phase, status.dispatch, status.pending_commit, status.reply_kept), (&Phase::Running, RouteDispatch::None, true, false));
     assert_eq!(server.requests(), 0);
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((proof.at, proof.output_message_id.clone()), ("preparing", None));
@@ -6224,8 +6242,8 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
             told = read(&status).await.unwrap();
         }
         let _ = bounded(execute).await.unwrap();
-        assert_eq!((&status.phase, status.pending_commit, status.output, status.streaming),
-            (&Phase::Running, true, RouteOutput::Unavailable, false), "{streaming}");
+        assert_eq!((&status.phase, status.pending_commit, status.output, status.streaming, status.reply_kept),
+            (&Phase::Running, true, RouteOutput::Unavailable, false, true), "{streaming}");
         // A page that has not seen this yet is told at once.
         let seen = json!({"phase":"running", "dispatch":"issued", "checkpoint":status.checkpoint, "committedRevision":status.committed_revision,
             "pendingCommit":true, "preparationReady":true, "output":"unavailable", "cancelDecision":null,

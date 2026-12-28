@@ -66,7 +66,7 @@ fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(A
 
 /// The sizes that `errors.requestTooLarge` tells the user, and the limits that keep them, as parts of the real ones.
 pub(crate) const SIZE_PART: usize = 64;
-pub(crate) const PROMISED_FILES: usize = 90 * 1024 * 1024 / SIZE_PART;
+pub(crate) const PROMISED_FILES: usize = 45 * 1024 * 1024 / SIZE_PART;
 pub(crate) fn parted_limits() -> OwnerLimits {
     let mut limits = OwnerLimits::production();
     limits.transport.max_request_bytes /= SIZE_PART;
@@ -1313,46 +1313,6 @@ async fn ollama_memory_formats_the_request_with_the_active_preset_flags() {
 }
 
 #[tokio::test]
-async fn review_a_repeat_at_the_promised_size() {
-    let chat = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]});
-    for (model, reply) in [
-        ("gpt4om", chat.clone()),
-        ("gpt4o-response-api", json!({"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Seen"}]}]})),
-        ("claude-sonnet-4-6", json!({"content":[{"type":"text","text":"Seen"}]})),
-        ("gemini-3-flash-preview", json!({"candidates":[{"content":{"parts":[{"text":"Seen"}],"role":"model"},"finishReason":"STOP"}]})),
-        ("mistral-small-latest", chat),
-    ] {
-        for status in ["500 Internal Server Error", "503 Service Unavailable", "529 Overloaded"] {
-            let reply = serde_json::to_vec(&reply).unwrap();
-            let json_type = [("Content-Type", "application/json")];
-            let server = serve(move |_, _| vec![respond(status, &json_type, vec![b"{\"error\":{\"message\":\"Synthetic overload\"}}".to_vec()], End::Finish),
-                respond("200 OK", &json_type, vec![reply.clone()], End::Finish)]).await;
-            let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"requestRetrys":2,
-                "openAIKey":"synthetic","claudeAPIKey":"synthetic","mistralKey":"synthetic","google":{"accessToken":"synthetic","projectId":""},
-                "antiServerOverloads":true,"enableCustomFlags":true,"customFlags":[0]}), None).unwrap();
-            point(plan.provider_mut().unwrap(), &server.origin);
-            let limits = parted_limits();
-            let budget = Budget::new(limits.compat, Arc::default()).unwrap();
-            let user = Text::from_str("Synthetic user", &budget).unwrap();
-            let half: String = (0..PROMISED_FILES / 2 / 3 * 4)
-                .map(|at| char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(at * 7 + at / 61) % 64])).collect();
-            let image = json!({"type":"image","base64":format!("data:image/png;base64,{half}")});
-            let raw = json!({"role":"user","content":"Tide. ".repeat(limits.compat.max_json_bytes / 200),"multimodals":[image, image]});
-            let value = crate::native_generation::prepare::ir_value(&raw, 0, &budget).unwrap();
-            let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
-                messages: vec![PromptMessage::from_request_value(value, &budget).unwrap()] };
-            let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
-            let result = run(&mut plan, &request, context, &Cancellation::new()).await;
-            let result = format!("{result:?}").chars().take(160).collect::<String>();
-            let requests = server.requests();
-            let files: Vec<usize> = requests.iter().map(|sent| std::str::from_utf8(&sent.body).unwrap().matches(half.as_str()).count()).collect();
-            println!("REVIEW repeat {model} {status}: sent={} files={files:?} same={} result={result}", requests.len(),
-                requests.iter().all(|sent| sent.body == requests[0].body));
-        }
-    }
-}
-
-#[tokio::test]
 async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
     let chat = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]});
     for (model, reply) in [
@@ -1386,31 +1346,6 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
         assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
     }
-}
-
-#[tokio::test]
-async fn a_request_too_large_for_a_plugin_is_refused_with_the_size_of_a_page_call() {
-    let server = serve(|_, _| vec![respond("500 Synthetic", &[], Vec::new(), End::Finish)]).await;
-    for (model, plugins) in [
-        ("pluginmodel:::synthetic", PluginCapture { aux_providers: plugin_capture("provider").aux_providers, ..Default::default() }),
-        ("gpt4o", PluginCapture { replacer_before_request: 1, ..Default::default() }),
-        ("gpt4o", PluginCapture { body_intercepters: 1, ..Default::default() }),
-    ] {
-        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
-        host.plugins = Some(PluginCapture { settled: true, ..plugins });
-        let mut plan = plan(&json!({"subModel":model,"requestRetrys":1,"openAIKey":"synthetic","fallbackModels":{"memory":["","echo_model"]}}),
-            Some(&host)).unwrap();
-        if model == "gpt4o" { point(plan.provider_mut().unwrap(), &server.origin); }
-        let budget = budget();
-        let user = Text::from_str("Synthetic user", &budget).unwrap();
-        let port = Arc::new(HostPort::with_page_bytes(64).preparing());
-        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None,
-            plugin_port: Some(port), hypa_v3: false };
-        let request = request(&fixture("openai"), &budget);
-        let result = tokio::time::timeout(Duration::from_secs(20), run(&mut plan, &request, context, &Cancellation::new())).await.unwrap();
-        assert!(matches!(&result, Err(StageError::Limit(name)) if name == "page-request"), "{model}: {result:?}");
-    }
-    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]

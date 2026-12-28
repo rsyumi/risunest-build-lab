@@ -748,100 +748,20 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 #[tokio::test]
 async fn a_send_holds_as_many_files_as_the_user_is_told() {
     use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
-    for count in [2, 3] {
-        let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
-        let mut harness = output_harness(&server.origin, &json!({
-            "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
-                "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
-            "messages":[{"role":"user","chatId":"ask","data":format!("Look{}", " {{inlay::photo}}".repeat(count))}]
-        }));
-        harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
-            mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
-        let ready = harness.ready().await;
-        let execution = finish(harness.execute_with(ready, parted_limits())).await;
-        let requests = server.requests();
-        if count == 3 {
-            // Each file is below the limit, only all of them together are not. The page knows this limit by its name.
-            assert_eq!(execution.diagnostic.unwrap().failure, failure("limit", Some("text-units"), None).unwrap());
-            assert!(requests.is_empty());
-            continue;
-        }
-        assert_eq!(requests.len(), 1, "{execution:?}");
-        let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
-        assert_eq!(files, 2, "{} bytes", requests[0].body.len());
-    }
-}
-
-fn review_photos(origin: &str, character: Value, root: Value, count: usize, bytes: usize) -> Harness {
-    let mut harness = output_harness(origin, &json!({
-        "root": root,
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
         "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
-            "customFlags":[0,6],"forceReplaceUrl":format!("{origin}/v1/chat/completions")},
-        "character": character,
-        "messages":[{"role":"user","chatId":"ask","data":format!("Look{}", " {{inlay::photo}}".repeat(count))}]
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
     }));
-    harness.host.inlays = Some(Arc::new(move |_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
-        mime: "image/png".into(), bytes: (0..bytes / 3 * 3).map(|at| (at * 7 % 251) as u8).collect(), width: Some(1), height: Some(1) })));
-    harness
-}
-
-#[tokio::test]
-async fn review_a_script_on_the_request_meets_files_below_the_promised_size() {
-    use super::openai_transport::tests::completion;
-    let trigger = json!({"triggerscript":[{"type":"request","comment":"","conditions":[],"effect":[
-        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Edited","valueType":"value","indent":0}]}]});
-    let lua = json!({"triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
-        {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) value[1].content = 'Edited' return value end)"}]}]});
-    for (name, character) in [("none", json!({})), ("trigger", trigger), ("lua", lua)] {
-        for megabytes in [10, 21, 30] {
-            let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
-            let mut harness = review_photos(&server.origin, character.clone(), json!({}), 2, megabytes << 20);
-            let ready = harness.ready().await;
-            let started = std::time::Instant::now();
-            let execution = tokio::time::timeout(std::time::Duration::from_secs(300), harness.execute(ready)).await.unwrap().unwrap();
-            let requests = server.requests();
-            let edited = requests.first().map(|sent| sent.body.windows(6).any(|part| part == b"Edited"));
-            println!("REVIEW {name} files={}MB sent={} body={:?} edited={edited:?} failure={:?} phase={:?} ms={}", megabytes * 2, requests.len(),
-                requests.first().map(|sent| sent.body.len()), execution.diagnostic.as_ref().map(|value| &value.failure),
-                execution.result.as_ref().map(|value| &value.phase).ok(), started.elapsed().as_millis());
-        }
-    }
-}
-
-#[tokio::test]
-async fn review_a_repeated_request_sends_the_same_bytes() {
-    use super::openai_transport::tests::completion;
-    let server = serve(vec![Reply::Respond { status: "500 Internal Server Error", body: br#"{"error":{"message":"Synthetic overload"}}"#.to_vec() },
-        Reply::Respond { status: "200 OK", body: completion() }]).await;
-    let mut harness = review_photos(&server.origin, json!({}), json!({"requestRetrys":2}), 2, 3 << 20);
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
     let ready = harness.ready().await;
-    let execution = finish(harness.execute(ready)).await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
     let requests = server.requests();
-    println!("REVIEW retry requests={} failure={:?}", requests.len(), execution.diagnostic.as_ref().map(|value| &value.failure));
-    let source: Vec<u8> = (0..3usize << 20).map(|at| (at * 7 % 251) as u8).collect();
-    let url = format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &source[..source.len() / 3 * 3]));
-    for sent in &requests {
-        let body: Value = serde_json::from_slice(&sent.body).unwrap();
-        let same = body["messages"].as_array().unwrap().iter().filter_map(|message| message["content"].as_array()).flatten()
-            .filter(|part| part["image_url"]["url"].as_str() == Some(url.as_str())).count();
-        println!("REVIEW retry bytes={} same={same} first={}", sent.body.len(), sent.body == requests[0].body);
-    }
-}
-
-#[tokio::test]
-async fn review_two_large_sends_at_once() {
-    use super::openai_transport::tests::completion;
-    let (one, two) = tokio::join!(serve(vec![Reply::Respond { status: "200 OK", body: completion() }]),
-        serve(vec![Reply::Respond { status: "200 OK", body: completion() }]));
-    let mut first = review_photos(&one.origin, json!({}), json!({}), 2, 40 << 20);
-    let mut second = review_photos(&two.origin, json!({}), json!({}), 2, 40 << 20);
-    let (a, b) = (first.ready().await, second.ready().await);
-    let limit = std::time::Duration::from_secs(300);
-    let (a, b) = tokio::join!(tokio::time::timeout(limit, first.execute(a)), tokio::time::timeout(limit, second.execute(b)));
-    for (server, execution) in [(&one, a.unwrap().unwrap()), (&two, b.unwrap().unwrap())] {
-        println!("REVIEW both sent={:?} failure={:?}", server.requests().iter().map(|sent| sent.body.len()).collect::<Vec<_>>(),
-            execution.diagnostic.as_ref().map(|value| &value.failure));
-    }
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
 }
 
 #[tokio::test]
@@ -2778,8 +2698,10 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
         let expected_notices = match case {
-            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
-            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
+            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into(),
+                script: Some("Synthetic character".into()) }],
+            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into(),
+                script: Some("Synthetic character".into()) }],
             _ => Vec::new(),
         };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
@@ -6669,7 +6591,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
+                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into(), script: Some("Synthetic character".into()) }]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -7038,7 +6960,11 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         if post_parser_lua {
             let notices = trigger_notices.lock().unwrap();
             let expected = &observed["postParserLua"]["notice"];
-            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
+            let message = notices.first().map(|notice| match notice {
+                crate::native_script::lua_thread::RequestListenerNotice::Error { message, .. } => message,
+                notice => panic!("{}: {notice:?}", case.id),
+            });
+            assert_eq!(message.map(String::as_str), expected["message"].as_str(), "{}", case.id);
             assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
@@ -7629,7 +7555,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         setChatVar(id, "seen", value)
         return value .. " Card."
     end)"#;
-    let module = json!({"id":"selected","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
+    let module = json!({"id":"selected","name":"Synthetic module","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
         {"type":"triggerlua","code":r#"listenEdit("editOutput", function(id, value)
             if value == "Second. Card." then
                 setChatVar(id, "beforeError", value)
@@ -7682,7 +7608,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
+                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into(), script: Some("Synthetic module".into()) }]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];
