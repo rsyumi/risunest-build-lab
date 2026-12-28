@@ -137,6 +137,11 @@ impl OperationLog {
         Ok(page.page)
     }
 
+    /// A receive that is open holds back every other commit, so its page goes on only with what is already here.
+    pub(crate) fn stage_open_receive(&self, store: &mut PersistentStore, header: &Header, check: impl Fn() -> Result<()>) -> Result<()> {
+        self.stage_stored_receive(store, header, check, |_, _| Err(SyncError::new("receive-needs-custody", 409)))
+    }
+
     pub(super) fn stage_stored_receive(&self, store: &mut PersistentStore, header: &Header,
         check: impl Fn() -> Result<()>, prepare: impl FnOnce(&mut PersistentStore, &StageReceive) -> Result<()>) -> Result<()> {
         use crate::persistent_store::server_sync_journal::ServerReceiveState;
@@ -151,8 +156,7 @@ impl OperationLog {
     }
 
     pub(super) fn advance_stored_receive(&self, store: &mut PersistentStore, request: &AdvanceRequest,
-        renderer: Option<crate::persistent_store::commands::ReceiveRenderer<'_>>,
-        check: impl Fn() -> Result<()>, verify: impl FnOnce(&mut PersistentStore, &StageReceive) -> Result<()>) -> Result<AdvanceResult> {
+        renderer: Option<crate::persistent_store::commands::ReceiveRenderer<'_>>, check: impl Fn() -> Result<()>) -> Result<AdvanceResult> {
         use crate::persistent_store::server_sync_journal::ServerReceiveState;
         check()?;
         let custody = store.native_receive_custody(request)?;
@@ -165,7 +169,7 @@ impl OperationLog {
                     return Err(SyncError::new("receive-page-changed", 409));
                 }
                 if !store.server_receive_media_is_local(&page)? {
-                    verify(store, &page)?;
+                    verify_remote_custody(store, &page, &check)?;
                 }
             }
         }
@@ -1376,7 +1380,7 @@ impl LwwClient {
 
     #[cfg(test)]
     pub(crate) fn advance_stored_receive(&self, store: &mut PersistentStore, request: &AdvanceRequest) -> Result<AdvanceResult> {
-        self.log.advance_stored_receive(store, request, None, || self.check(), |store, page| self.renew_remote_custody(store, page))
+        self.log.advance_stored_receive(store, request, None, || self.check())
     }
     #[cfg(test)]
     pub(crate) fn receive_native(
@@ -1761,46 +1765,6 @@ impl LwwClient {
         Ok(())
     }
 
-    // The preflight downloaded immutable controls and archive inputs before the save pause.
-    // Advance renews the server grants for this step without downloading any bodies.
-    pub(super) fn renew_remote_custody(&self, store: &mut PersistentStore, page: &StageReceive) -> Result<()> {
-        let cache_root = lane_cache(store.repository_root(), "receive");
-        std::fs::create_dir_all(&cache_root)?;
-        let mut remote = super::receive_hashes::ReceiveHashes::new(&cache_root);
-        for change in &page.changes {
-            self.check()?;
-            let key = change.key.components();
-            match &change.value {
-                UnitValue::Inline { .. } if matches!(key[0].as_str(), "asset" | "inlay") => {
-                    if let Some((_, value)) = change.value.validated_inline()? {
-                        if let Some(hash) = value.get("objectHash").and_then(|value| value.as_str()) {
-                            risunest_sync_wire::validate_hash(hash)?;
-                            remote.add([hash.to_owned()])?;
-                        }
-                    }
-                }
-                UnitValue::Object { descriptor, .. } if !value_parts::dependencies_are_controls(&change.key, descriptor) => {
-                    if key[0] != "archive" && !delta_unit(&change.key, descriptor) {
-                        remote.add([descriptor.object_hash.clone()])?;
-                    }
-                    remote.add(descriptor.dependencies.iter().cloned())?;
-                    for (root, relations) in [(&descriptor.dependency_root, false), (&descriptor.relation_root, true)] {
-                        let Some(root) = root else { continue };
-                        risunest_sync_wire::descriptor::try_visit_reference_tree::<SyncError>(root, relations, |hash| {
-                            self.check()?;
-                            store.lww_object_body(hash)?.ok_or_else(|| SyncError::new("receive-needs-custody", 409))
-                        }, |hash, control| {
-                            if !control && !relations { remote.add([hash.to_owned()])?; }
-                            Ok(())
-                        })?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.retain_received_objects(store, &cache_root, remote, check_sync_active)
-    }
-
     fn retain_received_objects(&self, store: &mut PersistentStore, cache_root: &Path,
         remote: super::receive_hashes::ReceiveHashes<'_>, check: fn(&PersistentStore) -> Result<()>) -> Result<()> {
         if remote.len() != 0 {
@@ -1850,6 +1814,56 @@ impl LwwClient {
         }
         Ok(())
     }
+}
+
+/// Whether each file of `page` that this device does not hold has the server grant and the catalog row that
+/// staging left. Every other commit waits for the step that asks, so it must not wait for the server.
+fn verify_remote_custody(store: &PersistentStore, page: &StageReceive, check: &impl Fn() -> Result<()>) -> Result<()> {
+    let needed = || SyncError::new("receive-needs-custody", 409);
+    let cache_root = lane_cache(store.repository_root(), "receive");
+    std::fs::create_dir_all(&cache_root)?;
+    let mut remote = super::receive_hashes::ReceiveHashes::new(&cache_root);
+    for change in &page.changes {
+        check()?;
+        let key = change.key.components();
+        match &change.value {
+            UnitValue::Inline { .. } if matches!(key[0].as_str(), "asset" | "inlay") => {
+                if let Some((_, value)) = change.value.validated_inline()? {
+                    if let Some(hash) = value.get("objectHash").and_then(|value| value.as_str()) {
+                        risunest_sync_wire::validate_hash(hash)?;
+                        remote.add([hash.to_owned()])?;
+                    }
+                }
+            }
+            UnitValue::Object { descriptor, .. } if !value_parts::dependencies_are_controls(&change.key, descriptor) => {
+                if key[0] != "archive" && !delta_unit(&change.key, descriptor) {
+                    remote.add([descriptor.object_hash.clone()])?;
+                }
+                remote.add(descriptor.dependencies.iter().cloned())?;
+                for (root, relations) in [(&descriptor.dependency_root, false), (&descriptor.relation_root, true)] {
+                    let Some(root) = root else { continue };
+                    risunest_sync_wire::descriptor::try_visit_reference_tree::<SyncError>(root, relations, |hash| {
+                        check()?;
+                        store.lww_object_body(hash)?.ok_or_else(needed)
+                    }, |hash, control| {
+                        if !control && !relations { remote.add([hash.to_owned()])?; }
+                        Ok(())
+                    })?;
+                }
+            }
+            _ => {}
+        }
+    }
+    let cas = crate::asset_repository::PayloadCas::new(store.repository_root())?;
+    let ledger = super::residency::Residency::open(store.repository_root())?;
+    remote.for_each_page(|page| {
+        check()?;
+        let local = cas.stat_objects(page.iter().map(|(hash, _)| hash.as_str()))?;
+        let missing = page.into_iter().zip(local).filter_map(|((hash, _), size)| size.is_none().then_some(hash)).collect::<Vec<_>>();
+        if ledger.active_among(&missing)?.len() != missing.len() { return Err(needed()); }
+        for hash in &missing { store.asset_object_byte_size(hash)?.ok_or_else(needed)?; }
+        Ok(())
+    })
 }
 
 // A crash can leave the library ahead of the device seal. Recheck only unpublished rows.

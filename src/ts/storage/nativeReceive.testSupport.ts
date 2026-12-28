@@ -1,7 +1,7 @@
 import type {
     LwwApplyResult, LwwReceiveHeader, NativeReceiveAdvance, NativeReceiveBegin, NativeReceiveCapability,
     NativeReceiveCompletion, NativeReceiveDelivery, NativeReceiveEvidence, NativeReceiveMode, NativeReceiveOutcome,
-    NativeReceivePageRequest, NativeReceiveSource, NativeReceiveState,
+    NativeReceivePageRequest, NativeReceiveSource, NativeReceiveState, PersistentDataStore,
 } from './persistentDataStore'
 
 const emptyDigest = '0'.repeat(64)
@@ -23,12 +23,38 @@ export function nativeReceiveCompletion(mode: NativeReceiveMode, outcome: Native
     }
 }
 
+const rootChangeLogs = new WeakSet<PersistentDataStore>()
+
+/** Gives the fixture store the log of changed root fields that the app core keeps beside every commit. */
+export function keepRootChangeLog(store: PersistentDataStore): void {
+    if (rootChangeLogs.has(store)) return
+    rootChangeLogs.add(store)
+    const commit = store.commit.bind(store), acquireRevision = store.acquireRevision.bind(store)
+    const changes: { revision: number; field: string }[] = []
+    let since = Infinity
+    store.commit = async input => {
+        since = Math.min(since, input.expectedRevision)
+        const result = await commit(input)
+        const units = (input.unitMutations ?? []).map(({ key }) => JSON.parse(key) as string[]).filter(([kind]) => kind === 'root')
+        for (const field of [...(input.rootMutations ?? []).map(({ key }) => key), ...units.map(([, field]) => field)]) {
+            changes.push({ revision: result.revision, field })
+        }
+        return result
+    }
+    store.acquireRevision = async revision => {
+        const lease = await acquireRevision(revision)
+        lease.readWorkingSetRootChanges = async after => after < since ? null
+            : changes.filter(change => change.revision > after && change.revision <= lease.revision).map(({ field }) => ['field', field])
+        return lease
+    }
+}
+
 /** A single native operation on the IPC boundary. The caller commits its effect to the real fixture store. */
 export function nativeReceiveIpc(options: {
     revision: () => Promise<number>
     apply: (source: NativeReceiveSource, request: NativeReceiveAdvance) => Promise<LwwApplyResult>
     delivered?: (request: NativeReceiveDelivery) => void
-    stageStored?: (header: LwwReceiveHeader) => Promise<void>
+    stageStored?: (header: LwwReceiveHeader, offline: boolean) => Promise<void>
     firstFence?: string[]
     outcome?: (source: NativeReceiveSource) => NativeReceiveOutcome
     /** Records that cannot be read at all, that only the seal finds damaged, or pages that are damaged after it. */
@@ -41,7 +67,7 @@ export function nativeReceiveIpc(options: {
     let sequence = 0
     const invoke = async (command: string, args?: Record<string, unknown>) => {
         const request = args?.request
-        if (command === 'server_sync_lww_stage_receive') return options.stageStored?.(request as LwwReceiveHeader)
+        if (command === 'server_sync_lww_stage_receive') return options.stageStored?.(request as LwwReceiveHeader, args?.offline === true)
         if (command === 'pds_native_receive_recover') {
             if (!state) return []
             if (options.damaged?.() === 'records') {

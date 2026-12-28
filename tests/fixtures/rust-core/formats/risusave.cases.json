@@ -1263,6 +1263,90 @@
       }
     },
     {
+      "id": "upstream-appearance",
+      "kind": "upstream",
+      "database": {
+        "theme": "waifu",
+        "customCSS": "root{}",
+        "radiusScale": 3,
+        "colorSchemeName": "custom",
+        "customColorScheme": {
+          "bgcolor": "#000000"
+        },
+        "textScreenColor": null,
+        "customTextTheme": {
+          "FontColorBold": "#222222",
+          "other": 1
+        },
+        "customQuotesData": [
+          "a"
+        ],
+        "roundIcons": "yes",
+        "modules": [
+          {}
+        ],
+        "appearancePresets": [
+          {
+            "id": "a",
+            "name": "A"
+          },
+          {
+            "font": "kept",
+            "customCSS": "old{}",
+            "id": "b",
+            "name": "B",
+            "theme": "",
+            "zoomsize": 80
+          }
+        ],
+        "appearancePresetId": "b"
+      }
+    },
+    {
+      "id": "upstream-appearance-odd-entries",
+      "kind": "upstream",
+      "database": {
+        "appearancePresets": [
+          "text",
+          null,
+          [],
+          {
+            "name": "D"
+          }
+        ],
+        "appearancePresetId": 2,
+        "id": "root-id",
+        "theme": "mobilechat",
+        "modules": [
+          {}
+        ]
+      }
+    },
+    {
+      "id": "upstream-appearance-empty",
+      "kind": "upstream",
+      "database": {
+        "appearancePresets": [],
+        "appearancePresetId": 2,
+        "theme": "waifu",
+        "modules": [
+          {}
+        ]
+      }
+    },
+    {
+      "id": "upstream-appearance-object",
+      "kind": "upstream",
+      "database": {
+        "appearancePresets": {},
+        "appearancePresetId": 2,
+        "theme": "waifu",
+        "modules": [
+          {}
+        ]
+      }
+    },
+    {
       "id": "upstream-unicode",
       "kind": "upstream",
       "database": {
@@ -1763,6 +1847,26 @@
           }
         ],
         "selectedPersona": 0
+      }
+    },
+    {
+      "id": "route-appearance",
+      "kind": "route",
+      "database": {
+        "characters": [],
+        "theme": "waifu",
+        "appearancePresets": [
+          {
+            "name": "A"
+          },
+          {
+            "id": "b",
+            "name": "B",
+            "theme": "mobilechat",
+            "customCSS": "kept{}"
+          }
+        ],
+        "appearancePresetId": 1
       }
     },
     {

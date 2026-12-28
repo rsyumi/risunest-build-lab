@@ -32,6 +32,7 @@ use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use std::collections::HashSet;
 
+use crate::appearance;
 use crate::database_defaults::Platform;
 use crate::ids::Ids;
 use crate::persistence::prepare_for_persistence;
@@ -220,8 +221,8 @@ fn mirror(database: &mut Value, list: &str, selection: &'static str, map: &str, 
 }
 
 /// `prepareUpstreamImport(database)`: `prepareImportedIdentityState` (fresh preset and persona ids, the selected preset
-/// and persona mirrors, `explicitGlobalChatVariables`, the protected preset values), then fresh ids for modules,
-/// loadouts and custom models and for each persona's embedded module without one. `ids` serves the draws in that order.
+/// and persona mirrors, `explicitGlobalChatVariables`, the protected preset values, the selected appearance preset), then
+/// fresh ids for modules, loadouts and custom models and for each persona's embedded module without one. `ids` serves the draws in that order.
 pub fn prepare_upstream_import(database: &Value, ids: &mut dyn Ids, budget: &Budget) -> Result<Value, StageError> {
     if !matches!(database, Value::Object(_)) { return Err(unsupported("database")); }
     if has_proto_key(database, budget)? { return Err(unsupported("protoKey")); }
@@ -248,6 +249,7 @@ pub fn prepare_upstream_import(database: &Value, ids: &mut dyn Ids, budget: &Bud
             _ => return Err(unsupported("protectedPresetValues")),
         }
     }
+    appearance::adopt_imported(&mut database, ids, &crate::database_defaults::constants(budget)?, budget)?;
     for key in ["modules", "loadouts", "customModels"] { assign_record_ids(&mut database, key, ids, budget)?; }
     if let Some(Value::Array(personas)) = field_mut(&mut database, "personas", budget)? {
         for persona in personas.as_mut_slice() {

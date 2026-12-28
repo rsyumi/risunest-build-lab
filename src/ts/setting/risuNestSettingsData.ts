@@ -66,7 +66,7 @@ export const risuNestUiSettingsItems: SettingItem[] = [
         labelKey: 'risuNest.ui.syncStatusUi',
         helpKey: 'risuNest.ui.syncStatusUiHelp',
         bindKey: 'risunestSyncStatusUi',
-        condition: () => isTauri,
+        available: () => isTauri,
     },
 ]
 

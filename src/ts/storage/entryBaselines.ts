@@ -13,9 +13,9 @@ export type RootEntries = ReadonlyMap<string, unknown>
 
 const memberMapFields = new Set(['explicitGlobalChatVariables', 'protectedPresetValues'])
 
-/** Root fields stored as one unit per member: records by ID or name, personas by ID and field, and keyed maps. */
+/** Root fields stored as one unit per member: records by ID or name, personas and appearance presets by ID and field, and keyed maps. */
 export function isMemberRootField(key: string): boolean {
-    return recordCollections.has(key) || key === 'personas' || memberMapFields.has(key)
+    return recordCollections.has(key) || key === 'personas' || key === 'appearancePresets' || memberMapFields.has(key)
 }
 
 /** Whether two captured values have the same JSON, by reference first. */
@@ -227,6 +227,27 @@ export function liveHeldRootMutations(observed: RootEntries, live: RootEntries, 
     return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
 }
 
+/**
+ * The baseline value of a root field that a derive changed from `before` to `after`. Records take the
+ * derived fields one by one, so a record edited, added or removed since the baseline stays unsaved.
+ */
+export function derivedBaselineValue(key: string, baseline: unknown, before: unknown, after: unknown): unknown {
+    if (!isMemberRootField(key) || !Array.isArray(baseline) || !Array.isArray(before) || !Array.isArray(after)) return after
+    const identity = recordCollections.get(key) ?? 'id'
+    const find = (members: Record<string, unknown>[], id: unknown) => members.find((member) => member[identity] === id)
+    return (baseline as Record<string, unknown>[]).map((member) => {
+        const previous = find(before, member[identity]), derived = find(after, member[identity])
+        if (!previous || !derived) return member
+        const next = { ...member }
+        for (const field of new Set([...Object.keys(previous), ...Object.keys(derived)])) {
+            if (sameEntryValue(previous[field], derived[field]) || !sameEntryValue(member[field], previous[field])) continue
+            if (Object.hasOwn(derived, field)) defineOwnEnumerableProperty(next, field, derived[field])
+            else delete next[field]
+        }
+        return next
+    })
+}
+
 /** The fields whose captured values differ, in key order. */
 export function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
     if (before === after) return []
@@ -256,17 +277,19 @@ export function rootEntryChanges(baseline: RootEntries, live: RootEntries): Root
         units().push(...records.map((mutation) => mutation.type === 'set' ? { ...mutation, value: canonicalClone(mutation.value) } : mutation))
     }
     for (const key of changed) {
-        if (key !== 'personas' && !memberMapFields.has(key)) continue
-        const after = live.has(key) ? live.get(key) : key === 'personas' ? [] : {}
-        if (key === 'personas') {
-            const previous = new Map(((baseline.get('personas') ?? []) as { id: string }[]).map((value) => [value.id, value]))
+        if (key !== 'personas' && key !== 'appearancePresets' && !memberMapFields.has(key)) continue
+        const isRecordByField = key === 'personas' || key === 'appearancePresets'
+        const after = live.has(key) ? live.get(key) : isRecordByField ? [] : {}
+        if (isRecordByField) {
+            const unitKind = key === 'personas' ? 'persona' : 'appearance-preset'
+            const previous = new Map(((baseline.get(key) ?? []) as { id: string }[]).map((value) => [value.id, value]))
             for (const value of after as { id: string }[]) {
-                if (!previous.has(value.id)) units().push({ key: JSON.stringify(['exists', 'persona', value.id]), type: 'set', value: true })
-                units().push(...diffFields(['persona', value.id], previous.get(value.id) as object ?? {}, value, new Set(['id'])))
+                if (!previous.has(value.id)) units().push({ key: JSON.stringify(['exists', unitKind, value.id]), type: 'set', value: true })
+                units().push(...diffFields([unitKind, value.id], previous.get(value.id) as object ?? {}, value, new Set(['id'])))
             }
             const next = new Set((after as { id: string }[]).map((value) => value.id))
-            for (const id of previous.keys()) if (!next.has(id)) units().push({ key: JSON.stringify(['exists', 'persona', id]), type: 'delete' })
-            if (!canonicalValuesEqual([...previous.keys()], [...next])) units().push({ key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next] })
+            for (const id of previous.keys()) if (!next.has(id)) units().push({ key: JSON.stringify(['exists', unitKind, id]), type: 'delete' })
+            if (!canonicalValuesEqual([...previous.keys()], [...next])) units().push({ key: JSON.stringify(['order', key]), type: 'set', value: [...next] })
         } else {
             const fields = diffFields(key === 'protectedPresetValues' ? ['preset-protected'] : [], (baseline.get(key) ?? {}) as object, after as object)
             if (key === 'explicitGlobalChatVariables') for (const value of fields) {
