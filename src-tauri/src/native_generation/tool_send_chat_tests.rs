@@ -568,7 +568,7 @@ async fn graphmem_stop_preserves_write() {
 // Another writer, such as a button's model call, adds an entry while the reply that wrote its own waits for its next round.
 #[tokio::test]
 async fn review_a_stopped_send_keeps_the_entry_of_another_writer() {
-    use crate::persistent_store::{UnitMutation, WorkingSetCommit};
+    use crate::persistent_store::{lww::UnitMutation, WorkingSetCommit};
     let mut found = Vec::new();
     for (streaming, other, stored_stop) in [(true, true, true), (true, true, false), (false, true, true), (true, false, true)] {
         let first = if streaming { graphmem_stream() } else { graphmem_calls(false) };

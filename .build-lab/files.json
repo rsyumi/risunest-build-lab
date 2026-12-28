@@ -15537,8 +15537,8 @@
     {
       "path": "src-tauri/src/native_generation/tool_send_chat_tests.rs",
       "mode": "100644",
-      "bytes": 108710,
-      "sha256": "ec779e83274289029e77c5150ea9a1953bd05071f1b34928f463271e7216f320"
+      "bytes": 108715,
+      "sha256": "ab036bfc3bda365e8b11bc12b34db68d8279468e42f1397ebf035fc7029c84bd"
     },
     {
       "path": "src-tauri/src/native_generation/tool_send_families_tests.rs",
