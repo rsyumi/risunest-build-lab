@@ -37,7 +37,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ArchivedCharacterError, RevisionConflictError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -2131,6 +2131,181 @@ describe('received changes around the selected character or conversation', () =>
         failing = false
         await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
         expect(getDatabase().username).toBe('Typed during the receive')
+    })
+
+    // What the app core is doing when a receive is stopped. The second advance seals the page.
+    const openSteps = ['pds_native_receive_prepare', 'pds_native_receive_begin', 'first advance']
+    const sealedSteps = ['last advance', 'pds_native_receive_read_page', 'projection', 'pds_native_receive_acknowledge_delivery',
+        'pds_lww_finish_receive', 'pds_native_receive_retire', 'pds_native_receive_cleanup']
+    const receiveStops = (...modes: NativeReceiveSource['mode'][]) => modes.flatMap(mode => [...openSteps, ...sealedSteps]
+        .filter(step => step !== (mode === 'stored' ? 'pds_native_receive_cleanup' : mode === 'drain' ? 'pds_lww_finish_receive' : undefined))
+        .flatMap(step => [[mode, step, true], [mode, step, false]] as const))
+    /** Receives one page in two steps, and stops it once the app core has done the given one. */
+    async function stoppableReceive(mode: NativeReceiveSource['mode'], windowed: boolean) {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { runtime, store } = fixture
+        const width = !getDatabase().classicMaxWidth
+        const before = runtime.revision
+        let stop: { step: string; run(): void } | undefined
+        const passed = (step: string) => {
+            if (stop?.step !== step) return
+            const { run } = stop
+            stop = undefined
+            run()
+        }
+        let advances = 0
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            firstFence: [],
+            apply: async () => {
+                const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        installNativeReceive(store, async (command, args) => {
+            const reply = await ipc(command, args)
+            passed(command !== 'pds_native_receive_advance' ? command : ++advances === 1 ? 'first advance' : 'last advance')
+            return reply
+        })
+        store.readNativeReceiveEvidence = async lease => {
+            if (lease.revision !== before) passed('projection')
+            return nativeReceiveEvidence(lease.revision)
+        }
+        store.lwwStageReceive = async () => undefined
+        const header = { bindingAuthority: '1', requestId: 'stopped-page' }
+        const receive = (signal?: AbortSignal): Promise<unknown> => mode === 'drain' ? runtime.drainLwwDeferred()
+            : mode === 'stored' ? runtime.applyStoredLwwReceive({ ...header, incomingKeys: ['["root","classicMaxWidth"]'] }, signal)
+            : runtime.applyLwwReceive({ ...header, changes: [], progress: { kind: 'external', cursor: '1', writerId: 'writer' }, admittedTimeUpperMs: '100' }, signal)
+        return { ...fixture, width, receive, kept: () => ipc('pds_native_receive_recover'), stopAfter: (step: string, run: () => void) => { stop = { step, run } } }
+    }
+    const finishedPage = (mode: NativeReceiveSource['mode']) => mode === 'stored'
+        ? [expect.objectContaining({ finished: true, state: expect.objectContaining({ phase: 'delivered', outcome: 'processed' }) })] : []
+
+    it.each(receiveStops('stored', 'staged'))('keeps editing open when sync stops during a %s receive (%s, windowed=%s)', async (mode, step, windowed) => {
+        const { runtime, store, width, receive, kept, stopAfter, saveFailures } = await stoppableReceive(mode, windowed)
+        const sync = new AbortController()
+        stopAfter(step, () => {
+            getDatabase().username = 'Typed when sync stopped'
+            runtime.markPersistentDataDirty(1)
+            sync.abort()
+        })
+        if (openSteps.includes(step)) {
+            await expect(receive(sync.signal)).rejects.toMatchObject({ name: 'AbortError' })
+            expect(await kept()).toEqual([])
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            await receive()
+        } else await expect(receive(sync.signal)).resolves.toMatchObject({ outcome: 'processed' })
+        expect(sync.signal.aborted).toBe(true)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(await kept()).toEqual(finishedPage(mode))
+        await runtime.flushPendingDataLocally('after-stopped-receive')
+        expect(saveFailures).toEqual([])
+        const both = { username: 'Typed when sync stopped', classicMaxWidth: width }
+        expect(getDatabase()).toMatchObject(both)
+        expect((await store.readRoot()).value).toMatchObject(both)
+    })
+
+    it.each(receiveStops('stored', 'drain'))('keeps editing open when a replacement is asked for during a %s receive (%s, windowed=%s)', async (mode, step, windowed) => {
+        const { runtime, store, width, receive, kept, stopAfter, saveFailures, backgroundErrors } = await stoppableReceive(mode, windowed)
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        let fence: ReturnType<typeof runtime.acquireDestructiveReplacementFence> | undefined
+        stopAfter(step, () => {
+            fence = runtime.acquireDestructiveReplacementFence(token)
+            fence.catch(() => {})
+        })
+        if (openSteps.includes(step)) {
+            await expect(receive()).rejects.toBeInstanceOf(PersistentMutationFencedError)
+            expect(await kept()).toEqual([]);
+            (await fence!).release()
+            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            await receive()
+        } else {
+            await receive()
+            await expect(fence!, 'the replacement was prepared for the library before the page').rejects.toBeInstanceOf(RevisionConflictError)
+        }
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(await kept()).toEqual(finishedPage(mode))
+        getDatabase().username = 'Typed after the replacement'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-asked-replacement')
+        expect(saveFailures).toEqual([])
+        expect(backgroundErrors).toEqual([])
+        const both = { username: 'Typed after the replacement', classicMaxWidth: width }
+        expect(getDatabase()).toMatchObject(both)
+        expect((await store.readRoot()).value).toMatchObject(both)
+    })
+
+    it.each([
+        ['sync stops', 'left open by an earlier process'], ['a replacement is asked for', 'left open by an earlier process'],
+        ['sync stops', 'refused by a busy library'], ['a replacement is asked for', 'refused by a busy library'],
+    ])('ends an open page when %s (%s)', async (reason, page) => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        const sync = new AbortController()
+        let fence: Promise<unknown> | undefined
+        let stopped = false
+        const stop = () => {
+            if (stopped) return
+            stopped = true
+            if (reason === 'sync stops') sync.abort()
+            else (fence = runtime.acquireDestructiveReplacementFence(token).then(held => held.release())).catch(() => {})
+        }
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => { throw new Error('Unexpected step of a stopped receive') },
+        })
+        refuseCommitsBesideReceive(store, ipc)
+        const leftOpen = page === 'left open by an earlier process'
+        if (leftOpen) await leaveReceiveOpen(ipc, storedPage)
+        let refused = 0
+        installNativeReceive(store, async (command, args) => {
+            // As beside a file job that itself waits for the replacement.
+            if (!leftOpen && command === 'pds_native_receive_advance') {
+                if (++refused === 3) stop()
+                throw { code: 'library-operation-busy', status: 409, retryable: true }
+            }
+            return ipc(command, args)
+        })
+        store.readNativeReceiveEvidence = async lease => {
+            if (leftOpen) stop()
+            return nativeReceiveEvidence(lease.revision)
+        }
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] }, sync.signal))
+            .rejects.toMatchObject({ name: reason === 'sync stops' ? 'AbortError' : 'PersistentMutationFencedError' })
+        await fence
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after the open page'
+        await runtime.flushPendingDataLocally('after-open-page')
+        expect((await store.readRoot()).value.username).toBe('Typed after the open page')
+    })
+
+    it.each([true, false])('opens the next chat when a page removes the open one while a replacement waits (windowed=%s)', async windowed => {
+        const { runtime, store, backgroundErrors } = await receiveRuntime(windowed, 1)
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        const key = '["exists","conversation","char-b","b-chat-1"]'
+        let fence: Promise<unknown> | undefined
+        installNativeReceive(store, nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ key, type: 'delete' }] })
+                return { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            },
+            delivered: () => {
+                // The replacement saves this first, so it is still waiting when the receive is done.
+                getDatabase().username = 'Typed before the replacement'
+                runtime.markPersistentDataDirty(1)
+                fence = runtime.acquireDestructiveReplacementFence(token)
+                fence.catch(() => {})
+            },
+        }))
+        await runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [key] })
+        await expect(fence).rejects.toBeInstanceOf(RevisionConflictError)
+        expect((await store.readRoot()).value.username).toBe('Typed before the replacement')
+        await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' }))
+        expect(backgroundErrors).toEqual([])
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
     })
 
     it('leaves a receive that another window began in between open, and finishes it on the retry', async () => {
