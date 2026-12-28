@@ -149,6 +149,48 @@ fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
     assert_eq!(state["$found"], "0");
 }
 
+/// The person is told of it once, also when the run that waited could not.
+#[test]
+fn a_search_that_ran_out_of_time_before_is_left_out_of_the_same_text() {
+    use crate::native_generation::stopped_search;
+    use crate::render_display_regex::{display_limits, run_limits};
+    let left_out = |attempt: usize, stopped: bool| {
+        let rule = editinput("(?=a)a", &format!("X{attempt}"));
+        let [tested, other, begun, named] = ["(?=ab!)a", "(?=ab!|ab\\?)a", "(?=.)[ab]", "(?=lore)l"].map(|pattern| format!("{pattern}|#{attempt}"));
+        let effects = json!([
+            {"type":"v2RegexTest","valueType":"value","value":"ab!","regexType":"value","regex":tested,"flagsType":"value","flags":"","outputVar":"tested","indent":0},
+            {"type":"v2RegexTest","valueType":"value","value":"ab?","regexType":"value","regex":other,"flagsType":"value","flags":"","outputVar":"other","indent":0},
+            {"type":"v2RegexTest","valueType":"value","value":"ab","regexType":"value","regex":begun,"flagsType":"value","flags":"g","outputVar":"begun","indent":0},
+            {"type":"v2ReplaceString","sourceType":"value","source":"ab","regexType":"value","regex":begun,"flagsType":"value","flags":"g",
+                "resultType":"value","result":"$0","replacementType":"value","replacement":"x","outputVar":"replaced","indent":0},
+            {"type":"v2GetLorebookByName","nameType":"value","name":named,"outputVar":"named","indent":0},
+        ]);
+        let (_directory, mut store) = fixture_with(|database| {
+            let character = &mut database["characters"][0];
+            character["customscript"] = json!([rule, editinput("!", "?")]);
+            character["triggerscript"] = json!([stored_trigger(effects.clone())]);
+            character["globalLore"] = json!(["lore 1", "lore 2", "lore 3"].map(|comment| json!({"key":"","content":"","comment":comment})));
+        });
+        let request = request(&store, "ab!");
+        if stopped {
+            stopped_search::rule(run_limits(None), &rule, "ab!");
+            stopped_search::pattern(display_limits(), &tested, "", "ab!", 0);
+            stopped_search::pattern(run_limits(None), &other, "", "ab!", 0);
+            stopped_search::pattern(run_limits(None), &begun, "g", "ab", 1);
+            stopped_search::pattern(run_limits(None), &named, "i", "lore 2", 0);
+        }
+        let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
+        assert_eq!(reply["kind"], "committed");
+        let state = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value["scriptstate"].clone();
+        let state = ["$tested", "$other", "$begun", "$replaced", "$named"].map(|name| state[name].as_str().unwrap_or_default().to_owned());
+        (rows(&store).last().unwrap()["data"].as_str().unwrap().to_owned(), state, reply["regexTimeoutNotice"] == true)
+    };
+    let expected = [true, false].map(|told| ("ab?".to_owned(), ["0", "1", "1", "ab", "[0,2]"].map(str::to_owned), told));
+    // A page that another test loads in between empties the memory.
+    let mut seen = Vec::new();
+    assert!((0..3).any(|attempt| { seen.push([true, false].map(|stopped| left_out(attempt, stopped))); seen.last() == Some(&expected) }), "{seen:?}");
+}
+
 #[test]
 fn reports_the_emotions_of_matched_rules_without_storing_them() {
     let (_directory, mut store) = fixture_with(|database| {

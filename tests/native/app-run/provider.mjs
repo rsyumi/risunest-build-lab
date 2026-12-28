@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pixel } from './fixture.mjs'
@@ -45,10 +44,6 @@ const ENDPOINTS = {
 /** The picture that every image request gets. */
 export const picture = pixel(0, 200, 0)
 
-/** A run writes every request down, so a file in one is kept as its hash. */
-const hashed = (_, value) => typeof value !== 'string' || value.length < 1e6 ? value : (bytes => ({ sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }))(
-    Buffer.from(value.slice(value.indexOf(',') + 1), 'base64'))
-
 /** A synthetic provider on the loopback interface. `answer` returns the reply to one parsed chat request. */
 export async function startProvider(answer) {
     const requests = []
@@ -63,15 +58,11 @@ export async function startProvider(answer) {
         const chunks = []
         for await (const chunk of request) chunks.push(chunk)
         if (request.method === 'OPTIONS') { response.writeHead(204, cors(request)); response.end(); return }
-        const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
-        let text = Buffer.concat(chunks).toString('utf8')
+        const text = Buffer.concat(chunks).toString('utf8')
         let body = null
-        try {
-            body = JSON.parse(text, size > 4e6 ? hashed : undefined)
-            if (size > 4e6) text = JSON.stringify(body)
-        } catch { /* recorded as text */ }
+        try { body = JSON.parse(text) } catch { /* recorded as text */ }
         const path = new URL(request.url, 'http://app-run').pathname
-        const record = { at: Date.now(), path, streamed: body?.stream === true, body, text, size, headers: request.headers, closed: false, finished: false }
+        const record = { at: Date.now(), path, streamed: body?.stream === true, body, text, headers: request.headers, closed: false, finished: false }
         response.on('close', () => { record.closed = true; record.finished = response.writableFinished })
         requests.push(record)
         const json = (status, value) => {
@@ -102,7 +93,6 @@ export async function startProvider(answer) {
             }
             if (request.method !== 'POST') json(405, {})
             else if (body?.id === undefined) { response.writeHead(202, cors(request)); response.end() }
-            else if (body.method === 'tools/call' && provider.holdTools) { record.held = true; gates.push(() => response.destroy()) }
             else json(200, { jsonrpc: '2.0', id: body.id, ...(results[body.method] ? { result: results[body.method] } : { error: { code: -32601, message: 'Unknown method' } }) })
             return
         }
@@ -157,11 +147,9 @@ export async function startProvider(answer) {
         server.once('error', reject)
         server.listen(0, '127.0.0.1', resolve)
     })
-    const provider = {
+    return {
         origin: `http://127.0.0.1:${server.address().port}`,
         requests,
-        /** Whether the server of the tools leaves every call without an answer. */
-        holdTools: false,
         /** Lets the held replies go on, or only the first `count` of them. */
         release(count = gates.length) { for (const open of gates.splice(0, count)) open() },
         async close() {
@@ -170,7 +158,6 @@ export async function startProvider(answer) {
             await new Promise(resolve => server.close(resolve))
         },
     }
-    return provider
 }
 
 // Texts that share words get similar vectors.
