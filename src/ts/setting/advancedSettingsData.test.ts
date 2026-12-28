@@ -1,15 +1,39 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../stores.svelte', () => ({
     DBState: { db: { characters: [] } },
     selIdState: { selId: -1 },
 }))
+const platform = vi.hoisted(() => ({ current: { runtime: 'web', os: 'windows' } as import('../platform.testSupport').PlatformShape }))
+vi.mock('src/ts/platform', async () => (await import('../platform.testSupport')).platformModule(() => platform.current))
 import type { Database } from '../storage/database.svelte'
 import { advancedSettingsItems } from './advancedSettingsData'
 import type { SettingContext } from './types'
 import { checkCondition, getFullSettingsData } from './utils'
 
 const inlayItems = advancedSettingsItems.filter((item) => item.labelKey?.startsWith('risuNest.inlay.') || item.bindKey === 'inlayPreserveMetadata')
+
+describe('settings of one build', () => {
+    afterEach(() => { platform.current = { runtime: 'web', os: 'windows' } })
+
+    it.each([['web', true], ['tauri', false]] as const)('offers direct requests in the %s build: %s', (runtime, shown) => {
+        platform.current = { runtime, os: 'windows' }
+        const item = advancedSettingsItems.find(({ bindKey }) => bindKey === 'usePlainFetch')!
+        expect(checkCondition(item, { db: { showUnrecommended: true } } as SettingContext)).toBe(shown)
+        expect(checkCondition(item, { db: { showUnrecommended: false } } as SettingContext)).toBe(false)
+    })
+    it.each([
+        [{ runtime: 'web', os: 'windows' }, ['adv.reqLoc', 'adv.plainFetch']],
+        [{ runtime: 'tauri', os: 'windows' }, ['adv.promptInfo', 'adv.promptTextInfo', 'display.fullScreen', 'risunest.ui.syncStatusUi']],
+        [{ runtime: 'tauri', os: 'android' }, ['adv.promptInfo', 'adv.promptTextInfo', 'risunest.ui.syncStatusUi']],
+    ] as const)('lets the custom sidebar of %j hold only what that build has', (shape, offered) => {
+        platform.current = shape
+        const ids = getFullSettingsData().map(({ id }) => id)
+        expect(ids.filter((id) => ['adv.reqLoc', 'adv.plainFetch', 'adv.promptInfo', 'adv.promptTextInfo', 'display.fullScreen', 'risunest.ui.syncStatusUi'].includes(id))).toEqual(offered)
+        // What depends on another setting can be picked before that setting is on.
+        expect(ids).toContain('adv.depTrig')
+    })
+})
 
 describe('inlay image settings', () => {
     it.each([
