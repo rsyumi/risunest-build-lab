@@ -42,7 +42,8 @@ export function observePage() {
             const answer = response.headers.get('Tauri-Response') ?? undefined
             const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/.test(call.command)
             const text = wanted ? await textOf(response) : undefined
-            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text })
+            // A display with pictures answers with megabytes, and sending those out holds the app up.
+            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text: text?.length > 256 * 1024 ? undefined : text })
             return response
         } catch (error) {
             post({ kind: 'answer', id, at: Date.now(), failed: String(error) })

@@ -35703,14 +35703,14 @@
     {
       "path": "tests/native/app-run/apple/observe.mjs",
       "mode": "100644",
-      "bytes": 3672,
-      "sha256": "220f0d9e10d3e04b1b7db6c62392c2a59799c43e1cc7c8169196bcd1f241fb04"
+      "bytes": 3821,
+      "sha256": "2e1fbbb56341cae676fd43129046b5a92c0dea82c230819c6c92c57da97ee928"
     },
     {
       "path": "tests/native/app-run/apple/phone.mjs",
       "mode": "100644",
-      "bytes": 8093,
-      "sha256": "28c58bfea4b0b777c21bc6f7413a033e969217767de50e063793811c13fd86bb"
+      "bytes": 8094,
+      "sha256": "4b9ffa7202e86bcdcdb58c064dd46c32f6ee53bac02dbf742bf6bf6184d16985"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
