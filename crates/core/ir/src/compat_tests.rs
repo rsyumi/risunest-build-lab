@@ -3,8 +3,7 @@ use crate::chat_ml::parse_chat_ml;
 use crate::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use crate::stage::HostRequest;
 use crate::thoughts::{replace_thought_blocks, take_thoughts};
-use crate::json::reparsed;
-use crate::{parse_json, parse_json_text, Budget, Error, Limits, OwnedVec, Text, TextBuilder, Utf8Decoder, Value};
+use crate::{parse_json, parse_json_text, Budget, Error, Limits, Text, TextBuilder, Utf8Decoder, Value};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 fn limits() -> Limits {
@@ -260,80 +259,6 @@ fn unicode_borrows_and_empty_prefix_are_constant_work_but_copy_and_search_are_ch
     assert_eq!(source.index_of(&empty, &limited()).unwrap(), Some(0));
     let longer = Text::from_str(&"z".repeat(65), &rich).unwrap();
     assert_eq!(source.index_of(&longer, &limited()).unwrap(), None);
-}
-
-#[test]
-fn a_file_is_held_once_by_its_copies_and_parts_and_a_change_of_one_reaches_no_other() {
-    let budget = budget();
-    // Longer than a text may be.
-    let url = format!("data:image/png;base64,{}", "A".repeat(limits().max_text_units));
-    let file = Text::from_file(url.clone(), &budget).unwrap();
-    let held = budget.owned_bytes();
-    let copy = file.copy(&budget).unwrap();
-    let data = copy.part(22..url.len(), &budget).unwrap();
-    let trimmed = data.trim(&budget).unwrap();
-    assert_eq!(budget.owned_bytes(), held);
-    assert_eq!([&copy, &data, &trimmed].map(|text| text.as_unicode().unwrap()), [&url[..], &url[22..], &url[22..]]);
-    // The body of a request has a limit of its own.
-    let request = Budget::new(Limits { max_text_units: 2 * limits().max_text_units, ..limits() }, Arc::new(AtomicBool::new(false))).unwrap();
-    let body = crate::json::stringify_bytes(&Value::Text(copy), &request).unwrap().unwrap();
-    assert_eq!(body, format!("\"{url}\"").into_bytes());
-    assert!(body.capacity() < url.len() * 17 / 16, "{} bytes hold {}", body.capacity(), body.len());
-    drop((file, data, trimmed));
-    assert_eq!(budget.owned_bytes(), Budget::context_bytes());
-
-    let long = "가".repeat(limits().max_text_units / 2);
-    let mut text = Text::from_str(&long, &budget).unwrap();
-    let copy = text.copy(&budget).unwrap();
-    text.append(&Text::from_str("!", &budget).unwrap()).unwrap();
-    assert_eq!((text.as_unicode().unwrap(), copy.as_unicode().unwrap()), (format!("{long}!").as_str(), long.as_str()));
-    let start = "가".len();
-    let mut part = copy.part(start..long.len(), &budget).unwrap();
-    drop(copy);
-    part.append(&Text::from_str("!", &budget).unwrap()).unwrap();
-    assert_eq!(part.as_unicode().unwrap(), format!("{}!", &long[start..]));
-}
-
-#[test]
-fn a_reparsed_value_is_what_its_json_text_holds_and_keeps_its_files_held_once() {
-    let budget = budget();
-    let list = |values: Vec<Value>| {
-        let mut list = OwnedVec::new(&budget).unwrap();
-        for value in values { list.push(value).unwrap(); }
-        Value::Array(list)
-    };
-    let word = |value: &str| Text::from_str(value, &budget).unwrap();
-    let mut members = OwnedVec::new(&budget).unwrap();
-    for (key, value) in [("dropped", Value::Undefined), ("null", Value::Null), ("yes", Value::Bool(true)), ("zero", Value::Number(-0.0)),
-        ("lost", Value::Number(f64::NAN)), ("endless", Value::Number(f64::NEG_INFINITY)), ("half", Value::Number(1.5)),
-        ("text", Value::Text(Text::from_units(&[0xd800, 0x22, 0xac00], &budget).unwrap())),
-        ("list", list(vec![Value::Undefined, Value::Number(f64::INFINITY), list(Vec::new())]))] { members.push((word(key), value)).unwrap(); }
-    let value = Value::Object(members);
-    // JSON text would hide an undefined member and the sign of a zero.
-    fn read(value: &Value) -> String {
-        match value {
-            Value::Text(value) => format!("{:?}", value.units().collect::<Vec<_>>()),
-            Value::Number(value) => format!("{value:?}"),
-            Value::Array(values) => values.as_slice().iter().map(|value| read(value) + ",").collect(),
-            Value::Object(values) => values.as_slice().iter().map(|(key, value)| format!("{}={};", key.as_unicode().unwrap(), read(value))).collect(),
-            other => format!("{other:?}"),
-        }
-    }
-    let text = crate::json::stringify(&value, &budget).unwrap().unwrap();
-    assert_eq!(read(&reparsed(&value, &budget).unwrap().unwrap()), read(&parse_json_text(&text, &budget).unwrap()));
-    assert!(reparsed(&Value::Undefined, &budget).unwrap().is_none());
-
-    // Longer than the JSON of a value may be.
-    let file = Text::from_file("A".repeat(2 * limits().max_json_bytes), &budget).unwrap();
-    let files = list(vec![Value::Text(file.copy(&budget).unwrap()), Value::Text(file.copy(&budget).unwrap())]);
-    assert!(crate::json::stringify(&files, &budget).is_err());
-    let held = budget.owned_bytes();
-    let copy = reparsed(&files, &budget).unwrap().unwrap();
-    assert!(budget.owned_bytes() - held < 1024, "{} bytes more", budget.owned_bytes() - held);
-    assert_eq!(copy.array().unwrap().iter().map(|value| table_text(value).unwrap().len()).collect::<Vec<_>>(), [2 * limits().max_json_bytes; 2]);
-    let mut nested = Value::Null;
-    for _ in 0..=limits().max_depth { nested = list(vec![nested]); }
-    assert_eq!(reparsed(&nested, &budget).unwrap_err(), Error::Limit("json-depth"));
 }
 
 #[test]

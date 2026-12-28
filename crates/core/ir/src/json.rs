@@ -594,62 +594,6 @@ pub fn stringify(value: &Value, budget: &Budget) -> Result<Option<Text>, Error> 
     Ok(Some(Text { data: TextData::Utf8(writer.data), units: writer.units }))
 }
 
-/// `JSON.stringify(value)` as the bytes of a request body. Room for all of its texts is made at once, because files make
-/// a body large and a buffer that grows holds what it has written twice.
-pub fn stringify_bytes(value: &Value, budget: &Budget) -> Result<Option<Vec<u8>>, Error> {
-    if matches!(value, Value::Undefined) { budget.work(1)?; return Ok(None); }
-    let mut data = OwnedString::new(budget)?;
-    let expected = expected_bytes(value);
-    // A little more than the texts take leaves room for what is escaped.
-    data.reserve_exact(expected.saturating_add(expected / 64))?;
-    let mut writer = Writer { data, units: 0, budget, meter: Meter::new(budget) };
-    writer.value(value, 0)?;
-    Ok(Some(writer.data.data.into_bytes()))
-}
-
-/// `JSON.parse(JSON.stringify(value))` without the text between them: `None` where JS has no text to parse. The files in
-/// `value` stay held once.
-pub fn reparsed(value: &Value, budget: &Budget) -> Result<Option<Value>, Error> {
-    if matches!(value, Value::Undefined) { budget.work(1)?; return Ok(None); }
-    reparsed_at(value, 0, budget).map(Some)
-}
-
-fn reparsed_at(value: &Value, depth: usize, budget: &Budget) -> Result<Value, Error> {
-    budget.work(1)?;
-    if depth > budget.0.limits.max_depth { return Err(Error::Limit("json-depth")); }
-    Ok(match value {
-        Value::Undefined | Value::Null => Value::Null,
-        Value::Bool(value) => Value::Bool(*value),
-        Value::Number(value) if !value.is_finite() => Value::Null,
-        // Without the sign of a negative zero.
-        Value::Number(value) => Value::Number(*value + 0.0),
-        Value::Text(value) => Value::Text(value.copy(budget)?),
-        Value::Array(values) => {
-            let mut copy = OwnedVec::new(budget)?;
-            for value in values.as_slice() { copy.push(reparsed_at(value, depth + 1, budget)?)?; }
-            Value::Array(copy)
-        }
-        Value::Object(values) => {
-            let mut copy = OwnedVec::new(budget)?;
-            for (key, value) in values.as_slice().iter().filter(|(_, value)| !matches!(value, Value::Undefined)) {
-                copy.push((key.copy(budget)?, reparsed_at(value, depth + 1, budget)?))?;
-            }
-            Value::Object(copy)
-        }
-    })
-}
-
-// The bytes of `value` as JSON without escapes, with a guess for each number.
-fn expected_bytes(value: &Value) -> usize {
-    let text = |text: &Text| text.as_unicode().map_or(text.len_units(), str::len) + 4;
-    match value {
-        Value::Text(value) => text(value),
-        Value::Array(values) => values.as_slice().iter().map(expected_bytes).sum::<usize>() + 4,
-        Value::Object(values) => values.as_slice().iter().map(|(key, value)| text(key) + expected_bytes(value)).sum::<usize>() + 4,
-        _ => 8,
-    }
-}
-
 // The array-index part of the `Value::Object` order invariant.
 fn js_key_order(entries: &[(Text, Value)]) -> bool {
     let (mut previous, mut named) = (None, false);
