@@ -157,6 +157,7 @@ export const system = {
     savingDelayed: "別の処理でデータを使用しているため、保存が遅れています。",
     scriptTimeout: "Luaスクリプトの実行時間が上限を超えたため、処理を中断しました。",
     displayScriptsLeftOut: "一部のメッセージにスクリプトを適用できませんでした。",
+    displayMarkdownLeftOut: "一部のメッセージにMarkdownを適用できませんでした。",
     textServiceFailed: "テキストを処理できませんでした。",
     luaRequestError: "LuaのeditRequestリスナーの実行中にエラーが発生しました。",
     luaInputTriggerError: "LuaのonInputトリガーの実行中にエラーが発生しました。",
