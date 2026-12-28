@@ -6800,19 +6800,6 @@ export class SaveCoordinator {
         }
     }
 
-    assertReceiveArchiveHasNoPendingEdits(characterIds: ReadonlySet<string>): void {
-        const authority = this.windowedCharacterBaseline?.authority
-        const live = this.dependencies.captureSelectedConversationAuthority?.()
-        if (authority && (authority.overlay?.dirty || live?.sessionVersion !== live?.persistedSessionVersion ||
-            this.pendingWindowedActivationChange || this.pendingCharacterRecency || this.pendingWindowedChatListChange) &&
-            characterIds.has(authority.characterId)) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId))) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-    }
-
     captureWindowedJournalPublicationGuard(): () => void {
         const baseline = this.windowedCharacterBaseline
         const pending = [...this.pendingConversationMutations]
