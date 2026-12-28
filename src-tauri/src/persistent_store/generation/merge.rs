@@ -236,9 +236,13 @@ fn patched(db: &Connection, target: &Target, plan: &PreparedVariablePlan, start:
 /// The entries the chat reply wrote to the memory graph and those a model call of its scripts wrote meanwhile. `None` when
 /// one of the two did not only add entries to `original`.
 pub(super) fn merged_graph(original: Option<&Value>, planned: &Value, current: Option<&Value>) -> Option<Value> {
+    fn entries(value: Option<&Value>) -> Option<Vec<&str>> {
+        let entries: Vec<&RawValue> = serde_json::from_str(value?.as_str()?).ok()?;
+        Some(entries.into_iter().map(RawValue::get).collect())
+    }
     // The tool starts a new graph in place of anything but a list.
-    let read = graph_list(original).unwrap_or_default();
-    let (planned, mut merged) = (graph_list(Some(planned))?, graph_list(current)?);
+    let read = entries(original).unwrap_or_default();
+    let (planned, mut merged) = (entries(Some(planned))?, entries(current)?);
     if [&planned, &merged].into_iter().any(|graph| graph.len() <= read.len() || !graph.starts_with(&read)) { return None; }
     // Earlier writes of the same reply can be stored already, in their order, with entries of others between them.
     let mut missing = &planned[read.len()..];
@@ -247,30 +251,7 @@ pub(super) fn merged_graph(original: Option<&Value>, planned: &Value, current: O
     }
     if missing.is_empty() { return current.cloned(); }
     merged.extend(missing);
-    Some(graph_text(&merged))
-}
-
-fn graph_list(graph: Option<&Value>) -> Option<Vec<&str>> {
-    let entries: Vec<&RawValue> = serde_json::from_str(graph?.as_str()?).ok()?;
-    Some(entries.into_iter().map(RawValue::get).collect())
-}
-
-fn graph_text(entries: &[&str]) -> Value { Value::String(format!("[{}]", entries.join(","))) }
-
-/// The number of entries in the memory graph that the reply planned. A script's own write of the graph follows it.
-pub(super) fn graph_entries(plan: &PreparedVariablePlan) -> usize {
-    plan.assignments.iter().find(|(name, _)| name == "graphmem_graph").and_then(|(_, graph)| graph_list(Some(graph))).map_or(0, |graph| graph.len())
-}
-
-/// The graph as it is now with the entries that the reply added after `written` of the planned ones were stored. An
-/// emptied graph takes them only when they are `newer`. `None` leaves the graph alone.
-pub(super) fn extended_graph(planned: &Value, written: usize, current: Option<&Value>, newer: impl FnOnce() -> StoreResult<bool>) -> StoreResult<Option<Value>> {
-    let planned = graph_list(Some(planned)).unwrap_or_default();
-    let mut graph = graph_list(current).unwrap_or_default();
-    let added = planned.get(written..).unwrap_or_default();
-    if added.is_empty() || graph.is_empty() && !newer()? { return Ok(None); }
-    graph.extend(added);
-    Ok(Some(graph_text(&graph)))
+    Some(Value::String(format!("[{}]", merged.join(","))))
 }
 
 /// A memory field this send wrote that another writer changed since the send read it. The newer data stays, and the
