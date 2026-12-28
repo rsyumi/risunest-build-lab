@@ -14139,8 +14139,8 @@
     {
       "path": "src-tauri/src/external_storage/lww_checkpoint.rs",
       "mode": "100644",
-      "bytes": 21207,
-      "sha256": "3f5f6102ec46531de586dd33bb1fc57666cce2777bf7704b56352afd41828460"
+      "bytes": 22334,
+      "sha256": "62c95c26975e76067de29ae88136ef56d2fafbf0bbc91a6fcecc49b6e7dfff09"
     },
     {
       "path": "src-tauri/src/external_storage/lww_checkpoint_cache_tests.rs",
@@ -15465,8 +15465,8 @@
     {
       "path": "src-tauri/src/native_generation/aux_request_tests.rs",
       "mode": "100644",
-      "bytes": 120489,
-      "sha256": "9c2d6a41a590101385b4e0e6f374672c72b7cf6288bdd8b158e7b3d6cc0eaef2"
+      "bytes": 118509,
+      "sha256": "d4a8c56ac5718de4332cf522ddaa6bc8d7eb97f743a065a014069019a992f7af"
     },
     {
       "path": "src-tauri/src/native_generation/aux_unselected_tests.rs",
@@ -16281,8 +16281,8 @@
     {
       "path": "src-tauri/src/native_generation/store_tests.rs",
       "mode": "100644",
-      "bytes": 683433,
-      "sha256": "6105e5ccaadd1724c549de9c00349233b270948d9050a1cc332f5d985e8e9980"
+      "bytes": 672318,
+      "sha256": "d4531efa6b156ae51cf6b140a476ce53604549d49ff21e515657de44be57256a"
     },
     {
       "path": "src-tauri/src/native_generation/stream_length_tests.rs",
@@ -16365,8 +16365,8 @@
     {
       "path": "src-tauri/src/native_generation/tool_send_chat_tests.rs",
       "mode": "100644",
-      "bytes": 129334,
-      "sha256": "7264e9b10c080e4074afd57341b39dedbeb7c1bd7647af3e33938209359a5b46"
+      "bytes": 111692,
+      "sha256": "f445d4cce82bfe81c2edd3f4d0d9233cf0cbab58b4deed3574ccb3aa85e3dee0"
     },
     {
       "path": "src-tauri/src/native_generation/tool_send_families_tests.rs",
@@ -17265,8 +17265,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation/merge.rs",
       "mode": "100644",
-      "bytes": 24102,
-      "sha256": "4041571d4f0ab1ecc2aea7d6cc8a883dba5b10b549a04a7433cf9e35190e6367"
+      "bytes": 20416,
+      "sha256": "62daef2b6f71a2e756d763f688cbd1eb343970acd7c92038d8ec34c9995f9b54"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/output.rs",
@@ -17439,8 +17439,8 @@
     {
       "path": "src-tauri/src/persistent_store/lww_tests.rs",
       "mode": "100644",
-      "bytes": 364253,
-      "sha256": "56848f753d3edd805aa76b87376a224165734d30ef71e6eba176aa283dd790de"
+      "bytes": 366276,
+      "sha256": "7424afa02d20a2dc761a1ad5e14466ac9a31f324383aec86bdf1a59a60442299"
     },
     {
       "path": "src-tauri/src/persistent_store/message_pages.rs",
@@ -29181,8 +29181,8 @@
     {
       "path": "src/ts/storage/entryBaselines.ts",
       "mode": "100644",
-      "bytes": 14870,
-      "sha256": "12fce37d3a4f7c3cd2c9dc466f70ea0656758e7a8bfce14908b6224c33458ff2"
+      "bytes": 16143,
+      "sha256": "30ec112a435a6a2488542c504d5cba99b7be9e0e18493ceb560d1dd8a8a484d4"
     },
     {
       "path": "src/ts/storage/exportAsDataset.test.ts",
@@ -29397,14 +29397,14 @@
     {
       "path": "src/ts/storage/lwwSavePath.test.ts",
       "mode": "100644",
-      "bytes": 106600,
-      "sha256": "754a01de46485af77d235079d649377f1da3647ae6670a0d66c70f456bcffe0a"
+      "bytes": 108234,
+      "sha256": "6e4ccee7758f306ff2c2b28f2cdb2b729d99370078d226087765621b91100896"
     },
     {
       "path": "src/ts/storage/lwwWorkingSetApply.ts",
       "mode": "100644",
-      "bytes": 51478,
-      "sha256": "c6929363e403c936970cc095422417aae358bc75b233174da69fef0696136afa"
+      "bytes": 52454,
+      "sha256": "27b59ea907793f46aaecb75065893b179934e0509a0e5c387cd36ea2cace496c"
     },
     {
       "path": "src/ts/storage/macosLifecycle.test.ts",
@@ -29931,8 +29931,8 @@
     {
       "path": "src/ts/storage/nativeReceive.testSupport.ts",
       "mode": "100644",
-      "bytes": 8136,
-      "sha256": "675532c98651c32dfc84cc850baaed3d3fe373a0f64bea432ca2faa4d9b90c6e"
+      "bytes": 9487,
+      "sha256": "0dcf4ce8a8f5cdd3ca73a81f12cbed301d70ae45dbb93973734cbc43dd0daa03"
     },
     {
       "path": "src/ts/storage/nativeReceiveDriver.ts",
@@ -30069,8 +30069,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 394672,
-      "sha256": "29cb0022768cf5284625a109938f51b8a99b6471ac583370f352211b20ca851a"
+      "bytes": 397709,
+      "sha256": "b92fa170538f48da76d2b661ba38534d065a40391617c4dc812da125e39a2a69"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -30087,8 +30087,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 252514,
-      "sha256": "473e00798924bd05f67404e4b251376dee70f99f842170fcc732233e9c40effb"
+      "bytes": 252597,
+      "sha256": "bd140c93d2d02e1e02e0a352efa713881feb1fe5a28fc24c37668c5730dd9cf3"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -35607,14 +35607,14 @@
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 12408,
-      "sha256": "4c1f68995c80dfe7922cba8d3baf95868e530d2880ce11a897e26425c84fcf87"
+      "bytes": 12430,
+      "sha256": "f5f8426a15129ca2778ac39af49b5f2ca9c95964260d241b5f3a61af353be7a6"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
       "mode": "100644",
-      "bytes": 11719,
-      "sha256": "f1aef9929064fc78b46f51cf4b0110213cffcf1d96c7d6b681bff0d6b4639381"
+      "bytes": 11746,
+      "sha256": "b9444f016b8a1b17632f8566fd0b5e1ec8bdb072ae258c97df869bd8616a795b"
     },
     {
       "path": "tests/native/app-run/apple/lua.mjs",
@@ -35643,8 +35643,14 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 128102,
-      "sha256": "a245aa652ce8ce1ac0864b8135b7006fe194ee18e5e5b9e8bf8e6c8cd8712036"
+      "bytes": 128171,
+      "sha256": "02ad2c7ce49e8843aa518ec6e53366d4f060678b43ac54edbd8d93a9208b3bae"
+    },
+    {
+      "path": "tests/native/app-run/featureChecks.mjs",
+      "mode": "100644",
+      "bytes": 24802,
+      "sha256": "5867795ff801c326be12a52df215efa653679e9eb574da3e690bc4489da47d18"
     },
     {
       "path": "tests/native/app-run/files.mjs",
@@ -35655,8 +35661,8 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 17399,
-      "sha256": "4dbde8b14e5e019437033ec362af288efde4f4b8ada790015702664da508927c"
+      "bytes": 21808,
+      "sha256": "a51a8a01307c695907bf0d41b67c9ceacd3ed4c43c4a4b253eb52e95043fa42d"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",
@@ -35691,14 +35697,14 @@
     {
       "path": "tests/native/app-run/provider.mjs",
       "mode": "100644",
-      "bytes": 9757,
-      "sha256": "412e4452f8fb532ee00c21a398c48612e0d8f82b6971a453db7f7fb4d8eb9b72"
+      "bytes": 10585,
+      "sha256": "4e3e61e153e0b24eb42d69f0f493467b33f3108a43ae259e3946b4a3dcca32e2"
     },
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 12351,
-      "sha256": "0c353138c4457b393e379f025c14b6f5b88e92b1dd1ad729d38b793b3e825fa0"
+      "bytes": 13026,
+      "sha256": "c261923531ce70fe7c62753dbd60499e8ac241535f7ae23b410da5cbf173adad"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -35709,8 +35715,14 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 15533,
-      "sha256": "b78946927dba95ab14118b44395a9905a8dc33c162a2ac8bb889cc5375630d91"
+      "bytes": 17322,
+      "sha256": "5394bd4235d3b4c6dc7c9550ee7d1bd80afa7ca8f7f8fcbd1f47cbcc22eabf7c"
+    },
+    {
+      "path": "tests/native/app-run/syncChecks.mjs",
+      "mode": "100644",
+      "bytes": 11570,
+      "sha256": "ec2de563e2e53c165be152575c7cd8ae98579369f603b6d244120697e11bf998"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
@@ -37379,8 +37391,8 @@
     {
       "path": "tests/README.md",
       "mode": "100644",
-      "bytes": 7261,
-      "sha256": "69439a7768aa30ae4b1f3329dcd0edd88b9ac163a945e30657b462cb0bde6612",
+      "bytes": 7792,
+      "sha256": "047467e18256f0b857e0d652d2dfb78ceea435c846e648d29b01a8e0ebe9619f",
       "reason": "explanatory-document"
     },
     {

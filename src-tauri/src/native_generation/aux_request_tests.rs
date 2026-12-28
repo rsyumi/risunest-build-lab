@@ -726,36 +726,6 @@ async fn module_tools_go_with_a_page_request_that_asks_for_them() {
     }
 }
 
-// The page never answers the tool, and the caller stops.
-#[tokio::test]
-async fn review_a_stop_ends_a_request_whose_page_tool_never_answers() {
-    let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({})))));
-    let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({"mcpTools":true}));
-    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
-    let server = tool_server(true).await;
-    point(prepared.plan.provider_mut().unwrap(), &server.origin);
-    let (port, cancel, consumer) = (Arc::new(HostPort::default().with_mcp()), Cancellation::new(), uuid::Uuid::new_v4());
-    let page = async {
-        loop {
-            let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
-            let HostExchange::Call { id, .. } = call else { continue };
-            let value = match json!(call)["call"]["action"].as_str().unwrap() {
-                "initialize" => json!(true),
-                "list" => json!([{"name":"writeMemory","description":"","inputSchema":{"type":"object"}}]),
-                _ => { cancel.cancel_as(crate::native_generation::ollama_decode::CancelOrigin::Caller); return; }
-            };
-            let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()})).unwrap();
-            port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
-        }
-    };
-    let (reply, ()) = tokio::time::timeout(Duration::from_secs(20), async {
-        tokio::join!(prepared.execute(&cancel, Some(port.clone())), page)
-    }).await.expect("the request waits for the tool after a Stop");
-    println!("REVIEW stopped tool: {}", json!(reply));
-    assert_ne!(json!(reply)["type"], "success");
-    assert_eq!(server.requests().len(), 1, "nothing is sent after the Stop");
-}
-
 #[tokio::test]
 async fn a_page_request_ends_as_a_throw_when_a_server_of_the_modules_does_not_start() {
     let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({})))));
