@@ -16,12 +16,6 @@ vi.mock('../../src/ts/platform', async (original) => {
     const actual = await original<typeof import('../../src/ts/platform')>()
     return { ...actual, get isTauri() { return platform.tauri } }
 })
-type PluginFetch = typeof import('@tauri-apps/plugin-http')['fetch']
-const plugin = vi.hoisted(() => ({ fetch: null as unknown }))
-vi.mock('@tauri-apps/plugin-http', async (original) => ({
-    ...(await original<typeof import('@tauri-apps/plugin-http')>()),
-    fetch: ((input, init) => (plugin.fetch as PluginFetch)(input, init)) satisfies PluginFetch,
-}))
 
 import { normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
 import { selectedCharID } from '../../src/ts/stores.svelte'
@@ -83,11 +77,11 @@ async function request(fixture: Fixture, entry: RequestCase, previewBody: boolea
 // The one request a send makes. The answer holds no text, so the send itself fails.
 async function sent(fixture: Fixture, entry: RequestCase) {
     const requests: unknown[] = []
-    plugin.fetch = (async (input, init) => {
+    vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
         const { url } = await fetchTarget(input)
-        requests.push({ url, method: init!.method, headers: Object.entries(init!.headers as Record<string, string>), body: init!.dataText })
+        requests.push({ url, method: init.method, headers: Object.entries(init.headers as Record<string, string>), body: init.body })
         return answer({})
-    }) satisfies PluginFetch
+    })
     await request(fixture, entry, false).catch(() => {})
     expect(requests, entry.id).toHaveLength(1)
     return requests[0]

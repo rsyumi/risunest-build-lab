@@ -168,6 +168,7 @@ pub(in crate::native_generation) fn replacer_result(reply: HostAnswer) -> Result
             message: Some("Plugin sandbox terminated".encode_utf16().collect()) }),
         HostAnswer::Cancelled => Err(ReplacerFailure::Cancelled),
         HostAnswer::Limit => Err(ReplacerFailure::Failed { detail: "limit", message: None }),
+        HostAnswer::RequestLimit => Err(ReplacerFailure::Failed { detail: REQUEST_LIMIT, message: None }),
         HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ReplacerFailure::Failed { detail: "result", message: None }),
     }
 }
@@ -409,7 +410,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     // A preview can already contain a Start image through a Lua editOutput listener.
     let prepared_inlays = host_port.as_deref().map(HostPort::take_prepared_inlays)
         .filter(|ids| !ids.is_empty()).map(Arc::<[String]>::from);
-    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id.clone()));
+    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id));
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let (streaming, batch) = (data.config.is_streaming(), data.config.is_batch());
     let live_output = streaming.then(|| lifecycle.start_stream(info.clone(), batch || data.fallbacks.has_next(), prepared_inlays.clone()));
@@ -434,7 +435,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
     };
     if body_intercepters { context.interceptors = host_port.clone(); }
-    context.reply_id = Some(ready.status.message_id.into());
     let dispatched = Instant::now();
     let (card_request, continued_message_id) = match claim {
         Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {
