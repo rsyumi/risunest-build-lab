@@ -25,7 +25,8 @@ export function judge(frames: Frame[], dir: number, lastInput: number) {
     const rest = moves.filter(m => m[0] > lastInput + 600)
     return { net: sum(moves), against: sum(against), worst: Math.max(0, ...against.map(m => Math.abs(m[1]))), most: Math.max(0, ...moves.map(m => Math.abs(m[1]))), rest: rest.slice(0, 6), lost, holes: frames.filter(f => f[2]).length, n: frames.length }
 }
-export const seeds = [1, 2, 3, 4, 5, 6, 7, 8]
+const [from, to] = (process.env.ZZ_SEEDS ?? '1-8').split('-').map(Number)
+export const seeds = Array.from({ length: to - from + 1 }, (_, i) => from + i)
 export async function begin(page: Page, seed: number, start: string) {
     const next = rng(seed * 977), int = (a: number, b: number) => a + Math.floor(next() * (b - a + 1))
     const kinds = ['', 'late', 'slow', 'late']

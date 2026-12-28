@@ -21,11 +21,11 @@ function again(scene: string, count: number, seed: number, gap: number) {
             const m = await measure(page), before = place(m)
             const pending = await z(page, 'pending')
             await z(page, 'switchTo', 'b'); await settle(page, gap)
-            await z(page, 'record')
+            await page.evaluate(() => { (window as any).zzLog = [] }); await z(page, 'record')
             await z(page, 'switchTo', 'a'); await settle(page, 1800)
             const all: any[] = await z(page, 'stopRecord')
             const path = all.map(f => { const row = f[3].find((r: any) => r[0] === before?.id); return row ? [f[0], Math.round(row[1]), row[2], Math.round(f[1])] : [f[0], null, null, Math.round(f[1])] })
-            frames.push({ pending: pending.slice(0, 8), path: path.filter((p, i) => !i || p.slice(1).join() !== path[i - 1].slice(1).join()).slice(0, 25), visible: m.visible.map((v: any) => [v.id, Math.round(v.top), Math.round(v.h)]) })
+            frames.push({ log: await page.evaluate(() => (window as any).zzLog.slice(0, 160)), pending: pending.slice(0, 8), path: path.filter((p, i) => !i || p.slice(1).join() !== path[i - 1].slice(1).join()).slice(0, 25), visible: m.visible.map((v: any) => [v.id, Math.round(v.top), Math.round(v.h)]) })
             const after = before && await top(before.id)
             out.push([before, after])
         }

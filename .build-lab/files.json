@@ -18795,14 +18795,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 189943,
-      "sha256": "10d737e2f6c4ce553b544990558222d901d8624486e6fb5bf20662b654ef7809"
+      "bytes": 200458,
+      "sha256": "2769b13f31b0badf51c24e275abc3e844b75588e5b15eaf94201b02199c0b927"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 288513,
-      "sha256": "ff9b573d39805f6a684159f06df10bc4c528397e092a71fea22cfc5ab7e88bda"
+      "bytes": 303567,
+      "sha256": "6a54e2cf3a7ad5b2c3b90e7702fad54ce717deae602dfdc9de63ed35ed9e0d69"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -24105,14 +24105,14 @@
     {
       "path": "src/ts/platform.testSupport.ts",
       "mode": "100644",
-      "bytes": 1947,
-      "sha256": "dfbe4d73026cbcead40e5fbe10d4ccbb86a33e7db3d94fcf1845f1faed5b495f"
+      "bytes": 2055,
+      "sha256": "112de15c9c00cde527e1d07e4e8d6abcadf1e6baa1f86d0b8cc5348b363f12da"
     },
     {
       "path": "src/ts/platform.ts",
       "mode": "100644",
-      "bytes": 5473,
-      "sha256": "a8356d2e9991fa84a4bae1bb13e2a4f7f0cdf2ad78a5ff38624b96b5f5af671d"
+      "bytes": 5655,
+      "sha256": "58990e16c336f5d6a7a4effdc9da37e05606934b317a856fd3fab808e9ec1984"
     },
     {
       "path": "src/ts/playgroundCharacter.ts",
@@ -31485,8 +31485,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 706,
-      "sha256": "52e8722ff2a49ab6e583ef0d307c09a0baed243127fb789713129eb8cd7d903a"
+      "bytes": 980,
+      "sha256": "726f9946c352cb78ad25be58cf4ea8dcf52b5836f404d2214537b10145c80684"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -31617,8 +31617,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 1608,
-      "sha256": "7d01f4c9a65720c0db140617094bbdf0b9fec56892dcf1eade4e4f87fc34ba8e"
+      "bytes": 9927,
+      "sha256": "37024bcab576b0e9b852db1d1102010320f92805670bec91be182a7200051b93"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -31635,8 +31635,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 2282,
-      "sha256": "dfa56d130e52c965b019ca482219640e7fa882704b5fe35f6def0da6b970e743"
+      "bytes": 4197,
+      "sha256": "ee9d75c33800fb6f217d8ef6b5ca876313f80e5f33fcfaa8554540dac1c771c5"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
@@ -31999,10 +31999,40 @@
       "sha256": "7efb3026887d2f090df26b68242daef0b1a62b9e272fbbf9411ef5b0ab380499"
     },
     {
+      "path": "tests/browser/zzBase-Chats.txt",
+      "mode": "100644",
+      "bytes": 189943,
+      "sha256": "10d737e2f6c4ce553b544990558222d901d8624486e6fb5bf20662b654ef7809"
+    },
+    {
       "path": "tests/browser/zzEnd.browser.spec.ts",
       "mode": "100644",
       "bytes": 4223,
       "sha256": "2a094f900b0e51a725509d97bbed26fd32b7bd0ae65f24125a61133db3a1d65c"
+    },
+    {
+      "path": "tests/browser/zzIos.html",
+      "mode": "100644",
+      "bytes": 311,
+      "sha256": "214f268b1e94e251ae5ccd00c2774c727c1d10dab6e9edc6bea739556b7e4928"
+    },
+    {
+      "path": "tests/browser/zzIos.m",
+      "mode": "100644",
+      "bytes": 1389,
+      "sha256": "0d82779c9158151869da56721692ead020ca850b4c9bcd63694301e713ec2701"
+    },
+    {
+      "path": "tests/browser/zzIos.plist",
+      "mode": "100644",
+      "bytes": 699,
+      "sha256": "b191c512d560fe02cbdffffb9b11a8cb950b5497431fb06e6ed99ece8c5e36ff"
+    },
+    {
+      "path": "tests/browser/zzIosMain.ts",
+      "mode": "100644",
+      "bytes": 6381,
+      "sha256": "b092e76a7ea3f464283d75c5d4caadac2e9bd3e200005bb927fc53bf4d535a9e"
     },
     {
       "path": "tests/browser/zzLib.ts",
@@ -32019,8 +32049,8 @@
     {
       "path": "tests/browser/zzOpen.browser.spec.ts",
       "mode": "100644",
-      "bytes": 3674,
-      "sha256": "a8b0f8f821fa9c34589feb97101229d33d13a047198aca9fdae2c30661af19bd"
+      "bytes": 3802,
+      "sha256": "aacec7929357d32ace9be0ce2cb6161039f18d94390845932e7d91206db53315"
     },
     {
       "path": "tests/browser/zzProbe.html",
@@ -32049,14 +32079,14 @@
     {
       "path": "tests/browser/zzScrollLib.ts",
       "mode": "100644",
-      "bytes": 2738,
-      "sha256": "8e808c9ae793d838806c6027439599d8e6a70f9b312240141972a26b41f1d444"
+      "bytes": 2845,
+      "sha256": "92729f8b7b9f85d1fb95e21a72cdf019962dcf672fa26a53212713b7e6b3f50d"
     },
     {
       "path": "tests/browser/zzSetup.py",
       "mode": "100644",
-      "bytes": 372,
-      "sha256": "bb51ed67dd057bcf8c92a78a56b8c59ba18fb3d8d322248771f1ce34ba5449a2"
+      "bytes": 416,
+      "sha256": "1a3c365df2b7f92ebd5da712b477b2a099754db3c43e5437d6dfb35c6b1ede85"
     },
     {
       "path": "tests/browser/zzState.svelte.ts",
