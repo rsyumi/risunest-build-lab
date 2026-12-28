@@ -4,7 +4,7 @@ use super::restore::pocket_features::{self, Origin};
 use super::restore::{self, HISTORICAL_RISU_PREFIX, LEGACY_RISU_SAVE_PREFIX};
 use super::{JobControl, NativeJobError};
 use flate2::bufread::{DeflateDecoder, GzDecoder, ZlibDecoder};
-use risunest_formats::{database_defaults::Platform, ids::{Ids, RandomIds}, persistence, risusave};
+use risunest_formats::{appearance, database_defaults::Platform, ids::{Ids, RandomIds}, persistence, risusave};
 use risunest_ir::{clock::{Clock, System}, json, rng::OsEntropy, stage::StageError, Budget, Limits, Value as Ir};
 use rmp::Marker;
 use rmpv::{decode, Value as Packed};
@@ -297,7 +297,9 @@ fn run_candidate(
     serde_json::to_writer(&mut serialized, &database).map_err(|_| StageError::Limit("officialDatabaseJson".into()))?;
     drop(database);
     let serialized = std::str::from_utf8(&serialized.0).map_err(|_| invalid())?;
-    let database = json::parse_json(serialized, budget)?;
+    let mut database = json::parse_json(serialized, budget)?;
+    // Another app edits the settings of the root, so they are read before the defaults fill those it left out.
+    appearance::restore_appearance(&mut database, ids, budget)?;
     let mut candidate = persistence::prepare_for_persistence(&database, Platform::Tauri, clock, ids, budget)?;
     drop(database);
     if !remove_cold_indexes(&mut candidate, budget)? { return Ok(None); }
