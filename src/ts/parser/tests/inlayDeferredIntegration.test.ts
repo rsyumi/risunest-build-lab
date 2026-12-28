@@ -211,4 +211,30 @@ describe('deferred inlay parser integration', () => {
         expect(platform.resolveImageSource).not.toHaveBeenCalled()
         expect(inlayMocks.getInlayAssetRenderUrl.mock.calls).toEqual([['video-id']])
     })
+
+    test('names a hidden image to the app core without resolving its source', async () => {
+        databaseState.db.hideAllImages = true
+        platform.native = true
+        inlayMocks.getInlayAssetMetadata.mockImplementation(async (id: string) => ({
+            key: id, kind: 'inlay', size: 1, name: id, ext: '',
+            ...(id === 'video-id' ? { inlayType: 'video', mime: 'video/mp4' } : { inlayType: 'image', mime: 'image/png' }),
+        }))
+        inlayMocks.getInlayAssetRenderUrl.mockResolvedValue('https://synthetic.invalid/video.mp4')
+        let answered: { id: string, type: string }[] = []
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args: { reply: { inlays: typeof answered } }) => {
+            if (command === 'render_display_epoch') return 1
+            if (command === 'render_display_start') return { session: 3, step: { kind: 'inlays', ids: ['image-id', 'video-id'] } }
+            answered = args.reply.inlays
+            return { session: null, step: { kind: 'done', html: '<p>core</p>', registrations: [], trim: true, styleHistory: false } }
+        } })
+        try {
+            expect(await ParseMarkdown('{{inlay::image-id}}{{inlay::video-id}}', null, 'back')).toBe('<p>core</p>')
+        } finally {
+            vi.unstubAllGlobals()
+        }
+
+        expect(answered.map(({ id, type }) => [id, type]).sort()).toEqual([['image-id', 'image'], ['video-id', 'video']])
+        expect(platform.resolveImageSource).not.toHaveBeenCalled()
+        expect(inlayMocks.getInlayAssetRenderUrl.mock.calls).toEqual([['video-id']])
+    })
 })
