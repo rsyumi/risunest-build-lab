@@ -241,6 +241,8 @@ const receives = [
             await s.app.launch()
             await s.ready([['The sync server is unavailable.', 'OK']])
             const startMs = Date.now() - from
+            // The new window can cover the other app, and a page that is not seen syncs nothing.
+            await s.peer.app.placed?.()
             const calls = s.app.ipc.slice(mark), found = calls.find(({ command }) => command === 'pds_native_receive_recover')?.result
             assert.ok(found?.some(({ state }) => ['admitting', 'producing', 'finalizing'].includes(state.phase)), `the page was open: ${JSON.stringify(found)}`)
             // The start asks the server once, for up to 30 s. What it does with the page comes before that and needs no server.
