@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
+import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { getDatabase } from '../storage/database.svelte'
 import { getEffectivePresetId } from '../storage/effectiveIdentityState'
-import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd, type NativeLuaNotice } from '../storage/nativeGeneration'
+import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd } from '../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -17,14 +18,10 @@ import { isConversationStop } from './conversationStop'
 import { holdScriptRun } from './generationBackground'
 import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
-import { holdFollowUp } from './leftFollowUps'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { getModuleMcps } from './modules'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
-import { showScriptErrors } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { reserveUserGeneration } from './userGeneration'
 import type { CommandGeneration } from './command'
@@ -57,8 +54,8 @@ interface InteractionEnd {
     readonly redraw?: readonly (number | string | null)[]
     /** The text of a composer send as its listeners left it. */
     readonly text?: string
-    /** The errors of the `editInput` listeners. */
-    readonly listenerNotice?: NativeLuaNotice
+    /** The error of an `editInput` listener, with its line. */
+    readonly listenerError?: string
     /** The arguments of the `/multisend` commands that ran, for this page to send in order. */
     readonly sends?: readonly string[]
 }
@@ -169,7 +166,6 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     // The stored names and texts hold no lone surrogate either.
     const action = prepareNativePersistenceValue(interaction.kind === 'form'
         ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction, 'interaction')
-    if (getModuleMcps().length) serveNativeMcpPage()
     const page = startNativeInteractionHost(operation, {
         target: { characterId, conversationId },
         avatarTarget: { characterId, assertCurrent: requireCurrent },
@@ -220,9 +216,9 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
 function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
-        showScriptErrors(language.risuNest.luaInputError, end.listenerNotice)
         if (end.timedOut) noticeScriptTimeout(false)
         if (end.regexTimedOut) noticeRegexTimeout()
+        if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed
@@ -245,18 +241,14 @@ async function sendLeft(runtime: PersistentDataRuntime, selection: Selection, se
         finally { reservation.release() }
     }
     const { multiSend } = await import('./multiSend')
-    for (const [index, text] of sends.entries()) {
+    for (const text of sends) {
         const target = runtime.captureSelectedConversationTarget()
         if (!target || generation.signal.aborted || !isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
         let complete
         try { complete = await runtime.acquireCompleteConversation('chat-multisend', target) }
         catch (error) { throw error instanceof SelectedConversationPromotionStaleError ? new ConversationSessionInactiveError() : error }
-        const releaseRest = index < sends.length - 1 ? holdFollowUp('multisend') : undefined
         try { if (await multiSend(text, generation, true) !== 'sent') throw new ConversationSessionInactiveError() }
-        finally {
-            releaseRest?.()
-            complete.release()
-        }
+        finally { complete.release() }
     }
 }
 

@@ -163,11 +163,6 @@ export const system = {
     luaInputError: "Beim Ausführen des Lua-Listeners editInput ist ein Fehler aufgetreten.",
     luaOutputError: "Beim Ausführen des Lua-Listeners editOutput ist ein Fehler aufgetreten.",
     luaOutputTriggerError: "Beim Ausführen des Lua-Triggers onOutput ist ein Fehler aufgetreten.",
-    moreScriptErrors: "Es gibt weitere Fehler.",
-    leftFollowUps: {
-        notice: "Sie haben den Chat verlassen, während die Antwort einging. Folgendes wurde daher nicht ausgeführt: {0}",
-        autoContinue: "Automatische Fortsetzung",
-    },
     nativeGeneration: {
         unsupported: "Die Antwort konnte wegen einer Einstellung oder eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht generiert werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
         anyPart: "Charakter, Modul oder Voreinstellung",
@@ -178,7 +173,6 @@ export const system = {
         interaction: "Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Versuchen Sie es in Kürze noch einmal. Wenn es weiterhin fehlschlägt, starten Sie die App neu.",
         replyLimit: "Die Antwort konnte nicht vollständig verarbeitet werden, weil sie das Limit überschritten hat, das die App verarbeiten kann.",
-        replyNotStored: "Die Antwort konnte nicht gespeichert werden. Prüfen Sie den Speicherplatz und starten Sie die App neu. Nach dem Neustart wird die Antwort gespeichert.",
     },
     displayRecovery: {
         notice: "Der Chat wurde geöffnet, ohne „Anzeige bearbeiten“ anzuwenden.",
@@ -523,21 +517,6 @@ export const system = {
         thoughtModeHelp: "„Letzte Zeilen“ zeigt nur die letzten vier Zeilen des Gedankengangs an. Mit „Einklappen“ bleibt er eingeklappt, bis Sie ihn ausklappen.",
         deferEffects: "Anzeigeverarbeitung bis zum Ende der Generierung aufschieben",
         deferEffectsHelp: "Während der Generierung wird der reine Text angezeigt. Regex-Skripte, Lua, Plugins, Übersetzungen und Formatierungen werden erst am Ende gemeinsam angewendet. So läuft die Anzeige bei langen Antworten flüssiger.",
-    },
-    mcp: {
-        title: "MCP-Tools",
-        chat: "Chat-Antworten",
-        chatHelp: "Wenn aktiviert, kann das Modell beim Generieren von Chat-Antworten die MCP-Tools Ihrer Module verwenden.",
-        script: "Lua-Skripte und Trigger",
-        scriptHelp: "Wenn aktiviert, kann ein von einem Lua-Skript oder Trigger aufgerufenes Modell die MCP-Tools Ihrer Module verwenden.",
-        memory: "Zusammenfassungen des Langzeitgedächtnisses",
-        memoryHelp: "Wenn aktiviert, kann das Modell beim Zusammenfassen des Langzeitgedächtnisses die MCP-Tools Ihrer Module verwenden.",
-        translation: "Übersetzung",
-        translationHelp: "Wenn aktiviert, kann das Modell beim Übersetzen von Nachrichten, Bildern und Untertiteln die MCP-Tools Ihrer Module verwenden.",
-        suggestion: "Automatische Vorschläge",
-        suggestionHelp: "Wenn aktiviert, kann das Modell beim Generieren von Vorschlägen die MCP-Tools Ihrer Module verwenden.",
-        emotion: "Emotionsbilder und Bildprompts",
-        emotionHelp: "Wenn aktiviert, kann das Modell beim Auswählen eines Emotionsbilds oder beim Schreiben eines Prompts für die Bildgenerierung die MCP-Tools Ihrer Module verwenden.",
     },
     startup: {
         storage: "Speicher wird geöffnet",

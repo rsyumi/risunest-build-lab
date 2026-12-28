@@ -4,7 +4,6 @@ import { registerGeneratingConversation } from '../storage/generatingConversatio
 import { openGenerationRequestPhase } from './generationRequestPhase'
 import { rerollRows, withOwnRerollWrites } from '../responseVariants'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
-import type { LeftFollowUp } from './leftFollowUps'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
 import { get, writable } from "svelte/store";
@@ -805,8 +804,6 @@ type SendChatArgs = {
     /** Only a live Send of the app can carry its target and the reply it just committed into another round. */
     autoContinueTarget?: { messageId: string; data: string; parentTicket?: NativeGenerationTicket }
     followUpIsCurrent?: () => boolean
-    /** Collects over all rounds of a send of the app what was left out because its chat was left. */
-    leftOut?: Set<LeftFollowUp>
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
     /** Receives what the send itself writes to the complete conversation. */

@@ -163,11 +163,6 @@ export const system = {
     luaInputError: "Đã xảy ra lỗi khi chạy listener editInput của Lua.",
     luaOutputError: "Đã xảy ra lỗi khi chạy listener editOutput của Lua.",
     luaOutputTriggerError: "Đã xảy ra lỗi khi chạy trigger onOutput của Lua.",
-    moreScriptErrors: "Còn có thêm lỗi khác.",
-    leftFollowUps: {
-        notice: "Bạn đã rời cuộc trò chuyện khi đang nhận phản hồi nên các tác vụ sau không được thực hiện: {0}",
-        autoContinue: "Tự động tiếp tục",
-    },
     nativeGeneration: {
         unsupported: "Không thể tạo phản hồi vì có thiết lập hoặc nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.",
         anyPart: "nhân vật, mô-đun hoặc preset",
@@ -178,7 +173,6 @@ export const system = {
         interaction: "Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.",
         receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
         replyLimit: "Không thể xử lý hết phản hồi vì phản hồi vượt quá giới hạn mà ứng dụng có thể xử lý.",
-        replyNotStored: "Không thể lưu phản hồi. Hãy kiểm tra dung lượng lưu trữ rồi khởi động lại ứng dụng. Phản hồi sẽ được lưu sau khi khởi động lại.",
     },
     displayRecovery: {
         notice: "Đã tắt “Sửa đổi hiển thị” và mở cuộc trò chuyện.",
@@ -523,21 +517,6 @@ export const system = {
         thoughtModeHelp: "Chế độ “Vài dòng cuối” chỉ hiển thị bốn dòng suy luận cuối cùng. Chế độ “Thu gọn” ẩn phần suy luận và cho phép bạn mở rộng khi muốn xem.",
         deferEffects: "Hoãn xử lý hiển thị khi tạo phản hồi",
         deferEffectsHelp: "Trong khi tạo phản hồi, ứng dụng hiển thị văn bản chưa qua xử lý bằng Regex, Lua, plugin, dịch thuật và định dạng. Tất cả sẽ được áp dụng cùng lúc khi tạo xong để giảm tải hiển thị cho các phản hồi dài.",
-    },
-    mcp: {
-        title: "Công cụ MCP",
-        chat: "Phản hồi trò chuyện",
-        chatHelp: "Khi bật, mô hình có thể dùng công cụ MCP của các mô-đun khi tạo phản hồi trò chuyện.",
-        script: "Tập lệnh Lua và tập lệnh kích hoạt",
-        scriptHelp: "Khi bật, mô hình do tập lệnh Lua hoặc tập lệnh kích hoạt gọi có thể dùng công cụ MCP của các mô-đun.",
-        memory: "Tóm tắt bộ nhớ dài hạn",
-        memoryHelp: "Khi bật, mô hình có thể dùng công cụ MCP của các mô-đun khi tóm tắt bộ nhớ dài hạn.",
-        translation: "Dịch thuật",
-        translationHelp: "Khi bật, mô hình có thể dùng công cụ MCP của các mô-đun khi dịch tin nhắn, hình ảnh và phụ đề.",
-        suggestion: "Tự động đề xuất",
-        suggestionHelp: "Khi bật, mô hình có thể dùng công cụ MCP của các mô-đun khi tạo đề xuất.",
-        emotion: "Hình ảnh cảm xúc và lời nhắc hình ảnh",
-        emotionHelp: "Khi bật, mô hình có thể dùng công cụ MCP của các mô-đun khi chọn hình ảnh cảm xúc hoặc viết lời nhắc tạo hình ảnh.",
     },
     startup: {
         storage: "Đang mở kho dữ liệu",

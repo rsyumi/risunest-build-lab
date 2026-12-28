@@ -122,12 +122,7 @@
         }, 1500)
     }
 
-    let shownDialog: object | undefined
     $effect.pre(() => {
-        const { dialog } = $alertStore
-        // The same dialog with more text stays as the person left it.
-        if (dialog && dialog === shownDialog) return
-        shownDialog = dialog
         showDetails = false;
         translatedStackTrace = '';
         stackTraceTranslationFailed = false;
