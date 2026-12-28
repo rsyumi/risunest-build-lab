@@ -18801,8 +18801,8 @@
     {
       "path": "src/lang/de/system.ts",
       "mode": "100644",
-      "bytes": 40117,
-      "sha256": "a6543d58e47108793d541b4913bf29699b16e7380ae8e874ba20e98299b8bc32"
+      "bytes": 39281,
+      "sha256": "772a690a08518da0aed2fa16f4749f6b3a9620f76a1b8cd6d4d1bd0ea2f5e1ab"
     },
     {
       "path": "src/lang/early.ts",
@@ -18891,8 +18891,8 @@
     {
       "path": "src/lang/en/system.ts",
       "mode": "100644",
-      "bytes": 33390,
-      "sha256": "8f209af4f18954f4bb37f7e6c612cc58b14f992957b11f9d690e28490fd6d08b"
+      "bytes": 32737,
+      "sha256": "a0fa216c09e1f4d0cd6aa4584ac8a70bb14d1678b2c7d0ed0d1a001db07f45ab"
     },
     {
       "path": "src/lang/es.ts",
@@ -18975,8 +18975,8 @@
     {
       "path": "src/lang/es/system.ts",
       "mode": "100644",
-      "bytes": 39070,
-      "sha256": "f16965dc73578bb017b721d508867078dac2ec758db340fdbba8af798e7381ab"
+      "bytes": 38327,
+      "sha256": "37b5ac0a699a838d9dc88c9033b55540c87e6dad14f3041ed1e2080a4d360319"
     },
     {
       "path": "src/lang/index.ts",
@@ -19065,8 +19065,8 @@
     {
       "path": "src/lang/ja/system.ts",
       "mode": "100644",
-      "bytes": 44870,
-      "sha256": "10643f0805311b91b8f98f52b8209ff8eed87853c80f572e6b37b9cf7c35110a"
+      "bytes": 43912,
+      "sha256": "965efd4ef5a7dfafb156bab2518d9444bcff483fdfeaf91530664ef1435a07ab"
     },
     {
       "path": "src/lang/ko.ts",
@@ -19149,8 +19149,8 @@
     {
       "path": "src/lang/ko/system.ts",
       "mode": "100644",
-      "bytes": 39986,
-      "sha256": "9da7a6c4fc83a991005a4f19be076dbaf992e2a4ec8dbebe189a4a3d679ff638"
+      "bytes": 39146,
+      "sha256": "e7dfc6302596491bd65b03aeedb88c4a8a7e0c039de43d08df397095f59b2ac3"
     },
     {
       "path": "src/lang/translations.test.ts",
@@ -19251,8 +19251,8 @@
     {
       "path": "src/lang/vi/system.ts",
       "mode": "100644",
-      "bytes": 41576,
-      "sha256": "058c4819b5de0ce51bb10fc7aef75da0613ebe2ad7ca891ce83358bd5be94600"
+      "bytes": 40698,
+      "sha256": "98f2f179cbf203ddc2274f6fb869a58da99f211cf2d408581979a9ae4e89e7ba"
     },
     {
       "path": "src/lang/zh-Hans.ts",
@@ -19335,8 +19335,8 @@
     {
       "path": "src/lang/zh-Hans/system.ts",
       "mode": "100644",
-      "bytes": 32228,
-      "sha256": "3e8f0267f14da4e50c03f2748530a0ecb6851418386b89b029cd7f664d49f754"
+      "bytes": 31621,
+      "sha256": "85e64e99743b4a768fc007fd5cb4ee990f62cac7dee06bf1e09576a72cd97188"
     },
     {
       "path": "src/lang/zh-Hant.ts",
@@ -19419,8 +19419,8 @@
     {
       "path": "src/lang/zh-Hant/system.ts",
       "mode": "100644",
-      "bytes": 33613,
-      "sha256": "2e9a2d29706692ffa18377efe27fe75d183ba87fa298d971ea159377ba9a7bd0"
+      "bytes": 32988,
+      "sha256": "560cb599525a9f13f6658fdb9d993dc847869dbf3f4cdf673a4ab5a8eb370c8b"
     },
     {
       "path": "src/lib/AppLock/AppLockCover.svelte",
@@ -20389,28 +20389,16 @@
       "sha256": "f9b27ee2e56020850b8c351ce2814a8bc3abb9f11066dac9381f8bd2f5b75cf2"
     },
     {
-      "path": "src/lib/Others/PersistentReceiveConflict.svelte",
-      "mode": "100644",
-      "bytes": 5950,
-      "sha256": "ea9f7e0b7086bc3afb40ace3aad70ddf5be94ce28e900bd8549b007e7805d6a3"
-    },
-    {
-      "path": "src/lib/Others/PersistentReceiveConflict.test.ts",
-      "mode": "100644",
-      "bytes": 6823,
-      "sha256": "303950448eeb62bf2d8a9c38f5a420c1fd9d3f8b85e31b3f01d10b775c3bf7db"
-    },
-    {
       "path": "src/lib/Others/PersistentWorkingSetRecovery.svelte",
       "mode": "100644",
-      "bytes": 4117,
-      "sha256": "3e4ef481030b43ec6e0c5c33c013335fb6fe512dbcb400a52ce760c0dd3c9e89"
+      "bytes": 3149,
+      "sha256": "67ef624233c2c9fc929ba23810ffdb6e0370e409d84795422fe707fd0cf83315"
     },
     {
       "path": "src/lib/Others/PersistentWorkingSetRecovery.test.ts",
       "mode": "100644",
-      "bytes": 10228,
-      "sha256": "dd013a6b8d5fa2862571b63ccf7d1357b15b442e9d36600bf62e1118f8671bc4"
+      "bytes": 7760,
+      "sha256": "f7a35214912ed7fa240c015cdf21a24e96031bb290d8cf6e7edd0c9065b6bc6b"
     },
     {
       "path": "src/lib/Others/PluginDefinedIcon.svelte",
@@ -32685,8 +32673,8 @@
     {
       "path": "tests/browser/lazyApp.browser.spec.ts",
       "mode": "100644",
-      "bytes": 32234,
-      "sha256": "4915e1c5180401bea99037a48fabab0d507ea95704917cca471e862a1a9f24ee"
+      "bytes": 30866,
+      "sha256": "4059250efe65bec76b32e1a97aa2bc1c699ca2130900192f641a7872489b3fb6"
     },
     {
       "path": "tests/browser/lazyApp.html",
@@ -32697,8 +32685,8 @@
     {
       "path": "tests/browser/lazyAppAdapters.ts",
       "mode": "100644",
-      "bytes": 5240,
-      "sha256": "5d7d5d71a582d358866934c6d3767e2ec092416a57a841e8fddfc1e82f9b9a6a"
+      "bytes": 4596,
+      "sha256": "be66da62f3878fe959a901e62de02998527da873fdf2384d21ac2bc25733cbc8"
     },
     {
       "path": "tests/browser/lazyAppMain.ts",
@@ -32709,8 +32697,8 @@
     {
       "path": "tests/browser/lazyAppPlugin.ts",
       "mode": "100644",
-      "bytes": 3322,
-      "sha256": "4d76aff5593ed6280c5ad0e723b1bbd1df94b1e742767e52bce912a5c49eeca3"
+      "bytes": 3286,
+      "sha256": "d17e09f51c21c51729bbe82b732f8eb4cd208e6f9a8e927920e19dd269a18260"
     },
     {
       "path": "tests/browser/luaWorkerContract.ts",

@@ -1,5 +1,4 @@
 import { get, writable } from 'svelte/store'
-import type { PersistentReceiveConflict, PersistentReceiveConflictRequest } from '../../src/ts/storage/persistentDataRuntime'
 import { alertStore } from './modalNavigationAdapters'
 export { languageKorean as language } from '../../src/lang/ko'
 
@@ -59,28 +58,19 @@ export function openRoute(route: string) {
 }
 
 export const persistentWorkingSetRefreshRevision = writable<number | null>(null)
-export const persistentReceiveConflict = writable<PersistentReceiveConflict | null>(null)
 export const externalApplicationRecovery = writable(null)
 export async function retryCommittedWorkingSetRefresh() {
     const revision = get(persistentWorkingSetRefreshRevision)
     if (revision === null) return null
-    persistentReceiveConflict.set(null)
     persistentWorkingSetRefreshRevision.set(null)
     persistentWorkingSetInputBlocked.set(false)
     return { kind: 'committed', revision, projection: 'applied' } as const
 }
-const requests: PersistentReceiveConflictRequest[] = []
-export async function resolveStoredReceiveConflict(request: PersistentReceiveConflictRequest): Promise<never> {
-    requests.push(request)
-    throw new Error('Synthetic private failure')
-}
 
 export const navigationState = {
-    requests,
-    showConflict(id: string) {
+    pauseEditing() {
         persistentWorkingSetInputBlocked.set(true)
         persistentWorkingSetRefreshRevision.set(8)
-        persistentReceiveConflict.set({ id, kind: 'history-conflict', canSaveSeparateCopy: false, canDiscard: true })
     },
     layout(mobile: boolean) { MobileGUI.set(mobile) },
     read() { return { sidebarClosing: get(sideBarClosing), entries: history.state?.risunestModal?.length ?? 0 } },
