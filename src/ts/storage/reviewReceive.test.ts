@@ -1,4 +1,5 @@
 // Throwaway: what is left when this device and another one change the same chat, printed for a comparison of two lines.
+import { appendFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 vi.mock('../process/index.svelte', () => ({ notifyGenerationCompletion: vi.fn(async () => {}) }))
@@ -140,9 +141,14 @@ describe('REVIEW both sides', () => {
         if (runtime.pendingWorkingSetRefreshRevision !== null) outcome += ' PAUSED'
         const stored = (await store.readConversation('c', 'k'))!.value.message
         const source = runtime.getActiveConversationViewportSource()!
-        await source.ensureRange({ startIndex: 0, limit: source.snapshot().totalMessages, reason: 'viewport' })
-        const shown = Array.from({ length: source.snapshot().totalMessages }, (_, index) => source.snapshot().rowAt(index)!.message)
+        const shown: Message[] = []
+        for (let index = 0; index < source.snapshot().totalMessages; index++) {
+            if (!source.snapshot().rowAt(index)) await source.ensureRange({ startIndex: index, limit: 20, reason: 'viewport' })
+            const message = source.snapshot().rowAt(index)?.message
+            if (!message) break
+            shown.push(message)
+        }
         if (JSON.stringify(shown.map(({ chatId, data }) => [chatId, data])) !== JSON.stringify(stored.map(({ chatId, data }) => [chatId, data]))) outcome += ` PAGE DIFFERS: ${text(shown, before)}`
-        console.log(`RESULT|${windowed ? 'windowed' : 'complete'}|${name}|${text(stored, before)}|${outcome}|${errors.map(error => (error as Error)?.message ?? JSON.stringify(error)).join(';')}`)
+        appendFileSync(process.env.REVIEW_OUT!, `RESULT|${windowed ? 'windowed' : 'complete'}|${name}|${text(stored, before)}|${outcome}|${errors.map(error => (error as Error)?.message ?? JSON.stringify(error)).join(';')}\n`)
     })
 })
