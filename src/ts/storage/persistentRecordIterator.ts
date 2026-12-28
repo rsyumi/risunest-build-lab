@@ -4,8 +4,10 @@ import type {
     CharacterSummary,
     ConversationSummary,
     DataRevision,
+    PersistentDataStore,
     PersistentRevisionLease,
 } from './persistentDataStore'
+import { RevisionConflictError } from './persistentDataStore'
 import type { ScopedRevisionReader } from './storeSelectors'
 
 const PINNED_RECORD_PAGE_SIZE = 128
@@ -50,6 +52,21 @@ export function releasePersistentRevisionLease(
     return retryPersistentRevisionRelease(() => lease.release())
 }
 
+export async function acquireCurrentRevisionWithRetry<Lease>(
+    acquireRevision: (revision: DataRevision) => Promise<Lease>,
+    readCurrentRevision: () => Promise<DataRevision>,
+    attempts = 3,
+): Promise<Lease> {
+    for (let attempt = 0; ; attempt++) {
+        const revision = await readCurrentRevision()
+        try {
+            return await acquireRevision(revision)
+        } catch (error) {
+            if (!(error instanceof RevisionConflictError) || attempt >= attempts - 1) throw error
+        }
+    }
+}
+
 export async function withPersistentRevisionLease<T, Lease extends Pick<PersistentRevisionLease, 'release'> = PersistentRevisionLease>(
     lease: Lease,
     operation: (reader: NoInfer<Lease>) => Promise<T>,
@@ -70,13 +87,17 @@ export async function withPersistentRevisionLease<T, Lease extends Pick<Persiste
 }
 
 export async function readPinnedCharacterDetail(
-    reader: Pick<PersistentRevisionLease, 'revision' | 'readCharacter'>,
+    store: Pick<PersistentDataStore, 'acquireRevision'>,
     characterId: string,
+    revision: DataRevision,
 ): Promise<CharacterDetail> {
-    const found = await reader.readCharacter(characterId)
-    if (!found) throw new Error(`Character ${characterId} is missing from revision ${reader.revision}`)
-    assertPinnedRevision(reader.revision, found.revision, `Character ${characterId}`)
-    return found.value
+    const lease = await store.acquireRevision(revision)
+    return withPersistentRevisionLease(lease, async (reader) => {
+        const found = await reader.readCharacter(characterId)
+        if (!found) throw new Error(`Character ${characterId} is missing from revision ${revision}`)
+        assertPinnedRevision(revision, found.revision, `Character ${characterId}`)
+        return found.value
+    })
 }
 
 export async function* iterateCharacterSummaries(

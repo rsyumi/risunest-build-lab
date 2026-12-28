@@ -43,9 +43,3 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
         promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
     })
 }
-
-/**
- * The reason for aborting a signal that is still kept somewhere afterwards. An abort without a reason makes an
- * error whose stack holds its callers, and during an update they hold the values that the update replaced.
- */
-export const supersededReason = new DOMException('The operation was superseded', 'AbortError')

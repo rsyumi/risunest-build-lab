@@ -118,9 +118,6 @@ pub struct Record {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
-    /// The generation ID of the chat reply this request was sent for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_id: Option<String>,
     pub source: String,
     pub started_at: u64,
     pub elapsed_ms: u64,
@@ -153,8 +150,6 @@ pub struct ListItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_id: Option<String>,
     pub source: String,
     pub started_at: u64,
     pub elapsed_ms: u64,
@@ -172,7 +167,6 @@ impl From<&Record> for ListItem {
         Self {
             id: r.id.clone(),
             operation_id: r.operation_id.clone(),
-            reply_id: r.reply_id.clone(),
             source: r.source.clone(),
             started_at: r.started_at,
             elapsed_ms: r.elapsed_ms,
@@ -199,20 +193,6 @@ pub struct Query {
     pub search: String,
     pub status: String,
     pub offset: u32,
-    #[serde(default)]
-    pub replies: Replies,
-}
-/// Which requests of chat replies a list holds.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Replies {
-    /// Every request, whether it belongs to a reply or not.
-    #[default]
-    Any,
-    /// The requests of every reply.
-    All,
-    /// The requests of the reply with this ID, however old they are.
-    One(String),
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

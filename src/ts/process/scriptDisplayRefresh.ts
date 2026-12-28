@@ -77,14 +77,6 @@ export function rebuildScriptDisplayRow(index: number | string): void {
     bumpReloadPointers([index])
 }
 
-/** Draws what native scripts asked for: every row for `null`, or the row at a message index. */
-export function applyScriptRedraws(rows: readonly (number | string | null)[]): void {
-    for (const row of rows) {
-        if (row === null) requestScriptDisplayRefresh({ all: true })
-        else rebuildScriptDisplayRow(row)
-    }
-}
-
 function flushScriptDisplayRefresh(): void {
     const request = pending
     pending = null

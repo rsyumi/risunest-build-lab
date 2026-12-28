@@ -1,245 +1,165 @@
 import {chromium} from '@playwright/test';
 import fs from 'node:fs/promises';
-import strictAssert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {nativeClient} from './native-client.mjs';
 import {REALM_BLOCKED_URL_PATTERNS} from '../../scripts/realmBlocklist.mjs';
-import crypto from 'node:crypto';
-import {fixtureSets,caseText,sourceDigests} from './fixtures/cases.mjs';
-import {measureCases} from './fixtures/measure-cases.mjs';
-import {hostSnapshots,hostCases,hostClock,hostViewport,hostProfiles,hostZoneRange,captureLocalTime,hostOracleSources} from './fixtures/host-cases.mjs';
-const toUnits=s=>Array.from({length:s.length},(_,i)=>s.charCodeAt(i));
-const fromUnits=a=>a===undefined?undefined:typeof a==="string"?a:Array.from({length:Math.ceil(a.length/8192)},(_,i)=>String.fromCharCode(...a.slice(i*8192,(i+1)*8192))).join('');
-// generate, fixtures or measure; only measure runs the native timer.
-const [url,out,mode='fixtures',binary]=process.argv.slice(2);
+export const toUnits=s=>Array.from({length:s.length},(_,i)=>s.charCodeAt(i));
+export const fromUnits=a=>a===undefined?undefined:typeof a==="string"?a:Array.from({length:Math.ceil(a.length/8192)},(_,i)=>String.fromCharCode(...a.slice(i*8192,(i+1)*8192))).join('');
+const [url,binary,out,mode='verify']=process.argv.slice(2);
 if(!['127.0.0.1','localhost'].includes(new URL(url).hostname))throw Error('Loopback required');
-const utf16Sha256=units=>{const b=Buffer.alloc(units.length*2);units.forEach((u,i)=>b.writeUInt16LE(u,i*2));return crypto.createHash('sha256').update(b).digest('hex')};
-const fixtureUrl=set=>new URL('./fixtures/'+set+'.json',import.meta.url);
-const hostFixtureUrl=new URL('./fixtures/host.json',import.meta.url);
-// A fixture expectation: the text, or a hash of it for table cases, with the RNG draws and state.
-const expectation=(item,r)=>{
- if(r.error)return{error:r.error};
- const one=x=>item.hash?{outputSha256:utf16Sha256(x.units),outputUnits:x.units.length,draws:x.draws,rngState:x.rngState}:{output:fromUnits(x.units),draws:x.draws,rngState:x.rngState};
- return r.steps?{steps:r.steps.map(one)}:one(r);
-};
+const variables={enabled:'1',score:'7',next:'{{getvar::score}}',name:'equal',sep:'::',a:'a::a',list:'["x",1.0,null]',off:'0',surrogate:'\ud800',expr:'#if 1',close:'}}',open:'{{'};
+const globals={toggle_demo:'1'};
+const wire={variables:Object.entries(variables).map(([k,v])=>[toUnits(k),toUnits(v)]),globals:Object.entries(globals).map(([k,v])=>[toUnits(k),toUnits(v)]),index:7,user:toUnits('Synthetic'),seed:12345};
 const browser=await chromium.launch({headless:true});
+let native;
 try{
-// A page of the app with the oracle helpers installed; the host pages differ in time zone and default locale.
-const openPage=async options=>{
-const page=await browser.newPage({viewport:hostViewport,...options});
+native=nativeClient(binary);
+const page=await browser.newPage();
 await page.route('**/*',r=>['127.0.0.1','localhost'].includes(new URL(r.request().url()).hostname)?r.continue():r.abort());
 const cdp=await page.context().newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.setBlockedURLs',{urls:REALM_BLOCKED_URL_PATTERNS});
 await page.goto(url);await page.waitForFunction(()=>window.__streamingSmoke?.marker==='synthetic-v1');
-await page.evaluate(async()=>{
+await page.evaluate(async({variables,globals})=>{
  const {risuChatParser}=await import('/src/ts/parser/parser.svelte.ts');
- const {createCbsHistoryAccess,cbsHistorySearchKey}=await import('/src/ts/cbsHistoryAccess.ts');
- const {DBState,selectedCharID,CurrentTriggerIdStore}=await import('/src/ts/stores.svelte.ts');
- const {normalizeDatabaseDefaults}=await import('/src/ts/storage/database.svelte.ts');
- const chatVar=await import('/src/ts/parser/chatVar.svelte.ts');
- const {attachHistoryWindow,getHistoryWindowStart}=await import('/src/ts/process/historyWindowIndex.ts');
- const {getModules,getModuleLorebooks}=await import('/src/ts/process/modules.ts');
- const {getModelInfo}=await import('/src/ts/model/modellist.ts');
- const {appVer}=await import('/src/ts/appVersion.ts');
- const {isTauri}=await import('/src/ts/platform.ts');
- // Date with now() and the argument-free constructor fixed at `ms`: the clock boundary of the oracle.
- const RealDate=Date;
- const fixedDate=ms=>class extends RealDate{constructor(...a){if(a.length)super(...a);else super(ms)}static now(){return ms}};
- const current=store=>{let value;store.subscribe(v=>{value=v})();return value};
- const encode=s=>Array.from({length:s.length},(_,i)=>s.charCodeAt(i));
- const decode=u=>typeof u==='string'?u:Array.from({length:Math.ceil(u.length/8192)},(_,i)=>String.fromCharCode(...u.slice(i*8192,(i+1)*8192))).join('');
- window.__rustCbsFixture=(item,context)=>{
-  const old=Math.random;
-  const run=(text,seed)=>{
-   const values={...context.variables,...(item.patch??{})};let draws=0;
-   Math.random=()=>{draws++;return((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)};globalThis.Date=fixedDate(context.clock);
-   const output=risuChatParser(text,{chatID:context.index,userName:context.user,runVar:true,getChatVar:k=>values[k]??'null',setChatVar:(k,v)=>{values[k]=v},globalChatVariables:{...context.globals},
-    functions:new Map(Object.entries(context.functions).map(([k,v])=>[k,{data:v,arg:[]}])),visualize:item.visualize??false});
-   return{units:encode(output),draws,rngState:seed};
-  };
-  try{
-   const seed=item.seed??context.seed;
-   if(!item.steps)return run(decode(item.units),seed);
-   let text=decode(item.units),state=seed;const steps=[];
-   for(const [search,replacement]of item.steps){text=text.split(search).join(replacement);const r=run(text,state);steps.push(r);text=decode(r.units);state=r.rngState}
-   return{steps};
-  }catch(error){return{error:String(error)}}finally{Math.random=old;globalThis.Date=RealDate}
+ window.__rustCbsParse=(text,repeat=1,patch={},initialSeed=12345)=>{
+  const old=Math.random;let output,draws,finalState;const start=performance.now();
+  try{for(let r=0;r<repeat;r++){let seed=initialSeed;const values={...variables,...patch};draws=0;Math.random=()=>{draws++;return((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)};
+   output=risuChatParser(text,{chatID:7,userName:'Synthetic',runVar:true,getChatVar:k=>values[k]??'null',setChatVar:(k,v)=>{values[k]=v},globalChatVariables:globals,functions:new Map([['syntheticCall',{data:'{{random::a::b}}',arg:[]}]])}); finalState=seed;
+  }}finally{Math.random=old}
+  return{output,draws,rngState:finalState,ms:performance.now()-start};
  };
- // The database the snapshot describes as the selected state, with its history window on the chat the parser reads.
- const install=snapshot=>{
-  DBState.db=normalizeDatabaseDefaults(structuredClone(snapshot.database));selectedCharID.set(snapshot.selected);CurrentTriggerIdStore.set(snapshot.triggerId);
-  if(snapshot.windowStart!==undefined){
-   const chat=()=>{const character=DBState.db.characters[snapshot.selected];return character.chats[character.chatPage]};
-   attachHistoryWindow(chat(),snapshot.windowStart);
-   if(getHistoryWindowStart(chat())!==snapshot.windowStart)throw Error('The history window is not on the chat the parser reads');
+},{variables,globals});
+if(mode==='verify'){
+ const examples=[
+  '{{arrayelement::[1.0]::0}}','{{join::[1.0,2.0]::,}}','{{? 0.0000001}}','{{? NuLl+2}}','{{split::😀::}}','{{join::[["a","b"],{"x":1}]::;}}',
+  '{{length}}','{{less::inf::0}}','{{#when::keep::1}}\n x \n{{/when}}','{{arrayelement::[{"2":1,"1":2,"a":3,"a":4}]::0}}',
+  '{{arrayelement::[1e400]::0}}','{{arrayelement::[1e-7]::0}}','{{arrayelement::[1000000000000000100]::0}}','{{arrayelement::[1,2,3]::NaN}}',
+  '{{arrayelement::[1,2,3]::Infinity}}','{{arrayelement::[1,2,3]::-Infinity}}','{{arrayelement::[1,2,3]::-1.9}}',
+  '{{getvar::score}}','{{getglobalvar::toggle_demo}}','{{CHAT_INDEX}}','{{length::😀한글}}','{{equal::7::7}}',
+  '{{greater_equal:: 0x10 ::2}}','{{less::abc::7}}','{{not::true}}','{{and::1::true}}','{{contains::alphabet::pha}}',
+  '{{startswith::alphabet::alpha}}','{{endswith::alphabet::bet}}','{{split::a,b,c::,}}','{{arrayelement::{{split::a,b,c::,}}::-1}}',
+  '{{join::["a",null,7]::;}}','{{makearray::a::b::c}}','{{arraylength::a§b§c}}','{{trim::　 hello \ufeff}}',
+  '{{random::a::b::c}}','{{random::a,b,c}}','{{random::["a",4,null]}}','{{random}}',
+  '{{#if 0}}{{random::a::b}}{{/if}}','{{#if 1}}\n a\n b\n{{/if}}','{{#if_pure 1}}  a\n b  {{/if}}',
+  '{{#when 0}}{{settempvar::x::1}}a{{:else}}b{{/when}}{{gettempvar::x}}','{{#when::var::enabled}}\n a \n{{:else}}\n b \n{{/when}}',
+  '{{#when::7::>=::2}}yes{{/when}}','{{settempvar::x::{{getvar::score}}}}{{gettempvar::x}}','{{getvar::next}}',
+  '{{{{getvar::name}}::a::a}}','{{equal{{getvar::sep}}a{{getvar::sep}}a}}','{{equal::{{getvar::a}}}}',
+  '{{{{getvar::expr}}}}x{{/if}}','{{makearray::{{getvar::a}}}}','{{split::\ud800\udc00\ud800x\udc00::}}',
+  '{{arrayelement::["\\ud800"]::0}}','{{join::["\\ud800","\\udc00"]::}}','{{length::{{getvar::surrogate}}}}',
+  '{{settempvar::x::1}}{{settempvar::x}}{{tempvar::x}}','{{tempvar}}','{{settempvar}}{{tempvar::undefined}}',
+  '{{equal}}','{{equal::x}}','{{split}}','{{split::}}','{{split::abc}}','{{join::["a","b"]}}',
+  '{{arrayelement}}','{{arrayelement::a§b}}','{{contains::undefined}}','{{not}}','{{calc}}','{{getvar}}',
+  '{{settempvar::__force_return__::1}}x','{{tempvar::__proto__}}','{{unknown}}','{{#each a§b as x}}{{slot::x}}{{/each}}',
+  '{{#when::legacy::1}} x {{/when}}','{{setvar::x::1}}','{{call::custom}}','{{? $external+1}}',
+  '{{equal:a:a}}','{{split:a,b:,}}','{{equal::a::a:}}','{{#if 1}}x{{/unrelated}}',
+  '{{#if 0}}{{#when 1}}{{random::a::b}}{{/when}}{{/if}}{{random::a::b}}',
+ ];
+ for(const op of ['length','trim','contains','join','arraylength','arrayelement','random','makearray','settempvar','gettempvar'])for(const tail of ['','::','::x','::x::','::x::::y'])examples.push('{{'+op+tail+'}}');
+ for(const expr of ['1+2*3','(2+3)*4','2^3^2','7>=2','0.0+2','-2*3','2*-3','!0','1&&7','0||7','4!=3','1/0','0/0','7%3','-0','(7-2)*(3+1)','null+2','NuLl+2','0.0000001','1000000000000000100'])examples.push('{{? '+expr+'}}','{{calc::'+expr+'}}');
+ for(const n of [1,2,3,127,128,129,255,511,512,513,1024])examples.push('{{length::'.repeat(n)+'x'+'}}'.repeat(n));
+ for(const s of ['{{','}}','{{length::x','{{#if 1}}x','{#if 1\nx#}','<user>','{{unknown::{{length::x}}}}','{{#when 0}}a{{:else}}{{settempvar::x::1}}b{{/when}}{{gettempvar::x}}'])examples.push(s);
+ for(const value of ['0','-0','1.0','0.0000001','1e-7','1e21','1e400','1e-400','9007199254740993','1000000000000000100','null','true','false','"\\ud800"','"\\udc00"','["a",null,["b","c"]]','{"3":1,"01":2,"2":3,"b":4}']) {
+  examples.push('{{arrayelement::['+value+']::0}}','{{join::['+value+']::;}}');
+ }
+ for(const value of ['',' ','inf','Inf','infinity','Infinity','-Infinity','+Infinity','nan','NaN','0x10','0x','+0x10','0b10','0o10','01','.0','1e+2','1e-2','0x20000000000000','0xFFFFFFFFFFFFFFFFFFFFFFFF']) {
+  for(const op of ['less','greater','equal','arrayelement'])examples.push('{{'+op+'::'+(op==='arrayelement'?'["a","b"]':value)+'::'+(op==='arrayelement'?value:'0')+'}}');
+ }
+ for(const value of ['😀','\ud800','\udc00','😀\ud800','a::b','a:b','\u0085x\ufeff','{{','}}','#}']) {
+  examples.push('{{split::'+value+'::}}','{{length::'+value+'}}','{{makearray::'+value+'}}','{{trim::'+value+'}}');
+ }
+ for(const key of ['__proto__','constructor','toString','valueOf','hasOwnProperty','__defineGetter__'])examples.push('{{tempvar::'+key+'}}','{{getvar::'+key+'}}','{{getglobalvar::'+key+'}}','{{#when::var::'+key+'}}x{{/when}}');
+ for(const n of [63,64,65,128,512]){const nested="[".repeat(n)+"1"+"]".repeat(n);for(const op of ["arrayelement","join","arraylength"])examples.push("{{"+op+"::"+nested+"::0}}")}
+ examples.push("{{#if 1}}x{{//}}","{{#when 1}}x{{//}}","{{#if 1}}x{{/{{random::if::when}}}}","{{#if 1}}x{{/}}");
+ for(const value of ['7한','　7한','7😀','7\ud800','-7한','+Infinity한','1e2한','1e한'])for(const op of ['>','<'])examples.push('{{#when::'+value+'::'+op+'::2}}yes{{:else}}no{{/when}}');
+ examples.push('{{#if 0}}{{call::syntheticCall}}{{/if}}{{random::a::b}}','{{#if 0}}{{{{getvar::name}}::syntheticCall}}{{/if}}','{{#if_pure 0}}{{upper::x}}{{/if}}','{{#func f}}{{setvar::x::1}}{{random}}{{/}}{{#if 0}}{{call::f}}{{/}}{{getvar::x}}','{{#if 0}}{{ca{{getvar::name}}ll::syntheticCall}}{{/if}}');
+ let seed=739;const rand=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+ const generated=Array.from({length:2500},()=>Array.from({length:1+Math.floor(rand()*8)},()=>examples[Math.floor(rand()*Math.min(examples.length,180))]).join(' | '));
+ const texts=[...examples,...generated];const expected=await page.evaluate(texts=>texts.map(text=>{try{return window.__rustCbsParse(text)}catch(e){return{error:String(e)}}}),texts);
+ const rows=[];let equal=0,fallback=0,mismatch=0,foldedEqual=0,foldedFallback=0,foldedMismatch=0;const fallbackReasons={};
+ for(let i=0;i<texts.length;i++){
+   const r=await native.send({op:'evaluate',text:texts[i].isWellFormed()?texts[i]:toUnits(texts[i]),context:wire});
+   const folded=await native.send({op:"evaluate",text:texts[i].isWellFormed()?texts[i]:toUnits(texts[i]),context:wire,fold:true});const actual=fromUnits(r.output);const e=expected[i];if(folded.fallback)foldedFallback++;else if(fromUnits(folded.output)===e.output&&folded.draws===e.draws&&!e.error)foldedEqual++;else{foldedMismatch++;rows.push({i,text:texts[i],expected:e,folded})}const ok=actual===e.output&&r.draws===e.draws&&!e.error;
+   if(r.fallback){fallback++;fallbackReasons[r.fallback]=(fallbackReasons[r.fallback]??0)+1}else if(ok)equal++;else mismatch++;
+   if(i<examples.length||!ok&&!r.fallback)rows.push({i,text:texts[i],expected:e,actual,draws:r.draws,fallback:r.fallback,ok});
+ }
+ if(mismatch||foldedMismatch){await fs.writeFile(out,JSON.stringify({total:texts.length,equal,fallback,mismatch,foldedEqual,foldedFallback,foldedMismatch,rows:rows.filter(r=>!r.ok&&!r.fallback)},null,2));throw Error("Differential mismatch")}
+ const runtimeRows=[];
+ for(const value of ['[1.0]','[1e-7]','["\\ud800"]','[["a","b"]]','[null]','a::b','["a::b"]','[1e400]','['.repeat(66)+'1'+']'.repeat(66)]){
+  const text='{{arrayelement::{{getvar::payload}}::0}}';const expected=await page.evaluate(({text,value})=>window.__rustCbsParse(text,1,{payload:value}),{text,value});
+  const response=await native.send({op:'evaluate',text,context:{...wire,variables:[...wire.variables,[toUnits('payload'),toUnits(value)]]}});
+  const ok=response.fallback||fromUnits(response.output)===expected.output&&response.draws===expected.draws;runtimeRows.push({kind:'payload',value,ok,fallback:response.fallback});if(!ok)throw Error('Runtime payload mismatch');
+ }
+ for(const value of ['length','trim','split','random','equal','unknown','#if 1','getvar','settempvar']){
+  const text='{{{{getvar::op}}::x}}';const expected=await page.evaluate(({text,value})=>window.__rustCbsParse(text,1,{op:value}),{text,value});
+  const response=await native.send({op:'evaluate',text,context:{...wire,variables:[...wire.variables,[toUnits('op'),toUnits(value)]]}});
+  const ok=response.fallback||fromUnits(response.output)===expected.output&&response.draws===expected.draws;runtimeRows.push({kind:'operation',value,ok,fallback:response.fallback});if(!ok)throw Error('Runtime operation mismatch');
+ }
+ const checkpoints=[
+  {id:'cross-boundary',input:'{{getvar::to',rules:[['to','score}}']]},
+  {id:'generated-next-rule',input:'x',rules:[['x','{{getvar::next}}'],['missing','']]},
+  {id:'capture-introduced',input:'[{{getvar::score}}]',rules:[['\\[(.*?)\\]','$1']]},
+  {id:'temporary-across-matches',input:'x x',rules:[['x','{{gettempvar::x}}{{settempvar::x::1}}']]},
+  {id:'temporary-reset-between-rules',input:'x y',rules:[['x','{{settempvar::x::1}}'],['y','{{gettempvar::x}}']]},
+  {id:'eager-when-random',input:'x y',rules:[['x','{{#when 0}}{{random::a::b}}{{:else}}b{{/when}}{{random::a::b}}'],['y','{{random::a::b}}']]},
+  {id:'missing-rule-random-reparse',input:'{{getvar::next}}x',rules:[['missing',''],['x','{{random::a::b}}']]},
+  {id:'pure-generated-next-rule',input:'x',rules:[['x','{{arrayelement::["\\u007b\\u007blength\\u003a\\u003aabc\\u007d\\u007d"]::0}}'],['missing','']]},
+  {id:'dynamic-delimiter',input:'x',rules:[['x','{{equal{{getvar::sep}}a{{getvar::sep}}a}}']]},
+ ];
+ for(const item of checkpoints) {
+  let actual=item.input,actualFolded=item.input,expected=item.input,nativeSeed=12345,foldedSeed=12345,jsSeed=12345,nativeDraws=0,foldedDraws=0,jsDraws=0;
+  for(const[pattern,replacement]of item.rules) {
+   actual=actual.replace(new RegExp(pattern,'g'),replacement);actualFolded=actualFolded.replace(new RegExp(pattern,'g'),replacement);expected=expected.replace(new RegExp(pattern,'g'),replacement);
+   const e=await page.evaluate(({text,seed})=>window.__rustCbsParse(text,1,{},seed),{text:expected,seed:jsSeed});
+   const n=await native.send({op:'evaluate',text:actual.isWellFormed()?actual:toUnits(actual),context:{...wire,seed:nativeSeed}});
+   if(n.fallback)throw Error('Checkpoint unexpectedly fell back '+item.id+'/'+n.fallback);
+   const f=await native.send({op:'evaluate',text:actualFolded.isWellFormed()?actualFolded:toUnits(actualFolded),context:{...wire,seed:foldedSeed},fold:true});if(f.fallback)throw Error('Folded checkpoint fallback '+item.id);actualFolded=fromUnits(f.output);foldedSeed=f.rngState;foldedDraws+=f.draws;
+   expected=e.output;jsSeed=e.rngState;jsDraws+=e.draws;actual=fromUnits(n.output);nativeSeed=n.rngState;nativeDraws+=n.draws;
   }
- };
- const historyAccess=h=>createCbsHistoryAccess({length:h.length,rows:new Map(h.rows??[]),...(h.complete?{complete:h.complete}:{}),
-  ...(h.searches?{searches:new Map(h.searches.map(([role,before,count,rows])=>[cbsHistorySearchKey(role,before,count),rows]))}:{})});
- // One host case: the snapshot is installed, each step is one risuChatParser call whose setChatVar calls are
- // recorded and applied, and Math.random replays the tape.
- window.__rustCbsHost=({snapshot,steps,tape,clock,consistantChar,tokenizeAccurate})=>{
-  const old={db:DBState.db,selected:current(selectedCharID),trigger:current(CurrentTriggerIdStore),random:Math.random};
-  let consumed=0;const results=[];
-  try{
-   install(snapshot);
-   Math.random=()=>{if(consumed>=tape.length)throw Error('tape exhausted');return tape[consumed++]};
-   globalThis.Date=fixedDate(clock);
-   for(const step of steps){
-    for(const [key,value]of step.apply??[])chatVar.setChatVar(key,value);
-    const character=DBState.db.characters[current(selectedCharID)];
-    const chat=character?.chats[character.chatPage];
-    for(const edit of step.edits??[]){
-     if(edit.kind==='setData'){const row=chat.message.at(edit.index);if(row)row.data=edit.data}
-     else if(edit.kind==='cut')chat.message=chat.message.slice(edit.start,edit.end);
-     else if(edit.kind==='append')chat.message.push({role:edit.role,data:edit.data,chatId:edit.chatId});
-     else if(edit.kind==='note')chat.note=edit.data;
-     else throw Error('Unknown synthetic view edit');
-    }
-    const effects=[];
-    const scoped=step.scope?new Map(Object.entries(step.scope.variables??{})):null;
-    const previousTrigger=current(CurrentTriggerIdStore);
-    if(scoped)CurrentTriggerIdStore.set(step.scope.triggerId??null);
-    try{
-     const output=risuChatParser(step.text,{chatID:step.chatIndex??-1,runVar:step.runVar??false,rmVar:step.rmVar??false,visualize:step.visualize??false,role:step.role,
-      cbsConditions:{firstmsg:step.firstmsg,chatRole:step.chatRole},consistantChar,tokenizeAccurate,
-      currentTime:step.currentTime,triggerId:scoped?step.scope.triggerId:step.triggerId,
-      historyAccess:step.history?historyAccess(structuredClone(step.history)):undefined,
-      getChatVar:scoped?(key=>scoped.get(String(key))??'null'):undefined,
-      setChatVar:(key,value)=>{if(scoped)scoped.set(String(key),value);else chatVar.setChatVar(key,value);effects.push([String(key),value===undefined?null:value])}});
-     results.push({output,effects});
-    }catch(error){results.push({error:error.name});break}
-    finally{CurrentTriggerIdStore.set(previousTrigger)}
-   }
-  }finally{DBState.db=old.db;selectedCharID.set(old.selected);CurrentTriggerIdStore.set(old.trigger);Math.random=old.random;globalThis.Date=RealDate}
-  return{steps:results,consumed};
- };
- // The output of one display-free parse of the selected chat and the milliseconds of each run.
- window.__rustCbsTime=({snapshot,text,runs})=>{
-  const old={db:DBState.db,selected:current(selectedCharID),trigger:current(CurrentTriggerIdStore)};
-  try{
-   install(snapshot);const ms=[];let output;
-   for(let run=0;run<runs;run++){const start=performance.now();output=risuChatParser(text,{chatID:-1});ms.push(performance.now()-start)}
-   return{output,ms};
-  }finally{DBState.db=old.db;selectedCharID.set(old.selected);CurrentTriggerIdStore.set(old.trigger)}
- };
- // What the snapshot's database fields read through product helpers, as JSON: the owner's reference for filling them.
- window.__rustCbsCapture=snapshot=>{
-  const old={db:DBState.db,selected:current(selectedCharID),trigger:current(CurrentTriggerIdStore)};
-  try{
-   install(snapshot);
-   const db=DBState.db,character=db.characters[snapshot.selected];
-   return JSON.parse(JSON.stringify({
-    modules:getModules().map(module=>({namespace:module.namespace,assets:module.assets})),moduleLorebooks:getModuleLorebooks(),modelInfo:getModelInfo(db.aiModel),language:db.language,
-    character:character?{globalLore:character.globalLore,localLore:character.chats[character.chatPage].localLore,emotionImages:character.emotionImages,
-     additionalAssets:character.additionalAssets,prebuiltAssetCommand:character.prebuiltAssetCommand,prebuiltAssetExclude:character.prebuiltAssetExclude}:null,
-   }));
-  }finally{DBState.db=old.db;selectedCharID.set(old.selected);CurrentTriggerIdStore.set(old.trigger)}
- };
- window.__rustCbsPlatform=()=>({tauri:isTauri,appVersion:appVer,language:navigator.language});
-});
-return page;
-};
-const page=await openPage({timezoneId:'UTC'});
-const hostPages={};
-for(const [name,{timeZone,locale}]of Object.entries(hostProfiles))hostPages[name]=await openPage({timezoneId:timeZone,locale});
-const hostSnapshotsJson=JSON.parse(JSON.stringify(hostSnapshots));
-// Each case runs on the page of its profile with Date fixed at its clock.
-const hostOracle=async cases=>{
+  item.ok=expected===actual&&jsDraws===nativeDraws&&jsSeed===nativeSeed&&expected===actualFolded&&jsDraws===foldedDraws&&jsSeed===foldedSeed;item.draws=jsDraws;
+  if(!item.ok)throw Error('Checkpoint mismatch '+item.id);
+ }
+ const firstNine=rows.slice(0,9);if(firstNine.some(r=>!r.ok))throw Error('Known regression not admitted and equal');
+ const lifecycle=[];
+ const assert=(name,ok)=>{lifecycle.push({name,ok});if(!ok)throw Error('Lifecycle '+name)};
+ let r=await native.send({op:'register',id:'state',text:toUnits('{{getvar::score}}/{{chatindex}}/{{tempvar::x}}{{settempvar::x::1}}')});assert('register',r.programs===1);
+ for(let i=0;i<20;i++){r=await native.send({op:'context',context:{...wire,index:i,variables:[[toUnits('score'),toUnits(String(i))]]}});const v=await native.send({op:'eval',id:'state',revision:r.revision});assert('context-'+i,fromUnits(v.output)===i+'/'+i+'/')}
+ r=await native.send({op:'eval',id:'state',revision:0});assert('stale-context',r.fallback==='stale-context');
+ r=await native.send({op:'eval',id:'state',cancelled:true});assert('cancel-before',r.fallback==='cancelled');
+ r=await native.send({op:'eval',id:'state',budget:1});assert('budget',r.fallback==='budget');
+ r=await native.send({op:'register',id:'failed-state',text:toUnits('{{settempvar::x::1}}{{random::a::b}}{{upper::x}}')});
+ r=await native.send({op:'eval',id:'failed-state',context:wire});assert('failed-eval-fallback',r.fallback==='unsupported-operator');
+ r=await native.send({op:'evaluate',text:'{{tempvar::x}}{{random::a::b}}',context:wire});
+ const isolated=await page.evaluate(()=>window.__rustCbsParse('{{tempvar::x}}{{random::a::b}}'));assert('failed-state-discard',fromUnits(r.output)===isolated.output&&r.draws===isolated.draws);
+ for(let i=0;i<62;i++){r=await native.send({op:'register',id:'bounded-'+i,text:'x'});assert('bounded-register-'+i,!r.fallback)}
+ r=await native.send({op:'register',id:'overflow',text:'x'});assert('entry-limit',r.fallback==='resident-limit');
+ r=await native.send({op:'release'});assert('release',r.programs===0&&r.retainedBytes===0&&r.variables===0);
+ r=await native.send({op:'eval',id:'state'});assert('released-program',r.fallback==='missing-program');
+ const report={total:texts.length,equal,fallback,mismatch,foldedEqual,foldedFallback,foldedMismatch,fallbackReasons,runtimeRows,checkpoints,lifecycle,rows};await fs.writeFile(out,JSON.stringify(report,null,2));console.log(JSON.stringify({...report,lifecycle:lifecycle.length,checkpoints:checkpoints.map(({id,ok,draws})=>({id,ok,draws})),rows:rows.filter(r=>!r.ok&&!r.fallback).slice(0,20)},null,2));if(mismatch||foldedMismatch)throw Error("Differential mismatch");
+}else{
+ const cases=[10,50,200,1000].flatMap(count=>[
+  {id:'dynamic-'+count,text:Array.from({length:count},()=>'<panel>'+'{{getvar::score}}:{{equal::{{getvar::score}}::7}}/{{arrayelement::{{split::a,b,c::,}}::1}}/{{#when::var::enabled}}{{random::a::b}}{{:else}}x{{/when}}'+'</panel>').join('')},
+  {id:'utf16-'+count,text:Array.from({length:count},()=> '한글😀 {{length::{{getvar::surrogate}}}} {{arrayelement::[1.0,1e-7]::1}} {{split::😀::}}').join('\n')}
+ ]);
  const results=[];
- for(const c of cases)if(!hostPages[c.profile??'utc'])throw Error(`Unknown host profile ${c.profile}`);
- for(const [name,hostPage]of Object.entries(hostPages)){
-  const selected=cases.map((c,index)=>({c,index})).filter(({c})=>(c.profile??'utc')===name);
-  for(let i=0;i<selected.length;i+=32){
-   const batch=selected.slice(i,i+32);
-   const items=batch.map(({c})=>({snapshot:structuredClone(hostSnapshotsJson[c.snapshot]),steps:c.steps,tape:c.tape,clock:c.clock??hostClock,consistantChar:c.consistantChar,tokenizeAccurate:c.tokenizeAccurate}));
-   const output=await hostPage.evaluate(items=>items.map(item=>window.__rustCbsHost(item)),items);
-   batch.forEach(({index},k)=>{results[index]=output[k]});
-  }
+ for(const item of cases){
+  const text=item.text.replaceAll('<panel>','[panel]').replaceAll('</panel>','[/panel]');const expected=await page.evaluate(text=>window.__rustCbsParse(text),text);
+  await native.send({op:'release'});const prepStart=performance.now();let r=await native.send({op:'register',id:item.id,text:text.isWellFormed()?text:toUnits(text)});const preparationMs=performance.now()-prepStart;if(r.fallback)throw Error(r.fallback);const rawBytes=r.retainedBytes;const foldStart=performance.now();const f=await native.send({op:'register',id:item.id+'-folded',text:text.isWellFormed()?text:toUnits(text),fold:true});const foldPreparationMs=performance.now()-foldStart;if(f.fallback)throw Error(f.fallback);
+  await native.send({op:'context',context:wire});const rows=[];
+  for(let n=0;n<14;n++)for(const variant of ['product','native-cold','native-resident','native-folded']){
+    const start=performance.now();const r=variant==='product'?await page.evaluate(text=>window.__rustCbsParse(text),text):await native.send({op:'eval',...(variant==='native-cold'?{text:text.isWellFormed()?text:toUnits(text)}:{id:item.id+(variant==='native-folded'?'-folded':'')})});const ms=performance.now()-start;
+    const actual=variant==='product'?r.output:fromUnits(r.output);if(actual!==expected.output||r.draws!==expected.draws)throw Error('Mismatch '+item.id+'/'+variant);
+    if(n>=3)rows.push({variant,ms,coreMs:variant==='product'?r.ms:r.coreMs});
+  }results.push({id:item.id,inputUnits:text.length,outputUnits:expected.output.length,preparationMs,foldPreparationMs,folded:f.folded,rawBytes,foldedBytes:f.retainedBytes-rawBytes,rows});
  }
- return results;
-};
-// Per profile, the platform values and the local time capture; per snapshot, the helper reads.
-const hostEnvironments=async()=>{
- const environments={};
- for(const [name,hostPage]of Object.entries(hostPages))environments[name]={...await hostPage.evaluate(()=>window.__rustCbsPlatform()),localTime:await hostPage.evaluate(captureLocalTime,hostZoneRange)};
- return environments;
-};
-const hostCaptures=async()=>{
- const captures={};
- for(const name of Object.keys(hostSnapshotsJson))captures[name]=await hostPages.utc.evaluate(snapshot=>window.__rustCbsCapture(snapshot),structuredClone(hostSnapshotsJson[name]));
- return captures;
-};
-const oracleFixture=async(context,cases)=>{
- const results=[];let batch=[],size=0;
- const flush=async()=>{if(!batch.length)return;results.push(...await page.evaluate(({items,context})=>items.map(item=>window.__rustCbsFixture(item,context)),{items:batch,context}));batch=[];size=0};
- for(const item of cases){const text=caseText(item);batch.push({patch:item.patch,seed:item.seed,visualize:item.visualize,steps:item.steps,units:toUnits(text)});size+=text.length;if(size>262144||batch.length>=256)await flush()}
- await flush();
- return results.map((r,i)=>expectation(cases[i],r));
-};
-// Replays the committed fixtures against the live parser. The crate tests replay them through the engine.
-const replayFixtures=async()=>{
- const fixtureReport={},fixtureFailures=[];
- for(const set of Object.keys(fixtureSets)){
-  const fixture=JSON.parse(await fs.readFile(fixtureUrl(set),'utf8'));
-  strictAssert.deepEqual(fixture.context,fixtureSets[set].context,set+' context');
-  strictAssert.deepEqual(fixture.cases.map(({expected,...item})=>item),JSON.parse(JSON.stringify(fixtureSets[set].cases)),set+' cases changed; run the generate mode');
-  const live=await oracleFixture(fixture.context,fixture.cases);
-  const counts={cases:fixture.cases.length,drift:0,caseTableDrift:0};
-  for(const [i,item]of fixture.cases.entries()){
-   try{strictAssert.deepEqual(live[i],item.expected)}catch{
-    // The exhaustive browser table hashes can change with an engine's Unicode tables.
-    if(item.expand&&live[i].draws===item.expected.draws&&live[i].rngState===item.expected.rngState)counts.caseTableDrift++;
-    else{counts.drift++;fixtureFailures.push({set,id:item.id,kind:'drift',expected:item.expected,live:live[i]})}
-   }
-  }
-  fixtureReport[set]=counts;
+ const fallbackText=Array.from({length:200},()=>'{{getvar::score}}{{equal::{{getvar::score}}::7}}{{random::a::b}}').join('')+'{{upper::x}}';
+ await native.send({op:'release'});await native.send({op:'register',id:'fallback',text:fallbackText});await native.send({op:'context',context:wire});
+ const fallbackRows=[];
+ for(let i=0;i<14;i++){
+  const baseline=await page.evaluate(t=>window.__rustCbsParse(t),fallbackText);
+  const start=performance.now();const attempt=await native.send({op:'eval',id:'fallback'});const pipeMs=performance.now()-start;
+  if(attempt.fallback!=='unsupported-operator')throw Error('Expected runtime admission failure');
+  const retried=await page.evaluate(t=>window.__rustCbsParse(t),fallbackText);
+  if(retried.output!==baseline.output||retried.draws!==baseline.draws)throw Error('Fallback changed output or order');
+  if(i>=3)fallbackRows.push({productMs:baseline.ms,nativeAttemptCoreMs:attempt.coreMs,nativeAttemptPipeMs:pipeMs,fallbackProductMs:retried.ms,combinedCoreMs:attempt.coreMs+retried.ms});
  }
- const host=JSON.parse(await fs.readFile(hostFixtureUrl,'utf8'));
- strictAssert.deepEqual(host.snapshots,hostSnapshotsJson,'host snapshots changed; run the generate mode');
- strictAssert.deepEqual([host.profiles,host.zoneRange],JSON.parse(JSON.stringify([hostProfiles,hostZoneRange])),'host profiles changed; run the generate mode');
- strictAssert.deepEqual(host.cases.map(({expected,...item})=>item),JSON.parse(JSON.stringify(hostCases)),'host cases changed; run the generate mode');
- const hostLive=await hostOracle(host.cases);
- fixtureReport.host={cases:host.cases.length,drift:0};
- for(const [i,item]of host.cases.entries()){try{strictAssert.deepEqual(hostLive[i],item.expected)}catch{fixtureReport.host.drift++;fixtureFailures.push({set:'host',id:item.id,kind:'drift',expected:item.expected,live:hostLive[i]})}}
- for(const [id,recorded,live]of [['environments',host.environments,await hostEnvironments()],['captures',host.captures,await hostCaptures()]]){
-  try{strictAssert.deepEqual(JSON.parse(JSON.stringify(live)),recorded)}catch{fixtureReport.host.drift++;fixtureFailures.push({set:'host',id,kind:'drift'})}
- }
- if(fixtureFailures.length){await fs.writeFile(out,JSON.stringify({fixtureReport,fixtureFailures},null,2));console.log(JSON.stringify({fixtureReport,fixtureFailures:fixtureFailures.slice(0,40)},null,2));throw Error('Fixture mismatch')}
- return fixtureReport;
-};
-if(mode==='generate'){
- const environment=await page.evaluate(()=>({locale:Intl.DateTimeFormat().resolvedOptions().locale,rootCase:'I'.toLocaleLowerCase()==='i'&&'i'.toLocaleUpperCase()==='I'&&'\u0130'.toLocaleLowerCase()==='i\u0307',
-  timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,userAgent:navigator.userAgent,prototypes:Object.fromEntries([['object',Object.prototype],['array',Array.prototype],['string',String.prototype],['number',Number.prototype],['boolean',Boolean.prototype]].map(([k,v])=>[k,Object.getOwnPropertyNames(v).sort()]))}));
- if(!environment.rootCase)throw Error('The oracle needs a default locale with root case mapping');
- const summary={};
- for(const [set,{context,cases}]of Object.entries(fixtureSets)){
-  const expected=await oracleFixture(context,cases);
-  const header=JSON.stringify({schema:1,set,generator:'benchmarks/rust-cbs/run.mjs generate',sourceSha256:sourceDigests(),environment,context});
-  await fs.writeFile(fixtureUrl(set),header.slice(0,-1)+',"cases":[\n'+cases.map((item,i)=>JSON.stringify({...item,expected:expected[i]})).join(',\n')+'\n]}\n');
-  summary[set]={cases:cases.length,hashed:cases.filter(c=>c.hash).length,errors:expected.filter(e=>e.error).length};
- }
- const hostExpected=await hostOracle(hostCases);
- const environments=await hostEnvironments(),captures=await hostCaptures();
- const hostHeader=JSON.stringify({schema:1,set:'host',generator:'benchmarks/rust-cbs/run.mjs generate',sourceSha256:sourceDigests(hostOracleSources),environment,clock:hostClock,viewport:hostViewport,
-  profiles:hostProfiles,zoneRange:hostZoneRange,environments,captures,snapshots:hostSnapshotsJson});
- await fs.writeFile(hostFixtureUrl,hostHeader.slice(0,-1)+',"cases":[\n'+hostCases.map((item,i)=>JSON.stringify({...item,expected:hostExpected[i]})).join(',\n')+'\n]}\n');
- const hostSteps=hostExpected.flatMap(e=>e.steps);
- summary.host={cases:hostCases.length,steps:hostSteps.length,errors:hostSteps.filter(e=>e.error).length,refusals:hostCases.flatMap(c=>c.steps).filter(s=>s.refusal).length,
-  effects:hostSteps.reduce((n,e)=>n+(e.effects?.length??0),0),consumed:hostExpected.reduce((n,e)=>n+e.consumed,0),
-  timeFormats:Object.fromEntries(Object.entries(environments).map(([name,e])=>[name,[e.localTime.timeFormat!==null,e.localTime.dateFormat!==null,e.localTime.zone.transitions.length]]))};
- await fs.writeFile(out,JSON.stringify({environment,summary},null,2));console.log(JSON.stringify({locale:environment.locale,summary},null,2));
-}else if(mode==='fixtures'){
- const fixtureReport=await replayFixtures();
- await fs.writeFile(out,JSON.stringify({fixtureReport},null,2));console.log(JSON.stringify({fixtureReport},null,2));
-}else if(mode==='measure'){
- const cases=measureCases();
- const run=spawnSync(binary,[],{input:JSON.stringify(cases),encoding:'utf8',maxBuffer:1<<28,windowsHide:true});
- if(run.status!==0)throw Error('The native timer failed: '+(run.error??run.stderr));
- const native=JSON.parse(run.stdout),median=ms=>[...ms].sort((a,b)=>a-b)[ms.length>>1],results=[];
- for(const [i,{id,text,runs,snapshot}]of cases.entries()){
-  const product=await page.evaluate(item=>window.__rustCbsTime(item),{text,runs,snapshot});
-  if(native[i].output!==product.output)throw Error('The outputs differ: '+id);
-  results.push({id,inputUnits:text.length,outputUnits:product.output.length,productMs:median(product.ms),nativeMs:median(native[i].ms)});
- }
- await fs.writeFile(out,JSON.stringify({results},null,2));console.log(JSON.stringify(results,null,2));
-}else throw Error('Unknown mode '+mode);
-}finally{await browser.close()}
+ await fs.writeFile(out,JSON.stringify({results,fallbackRows},null,2));const med=a=>a.sort((a,b)=>a-b)[a.length>>1];console.log(JSON.stringify(results.map(r=>({...r,rows:undefined,timing:Object.fromEntries(['product','native-cold','native-resident','native-folded'].map(v=>[v,{coreMs:med(r.rows.filter(x=>x.variant===v).map(x=>x.coreMs)),roundTripMs:med(r.rows.filter(x=>x.variant===v).map(x=>x.ms))}]))})),null,2));
+}
+}finally{try{native?.close()}finally{await browser.close()}}
