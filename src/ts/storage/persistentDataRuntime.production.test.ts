@@ -69,8 +69,7 @@ import { capturePersistentRoot, createPersistentDataRuntime as createRuntime, ty
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
-import { keepRootChangeLog, nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
-import { createAppearancePreset } from '../gui/appearancePresets'
+import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
 import { PluginStorageObservation, setPluginStorageReloadHandler, StalePluginStorageError } from '../plugins/pluginStorageProtection'
 import { prepareUpstreamImport } from './importedIdentity'
 import { preparePersistentRootForWorkingSet } from './databasePreparation'
@@ -1549,7 +1548,6 @@ function installNativeReceive(store: PersistentDataStore, invoke: (command: stri
     onTestFinished(() => { receiveInvoke.mockReset() })
     const sqlite = new SqlitePersistentDataStore()
     Object.assign(store, { nativeReceive: sqlite.nativeReceive })
-    keepRootChangeLog(store)
     store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
     store.lwwBindingState = async () => ({ targetAuthority: '1' })
     return sqlite
@@ -1668,7 +1666,6 @@ describe('received changes around the selected character or conversation', () =>
      * So does a kept receive whose records cannot be read.
      */
     function refuseCommitsBesideReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
-        keepRootChangeLog(store)
         const write = store.commit.bind(store)
         store.commit = async commit => {
             const kept = await ipc('pds_native_receive_recover') as { state: { phase: string }; damaged?: boolean }[]
@@ -1828,7 +1825,7 @@ describe('received changes around the selected character or conversation', () =>
                 if (!await read()) {
                     await write({ expectedRevision: await expectedRevision(), addCharacter: { ...character('new', ['new-chat']), ...texts } as never })
                 }
-                if (!online) throw { code: 'receive-needs-custody', status: 409, retryable: true }
+                if (!online) throw { code: 'server-unreachable', status: 503, retryable: true }
                 // What this device stored in the meantime is newer than the page.
                 const stored = (await read())!
                 const missing = Object.entries(texts).filter(([field]) => stored[field] === undefined)
@@ -1839,7 +1836,7 @@ describe('received changes around the selected character or conversation', () =>
         })
         const write = refuseCommitsBesideReceive(store, ipc)
         installNativeReceive(store, ipc)
-        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).rejects.toMatchObject({ code: 'receive-needs-custody' })
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).rejects.toMatchObject({ status: 503 })
 
         await runtime.activateCharacter('new', { normalize: candidate => characterFormatUpdate(candidate, { updateInteraction: true }) })
         const opened = getDatabase().characters.find(value => value.chaId === 'new')!
@@ -1914,62 +1911,35 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it.each([
-        { code: 'receive-needs-custody', status: 409, retryable: true, busy: true },
-        { code: 'validation', message: 'synthetic-damaged-body', busy: false },
-    ])('starts with working saves when an interrupted receive cannot go on ($code), and takes its page again', async ({ busy, ...failure }) => {
+        { code: 'server-unreachable', status: 503, retryable: true },
+        { code: 'validation', message: 'synthetic-damaged-body' },
+    ])('starts with working saves when an interrupted receive cannot go on ($code), and takes its page again', async failure => {
         let failing = true
-        let refusal: { code: string } | undefined = busy ? { code: 'commit-busy' } : undefined
-        const asked: boolean[] = []
         let ipc!: ReturnType<typeof nativeReceiveIpc>
         const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
             ipc = nativeReceiveIpc({
                 revision: async () => (await store.readRoot()).revision,
-                stageStored: async (_header, offline) => {
-                    asked.push(!offline)
-                    if (failing) throw failure
-                },
+                stageStored: async () => { if (failing) throw failure },
                 apply: async source => {
-                    if (source.mode === 'drain') {
-                        const waiting = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'additionalPrompt', value: 'waiting row' }] })
-                        return { ...waiting, affectedKeys: ['["root","additionalPrompt"]'], heldKeys: [], deferredKeys: [] }
-                    }
+                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
                     const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
                     return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
                 },
             })
             const write = refuseCommitsBesideReceive(store, ipc)
             await leaveReceiveOpen(ipc, storedPage)
-            installNativeReceive(store, async (command, args) => {
-                if (refusal && command === 'pds_native_receive_prepare' && (args!.request as NativeReceiveSource).mode === 'drain') {
-                    const error = refusal
-                    refusal = undefined
-                    throw error
-                }
-                return ipc(command, args)
-            })
+            installNativeReceive(store, ipc)
         })
-        await vi.waitFor(async () => {
-            expect(getDatabase().additionalPrompt, 'a row that an earlier page left waiting').toBe('waiting row')
-            expect(await ipc('pds_native_receive_recover')).toEqual([])
-        })
-        expect(await runtime.receiveInterrupted()).toBe(false)
-        expect(backgroundErrors).toEqual([])
-        expect(asked, 'the start does not wait for the server').toEqual([false])
-        getDatabase().username = 'Typed after the start'
-        await runtime.flushPendingDataLocally('after-interrupted-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after the start')
-
-        const broken = refusal = { code: 'store-error' }
-        await leaveReceiveOpen(ipc, storedPage)
-        await expect(runtime.drainLwwDeferred(), 'the drain after an ended page tells its own failure').rejects.toEqual(broken)
         expect(await ipc('pds_native_receive_recover')).toEqual([])
         expect(await runtime.receiveInterrupted()).toBe(false)
         expect(backgroundErrors).toEqual([])
+        getDatabase().username = 'Typed after the start'
+        await runtime.flushPendingDataLocally('after-interrupted-receive')
+        expect((await store.readRoot()).value.username).toBe('Typed after the start')
         const receive = () => runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })
         await expect(receive()).rejects.toMatchObject(failure)
         failing = false
         await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
-        expect(asked).toEqual([false, false, true, true])
         expect(getDatabase()).toMatchObject({ username: 'Typed after the start', theme: 'received' })
     })
 
@@ -2095,7 +2065,8 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     it.each([
-        { code: 'receive-needs-custody', status: 409, retryable: true },
+        { code: 'invalid-device-token', status: 401, retryable: false },
+        { code: 'server-unreachable', status: 503, retryable: true },
         { code: 'validation', message: 'synthetic-damaged-row' },
         { code: 'validation', message: 'synthetic-damaged-history', damaged: 'seal' as const },
         { code: 'cancelled' },
@@ -2440,72 +2411,6 @@ describe('received changes around the selected character or conversation', () =>
         expect(conflict()).toBeNull()
     })
 
-    it('takes a received appearance preset field beside an unsaved edit and leaves a preset that another device deleted', async () => {
-        const { store, runtime } = await receiveRuntime(false, 0)
-        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
-        const received = ['a', 'b'].map(id => createAppearancePreset(id, { id, customCSS: `.${id}{}` })).flatMap(({ id, ...fields }) => [
-            set(['exists', 'appearance-preset', id], true),
-            ...Object.entries(fields).map(([field, value]) => set(['appearance-preset', id, field], value)),
-        ])
-        received.push(set(['order', 'appearancePresets'], ['a', 'b']), set(['root', 'appearancePresetId'], 'b'))
-        await receiveNativeCommit(store, runtime, { unitMutations: received }, received.map(unit => unit.key))
-        expect(getDatabase()).toMatchObject({ appearancePresetId: 1, customCSS: '.b{}', appearancePresets: [{ id: 'a' }, { id: 'b' }] })
-
-        const changed = [set(['appearance-preset', 'a', 'customCSS'], '.received{}'), set(['order', 'appearancePresets'], ['a']),
-            { key: JSON.stringify(['exists', 'appearance-preset', 'b']), type: 'delete' } as const]
-        await receiveStoredPage(store, runtime, { bindingAuthority: '1', requestId: 'appearance', incomingKeys: changed.map(unit => unit.key) }, async () => {
-            const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: changed })
-            getDatabase().appearancePresets[0].name = 'Renamed here'
-            runtime.markPersistentDataDirty(1)
-            return { ...committed, affectedKeys: changed.map(unit => unit.key), heldKeys: [], deferredKeys: [] }
-        })
-        const preset = { id: 'a', name: 'Renamed here', customCSS: '.received{}' }
-        expect(getDatabase()).toMatchObject({ appearancePresetId: 0, customCSS: '.received{}', appearancePresets: [preset] })
-        await runtime.flushPendingDataLocally('received-appearance')
-        const root = (await store.readRoot()).value
-        expect(root.appearancePresets).toMatchObject([preset])
-        expect(root.appearancePresets).toHaveLength(1)
-    })
-
-    it.each([
-        ['preset', 'presets', 'botPresetsId'], ['persona', 'personas', 'selectedPersona'], ['appearance-preset', 'appearancePresets', 'appearancePresetId'],
-    ] as const)('stays on the %s it fell back to when a later receive reorders them', async (kind, order, selection) => {
-        const { store, runtime } = await receiveRuntime(false, 0)
-        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
-        const remove = (id: string): PersistentUnitMutation => ({ key: JSON.stringify(['exists', kind, id]), type: 'delete' })
-        const receive = (unitMutations: PersistentUnitMutation[]) => receiveNativeCommit(store, runtime, { unitMutations }, unitMutations.map(unit => unit.key))
-        const existing = kind === 'appearance-preset' ? [] : [kind]
-        await receive([
-            ...['a', 'b', 'c'].flatMap(id => [set(['exists', kind, id], true), set([kind, id, 'name'], id)]),
-            ...existing.map(remove), set(['order', order], ['a', 'b', 'c']), set(['root', selection], 'b'),
-        ])
-        const list = () => getDatabase()[order === 'presets' ? 'botPresets' : order] as { id?: string }[]
-        const selected = () => list()[getDatabase()[selection]].id
-        expect(selected()).toBe('b')
-        await receive([remove('b'), set(['order', order], ['a', 'c'])])
-        expect(selected()).toBe('a')
-        await receive([set(['order', order], ['c', 'a']), set(['root', 'classicMaxWidth'], true)])
-        expect(getDatabase().classicMaxWidth).toBe(true)
-        expect(list().map(({ id }) => id)).toEqual(['c', 'a'])
-        expect(selected()).toBe('a')
-    })
-
-    it('keeps the look of the last appearance preset when another device deletes it', async () => {
-        const { store, runtime } = await receiveRuntime(false, 0)
-        const set = (key: string[], value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(key), type: 'set', value })
-        const receive = (unitMutations: PersistentUnitMutation[]) => receiveNativeCommit(store, runtime, { unitMutations }, unitMutations.map(unit => unit.key))
-        const { id, ...fields } = createAppearancePreset('Last', { id: 'last', customCSS: '.last{}' })
-        await receive([
-            set(['exists', 'appearance-preset', id], true), set(['order', 'appearancePresets'], [id]), set(['root', 'appearancePresetId'], id),
-            ...Object.entries(fields).map(([field, value]) => set(['appearance-preset', id, field], value)),
-        ])
-        expect(getDatabase().customCSS).toBe('.last{}')
-        await receive([{ key: JSON.stringify(['exists', 'appearance-preset', id]), type: 'delete' }, set(['order', 'appearancePresets'], [])])
-        expect(getDatabase()).toMatchObject({ appearancePresets: [], customCSS: '.last{}' })
-        await receive([set(['root', 'customCSS'], '.received{}')])
-        expect(getDatabase().customCSS).toBe('.received{}')
-    })
-
     it.each([['root', false], ['history', false], ['history', true]] as const)('rebases a pending windowed message edit across a native %s change (generation drain=%s)', async (change, drain) => {
         const { store, runtime, saveFailures } = await receiveRuntime(true, 1)
         installNativeHistoryProof(store, change === 'history' ? 'prefix-single' : 'unchanged-single')
@@ -2681,7 +2586,7 @@ describe('received changes around the selected character or conversation', () =>
                 expect(controller!.applyRange(0, 1, [{ ...row, data: 'Local row' }], 'edit')).toBe(true)
                 controller!.release()
                 getDatabase().username = 'Independent edit'
-                if (change === 'ended' || change === 'given up') throw { code: 'receive-needs-custody', status: 409, retryable: true }
+                if (change === 'ended' || change === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: () => { delivered = true },
@@ -2807,7 +2712,7 @@ describe('received changes around the selected character or conversation', () =>
                     runtime.markPersistentDataDirty(1)
                 }
                 getDatabase().username = 'Independent edit'
-                if (scenario === 'ended' || scenario === 'given up') throw { code: 'receive-needs-custody', status: 409, retryable: true }
+                if (scenario === 'ended' || scenario === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: ({ projection }) => { observed.delivered = projection.identity.revision },

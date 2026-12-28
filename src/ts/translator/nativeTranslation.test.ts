@@ -106,7 +106,7 @@ describe('translations in the app core', () => {
         // The keys `the_wire_matches_the_route` reads in Rust.
         expect(commands('translation_start')).toEqual([{ request: {
             settings: {
-                translatorType: 'deeplX', translator: 'ko', inputLanguage: 'en', aiModel: 'gpt', deeplKey: '', deeplFreeApi: false,
+                translatorType: 'deeplX', translator: 'ko', inputLanguage: 'en', aiModel: 'gpt', usePlainFetch: false, deeplKey: '', deeplFreeApi: false,
                 deeplxUrl: 'http://127.0.0.1:1188', deeplxToken: '', experimentalGoogle: false, userAgent: navigator.userAgent,
             },
             text: { u: [...'Hello'].map(unit => unit.charCodeAt(0)).concat(0xd800) }, reverse: false, from: 'ko', target: 'en', live: true, throws: false,
@@ -121,12 +121,12 @@ describe('translations in the app core', () => {
         expect(boundary.alerts).toEqual([])
     })
 
-    it('sends the DeepL key and API choice of the current database', async () => {
+    it('sends the DeepL key and API choice, and the plain fetch setting of the current database', async () => {
         core(() => ({ done: { returned: 'x', alert: null } }))
-        boundary.db = { ...boundary.db, translatorType: 'deepl', deeplOptions: { key: 'synthetic-key', freeApi: 1 }, deeplXOptions: undefined }
+        boundary.db = { ...boundary.db, translatorType: 'deepl', deeplOptions: { key: 'synthetic-key', freeApi: 1 }, deeplXOptions: undefined, usePlainFetch: 'yes' }
         await runTranslator('Hello', true, 'ko', 'en', undefined, liveRowContext())
         expect(commands('translation_start')[0].request).toMatchObject({
-            settings: { translatorType: 'deepl', deeplKey: 'synthetic-key', deeplFreeApi: true, deeplxUrl: null, deeplxToken: '' },
+            settings: { translatorType: 'deepl', deeplKey: 'synthetic-key', deeplFreeApi: true, deeplxUrl: null, deeplxToken: '', usePlainFetch: true },
             reverse: true, live: true,
         })
     })

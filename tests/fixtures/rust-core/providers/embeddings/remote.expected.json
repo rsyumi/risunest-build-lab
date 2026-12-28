@@ -4,10 +4,10 @@
   "fixtureSha256": "1400ff5a0babe89865bf1cef1a7d4fd65ea96fd53a7dce12457b533454e46342",
   "tsSourceSha256": {
     "src/ts/process/memory/hypamemory.ts": "d57402e49605655f28f77b3b0acfd9ce0936b72f01436c56794d5482bfa58443",
-    "src/ts/globalApi.svelte.ts": "a1b098769e26ff2d7ce9f458f17a602a256d4e3d06781695b346bda80830ff8d",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
     "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
-    "src/ts/platform.ts": "58990e16c336f5d6a7a4effdc9da37e05606934b317a856fd3fab808e9ec1984"
+    "src/ts/platform.ts": "a8356d2e9991fa84a4bae1bb13e2a4f7f0cdf2ad78a5ff38624b96b5f5af671d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -231,7 +231,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -1350,7 +1350,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -3152,7 +3152,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -4594,7 +4594,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -6003,7 +6003,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -7464,7 +7464,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -8916,7 +8916,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -9604,7 +9604,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -11041,7 +11041,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -12008,7 +12008,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -12920,7 +12920,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -13338,7 +13338,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -14166,7 +14166,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -16817,7 +16817,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -17710,7 +17710,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -18730,7 +18730,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -19628,7 +19628,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -20615,7 +20615,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -21067,7 +21067,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -21524,7 +21524,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -21987,7 +21987,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -24612,7 +24612,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -25464,7 +25464,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,
@@ -25907,7 +25907,7 @@
             ],
             "wire": [
               {
-                "transport": "native",
+                "transport": "plain",
                 "url": [
                   104,
                   116,

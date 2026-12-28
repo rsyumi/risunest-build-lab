@@ -711,8 +711,6 @@
             "customSidebarItems": [],
             "moveInsteadOfCopyOnCMPConvert": false,
             "skipSavingAssetsOnWebSync": true,
-            "appearancePresets": [],
-            "appearancePresetId": 0,
             "promptTemplate": null,
             "moduleIntergration": "",
             "jsonSchemaEnabled": false,

@@ -356,7 +356,7 @@ impl PageExecutor {
             HostAnswer::Failed { message } => Ok(Err(message)),
             HostAnswer::Cancelled => Err(Error::Cancelled.into()),
             HostAnswer::Lost => Err(ToolsError::Page("lost")),
-            HostAnswer::Limit => Err(Error::Limit("tools-page").into()),
+            HostAnswer::Limit | HostAnswer::RequestLimit => Err(Error::Limit("tools-page").into()),
             HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ToolsError::Page("result")),
         }
     }

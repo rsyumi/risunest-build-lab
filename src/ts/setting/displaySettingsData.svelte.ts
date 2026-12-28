@@ -262,7 +262,7 @@ export const displaySizeSettingsItems: SettingItem[] = [
 export const displayOtherSettingsItems: SettingItem[] = [
     {
         id: 'display.fullScreen',
-        available: () => isTauriDesktop,
+        condition: () => isTauriDesktop,
         type: 'check',
         labelKey: 'fullscreen',
         bindKey: 'fullScreen',

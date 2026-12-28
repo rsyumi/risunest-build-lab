@@ -20,7 +20,6 @@ use crate::server_sync::{
 };
 use risunest_sync_wire::stamp::DecimalU64;
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicUsize;
 
 const CHARACTER: &str = "char-receive";
 const ASSET_KEY: &str = "assets/receive-extra.png";
@@ -1536,39 +1535,22 @@ fn cancelling_an_external_receive_while_it_fetches_the_archive_changes_nothing()
 
 // ---- A receive that ends in the middle ----
 
-/// Fetches the next page and what storing it needs.
-fn stage_next(f: &mut Server) -> lww::Header {
+/// Stores the next page up to `steps` single rows and leaves the receive open.
+fn stop_after(f: &mut Server, steps: usize) -> (lww::Header, crate::persistent_store::receive_batches::OperationState) {
+    use crate::persistent_store::receive_batches::*;
     let page = header(&f.b);
     let descriptor = f.cb.receive_descriptor(&mut f.b, &page).expect("fetch the page");
     f.cb.stage_stored_receive(&mut f.b, &descriptor.header).expect("stage the page");
-    descriptor.header
-}
-
-fn begin_page(f: &mut Server, header: &lww::Header) -> crate::persistent_store::receive_batches::OperationState {
-    use crate::persistent_store::receive_batches::*;
-    let source = Source::Stored { header: header.clone() };
+    let source = Source::Stored { header: descriptor.header.clone() };
     let request = BeginRequest { candidate: f.b.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
-    let BeginResult::Admitted { state } = f.b.begin_stored_native_receive(&f.cb.log.0, &request).unwrap() else { panic!("a fresh receive") };
-    state
-}
-
-fn step(f: &mut Server, state: crate::persistent_store::receive_batches::OperationState)
-    -> Result<crate::persistent_store::receive_batches::OperationState, SyncError> {
-    use crate::persistent_store::receive_batches::*;
-    let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
-    let AdvanceResult::Advanced { state, .. } = f.cb.advance_stored_receive(&mut f.b, &advance)? else { panic!("nothing else writes") };
-    Ok(state)
-}
-
-/// Stores the next page up to `steps` single rows and leaves the receive open.
-fn stop_after(f: &mut Server, steps: usize) -> (lww::Header, crate::persistent_store::receive_batches::OperationState) {
-    let header = stage_next(f);
-    let mut state = begin_page(f, &header);
+    let BeginResult::Admitted { mut state } = f.b.begin_stored_native_receive(&f.cb.log.0, &request).unwrap() else { panic!("a fresh receive") };
     for _ in 0..steps {
-        state = step(f, state).unwrap();
-        if state.phase != crate::persistent_store::receive_batches::Phase::Producing { break; }
+        let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+        let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+        state = next;
+        if state.phase != Phase::Producing { break; }
     }
-    (header, state)
+    (descriptor.header, state)
 }
 
 /// Shows what a sealed receive stored, as the page does before it retires the history.
@@ -1583,26 +1565,21 @@ fn deliver(store: &mut PersistentStore, state: crate::persistent_store::receive_
     RetireRequest { capability, roots }
 }
 
-/// Ends an open receive where it stands, as the page does with one that cannot go on.
-fn end_receive(store: &mut PersistentStore, log: &rusqlite::Connection, mut state: crate::persistent_store::receive_batches::OperationState) {
+/// Stops a receive of the next page after `steps` single rows and ends it there. False once the page was complete.
+fn release_after(f: &mut Server, steps: usize) -> bool {
     use crate::persistent_store::receive_batches::*;
+    let progress = received(&f.b);
+    let (header, mut state) = stop_after(f, steps);
+    if state.phase != Phase::Producing { return false; }
     while state.phase != Phase::Sealed {
         let release = ReleaseRequest { capability: state.capability, expected_progress_token: state.progress_token };
-        let ReleaseResult::Advanced { state: next, .. } = store.release_native_receive(Some(log), &release).unwrap() else { panic!("nothing else writes") };
+        let ReleaseResult::Advanced { state: next, .. } = f.b.release_native_receive(Some(&f.cb.log.0), &release).unwrap() else { panic!("nothing else writes") };
         state = next;
     }
     assert_eq!(state.outcome, Some(Outcome::Superseded));
-    let retire = deliver(store, state);
-    assert!(matches!(store.retire_native_receive(Some(log), &retire).unwrap(), RetireResult::Retired));
-    while !store.cleanup_native_receive(&retire.capability).unwrap() {}
-}
-
-/// Stops a receive of the next page after `steps` single rows and ends it there. False once the page was complete.
-fn release_after(f: &mut Server, steps: usize) -> bool {
-    let progress = received(&f.b);
-    let (header, state) = stop_after(f, steps);
-    if state.phase != crate::persistent_store::receive_batches::Phase::Producing { return false; }
-    end_receive(&mut f.b, &f.cb.log.0, state);
+    let retire = deliver(&mut f.b, state);
+    assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
+    while !f.b.cleanup_native_receive(&retire.capability).unwrap() {}
     assert!(f.cb.finish_stored_receive(&f.b, &header, None).is_err(), "the server is not told that the page arrived");
     assert_eq!(received(&f.b), progress, "earlier pages stay received, this one does not count");
     true
@@ -1736,171 +1713,6 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
         assert_clean(&mut f.b, "B");
     }
     assert_eq!(arrived, BTreeSet::from([0, 3]), "the stops cover a missing and a complete character");
-}
-
-/// Devices with a server that stops answering when told so. The count is of the requests that it leaves unanswered.
-fn silent_on_demand() -> (Server, Arc<AtomicBool>, Arc<AtomicUsize>) {
-    let (lost, unanswered) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-    let (now, count) = (lost.clone(), unanswered.clone());
-    let server = LocalServerFixture::with_router(move |router| router.layer(axum::middleware::from_fn(
-        move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let silent = now.load(AtomicOrdering::Relaxed);
-            if silent { count.fetch_add(1, AtomicOrdering::Relaxed); }
-            async move {
-                if silent { std::future::pending::<()>().await; }
-                next.run(request).await
-            }
-        },
-    )));
-    (Server::on(server), lost, unanswered)
-}
-
-/// One page from A: a new character with a chat, a setting and, with `image`, a file that B does not hold.
-fn publish_new_character(f: &mut Server, image: bool) {
-    let shared = json!({"chaId": CHARACTER, "type": "character", "name": "New",
-        "chats": [{"id": "chat", "name": "Chat", "message": [{"role": "user", "data": "Synthetic text", "chatId": "message"}]}]});
-    f.a.commit(&WorkingSetCommit { add_character: Some(shared), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
-    crate::server_sync::lww_tests::save(&mut f.a, &["root", "language"], json!("ko"));
-    if image { crate::server_sync::lww_tests::put_asset(&mut f.a, ASSET_KEY, b"synthetic new image"); }
-    f.publish_a();
-}
-
-fn type_prompt(store: &mut PersistentStore, value: &str) -> crate::persistent_store::StoreResult<()> {
-    let mutations = vec![RootMutation::Set { key: "additionalPrompt".into(), value: json!(value) }];
-    store.commit(&WorkingSetCommit { root_mutations: Some(mutations), ..empty_working_set_commit(store.revision().unwrap()) }).map(drop)
-}
-
-fn image_shown(store: &PersistentStore) -> bool {
-    store.read_asset_alias("asset", ASSET_KEY, None).unwrap().is_some()
-}
-
-/// Both devices sync until nothing is left and hold the page of A and what was typed on B.
-fn assert_synced(f: &mut Server, image: bool, typed: &str, case: &str) {
-    drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
-    f.receive_b().expect("receive the rest on B");
-    receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
-    for store in [&f.a, &f.b] {
-        let root = store.read_root(None).unwrap().value;
-        assert_eq!((&root["language"], &root["additionalPrompt"]), (&json!("ko"), &json!(typed)), "{case}");
-        assert_eq!(image_shown(store), image, "{case}");
-        assert!(outbox(store).is_empty(), "{case}");
-    }
-    assert!(character(&f.a).is_some());
-    assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()), "{case}");
-}
-
-/// Runs the open receive to its end without a server and saves an edit right after it.
-fn finish_without_server(f: &mut Server, header: &lww::Header, mut state: crate::persistent_store::receive_batches::OperationState, typed: &str)
-    -> crate::persistent_store::receive_batches::Capability {
-    use crate::persistent_store::receive_batches::*;
-    while state.phase != Phase::Sealed { state = step(f, state).expect("no step asks the server"); }
-    assert_eq!(state.outcome, Some(Outcome::Processed));
-    type_prompt(&mut f.b, typed).expect("an edit is saved as soon as the page is stored");
-    let request = deliver(&mut f.b, state);
-    f.b.lww_finish_native_receive(header, &request.capability).unwrap();
-    assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &request).unwrap(), RetireResult::Pending), "the server was not told yet");
-    request.capability
-}
-
-/// Files are fetched after the page that names them, so the server can be gone while the page is stored. Every commit
-/// waits for the steps, which therefore ask nothing.
-#[test]
-fn a_page_with_a_new_image_is_stored_without_the_server_once_it_was_staged() {
-    use crate::persistent_store::receive_batches::kernel_test::Limits;
-    let (mut f, lost, unanswered) = silent_on_demand();
-    publish_new_character(&mut f, true);
-    let limits = Limits::set(1, 100_000);
-    let (header, state) = stop_after(&mut f, 0);
-    lost.store(true, AtomicOrdering::Relaxed);
-    let capability = finish_without_server(&mut f, &header, state, "Typed without the server");
-    drop(limits);
-    assert_eq!(unanswered.load(AtomicOrdering::Relaxed), 0);
-    assert!(image_shown(&f.b) && character(&f.b).is_some());
-
-    lost.store(false, AtomicOrdering::Relaxed);
-    f.cb.finish_stored_receive(&f.b, &header, Some(&capability)).expect("tell the server later");
-    while !f.b.cleanup_native_receive(&capability).unwrap() {}
-    assert_synced(&mut f, true, "Typed without the server", "a lost server");
-}
-
-/// A clean-up beside the receive can take back what staging left for a file. The file is not shown then, the receive
-/// ends, and the next one asks for the file again.
-#[test]
-fn a_page_whose_file_lost_its_grant_ends_and_arrives_with_the_next_receive() {
-    for gone in ["grant", "catalog row"] {
-        let mut f = Server::new();
-        publish_new_character(&mut f, true);
-        let header = stage_next(&mut f);
-        match gone {
-            "grant" => f.b.asset_residency_release_unused(|| Ok(())).unwrap(),
-            _ => assert_eq!(f.b.connection.execute("DELETE FROM asset_objects", []).unwrap(), 1),
-        }
-        let mut state = begin_page(&mut f, &header);
-        let error = loop {
-            assert_ne!(state.phase, crate::persistent_store::receive_batches::Phase::Sealed, "{gone}: a file that cannot be had was stored");
-            match step(&mut f, state.clone()) {
-                Ok(next) => state = next,
-                Err(error) => break error,
-            }
-        };
-        assert_eq!((error.code.as_str(), error.retryable), ("receive-needs-custody", true), "{gone}: the next sync tries again");
-        assert!(!image_shown(&f.b), "{gone}");
-        assert!(matches!(type_prompt(&mut f.b, "refused"), Err(StoreError::CommitBusy)), "{gone}");
-        end_receive(&mut f.b, &f.cb.log.0, state);
-        type_prompt(&mut f.b, "Typed after the end").unwrap();
-        assert_synced(&mut f, true, "Typed after the end", gone);
-    }
-}
-
-/// The app is closed after any row of a page and starts while the server does not answer. It goes on with what is here
-/// or ends the receive, saves at once either way and takes the rest when the server is back.
-#[test]
-fn a_start_inside_a_page_waits_for_no_server_and_loses_nothing() {
-    use crate::persistent_store::receive_batches::{kernel_test::Limits, *};
-    for image in [true, false] {
-        let mut ended = BTreeSet::new();
-        for steps in 0.. {
-            let case = format!("image {image}, closed after {steps} rows");
-            let (mut f, lost, unanswered) = silent_on_demand();
-            publish_new_character(&mut f, image);
-            let limits = Limits::set(1, 100_000);
-            let (header, state) = stop_after(&mut f, steps);
-            drop(limits);
-            if state.phase != Phase::Producing { break; }
-            lost.store(true, AtomicOrdering::Relaxed);
-
-            let Server { _server, _ra, a, ca, _rb, b, cb } = f;
-            let config = cb.client.config();
-            drop((b, cb));
-            let b = PersistentStore::open(_rb.path()).unwrap();
-            let cb = LwwClient::new(_rb.path(), config).unwrap();
-            let mut f = Server { _server, _ra, a, ca, _rb, b, cb };
-            let state = f.b.read_native_receive_state(&state.capability).unwrap();
-            assert!(matches!(type_prompt(&mut f.b, "refused"), Err(StoreError::CommitBusy)), "{case}");
-            let staged = f.cb.log.stage_open_receive(&mut f.b, &header, || Ok(()));
-            assert_eq!(staged.is_ok(), !image || image_shown(&f.b), "{case}: only a missing file needs the server");
-            ended.insert(staged.is_err());
-            let finished = match staged {
-                Ok(()) => Some(finish_without_server(&mut f, &header, state, &case)),
-                Err(error) => {
-                    assert_eq!(error.code, "receive-needs-custody");
-                    end_receive(&mut f.b, &f.cb.log.0, state);
-                    assert!(f.b.generation_blocking_receive().unwrap().is_none(), "{case}: a message can be sent");
-                    type_prompt(&mut f.b, &case).unwrap();
-                    None
-                }
-            };
-            assert_eq!(unanswered.load(AtomicOrdering::Relaxed), 0, "{case}");
-
-            lost.store(false, AtomicOrdering::Relaxed);
-            if let Some(capability) = finished {
-                f.cb.finish_stored_receive(&f.b, &header, Some(&capability)).unwrap();
-                while !f.b.cleanup_native_receive(&capability).unwrap() {}
-            }
-            assert_synced(&mut f, image, &case, &case);
-        }
-        assert_eq!(ended, if image { BTreeSet::from([false, true]) } else { BTreeSet::from([false]) });
-    }
 }
 
 /// A transport log that cannot be read stops the sync, but not the end of an open receive, which holds back every save.

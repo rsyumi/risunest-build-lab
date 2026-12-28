@@ -54,6 +54,7 @@ use risunest_cbs_experimental::cbs::processor::Calculator;
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
+use risunest_ir::json::reparsed;
 use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::provider::OutputShape;
 use risunest_ir::rng::Rng;
@@ -408,10 +409,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             (true, false) => copy_text(self.input.previous_trigger_id.as_ref(), budget)?,
             (true, true) => None,
         };
-        let shown = display.then(|| match request.display {
-            Some(text) => Var::text(text),
-            None => Var { value: Value::Undefined, id: 0 },
-        });
+        let shown = display.then(|| Var { value: request.display.unwrap_or(Value::Undefined), id: 0 });
         let commands = reachable(&program, |op| matches!(op, Op::Command { .. }));
         let own = Records::new(&self.input, reachable(&program, records), commands || reachable(&program, |op| matches!(op, Op::Lua { .. })), budget)?;
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
@@ -475,8 +473,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let (display, temp_vars) = match shown {
             Some(shown) => {
                 let display = match shown.value {
-                    Value::Text(text) if !returned => Some(text),
-                    rows @ Value::Array(_) if mode == "request" && !returned => Some(stringify(&rows, budget)?),
+                    text @ Value::Text(_) if !returned => Some(text),
+                    rows @ Value::Array(_) if mode == "request" && !returned => reparsed(&rows, budget)?,
                     _ => None,
                 };
                 (display, vars.temp_object(budget)?)
@@ -3018,14 +3016,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         })
     }
 
-    /// Only request-state operations can see this array, so keep it parsed across effects and preserve every field.
+    /// Only request-state operations can see this array. TypeScript parses its JSON for each of them.
     fn request_rows(&mut self) -> Result<&mut [Value], StageError> {
-        let data = &mut self.shown.as_mut().ok_or_else(|| invalid("trigger-request-data"))?.value;
-        if let Value::Text(source) = data {
-            *data = parse(source, self.budget)?.ok_or_else(|| invalid("trigger-request-data"))?;
-        }
-        match data {
-            Value::Array(rows) => Ok(rows.as_mut_slice()),
+        match self.shown.as_mut().map(|shown| &mut shown.value) {
+            Some(Value::Array(rows)) => Ok(rows.as_mut_slice()),
             _ => Err(invalid("trigger-request-data")),
         }
     }

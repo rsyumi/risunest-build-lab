@@ -113,10 +113,12 @@ afterEach(async () => {
 
 it.each([
     ['synthetic', language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart)],
-    ['limit:json-bytes', language.errors.requestTooLarge],
-    ['limit:request-bytes', language.errors.requestTooLarge],
+    ['limit:json-bytes', language.errors.requestTooLarge.replace('{0}', '90')],
+    ['limit:request-bytes', language.errors.requestTooLarge.replace('{0}', '90')],
+    ['limit:page-request', language.errors.requestTooLarge.replace('{0}', '45')],
     ['limit:stream-output-units', language.risuNest.nativeGeneration.replyLimit],
     ['limit:history', language.risuNest.nativeGeneration.longChat],
+    ['limit:tools-page', language.risuNest.nativeGeneration.unsupported.replace('{0}', 'MCP')],
     ['limit:work', language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart)],
 ])('fails a request that the native engine declines with %s', async (unsupported, result) => {
     const refused = { type: 'fail', result }
