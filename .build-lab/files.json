@@ -19623,8 +19623,8 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 202398,
-      "sha256": "14fb2dfc2fd07f61cf6b0bb30405ceac1a1520187694629de597a7b0b13662b3"
+      "bytes": 202426,
+      "sha256": "63f604b7d17e97875782ed01f40b71168cb730d8c9ddde021b3ff0dcda834984"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",

@@ -315,8 +315,8 @@
     let scrollContainer: HTMLElement | null = null
     let lastScrollTop = 0
     /**
-     * The `positionGeneration` in which rows were drawn again, a new last message came or a chat was opened again at its
-     * place. The rows can get their height late.
+     * The `positionGeneration` in which rows were drawn again, a new last message came, a chat was opened again at its place
+     * or the list changed its width. The rows can get their height late.
      */
     let unsettledAt = -1
     /** Until when the list goes back to the reader's place although it is at its end. */
