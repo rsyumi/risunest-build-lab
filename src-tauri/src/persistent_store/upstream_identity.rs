@@ -38,7 +38,13 @@ fn selected_index(root: &Value, field: &str, records: &[Value]) -> usize {
 }
 fn normalize_root(mut root: Value) -> StoreResult<Value> {
     let selected = root.get("selectedPersona").cloned();
-    for field in ["modules", "loadouts", "customModels", "personas"] {
+    for field in [
+        "modules",
+        "loadouts",
+        "customModels",
+        "personas",
+        "appearancePresets",
+    ] {
         if let Some(records) = root.get_mut(field).and_then(Value::as_array_mut) {
             assign_ids(records)?;
         }
@@ -88,6 +94,22 @@ fn normalize_root(mut root: Value) -> StoreResult<Value> {
             let id = persona["id"].clone();
             root["selectedPersona"] = id;
         }
+    }
+    if let Some(presets) = root
+        .get("appearancePresets")
+        .and_then(Value::as_array)
+        .filter(|presets| !presets.is_empty())
+    {
+        let index = selected_index(&root, "appearancePresetId", presets);
+        let fields = super::export::appearance_mirrors()
+            .filter_map(|field| root.get(field).cloned().map(|value| (field, value)))
+            .collect::<Vec<_>>();
+        let preset = &mut root["appearancePresets"][index];
+        for (field, value) in fields {
+            preset[field] = value;
+        }
+        let id = preset["id"].clone();
+        root["appearancePresetId"] = id;
     }
     // Upstream RisuAI edits only `globalChatVariables`, so a copy an earlier export left
     // in the file is replaced.
@@ -208,7 +230,7 @@ mod tests {
         let mut store = PersistentStore::open(dir.path()).unwrap();
         let before = store.read_root(None).unwrap().value;
         let stage = store.replace_begin().unwrap().staging_id;
-        store.replace_put_upstream_root(&stage,&json!({"botPresetsId":1,"selectedPersona":0,"temperature":0.8,"NAIsettings":{"synthetic":true},"username":"edited","doNotChangeFallbackModels":true,"fallbackModels":["protected"],"personas":[{"id":"persona-kept","name":"stale","embeddedModule":{"assets":[]}},{"id":"persona-kept","name":"duplicate"},{"name":"missing"}],"modules":[{"id":"kept"},{"id":"kept"},{}],"loadouts":[{}],"globalChatVariables":{"toggle_synthetic":"1"},"explicitGlobalChatVariables":{"stale":"0"}})).unwrap();
+        store.replace_put_upstream_root(&stage,&json!({"botPresetsId":1,"selectedPersona":0,"appearancePresetId":1,"customCSS":".loose-root {}","temperature":0.8,"NAIsettings":{"synthetic":true},"username":"edited","doNotChangeFallbackModels":true,"fallbackModels":["protected"],"personas":[{"id":"persona-kept","name":"stale","embeddedModule":{"assets":[]}},{"id":"persona-kept","name":"duplicate"},{"name":"missing"}],"appearancePresets":[{"id":"appearance-kept","name":"Alpha","customCSS":".alpha {}"},{"id":"appearance-kept","name":"Beta","customCSS":".beta {}"}],"modules":[{"id":"kept"},{"id":"kept"},{}],"loadouts":[{}],"globalChatVariables":{"toggle_synthetic":"1"},"explicitGlobalChatVariables":{"stale":"0"}})).unwrap();
         assert!(store.replace_put_presets(&stage, &[json!({"name":"missing"})]).is_err());
         store
             .replace_put_upstream_presets(
@@ -237,6 +259,11 @@ mod tests {
         assert_eq!(root["personas"][0]["name"], "edited");
         assert_eq!(root["personas"][0]["id"], "persona-kept");
         assert_eq!(root["selectedPersona"], "persona-kept");
+        assert_eq!(root["appearancePresets"][0]["id"], "appearance-kept");
+        assert_ne!(root["appearancePresets"][1]["id"], "appearance-kept");
+        assert_eq!(root["appearancePresetId"], root["appearancePresets"][1]["id"]);
+        assert_eq!(root["appearancePresets"][0]["customCSS"], ".alpha {}");
+        assert_eq!(root["appearancePresets"][1]["customCSS"], ".loose-root {}");
         assert!(root["personas"][0]["embeddedModule"]["id"]
             .as_str()
             .is_some());
@@ -244,7 +271,7 @@ mod tests {
         assert_ne!(root["modules"][1]["id"], "kept");
         assert_eq!(root["explicitGlobalChatVariables"], json!({"toggle_synthetic":"1"}));
         let staged = store.materialize_staging(&stage).unwrap();
-        for field in ["botPresets", "personas"] {
+        for field in ["botPresets", "personas", "appearancePresets"] {
             let records = staged[field].as_array().unwrap();
             let ids = records.iter().map(|record| record["id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>();
             assert_eq!(ids.len(), records.len());
@@ -269,6 +296,8 @@ mod tests {
         assert_eq!(exported["username"], "edited");
         assert_eq!(exported["botPresetsId"], 1);
         assert_eq!(exported["selectedPersona"], 0);
+        assert_eq!(exported["appearancePresetId"], 1);
+        assert_eq!(exported["customCSS"], ".loose-root {}");
         assert_eq!(exported["fallbackModels"], json!(["protected"]));
         let mut file = Value::Null;
         for no_preset in [json!("missing-preset"), json!(""), json!(-1)] {

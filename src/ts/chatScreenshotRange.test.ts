@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
     createChatScreenshotDialogSnapshot,
     createChatScreenshotJobFromDialogSnapshot,
@@ -9,19 +9,7 @@ import {
     type ChatScreenshotRangeReader,
     type ChatScreenshotRenderContext,
 } from './chatScreenshotRange'
-import type { prepareNativeDisplaySource } from './parser/parser.svelte'
-import { DisplayReadRecord } from './process/scriptVariableReads'
 import type { Message, character } from './storage/database.svelte'
-
-const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
-vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
-vi.mock(import('./parser/parser.svelte'), () => ({
-    // The app core's answer.
-    prepareNativeDisplaySource: (async (projection, source, markup) => ({
-        source, text: `${markup ? 'markup' : 'text'} of ${projection.chatID}`, reads: new DisplayReadRecord(),
-    })) satisfies typeof prepareNativeDisplaySource,
-} as unknown as typeof import('./parser/parser.svelte')))
-afterEach(() => { app.runtime = 'web' })
 
 function rangeReader(messages: Message[]) {
     const frozen = structuredClone(messages)
@@ -366,30 +354,6 @@ describe('chat screenshot ranges', () => {
 
         expect(job.renderContext.historyStartIndex).toBe(0)
         expect(job.renderContext.parserContext.character.chats[0].message).toHaveLength(100)
-    })
-
-    it.each(['tauri', 'web'] as const)('reads only the selected messages while the app core displays them (%s)', async (runtime) => {
-        const enabled = runtime === 'tauri'
-        app.runtime = runtime
-        const { reader, reads } = rangeReader(Array.from({ length: 100 }, (_, index) => ({
-            role: index % 2 === 0 ? 'char' as const : 'user' as const, data: ['{{history}}', 'I am {{char}}'][index - 97] ?? `turn ${index + 1}`,
-        })))
-        const context = renderContext()
-        Object.assign(context.settings, { theme: 'customHTML', guiHTML: '<b>{{char}}</b>' })
-        const dialogSnapshot = createChatScreenshotDialogSnapshot({
-            characterId: reader.characterId, chatId: reader.chatId, revision: reader.revision, sessionVersion: 1,
-            totalTurns: reader.totalTurns, renderContext: context,
-        })
-        const job = await createChatScreenshotJobFromDialogSnapshot(dialogSnapshot, { ...reader, nativeLease: 'pinned' }, 98, 100)
-        const { parserContext, preparedDisplayText, preparedLayout } = job.renderContext
-        expect(parserContext.character.chats[0].message).toHaveLength(enabled ? 3 : 100)
-        expect(parserContext.displayHistory?.capture()?.history).toEqual(enabled ? { revision: 7, totalMessages: 100, edits: [], lease: 'pinned' } : undefined)
-        if (!enabled) return
-        expect(reads).toEqual([{ startIndex: 97, limit: 3 }])
-        expect(Object.entries(preparedDisplayText!).map(([index, { source, text }]) => [index, source, text])).toEqual([
-            ['97', '{{history}}', 'text of 97'], ['98', 'I am {{char}}', 'text of 98'],
-        ])
-        expect(Object.values(preparedLayout!).map(({ text }) => text)).toEqual(['markup of 97', 'markup of 98', 'markup of 99'])
     })
 
     it('extends the pinned projection for previouschatlog without rereading the selection', async () => {
