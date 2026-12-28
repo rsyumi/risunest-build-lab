@@ -123,7 +123,7 @@ static void perform(NSString *action, NSDictionary *input, void (^done)(id value
         // The display of a runner can be lower than the window that the checks need.
         Method constrain = class_getInstanceMethod(object_getClass(view.window), @selector(constrainFrameRect:toScreen:));
         method_setImplementation(constrain, imp_implementationWithBlock(^NSRect(id window, NSRect frame, NSScreen *screen) { return frame; }));
-        [view.window setFrame:NSMakeRect([input[@"left"] doubleValue], 0, [input[@"width"] doubleValue], [input[@"height"] doubleValue]) display:YES];
+        [view.window setFrame:NSMakeRect(0, 0, [input[@"width"] doubleValue], [input[@"height"] doubleValue]) display:YES];
         [view.window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         done(NSStringFromSize(NSScreen.mainScreen.frame.size), nil);

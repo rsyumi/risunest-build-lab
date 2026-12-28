@@ -779,7 +779,7 @@ async fn a_send_holds_as_many_files_as_the_user_is_told() {
     }
 }
 
-fn first_message_trigger() -> Value {
+pub(super) fn first_message_trigger() -> Value {
     json!([{"type":"request","comment":"","conditions":[],"effect":[
         {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Edited","valueType":"value","indent":0}]}])
 }
@@ -814,6 +814,32 @@ fn a_request_trigger_takes_more_files_than_one_text_may_hold() {
     // The files are not copied.
     assert!(sent[1..] == before[1..], "{:?} from {:?}", sent.iter().map(|(text, at)| (text.len(), at)).collect::<Vec<_>>(),
         before.iter().map(|(text, at)| (text.len(), at)).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_request_trigger_takes_every_text_that_its_request_may_hold() {
+    use super::{request_triggers::{apply_owned, RequestView, Rules}, ollama_decode::Cancellation};
+    use risunest_ir::{Text, Value as Ir};
+    let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":first_message_trigger()}}));
+    let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+    let data = "A".repeat((60 << 20) / 3 * 4);
+    // The page sends its files as texts within the limits of the request. The store reads them within smaller ones.
+    for (source, limits) in [("page", OwnerLimits::production().compat), ("store", super::prepare::PREPARATION_LIMITS)] {
+        let budget = Budget::new(limits, Arc::default()).unwrap();
+        let file = if source == "page" { Text::from_str(&data, &budget) } else { Text::from_file(data.clone(), &budget) }.unwrap();
+        let mut raw = super::prepare::ir_value(&json!([{"role":"system","content":"Guide"},{"role":"user","content":"Look"}]), 0, &budget).unwrap();
+        let Ir::Array(rows) = &mut raw else { unreachable!() };
+        rows.as_mut_slice()[1].define(Text::from_str("file", &budget).unwrap(), Ir::Text(file), &budget).unwrap();
+        let rules = Rules::capture(&snapshot, RequestView::default(), &budget).unwrap().unwrap();
+        let (_, edited) = apply_owned(rules, raw, &budget, &Cancellation::new()).await.unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let rows = edited.array().unwrap();
+        let text = |row: usize, name: &[u8]| match rows[row].object().unwrap().iter().find(|(key, _)| key.equals_ascii(name)) {
+            Some((_, Ir::Text(value))) => value.as_unicode().unwrap(),
+            other => panic!("{source}: {other:?}"),
+        };
+        assert_eq!(text(0, b"content"), "Edited", "{source}");
+        assert!(text(1, b"file") == data, "{source}: {} units", text(1, b"file").len());
+    }
 }
 
 #[tokio::test]
