@@ -111,7 +111,7 @@ mod tests {
                             &owned, &directory.path().join("handoffs"), Some(&destination), &job, (family == "avif").then_some(&rendition))
                     } else {
                         card["data"]["extensions"]["risuai"] = json!({"triggerscript": [], "customScripts": []});
-                        character_png_export::export_character_png(prepared, "image", card, &owned, &directory.path().join("handoffs"), Some(&destination), &job, (family == "avif").then_some(&rendition))
+                        character_png_export::export_character_png(prepared, "image", character_png_export::PngCardMetadata::V3(Some(card)), &owned, &directory.path().join("handoffs"), Some(&destination), &job, (family == "avif").then_some(&rendition))
                     };
                     if !failure.is_empty() {
                         assert!(result.is_err(), "{ext} {appended} {failure}");
