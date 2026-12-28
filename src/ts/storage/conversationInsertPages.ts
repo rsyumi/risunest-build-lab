@@ -44,7 +44,7 @@ export function captureMessagePages(messages: readonly Message[], pageBytes = CO
  * selected character's detail and the created conversations; each created
  * conversation then starts with its first message page and gains one page per
  * commit, and the last commit also carries the reorders, the conversation order
- * of every character that gains a conversation, and the detail.
+ * and open position of every character that gains a conversation, and the detail.
  * Returns null when the save creates no conversation.
  */
 export function planConversationInsertPages(
@@ -62,17 +62,18 @@ export function planConversationInsertPages(
     }
     if (!conversations.some(createsConversation)) return null
     const { expectedRevision: _revision, conversations: _conversations, character, ...rest } = commit
-    // An order unit names conversations that later steps create, so it applies once they all exist.
+    // An order and an open position count conversations that later steps create, so they apply once all exist.
     const gaining = new Set(conversations.filter(createsConversation).map((mutation) => mutation.characterId))
-    const isGainingOrder = (mutation: PersistentUnitMutation) => {
-        const [kind, scope, characterId] = JSON.parse(mutation.key) as string[]
-        return kind === 'order' && scope === 'conversations' && gaining.has(characterId)
+    const appliesLast = (mutation: PersistentUnitMutation) => {
+        const [kind, scope, id] = JSON.parse(mutation.key) as string[]
+        return kind === 'order' && scope === 'conversations' && gaining.has(id) ||
+            kind === 'character' && gaining.has(scope) && id === 'chatPage'
     }
-    const orders = (rest.unitMutations ?? []).filter(isGainingOrder)
+    const lastUnits = (rest.unitMutations ?? []).filter(appliesLast)
     let current: ConversationInsertStep = {
         ...rest,
         ...(commit.addCharacter ? { addCharacter: { ...commit.addCharacter, chats: [] } } : {}),
-        ...(orders.length ? { unitMutations: rest.unitMutations!.filter((mutation) => !isGainingOrder(mutation)) } : {}),
+        ...(lastUnits.length ? { unitMutations: rest.unitMutations!.filter((mutation) => !appliesLast(mutation)) } : {}),
         conversations: conversations.filter((mutation) => mutation.type !== 'reorder' && !createsConversation(mutation)),
     }
     const steps = [current]
@@ -104,7 +105,7 @@ export function planConversationInsertPages(
         }
     }
     current.conversations.push(...conversations.filter((mutation) => mutation.type === 'reorder'))
-    if (orders.length) current.unitMutations = [...(current.unitMutations ?? []), ...orders]
+    if (lastUnits.length) current.unitMutations = [...(current.unitMutations ?? []), ...lastUnits]
     if (character) current.character = character
     return { steps, addedCharacterId: commit.addCharacter?.chaId }
 }

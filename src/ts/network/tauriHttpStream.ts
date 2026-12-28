@@ -7,8 +7,6 @@ import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 600_000
 
-export type TauriHttpStreamFinish = () => void
-
 export interface TauriHttpStreamOptions {
     url: string
     method: string
@@ -19,8 +17,6 @@ export interface TauriHttpStreamOptions {
     signal?: AbortSignal
     /** Inactivity window in milliseconds. A nonpositive value disables the timer. */
     idleTimeoutMs?: number
-    onChunk?: (chunk: Uint8Array) => void
-    onFinish?: TauriHttpStreamFinish
 }
 
 function createRequestLifecycle(options: TauriHttpStreamOptions) {
@@ -41,7 +37,6 @@ function createRequestLifecycle(options: TauriHttpStreamOptions) {
         finished = true
         cleanupSignal()
         releaseBody?.()
-        options.onFinish?.()
     }
     const abortFromCaller = () => {
         controller.abort(options.signal?.reason)
@@ -123,7 +118,6 @@ export async function fetchTauriHttpStream(options: TauriHttpStreamOptions): Pro
                     return
                 }
                 lifecycle.noteProgress()
-                options.onChunk?.(result.value)
                 controller.enqueue(result.value)
             }
             catch (error) {
