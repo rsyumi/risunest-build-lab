@@ -8,6 +8,7 @@ import { ActiveConversationSession, type ActiveConversationMutationEvent } from 
 const live = vi.hoisted(() => ({
     db: {} as Record<string, any>,
     session: null as unknown,
+    platform: { runtime: 'web', os: 'windows' } as import('src/ts/platform.testSupport').PlatformShape,
 }))
 
 vi.mock('src/ts/stores.svelte', () => ({
@@ -28,20 +29,25 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 vi.mock('@lucide/svelte', () => ({ HardDriveUploadIcon: () => {}, PlusIcon: () => {}, TrashIcon: () => {} }))
 vi.mock('../Others/Help.svelte', () => ({ default: () => {} }))
 vi.mock('../UI/GUI/TextAreaInput.svelte', () => ({ default: () => {} }))
-vi.mock('src/ts/globalApi.svelte', () => ({ getRequestLog: vi.fn() }))
-vi.mock('src/ts/alert', () => ({ alertMd: vi.fn(), alertWait: vi.fn() }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => live.platform))
+vi.mock('src/ts/globalApi.svelte', () => ({ getRequestLog: () => 'page log' }))
+vi.mock('src/ts/alert', () => ({ alertMd: vi.fn(), alertRequestLogs: vi.fn(), alertWait: vi.fn() }))
 vi.mock('src/ts/tokenizer', () => ({ getCharToken: vi.fn(), getChatToken: vi.fn() }))
 vi.mock('src/ts/process/prompt', () => ({ tokenizePreset: vi.fn() }))
 vi.mock('src/ts/util', () => ({ selectSingleFile: vi.fn() }))
 vi.mock('src/ts/process/index.svelte', () => ({
     doingChat: writable(false), previewFormated: [], previewBody: '', sendChat: vi.fn(),
 }))
+vi.mock('src/ts/process/chatPreview', () => ({ showChatPreview: vi.fn() }))
 vi.mock('src/ts/conversationMutations', () => ({ appendCurrentConversationMessage: vi.fn() }))
-vi.mock('src/ts/process/templates/chatTemplate', () => ({ applyChatTemplate: vi.fn(), chatTemplates: {} }))
+vi.mock('src/ts/text/chatTemplate', () => ({ renderChatTemplate: vi.fn(), chatTemplateNames: [] }))
 vi.mock('src/ts/process/lorebook.svelte', () => ({ loadLoreBookV3PromptFromCompatibilitySnapshot: vi.fn() }))
 vi.mock('src/ts/process/modules', () => ({ getModules: vi.fn(() => []) }))
 
+import { alertMd, alertRequestLogs } from 'src/ts/alert'
+import { language } from 'src/lang'
 import DevTool from './DevTool.svelte'
+import SettingsExportButtons from '../Setting/Pages/Advanced/SettingsExportButtons.svelte'
 
 let mounted: ReturnType<typeof mount> | undefined
 let target: HTMLDivElement | undefined
@@ -62,6 +68,33 @@ function inputAfterLabel(label: string): HTMLInputElement {
     expect(input, `input for ${label}`).toBeInstanceOf(HTMLInputElement)
     return input as HTMLInputElement
 }
+
+describe('request log buttons', () => {
+    test.each([
+        ['DevTool', DevTool, language.editorText.log],
+        ['the advanced settings', SettingsExportButtons, language.ShowLog],
+    ])('open the page log from %s on the web and the network log in the app', async (_place, Component, label) => {
+        live.db = { characters: [{ chaId: 'char-a', chatPage: 0, chats: [{ id: 'chat-a', message: [], note: '', name: 'Chat 1', localLore: [], scriptstate: {} }] }] }
+        live.session = new ActiveConversationSession({
+            characterId: 'char-a', conversationId: 'chat-a', conversation: live.db.characters[0].chats[0], storeRevision: 1,
+        })
+        target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(Component, { target })
+        const button = () => [...target!.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label)
+        await vi.waitFor(() => expect(button()).toBeDefined())
+        button()!.click()
+        expect(vi.mocked(alertMd).mock.calls).toEqual([['page log']])
+        expect(alertRequestLogs).not.toHaveBeenCalled()
+        live.platform = { runtime: 'tauri', os: 'windows' }
+        button()!.click()
+        live.platform = { runtime: 'web', os: 'windows' }
+        expect(alertMd).toHaveBeenCalledOnce()
+        expect(alertRequestLogs).toHaveBeenCalledOnce()
+        vi.mocked(alertMd).mockClear()
+        vi.mocked(alertRequestLogs).mockClear()
+    })
+})
 
 describe('DevTool variables', () => {
     test('commits edited chat variables through the active conversation session', async () => {
