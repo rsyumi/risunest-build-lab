@@ -171,7 +171,7 @@ export const system = {
         newerData: "This device has data from a newer version of RisuNest. Update the app, then try again.",
         requestHeader: "The message could not be sent because a request header has a name or value that cannot be sent.",
         interaction: "The trigger or button could not run because of content that RisuNest does not support ({0}). Change or remove it, then try again.",
-        receiveInterrupted: "The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.",
+        receiveInterrupted: "The message could not be sent because syncing did not finish. Try again in a moment. If it keeps failing, restart the app.",
         replyLimit: "The reply could not be processed to the end because it went over the limit the app can process.",
     },
     displayRecovery: {

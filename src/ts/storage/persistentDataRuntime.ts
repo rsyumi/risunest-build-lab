@@ -3343,8 +3343,9 @@ export function createPersistentDataRuntime(
                     await releaseLeases()
                     if (!driver.ended) throw error
                     if (deferred === deferredReceive) deferredReceive = null
-                    if (input) throw error
-                    if (driver.unreported) dependencies.onBackgroundError?.(error)
+                    // The next sync reports an ended page. What fails after it is the drain itself.
+                    if (input || !driver.unreported) throw error
+                    dependencies.onBackgroundError?.(error)
                     return null
                 }
                 const resumeDrain = !input && driver.helpingPrior

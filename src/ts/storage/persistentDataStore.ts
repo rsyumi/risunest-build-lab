@@ -699,7 +699,8 @@ export interface NativeReceiveRecovery {
     damaged?: boolean
 }
 export interface NativeReceiveStore {
-    stageStored(request: LwwReceiveHeader): Promise<void>
+    /** Brings what storing the page needs. With `offline` it asks no server and fails when something is missing. */
+    stageStored(request: LwwReceiveHeader, offline?: boolean): Promise<void>
     recover(): Promise<NativeReceiveRecovery[]>
     /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
     prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
