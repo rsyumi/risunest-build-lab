@@ -185,6 +185,16 @@ export const system = {
         notice: "已关闭“修改显示”并打开聊天。",
         turnBackOn: "重新开启",
     },
+    receiveConflict: {
+        title: "未保存的聊天更改",
+        unsaved: "当前聊天的更改尚未保存。请在退出应用前选择处理方式。",
+        archived: "此角色已归档。打开的聊天中的更改尚未保存。请在退出应用前选择处理方式。",
+        copyHelp: "将未保存的聊天保存为新的角色和聊天。",
+        saveCopy: "另存为新角色",
+        discard: "放弃更改",
+        discardConfirm: "要放弃未保存的聊天更改并加载当前数据吗？",
+        failed: "操作未能完成。请选择要重试的操作。",
+    },
     localSaveFailure: {
         failed: "无法保存更改。请在退出应用前重试保存。",
         invalid: "无法保存{0}数据。请检查相关数据后重试保存。",

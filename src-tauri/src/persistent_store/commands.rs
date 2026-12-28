@@ -1109,7 +1109,7 @@ fn with_store_admission<T>(
             crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
         };
         if admit(store)? {
-            let result = store.waiting_for_late_commit(operation);
+            let result = operation(store);
             observe(store);
             return result;
         }
@@ -4035,15 +4035,6 @@ mod tests {
         assert!(waited >= Duration::from_millis(50));
         assert_eq!(committed.unwrap().revision, 1);
 
-        // Another commit that begins once the command was let in ends before the command writes.
-        let state = app.state::<PersistentStoreState>();
-        let committed = with_store_mutex_mut(&state, |store| {
-            let admission = holder.acquire_intent_admission()?;
-            super::super::lww::ON_ADMISSION_CONTENTION.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(admission))));
-            store.commit(&WorkingSetCommit { expected_revision: 1, root: Some(json!({"username": "late"})), ..Default::default() })
-        });
-        assert_eq!(committed.unwrap().revision, 2);
-
         let bounded = PersistentStoreState {
             admission_wait: wait(Duration::from_millis(150)),
             ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
@@ -4053,14 +4044,15 @@ mod tests {
         assert!(matches!(with_store_mutex_mut(&bounded, |store| store.revision()), Err(StoreError::CommitBusy)));
         assert!(started.elapsed() >= Duration::from_millis(150));
         drop(admission);
-        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 2);
+        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 1);
 
+        let state = app.state::<PersistentStoreState>();
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("BEGIN").unwrap();
         let started = Instant::now();
-        assert!(matches!(pds_acquire_revision(app.state(), Some(2), None), Err(StoreError::CommitBusy)));
+        assert!(matches!(pds_acquire_revision(app.state(), Some(1), None), Err(StoreError::CommitBusy)));
         assert!(started.elapsed() < Duration::from_secs(1), "an open transaction on this connection is not waited for");
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("ROLLBACK").unwrap();
-        pds_acquire_revision(app.state(), Some(2), None).unwrap();
+        pds_acquire_revision(app.state(), Some(1), None).unwrap();
     }
 
     #[test]

@@ -185,6 +185,16 @@ export const system = {
         notice: "Der Chat wurde geöffnet, ohne „Anzeige bearbeiten“ anzuwenden.",
         turnBackOn: "Wieder aktivieren",
     },
+    receiveConflict: {
+        title: "Nicht gespeicherte Chat-Änderungen",
+        unsaved: "Die Änderungen an diesem Chat wurden nicht gespeichert. Wählen Sie vor dem Beenden der App aus, wie damit verfahren werden soll.",
+        archived: "Dieser Charakter ist archiviert. Die Änderungen am geöffneten Chat wurden nicht gespeichert. Wählen Sie vor dem Beenden der App aus, wie damit verfahren werden soll.",
+        copyHelp: "Speichert den nicht gespeicherten Chat als neuen Charakter mit neuem Chat.",
+        saveCopy: "Als neuen Charakter speichern",
+        discard: "Änderungen verwerfen",
+        discardConfirm: "Nicht gespeicherte Chat-Änderungen verwerfen und die aktuellen Daten laden?",
+        failed: "Der Vorgang konnte nicht abgeschlossen werden. Wählen Sie aus, was Sie erneut versuchen möchten.",
+    },
     localSaveFailure: {
         failed: "Die Änderungen konnten nicht gespeichert werden. Versuchen Sie vor dem Beenden der App erneut, sie zu speichern.",
         invalid: "Speichern fehlgeschlagen ({0}). Prüfen Sie die betroffenen Daten und versuchen Sie erneut, sie zu speichern.",

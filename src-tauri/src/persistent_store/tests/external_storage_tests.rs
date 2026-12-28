@@ -1334,17 +1334,3 @@ fn startup_deletes_publication_files_that_no_segment_names() {
     assert!(!publications.join(&unnamed).exists());
     assert!(publications.join("unrelated").join("kept").is_file());
 }
-
-#[test]
-fn a_sync_target_is_chosen_and_paused_while_another_connection_saves() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut store = PersistentStore::open(directory.path()).unwrap();
-    let epoch = store.external_selection().unwrap().epoch;
-    let target = selection::SyncTarget::External("synthetic-external".into());
-    let reached = crate::sqlite_open::save_beside_next_write(&store.connection);
-    let selected = store.external_select(&epoch, &target).unwrap();
-    assert!(reached.load(std::sync::atomic::Ordering::Acquire));
-    let reached = crate::sqlite_open::save_beside_next_write(&store.connection);
-    assert!(store.external_set_paused(&selected.epoch, true).unwrap().paused);
-    assert!(reached.load(std::sync::atomic::Ordering::Acquire));
-}
