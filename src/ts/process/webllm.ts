@@ -10,8 +10,7 @@ let lastModel: string = null;
 export async function chatCompletion(
   messages: { role: string; content: string }[],
   model: string,
-  config: Record<string, any>,
-  signal?: AbortSignal
+  config: Record<string, any>
 ): Promise<string> {
   try {
     if (!engine || lastModel !== model) {
@@ -40,18 +39,10 @@ export async function chatCompletion(
       max_tokens: 4096,
       ...config,
     };
-    signal?.throwIfAborted();
-    // An interrupted chat resolves with the text it has so far.
-    const interrupt = () => void engine?.interruptGenerate();
-    signal?.addEventListener("abort", interrupt, { once: true });
-    try {
-      const completion = await engine.chat.completions.create(request);
-      signal?.throwIfAborted();
+    const completion = await engine.chat.completions.create(request);
+    const content = completion.choices[0].message.content;
 
-      return completion.choices[0].message.content;
-    } finally {
-      signal?.removeEventListener("abort", interrupt);
-    }
+    return content;
   } catch (error) {
     if (error instanceof Error) {
       throw error;
