@@ -4,7 +4,7 @@
 use super::{cbs, inputs::{array, PreparationSnapshot}, modules::Evaluation, ollama_decode::Cancellation, prepare, rng::RunEntropy, triggers};
 use crate::native_script::ConversationSnapshot;
 use risunest_ir::stage::{Effect, StageError, Step, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
-use risunest_ir::{json::reparsed, rng::OsEntropy, Budget, OwnedVec, Text, Value};
+use risunest_ir::{json::reparsed, rng::OsEntropy, Budget, Limits, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::SelectedModules;
 use risunest_regex::runner::OutputLimits;
@@ -148,13 +148,18 @@ impl Rules {
     }
 }
 
+/// The budget of a worker that runs the triggers of `request`, which takes every text that the request may hold.
+pub(super) fn worker_budget(request: &Budget, cancel: &Cancellation) -> Result<Budget, risunest_ir::Error> {
+    Budget::new(Limits { max_text_units: request.limits().max_text_units, ..prepare::PREPARATION_LIMITS }, cancel.flag())
+}
+
 // Regex compilation and recursive CBS evaluation need the same stack as the Send owner's response worker.
-pub(super) async fn apply_owned(rules: Box<Rules>, mut raw: Value, cancel: Cancellation) -> Result<(Box<Rules>, Value), StageError> {
+pub(super) async fn apply_owned(rules: Box<Rules>, mut raw: Value, request: &Budget, cancel: &Cancellation) -> Result<(Box<Rules>, Value), StageError> {
+    let budget = worker_budget(request, cancel)?;
     let worker_error = || StageError::Invalid(Cow::Borrowed("request-trigger-worker"));
     let (sender, result) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().name("risunest-request-triggers".into()).stack_size(8 * 1024 * 1024).spawn(move || {
         let work = || {
-            let budget = Budget::new(prepare::PREPARATION_LIMITS, cancel.flag())?;
             budget.check()?;
             rules.apply(&mut raw, RunEntropy::new(&cbs::Draws::Fresh), &budget)?;
             Ok((rules, raw))

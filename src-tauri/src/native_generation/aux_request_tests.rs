@@ -10,7 +10,7 @@ use crate::native_generation::{
     owner::{copy_attempt_messages, CompatibleProvider, OwnerLimits},
 };
 use crate::persistent_store::generation::preparation_tests::{database, stored};
-use risunest_ir::{chat::{PromptMessage, Role}, provider::FailureCategory, stage::{HostReply, StageError, SubRequest}, Budget, Text, Value};
+use risunest_ir::{chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role}, provider::FailureCategory, stage::{HostReply, StageError, SubRequest}, Budget, Text, Value};
 use risunest_providers::common::attempts::{AttemptRule, Next};
 use risunest_records::preset::MIRRORS;
 use serde_json::{json, Value as Json};
@@ -70,8 +70,11 @@ pub(crate) const PROMISED_FILES: usize = 90 * 1024 * 1024 / SIZE_PART;
 pub(crate) fn parted_limits() -> OwnerLimits {
     let mut limits = OwnerLimits::production();
     limits.transport.max_request_bytes /= SIZE_PART;
-    for limit in [&mut limits.compat.max_owned_bytes, &mut limits.compat.max_json_bytes, &mut limits.compat.max_text_units,
-        &mut limits.compat.max_work] { *limit /= SIZE_PART; }
+    limits.compat = parted(limits.compat);
+    limits
+}
+fn parted(mut limits: risunest_ir::Limits) -> risunest_ir::Limits {
+    for limit in [&mut limits.max_owned_bytes, &mut limits.max_json_bytes, &mut limits.max_text_units, &mut limits.max_work] { *limit /= SIZE_PART; }
     limits
 }
 
@@ -1475,7 +1478,7 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         ("claude-sonnet-4-6", json!({"content":[{"type":"text","text":"Seen"}]})),
         ("gemini-3-flash-preview", json!({"candidates":[{"content":{"parts":[{"text":"Seen"}],"role":"model"},"finishReason":"STOP"}]})),
         ("mistral-small-latest", chat),
-    ] {
+    ] { for script in [false, true] {
         let reply = serde_json::to_vec(&reply).unwrap();
         // A busy provider gets the same files again.
         let server = serve(move |_, _| {
@@ -1490,26 +1493,62 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
             "enableCustomFlags":true,"customFlags":[0]}), None).unwrap();
         point(plan.provider_mut().unwrap(), &server.origin);
         let limits = parted_limits();
-        let budget = Budget::new(limits.compat, Arc::default()).unwrap();
+        // A script asks within the limits of a preparation, one text of which is smaller than the file it names.
+        let own = if script { parted(crate::native_generation::prepare::PREPARATION_LIMITS) } else { limits.compat };
+        let budget = Budget::new(own, Arc::default()).unwrap();
         let user = Text::from_str("Synthetic user", &budget).unwrap();
-        // Two files and a long text beside them.
-        let half = "A".repeat(PROMISED_FILES / 2 / 3 * 4);
-        let image = json!({"type":"image","base64":format!("data:image/png;base64,{half}")});
-        let raw = json!({"role":"user","content":"Tide. ".repeat(limits.compat.max_json_bytes / 200),"multimodals":[image, image]});
-        let value = crate::native_generation::prepare::ir_value(&raw, 0, &budget).unwrap();
+        // The files, two of the page or one of a script, and a long text beside them.
+        let count = if script { 1 } else { 2 };
+        let data = "A".repeat(PROMISED_FILES / count / 3 * 4);
+        let url = format!("data:image/png;base64,{data}");
+        let content = "Tide. ".repeat(limits.compat.max_json_bytes / 200);
+        let message = if script {
+            let mut message = PromptMessage::new(Role::User, Text::from_str(&content, &budget).unwrap());
+            message.multimodals = Some(vec![Multimodal { kind: MultimodalKind::Image, width: None, height: None, extra: Vec::new(),
+                data: MultimodalData::Inline(Text::from_file(url, &budget).unwrap()) }]);
+            message
+        } else {
+            let image = json!({"type":"image","base64":url});
+            let raw = json!({"role":"user","content":content,"multimodals":[image, image]});
+            PromptMessage::from_request_value(crate::native_generation::prepare::ir_value(&raw, 0, &budget).unwrap(), &budget).unwrap()
+        };
         let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
-            messages: vec![PromptMessage::from_request_value(value, &budget).unwrap()] };
+            messages: vec![message] };
         let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
         let result = run(&mut plan, &request, context, &Cancellation::new()).await.unwrap();
         assert!(matches!(result, HostReply::Llm(Ok(_))), "{model}: {result:?}");
         let requests = server.requests();
         assert_eq!(requests.len(), 4, "{model}");
         for sent in &requests {
-            let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
-            assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
+            let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == data.len()).count();
+            assert_eq!(files, count, "{model}: {} bytes", sent.body.len());
             assert!(sent.body == requests[0].body, "{model}: a repeat differs");
         }
-    }
+    } }
+}
+
+#[tokio::test]
+async fn a_request_of_the_page_takes_a_large_file_through_a_trigger() {
+    let mut db = database(&records(&json!({"subModel":"gpt4om","openAIKey":"synthetic"})));
+    db["characters"][0]["triggerscript"] = json!([{"type":"request","comment":"","conditions":[],"effect":[
+        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Edited","valueType":"value","indent":0}]}]);
+    let (_directory, mut store, intent) = stored(&db);
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]}).to_string();
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.into_bytes()], End::Finish)]).await;
+    // More than one text of a preparation may hold.
+    let url = format!("data:image/png;base64,{}", "A".repeat((60 << 20) / 3 * 4));
+    let messages = json!([{"role":"system","content":"Guide"}, {"role":"user","content":"Look","multimodals":[{"type":"image","base64":url}]}]);
+    let request = page_request("large-file", intent.target.expected_revision, "submodel", &messages, &json!({}));
+    drop(messages);
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("a request with a file");
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let result = prepared.execute(&Cancellation::new(), None).await;
+    assert_eq!(json!(result)["result"], "Seen", "{}", json!(result));
+    let requests = server.requests();
+    let [sent] = requests.as_slice() else { panic!("{} requests", requests.len()) };
+    let body: Json = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["messages"][0]["content"], "Edited");
+    assert!(body["messages"][1]["content"].as_array().unwrap().iter().any(|part| part["image_url"]["url"] == url), "{} bytes", sent.body.len());
 }
 
 #[tokio::test]
