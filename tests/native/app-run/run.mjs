@@ -173,6 +173,7 @@ function judge(session, exit, directory) {
     // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
     const written = ({ args }) => JSON.stringify({ ...args?.commit, expectedRevision: null })
     const raced = ({ at, command, result, args }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
+        || (command === 'pds_read_native_receive_evidence' && result?.code === 'revision-conflict' && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at))
         || (command === 'pds_commit' && result?.code === 'revision-conflict'
             && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at && written(call) === written({ args })))
         // The sweep of the maintenance and a step of the sync find each other busy, and the app takes the next turn.

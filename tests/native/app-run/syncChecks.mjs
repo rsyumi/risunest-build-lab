@@ -401,6 +401,7 @@ async function storedOnScreen(s, place, ...texts) {
     }))
 }
 const mine = ['long', 'long-b'], theirs = ['second', 'second-c']
+const reloads = Number(process.env.APP_RUN_RELOADS ?? 3)
 const conflicts = (s, mark) => s.app.ipc.slice(mark).filter(({ answer, result }) => answer === 'error' && result?.code === 'revision-conflict').map(({ command }) => command)
 
 /** A message without a reply. */
@@ -615,6 +616,45 @@ const pages = [
         await storedOnScreen(s, place, text)
         await same(s, place)
         return { from: index, at }
+    }],
+    // The new page takes the received page up again. The end of the reply, which the core goes on with, moves the store between the looks of that start.
+    ['19.13 the page is loaded again inside a received page while a reply ends', async s => {
+        const step = 'pds_native_receive_advance', tries = []
+        await s.peer.at(...theirs)
+        for (let count = 0; count < reloads; count++) {
+            const label = `RELOADED${count}X`, parts = words(label, 6), note = `A row beside reload ${count}.`, from = s.main().length
+            await s.at(...mine)
+            await quiet(s)
+            const { message: before } = await s.conversation(...mine)
+            s.plans.push({ parts, holdAfter: 4 })
+            await s.submit(`What ends beside reload ${count}?`)
+            await until(() => s.main()[from]?.held, 'the held stream')
+            await s.shown(label)
+            const mark = s.mark(), hold = await s.app.holdAt([step])
+            try {
+                await notes(s.peer, theirs, note)
+                await hold.held(step)
+            } finally { await hold.release(step) }
+            // From before the reload until after the new page has begun.
+            const wait = (count % 8) * 150 - 450, done = s.expect()
+            const released = delay(Math.max(0, wait)).then(() => s.provider.release())
+            await delay(Math.max(0, -wait))
+            await s.app.reload()
+            // What the new page does counts.
+            await done()
+            await released
+            await s.ready()
+            await s.stored(...mine, value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim(), 'the whole reply')
+            await s.stored(...theirs, value => last(value).data === note, 'the received row')
+            await s.idle()
+            await s.noDialog()
+            tries.push({ wait, conflicts: conflicts(s, mark) })
+        }
+        await same(s)
+        const times = await works(s, 'AFTERRELOADS')
+        quick(times)
+        await same(s)
+        return { tries, times }
     }],
 ]
 
