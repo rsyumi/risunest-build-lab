@@ -8,6 +8,8 @@ import { createSyncBindingRecoveryRegistration, installSyncBindingFlow } from '.
 import { withPausedPersistentWrites, beginActivatedLibraryGuard, refreshActivatedLibraryUnderPause, applyPersistentStoredLwwReceive, flushPendingDataLocally, getPersistentDataRuntime } from '../persistentDataRuntime.svelte'
 import type { PersistentMutationToken } from '../saveCoordinator'
 import { RevisionConflictError, type LwwStoredReceive } from '../persistentDataStore'
+import { ConversationJournalConflictError } from '../conversationJournalRebase'
+import { isLastingConflict } from '../nativeReceiveDriver'
 import { beginDeferredMobileBackgroundTask, runWithDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../mobileBackgroundTask'
 import { isBackgroundExpiryReason } from '../../iosNative'
 import { fencePluginExecutionForAuthorityReplacement, invalidatePluginCachesAfterAuthorityReplacement, restartPluginsAfterAuthorityReplacement } from 'src/ts/plugins/apiV3/v3.svelte'
@@ -461,7 +463,7 @@ const localApplyFailure = (value: unknown): unknown => {
     // Stored-page staging and custody checks already return the transport's retry decision.
     if (code && typeof value === 'object' && value && 'retryable' in value && typeof value.retryable === 'boolean') return value
     if (code === 'cancelled' || integrityCodes.includes(code) || isServerSyncUnavailable(value) || (value instanceof Error && value.name === 'AbortError')) return value
-    const local = value instanceof RevisionConflictError ? 'local-revision-changed'
+    const local = value instanceof RevisionConflictError || value instanceof ConversationJournalConflictError && !isLastingConflict(value) ? 'local-revision-changed'
         : code === 'commit-busy' || (value instanceof Error && ['PersistentMutationFencedError', 'SelectedConversationTransitionInProgressError'].includes(value.name)) ? 'library-operation-busy'
             : code === 'store-error' ? 'local-storage' : 'local-validation'
     return Object.assign(new Error(local, { cause: value }), { code: local, retryable: local !== 'local-validation' })
