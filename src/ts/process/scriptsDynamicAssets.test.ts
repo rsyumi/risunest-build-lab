@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import type { NativeDisplayRunner } from '../parser/nativeDisplayRender'
 import type { character, Database } from '../storage/database.svelte'
 
 const hypa = vi.hoisted(() => ({
@@ -142,5 +143,22 @@ describe('dynamic assets without regex scripts', () => {
     })
 
     expect(result.data).toBe('{{img::smiling}}')
+  })
+
+  test('a display of the app core matches names where it asks for them, and right names never touch the embedding model', async () => {
+    hypa.similaritySearch.mockResolvedValue(['smiling'])
+    const shown = async (text: string, dynamicAssets: boolean) => {
+      const run = Object.assign(async () => ({ text, edits: [], emotions: [], reads: [], variables: [], dynamicAssets }), {
+        characterId: 'character', conversationId: 'chat', index: 0, history: { pass: 'detached' },
+      }) as unknown as NativeDisplayRunner
+      return (await processScriptFull(makeChar(), text, 'editdisplay', 0, {}, { nativeDisplay: run })).data
+    }
+
+    expect(await shown('{{img::smiling}}', true)).toBe('{{img::smiling}}')
+    expect(await shown('{{img::smile}}', false)).toBe('{{img::smile}}')
+    expect(hypa.addText).not.toHaveBeenCalled()
+    expect(hypa.similaritySearch).not.toHaveBeenCalled()
+
+    expect(await shown('{{img::smile}}', true)).toBe('{{img::smiling}}')
   })
 })

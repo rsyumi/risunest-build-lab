@@ -27,24 +27,34 @@ function requests(plan: CbsHistoryPlan, chatID: number, total: number, dependenc
     return { indices: validIndices, searches }
 }
 
-export function captureResidentCbsHistory(messages: readonly Message[], plan: CbsHistoryPlan, chatID: number, dependencies = new CbsHistoryDependencies()): CbsHistoryAccess {
+export function captureResidentCbsHistory(
+    messages: readonly Message[], plan: CbsHistoryPlan, chatID: number,
+    dependencies = new CbsHistoryDependencies(), output?: Readonly<{ index: number; message: Message; replaceTail?: true }>,
+): CbsHistoryAccess {
+    const length = messages.length + (output && !output.replaceTail ? 1 : 0)
+    if (output && (!length || output.index !== length - 1)) throw new Error('CBS history output index changed')
+    const at = (index: number) => output?.index === index ? output.message : messages[index]
     const rows = new Map<number, Message>()
-    const needed = requests(plan, chatID, messages.length, dependencies)
-    if (plan.requiresFullHistory) return createCbsHistoryAccess({ length: messages.length, rows, complete: clone(messages), dependencies })
+    const needed = requests(plan, chatID, length, dependencies)
+    if (plan.requiresFullHistory) {
+        const complete = clone(messages) as Message[]
+        if (output) complete[output.index] = clone(output.message)
+        return createCbsHistoryAccess({ length, rows, complete, dependencies })
+    }
     const searches = new Map<string, readonly Message[]>()
-    for (const index of needed.indices) rows.set(index, clone(messages[index]))
+    for (const index of needed.indices) rows.set(index, clone(at(index)))
     for (const { role, before, count } of needed.searches) {
         const found: Message[] = []
         let index = before - 1
         for (; index >= 0 && found.length < count; index--) {
-            if (messages[index].role !== role) continue
-            if (!rows.has(index)) rows.set(index, clone(messages[index]))
+            if (at(index).role !== role) continue
+            if (!rows.has(index)) rows.set(index, clone(at(index)))
             found.push(rows.get(index)!)
         }
         dependencies.range(index + 1, before)
         searches.set(cbsHistorySearchKey(role, before, count), found)
     }
-    return createCbsHistoryAccess({ length: messages.length, rows, searches, dependencies })
+    return createCbsHistoryAccess({ length, rows, searches, dependencies })
 }
 
 export interface CbsHistoryReader {

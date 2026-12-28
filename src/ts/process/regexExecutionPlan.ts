@@ -210,12 +210,6 @@ export function getRegexExecutionPlan(scripts: customscript[], mode: string): Re
     return plan
 }
 
-export function canExecuteRegexPlanInWorker(plan: RegexExecutionPlan, input: string): boolean {
-    return plan.workerEligible
-        && plan.entries.some((entry) => entry.pattern !== '')
-        && !parserRiskPattern.test(input)
-}
-
 function regexForEntry(entry: RegexExecutionPlanEntry, parse: (value: string) => string): RegExp {
     if (entry.dynamicPattern) {
         return new RegExp(parse(entry.pattern), entry.flags)

@@ -574,18 +574,6 @@ fn scan_database_root(database: &Value, collector: &mut GraphCollector<'_>) -> R
         database.get("customBackground"),
         object(&[("field", json_string("customBackground"))]),
     );
-    for (index, preset) in optional_array(database, "appearancePresets")
-        .iter()
-        .enumerate()
-    {
-        collector.optional(
-            owner,
-            format!("$.appearancePresets[{index}].customBackground"),
-            "asset",
-            preset.get("customBackground"),
-            object(&[("field", json_string("customBackground"))]),
-        );
-    }
     for (index, module_id) in optional_array(database, "enabledModules")
         .iter()
         .enumerate()
@@ -1500,7 +1488,7 @@ fn display_template(value: Option<&Value>) -> String {
     }
 }
 
-fn is_external_asset_key(key: &str) -> bool {
+pub(crate) fn is_external_asset_key(key: &str) -> bool {
     let lowercase = key.to_ascii_lowercase();
     [
         "http:", "https:", "data:", "blob:", "file:", "content:", "tauri:",
@@ -2263,10 +2251,6 @@ mod tests {
             "selectedPersona": 0,
             "userIcon": "root-icon",
             "customBackground": "data:image/png;base64,AA==",
-            "appearancePresets": [{
-                "name": "Alt",
-                "customBackground": "appearance-bg"
-            }],
             "characterOrder": [{
                 "id": "folder-main",
                 "data": ["character-main"],
@@ -2291,7 +2275,6 @@ mod tests {
         });
         let payloads = [
             "root-icon",
-            "appearance-bg",
             "folder-file",
             "module-asset",
             "module-icon",
@@ -2353,16 +2336,15 @@ mod tests {
             vec![
                 ("root", 0, "asset", "root-icon"),
                 ("root", 1, "asset", "data:image/png;base64,AA=="),
-                ("root", 2, "asset", "appearance-bg"),
-                ("root", 3, "module", "module-main"),
-                ("root", 4, "preset", "preset-main"),
-                ("root", 5, "persona", "persona-main"),
-                ("root", 6, "loadout", "loadout-main"),
+                ("root", 2, "module", "module-main"),
+                ("root", 3, "preset", "preset-main"),
+                ("root", 4, "persona", "persona-main"),
+                ("root", 5, "loadout", "loadout-main"),
                 ("folder", 0, "asset", "data:image/png;base64,AA=="),
                 ("folder", 1, "asset", "folder-file"),
                 ("folder", 2, "character", "character-main"),
                 ("folder", 3, "inlay", "folder-inlay"),
-                ("root", 7, "inlay", "root-inlay"),
+                ("root", 6, "inlay", "root-inlay"),
                 ("module", 0, "asset", "module-asset"),
                 ("module", 1, "asset", "module-icon"),
                 ("module", 2, "inlay", "module-inlay"),
@@ -2397,7 +2379,7 @@ mod tests {
         );
         assert_eq!(
             result.reference_graph_sha256,
-            "c041a6ce86d4229ce909ddb586796d21bf0836a2c3ab76826d71effc27b8bb1c"
+            "661a3aa9eed8faf0355e53097c7292f548a11a4085140e20cefc37a55491d227"
         );
     }
 
