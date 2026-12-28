@@ -545,12 +545,16 @@ mod tests {
     fn runs_that_a_stage_compares_keep_their_result() {
         let (upper, digits) = (run(0, 1, 5000), run(2, 2, 5000));
         let lower = upper.to_ascii_lowercase();
+        // The only `/` and `+` are where a mark stands.
+        let letters = run(1, 3, 2500);
+        let [slash, plus] = ['/', '+'].map(|special| format!("{letters}{special}{letters}"));
         let sources = [
             format!("[{upper}]: /x 'title'\n\n[{upper}] and [{lower}] and [{digits}]"),
             format!("[{lower}]: /x\n[{upper}]: /y\n\n[a][{upper}]"),
             format!("Qheld0000000000 5168656c6430303030303030303030 {upper}\n\n<style>.a{{x:Qheld0000000000{digits}}}</style>"),
             format!("<Thoughts>first {upper}\nsecond {digits} third"),
             format!("<Thoughts>{upper}</Thoughts><Thoughts>{digits}</Thoughts> \"{upper}\" '{digits}'"),
+            format!("<{slash}> <{plus}> <{letters}{letters}> <a {slash}=1> <a {plus}=1> <{slash}@a.test> <a@{plus}.test> <a href={slash}>"),
             format!("{{{{inlay::{upper}}}}} {{{{inlayed::a{digits}}}}} {{{{img::{upper}}}}} {{{{raw::x}}}}"),
         ];
         for source in &sources { for choice in 0..24 { compare(choice, source).unwrap_or_else(|error| panic!("{error}")); } }

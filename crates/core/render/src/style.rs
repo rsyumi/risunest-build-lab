@@ -280,6 +280,17 @@ mod tests {
         });
     }
 
+    /// An image in a sheet, as the hex that the page reads back from its element.
+    #[test]
+    fn a_sheet_with_a_large_image_is_scoped_within_the_memory_of_a_session() {
+        let budget = cases::budget(64 << 20);
+        let data = cases::run(0, 7, 7 << 20);
+        let payload = hex(&format!(".a {{ background: url(data:image/png;base64,{data}) }}"), &budget);
+        let table = style_table(&[payload], true, &budget).expect("within the budget");
+        let scoped = table[0].outcome.as_ref().map(shown).expect("an outcome").1;
+        cases::same(&scoped, &format!(".chattext .a{{background:url(data:image/png;base64,{data});}}")).unwrap_or_else(|error| panic!("{error}"));
+    }
+
     /// The library reads a token past the end of these selectors, and JavaScript throws a `TypeError` whose text
     /// names engine internals; the port fails with texts of its own.
     #[test]

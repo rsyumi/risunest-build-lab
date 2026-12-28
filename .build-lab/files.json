@@ -2067,8 +2067,8 @@
     {
       "path": "benchmarks/rust-core-oracles/render-pipeline.cases.mjs",
       "mode": "100644",
-      "bytes": 20068,
-      "sha256": "91beba568334e09aedc2de591e9a7e34751e5770a1a0cb21af8059937db2a41a"
+      "bytes": 20074,
+      "sha256": "a09f7a090811d27d004a20aeb3541a853de6af703e4e1dcfec70c3573740063c"
     },
     {
       "path": "benchmarks/rust-core-oracles/render-pipeline.oracle.test.ts",
@@ -4989,8 +4989,8 @@
     {
       "path": "crates/core/render/src/highlight.rs",
       "mode": "100644",
-      "bytes": 7714,
-      "sha256": "2c3547a3e76756d646060b680459e2a4384e8b08b5af01ec9856724b2b6160b7"
+      "bytes": 7749,
+      "sha256": "71011038868fb824ebf4fcd5a5dce005fb9bff18527d2e06d2f3b428d0171b1a"
     },
     {
       "path": "crates/core/render/src/html.rs",
@@ -5037,8 +5037,8 @@
     {
       "path": "crates/core/render/src/pipeline.rs",
       "mode": "100644",
-      "bytes": 30631,
-      "sha256": "e9ec1e0b672b4b6b650f931bbdf185ff3036571a0497676ea84b096cf989079d"
+      "bytes": 30962,
+      "sha256": "3fe61bc03700d28fc62dcbf3cf8d737b6323580e89bd286b61660d35d76504f4"
     },
     {
       "path": "crates/core/render/src/punycode.rs",
@@ -5067,8 +5067,8 @@
     {
       "path": "crates/core/render/src/style.rs",
       "mode": "100644",
-      "bytes": 14871,
-      "sha256": "42ac7ec2c7a4d9757fb07e3edcccff2c37c11c53b734d6ee15914b199053894e"
+      "bytes": 15565,
+      "sha256": "7a6ccd77b6f209ca73f9ce256ccdbf7359f19b7073ea0682c7a143845ef319d5"
     },
     {
       "path": "crates/core/render/src/tables.rs",
@@ -34959,14 +34959,14 @@
     {
       "path": "tests/fixtures/rust-core/render/pipeline.cases.json",
       "mode": "100644",
-      "bytes": 77094,
-      "sha256": "f58392b63104aeb27b70002bdf35495896a5be4d93440f612abcac13b1faf161"
+      "bytes": 77100,
+      "sha256": "3adbc230ba0385d61372c99377f84a2e7a569a23f809d208446a5c21a9a08775"
     },
     {
       "path": "tests/fixtures/rust-core/render/pipeline.expected.json",
       "mode": "100644",
-      "bytes": 123573,
-      "sha256": "fcc486135323e27d2161a8ba9b6453299b8183228694a2054c4122171eeb6498"
+      "bytes": 250071,
+      "sha256": "dc2e9e383a6609d4370d272ab16c970e42991d410f7a71b806dc94fd76c61410"
     },
     {
       "path": "tests/fixtures/rust-core/render/post-sanitize.cases.json",

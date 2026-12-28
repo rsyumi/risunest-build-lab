@@ -161,7 +161,7 @@ runs('style', `<style>.a { background: url(${png(0)}) } .@run3@ { x: @run2@ }</s
 runs('thoughts', '<Thoughts>plan @run0@\n\n@run1@</Thoughts>**a** <tool_call>tsearch@run0@{}</tool_call>', { thoughtMode: 'collapsed' })
 runs('thoughts-recent', '**a**\n<Thoughts>plan @run0@\none\ntwo @run1@ tail', { thoughtMode: 'recent' })
 runs('thoughts-recent-end', '<Thoughts>one\n@run0@', { thoughtMode: 'recent' })
-runs('math', 'a $$@run0@+x$$ b $$\\text{@run1@}$$')
+runs('math', 'a $$\\text{@run0@}$$ b $$\\text{@run1@}$$')
 runs('inlays', '{{inlay::i1}} @run0@ {{inlayed::@run1@}} {{inlay::@run0@}}', { inlays: [image('i1')] })
 runs('back', `x {{bg::wall}} <img src="${png(0)}">`, { mode: 'back', character: character() })
 runs('scripts', 'SWAP **a** {{img::wall}} "said"', {
