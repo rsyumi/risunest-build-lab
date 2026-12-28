@@ -381,6 +381,32 @@ describe('SaveCoordinator', () => {
             })
         }
 
+        it('captures a windowed recovery prefix without loading history and preserves a later journal suffix', () => {
+            const harness = makeWindowedHarness({ totalMessages: 10_000 })
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0, sessionVersion: 1,
+                start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] })
+            const captured = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(captured.originalMessageCount).toBe(10_000)
+            expect(captured.messageCount).toBe(10_001)
+            expect(captured.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Captured append' }] }])
+            expect(captured.isCurrent()).toBe(true)
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 2, totalMessages: 10_001 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 1, sessionVersion: 2,
+                start: 10_000, deleteCount: 1, messages: [{ role: 'user', data: 'Later edit of inserted row' }] })
+            expect(captured.isCurrent()).toBe(false)
+            expect(() => captured.assertPrefixCurrent()).not.toThrow()
+            expect(captured.ranges[0].messages[0].data).toBe('Captured append')
+            // The later edit rewrites only the row the captured entry inserted, so it folds into that entry.
+            const later = harness.coordinator.captureReceiveConversationEdits('char-a', 'two', 2)
+            expect(later.ranges).toEqual([{ start: 10_000, deleteCount: 0, messages: [{ role: 'user', data: 'Later edit of inserted row' }] }])
+            expect(later.messageCount).toBe(10_001)
+            expect(harness.readConversationWindow).not.toHaveBeenCalled()
+            expect(harness.commit).not.toHaveBeenCalled()
+            expect(harness.onPersisted).not.toHaveBeenCalled()
+            harness.coordinator.markCommittedWorkingSetRefreshRequired(2, new Error('Synthetic retained receive conflict'))
+        })
+
         it('rejects windowed adoption while ordinary dirty work is pending', () => {
             const database = makeDatabase()
             const { character: projection } = makeWindowedProjection()

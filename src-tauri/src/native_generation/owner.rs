@@ -280,8 +280,7 @@ pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult
 }
 
 /// Another device's changes arrive in steps, and the store refuses every other commit until the last one. A commit
-/// waits for it outside its segment, because renderer maintenance waits for admitted segments to end. Once the wait
-/// is over, no receive starts before the segment has ended.
+/// waits for it outside its segment, because renderer maintenance waits for admitted segments to end.
 pub(super) struct ReceiveWait { stops: Vec<Cancellation>, limit: Duration, state: Mutex<ReceiveState> }
 
 #[derive(Default)]
@@ -292,19 +291,14 @@ impl ReceiveWait {
         Arc::new(Self { stops, limit, state: Mutex::default() })
     }
 
-    // The commit answers for itself once a Stop, the limit or a failed read ends the wait. A receive that is about to
-    // start is waited for as well.
-    fn blocks(&self, store: &PersistentStore, started: Instant, starting: bool) -> bool {
-        let receive = match store.generation_blocking_receive() {
-            Ok(Some(receive)) => Some(receive),
-            Ok(None) if starting => None,
-            _ => return false,
-        };
+    // The commit answers for itself once a Stop, the limit or a failed read ends the wait.
+    fn blocks(&self, store: &PersistentStore, started: Instant) -> bool {
+        let Ok(Some(receive)) = store.generation_blocking_receive() else { return false };
         if self.stops.iter().any(Cancellation::is_cancelled) { return false; }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if receive.is_some() && state.outlived == receive { return false; }
+        if state.outlived.as_ref() == Some(&receive) { return false; }
         if started.elapsed() >= self.limit {
-            if receive.is_some() { state.outlived = receive; }
+            state.outlived = Some(receive);
             return false;
         }
         state.waited = true;
@@ -322,21 +316,16 @@ impl ReceiveWait {
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
-        let (mut saved, mut place) = (false, None);
+        let mut saved = false;
         loop {
             let (mut output, mut blocked) = (None, false);
             access.segment(&mut |store| {
                 if work.is_none() { return; }
-                let start = store.receive_start();
-                let turn = start.commit_turn(place.as_ref(), false);
-                blocked = self.blocks(store, started, turn.is_none());
+                blocked = self.blocks(store, started);
                 if blocked {
-                    if place.is_none() { place = Some(start.wait()); }
                     saved = saved || save(store);
                     return;
                 }
-                let _turn = turn.or_else(|| start.commit_turn(None, true));
-                place = None;
                 let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
                 output = work.take().map(|work| work(store, waited));
             })?;
