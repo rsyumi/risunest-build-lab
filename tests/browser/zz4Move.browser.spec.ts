@@ -8,6 +8,7 @@ const START: Record<string, (page: any) => Promise<any>> = {
     jumped: page => z(page, 'jump', 'to', 40),
     'at the end': async page => { await up(page, 0) },
     'to the end': page => z(page, 'jump', 'bottom'),
+    opened: async page => { await z(page, 'switchTo', 'b'); await settle(page, 400); await z(page, 'switchTo', 'a') },
     'new message': async page => { await up(page, 0); await z(page, 'append', [{ id: 'n', height: 160, kind: 'text' }]); await page.waitForTimeout(1000) },
 }
 const MOVE: Record<string, (page: any, end: boolean) => Promise<any>> = {

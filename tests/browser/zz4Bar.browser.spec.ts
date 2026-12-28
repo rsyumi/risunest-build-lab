@@ -2,17 +2,19 @@ import { test } from '@playwright/test'
 import { openPage, settle, z } from './zzLib'
 import { at, many, note, other, shift, up } from './zzNewLib'
 // The scroll bar and the middle button, which Chromium has only with these options.
+// Only Chromium: WebKit does not start with them.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'], args: ['--enable-blink-features=MiddleClickAutoscroll'] } })
 const START: Record<string, (page: any) => Promise<any>> = {
     scrolled: page => up(page, 900),
     reopened: async page => { await up(page, 900); await z(page, 'switchTo', 'b'); await settle(page, 400); await z(page, 'switchTo', 'a') },
     'at the end': async page => { await up(page, 0) },
     'to the end': page => z(page, 'jump', 'bottom'),
+    opened: async page => { await z(page, 'switchTo', 'b'); await settle(page, 400); await z(page, 'switchTo', 'a') },
     'new message': async page => { await up(page, 0); await z(page, 'append', [{ id: 'n', height: 160, kind: 'text' }]); await page.waitForTimeout(1000) },
 }
 const MOVE: Record<string, (page: any) => Promise<any>> = {
     'bar dragged': async page => {
-        const thumb = await page.evaluate(() => { const l = window.zz.list, b = l.getBoundingClientRect(), h = b.height * b.height / l.scrollHeight; return { x: b.right - 6, y: b.bottom + l.scrollTop / l.scrollHeight * b.height - Math.max(8, h / 2) } })
+        const thumb = await page.evaluate(() => { const l = window.zz.list, b = l.getBoundingClientRect(), h = b.height * b.height / l.scrollHeight; return { x: b.right - 2, y: b.bottom + l.scrollTop / l.scrollHeight * b.height - Math.max(8, h / 2) } })
         await page.mouse.move(thumb.x, thumb.y); await page.mouse.down()
         for (let i = 1; i <= 10; i++) { await page.mouse.move(thumb.x, thumb.y - i * 3); await page.waitForTimeout(60) }
         await page.waitForTimeout(400); await page.mouse.move(thumb.x, thumb.y - 40); await page.waitForTimeout(100); await page.mouse.up()
