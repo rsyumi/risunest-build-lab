@@ -5,7 +5,7 @@ import { answerNeed, read, wire, type WireNeed, type WireText } from '../nativeS
 import { nativeTurns } from '../nativeTurns'
 import { isTauri } from '../platform'
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from '../runtimePerformanceProfile'
-import type { Database } from '../storage/database.svelte'
+import { getDatabase, type Database } from '../storage/database.svelte'
 
 type WireOutcome = { returned: WireText, alert: WireText | null } | { threw: WireText }
 
@@ -20,6 +20,7 @@ interface WireSettings {
     translator: WireText
     inputLanguage: WireText
     aiModel: WireText
+    usePlainFetch: boolean
     deeplKey: WireText
     deeplFreeApi: boolean
     deeplxUrl: WireText | null
@@ -68,7 +69,7 @@ export function wireSettings(db: Database, translates = true): WireSettings {
     return {
         translatorType: typeof type === 'string' ? wire(type) : '',
         translator: wire(`${db.translator}`), inputLanguage: wire(`${db.translatorInputLanguage}`), aiModel: wire(`${db.aiModel}`),
-        deeplKey, deeplFreeApi, deeplxUrl, deeplxToken,
+        usePlainFetch: !!getDatabase().usePlainFetch, deeplKey, deeplFreeApi, deeplxUrl, deeplxToken,
         experimentalGoogle: !!db.useExperimentalGoogleTranslator, userAgent: wire(navigator.userAgent),
     }
 }

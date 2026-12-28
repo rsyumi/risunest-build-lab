@@ -66,7 +66,7 @@ fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(A
 
 /// The sizes that `errors.requestTooLarge` tells the user, and the limits that keep them, as parts of the real ones.
 pub(crate) const SIZE_PART: usize = 64;
-pub(crate) const PROMISED_FILES: usize = 45 * 1024 * 1024 / SIZE_PART;
+pub(crate) const PROMISED_FILES: usize = 90 * 1024 * 1024 / SIZE_PART;
 pub(crate) fn parted_limits() -> OwnerLimits {
     let mut limits = OwnerLimits::production();
     limits.transport.max_request_bytes /= SIZE_PART;
@@ -1323,8 +1323,15 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         ("mistral-small-latest", chat),
     ] {
         let reply = serde_json::to_vec(&reply).unwrap();
-        let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.clone()], End::Finish)]).await;
-        let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"requestRetrys":0,
+        // A busy provider gets the same files again.
+        let server = serve(move |_, _| {
+            let json = [("Content-Type", "application/json")];
+            let mut replies = Vec::from(["500 Internal Server Error", "503 Service Unavailable", "529 Overloaded"]
+                .map(|status| respond(status, &json, vec![br#"{"error":{"message":"Synthetic overload"}}"#.to_vec()], End::Finish)));
+            replies.push(respond("200 OK", &json, vec![reply.clone()], End::Finish));
+            replies
+        }).await;
+        let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"requestRetrys":3,"antiServerOverloads":true,
             "openAIKey":"synthetic","claudeAPIKey":"synthetic","mistralKey":"synthetic","google":{"accessToken":"synthetic","projectId":""},
             "enableCustomFlags":true,"customFlags":[0]}), None).unwrap();
         point(plan.provider_mut().unwrap(), &server.origin);
@@ -1342,10 +1349,38 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         let result = run(&mut plan, &request, context, &Cancellation::new()).await.unwrap();
         assert!(matches!(result, HostReply::Llm(Ok(_))), "{model}: {result:?}");
         let requests = server.requests();
-        let [sent] = requests.as_slice() else { panic!("{model}: expected one request") };
-        let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
-        assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
+        assert_eq!(requests.len(), 4, "{model}");
+        for sent in &requests {
+            let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
+            assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
+            assert!(sent.body == requests[0].body, "{model}: a repeat differs");
+        }
     }
+}
+
+#[tokio::test]
+async fn a_request_too_large_for_a_plugin_is_refused_with_the_size_of_a_page_call() {
+    let server = serve(|_, _| vec![respond("500 Synthetic", &[], Vec::new(), End::Finish)]).await;
+    for (model, plugins) in [
+        ("pluginmodel:::synthetic", PluginCapture { aux_providers: plugin_capture("provider").aux_providers, ..Default::default() }),
+        ("gpt4o", PluginCapture { replacer_before_request: 1, ..Default::default() }),
+        ("gpt4o", PluginCapture { body_intercepters: 1, ..Default::default() }),
+    ] {
+        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.plugins = Some(PluginCapture { settled: true, ..plugins });
+        let mut plan = plan(&json!({"subModel":model,"requestRetrys":1,"openAIKey":"synthetic","fallbackModels":{"memory":["","echo_model"]}}),
+            Some(&host)).unwrap();
+        if model == "gpt4o" { point(plan.provider_mut().unwrap(), &server.origin); }
+        let budget = budget();
+        let user = Text::from_str("Synthetic user", &budget).unwrap();
+        let port = Arc::new(HostPort::with_page_bytes(64).preparing());
+        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None,
+            plugin_port: Some(port), hypa_v3: false };
+        let request = request(&fixture("openai"), &budget);
+        let result = tokio::time::timeout(Duration::from_secs(20), run(&mut plan, &request, context, &Cancellation::new())).await.unwrap();
+        assert!(matches!(&result, Err(StageError::Limit(name)) if name == "page-request"), "{model}: {result:?}");
+    }
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]

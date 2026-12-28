@@ -1,6 +1,4 @@
 use super::operation::{StoredHistory, Target};
-use risunest_ir::{stage::StageError, Budget, Value as Ir};
-use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -190,34 +188,6 @@ pub(super) fn selected_persona<'a>(root: &'a Value, conversation: &Value) -> (Op
     let bound = conversation["bindedPersona"].as_str().filter(|id| !id.is_empty())
         .and_then(|id| personas.iter().find(|p| p["id"] == id));
     (selected, bound)
-}
-
-/// The modules that are on for the conversation, in the order they run.
-pub(super) fn conversation_modules(snapshot: &PreparationSnapshot) -> Result<Vec<&Value>, StageError> {
-    let (root, conversation) = (&snapshot.root, &snapshot.history.conversation);
-    let stored = array(&root["modules"]);
-    let embedded = selected_persona(root, conversation).1.map(|persona| &persona["embeddedModule"]).filter(|module| module.is_object());
-    // Only what the selection compares is read, since the modules can be large.
-    let entry = |(index, module): (usize, &Value)| {
-        let mut entry = json!({"index": index});
-        for field in ["id", "namespace"] {
-            if let Some(value) = module.get(field) { entry[field] = value.clone(); }
-        }
-        entry
-    };
-    let integration = protected_value(root, "moduleIntergration").unwrap_or(&snapshot.preset["moduleIntergration"]);
-    let budget = Budget::new(super::prepare::PREPARATION_LIMITS, Default::default())?;
-    let ir = |value: &Value| super::prepare::ir_value(value, 0, &budget);
-    let modules = ir(&json!({"modules": stored.iter().enumerate().map(entry).collect::<Vec<_>>(), "enabledModules": root["enabledModules"]}))?;
-    let (chat, character) = (ir(&conversation["modules"])?, ir(&snapshot.history.character["modules"])?);
-    let persona = embedded.map(|module| ir(&json!({"embeddedModule": entry((stored.len(), module))}))).transpose()?;
-    let sources = ModuleSources { root: &modules, chat_modules: Some(&chat), character_modules: Some(&character), bound_persona: persona.as_ref() };
-    let integration = integration.as_str().map(|value| ir(&value.into())).transpose()?;
-    let mut selected = Vec::new();
-    for module in select_conversation_modules_with_integration(&sources, integration.as_ref(), &budget)? {
-        if let Some(Ir::Number(index)) = module.get(b"index", &budget)? { selected.extend(stored.iter().chain(embedded).nth(*index as usize)); }
-    }
-    Ok(selected)
 }
 
 fn protected_value<'a>(root: &'a Value, field: &str) -> Option<&'a Value> {

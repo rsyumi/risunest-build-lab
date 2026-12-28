@@ -82,6 +82,7 @@ fn settings(fixture: &Value, layers: &[&Value], b: &Budget) -> WireSettings {
         translator: wire(pick("translator")),
         input_language: wire(pick("translatorInputLanguage")),
         ai_model: wire(pick("aiModel")),
+        use_plain_fetch: flag(pick("usePlainFetch")),
         deepl_key: wire(need(deepl, "key", b)),
         deepl_free_api: flag(need(deepl, "freeApi", b)),
         deeplx_url: get(deeplx, "url", b).filter(|url| !matches!(url, Value::Null)).map(wire),
@@ -329,6 +330,7 @@ fn deeplx(url: &str) -> WireSettings {
         translator: WireText::Text("ko".to_owned()),
         input_language: WireText::Text("auto".to_owned()),
         ai_model: WireText::Text("gpt".to_owned()),
+        use_plain_fetch: false,
         deepl_key: WireText::Text(String::new()),
         deepl_free_api: false,
         deeplx_url: Some(WireText::Text(url.to_owned())),
@@ -471,7 +473,7 @@ fn interleaved_sessions_share_the_google_client_and_the_cache() {
 #[test]
 fn the_wire_matches_the_route() {
     let settings = json!({
-        "translatorType": "deeplX", "translator": "ko", "inputLanguage": "auto", "aiModel": "gpt",
+        "translatorType": "deeplX", "translator": "ko", "inputLanguage": "auto", "aiModel": "gpt", "usePlainFetch": false,
         "deeplKey": "", "deeplFreeApi": false, "deeplxUrl": null, "deeplxToken": "", "experimentalGoogle": false, "userAgent": "Synthetic/1.0",
     });
     let request: TranslationRequest = serde_json::from_value(json!({

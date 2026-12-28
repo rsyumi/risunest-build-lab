@@ -6,7 +6,7 @@
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/model/providers/google.ts": "14a29107dda488c0c6835f2ff64a37f1a796b14a6c713a7e2a20672f749039dc",
     "src/ts/model/types.ts": "07b89dabeefaa051a7b90b43bbd69c597867d82610867b106f88c251b6a0cfbe",
-    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122"
+    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

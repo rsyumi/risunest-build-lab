@@ -20,7 +20,7 @@ const MAX_CACHE_BYTES: usize = 64 << 20;
 /// page runs fewer translations at once than `sessions`.
 pub(crate) const CAPS: Caps = Caps { sessions: 16, session_bytes: 16 << 20, response_bytes: 2 << 20 };
 
-/// The database fields a translation reads, and `navigator.userAgent`.
+/// The database fields a translation reads, `navigator.userAgent`, and `usePlainFetch` of the current database.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireSettings {
@@ -28,6 +28,7 @@ pub struct WireSettings {
     translator: WireText,
     input_language: WireText,
     ai_model: WireText,
+    use_plain_fetch: bool,
     deepl_key: WireText,
     deepl_free_api: bool,
     deeplx_url: Option<WireText>,
@@ -43,6 +44,7 @@ impl WireSettings {
             translator: self.translator.text(budget)?,
             input_language: self.input_language.text(budget)?,
             ai_model: self.ai_model.text(budget)?,
+            use_plain_fetch: self.use_plain_fetch,
             deepl_key: self.deepl_key.text(budget)?,
             deepl_free_api: self.deepl_free_api,
             deeplx_url: self.deeplx_url.as_ref().map(|url| url.text(budget)).transpose()?,

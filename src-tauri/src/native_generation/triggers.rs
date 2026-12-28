@@ -14,32 +14,32 @@ use risunest_ir::stage::{
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
 use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, is_text, Root}, settings::Settings};
-use risunest_regex::{engine::JsPatternEngine, runner::{OutputLimits, Untold}};
+use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock};
 
 /// The patterns of a trigger run. One past what the engine compiles acts as one that JavaScript rejects. One that a
-/// search limit stopped fails its later searches at once. The notice of `limits` tells of both, or else the reply of the run
-/// with the stops in `untold`.
-pub(crate) struct Patterns { engine: JsPatternEngine, limits: Arc<OutputLimits>, untold: Untold }
+/// search limit stopped fails its later searches at once, and `limits` give the notice of both.
+pub(crate) struct Patterns { engine: JsPatternEngine, limits: Arc<OutputLimits>, stopped: Arc<AtomicBool> }
 
 impl Patterns {
     pub(crate) fn new(limits: Option<Arc<OutputLimits>>) -> Self {
-        let limits = limits.unwrap_or_else(|| crate::render_display_regex::run_limits(None));
-        Self { engine: JsPatternEngine::default(), limits, untold: Untold::default() }
+        Self { engine: JsPatternEngine::default(), limits: limits.unwrap_or_default(), stopped: Arc::default() }
     }
 
-    pub(crate) fn with_untold(self, untold: &Untold) -> Self { Self { untold: untold.clone(), ..self } }
+    /// Set once a limit stops a pattern.
+    pub(crate) fn stopped(&self) -> Arc<AtomicBool> { self.stopped.clone() }
 }
 
 impl PatternEngine for Patterns {
     fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
         match self.engine.compile(source, flags, budget) {
-            Ok(pattern) => Ok(Box::new(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.untold.clone()))),
+            Ok(pattern) => Ok(Box::new(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.stopped.clone()))),
             Err(StageError::Unsupported(_)) => {
-                self.limits.tell(&self.untold);
+                self.stopped.store(true, Ordering::Relaxed);
+                self.limits.tell();
                 Err(StageError::Invalid(Cow::Borrowed("regex-syntax")))
             }
             Err(error) => Err(error),
@@ -47,32 +47,30 @@ impl PatternEngine for Patterns {
     }
 }
 
-/// A pattern that `limits` leave out once a search of it went past one: from then on every search fails with a limit. A search
-/// that ran out of time in an earlier run fails for its text alone.
+/// A pattern that `limits` leave out once a search of it went past one: from then on every search fails with a limit.
 pub(super) struct LimitedPattern {
     pattern: Box<dyn Pattern + Send>,
     source: Vec<u16>,
     flags: String,
     limits: Arc<OutputLimits>,
-    untold: Untold,
+    stopped: Arc<AtomicBool>,
 }
 
 impl LimitedPattern {
-    pub(super) fn new(pattern: Box<dyn Pattern + Send>, source: &Text, flags: &Text, limits: Arc<OutputLimits>, untold: Untold) -> Self {
-        Self { pattern, source: source.units().collect(), flags: String::from_utf16_lossy(&flags.units().collect::<Vec<_>>()), limits, untold }
+    pub(super) fn new(pattern: Box<dyn Pattern + Send>, source: &Text, flags: &Text, limits: Arc<OutputLimits>, stopped: Arc<AtomicBool>) -> Self {
+        Self { pattern, source: source.units().collect(), flags: String::from_utf16_lossy(&flags.units().collect::<Vec<_>>()), limits, stopped }
     }
 }
 
 impl Pattern for LimitedPattern {
     fn exec_units(&self, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        let later = last_index > 0;
-        if self.limits.skips_pattern(&self.source, &self.flags, input, later, &self.untold) {
-            return Err(StageError::Limit(Cow::Borrowed("regex-left-out")));
+        if self.limits.skips_pattern(&self.source, &self.flags) { return Err(StageError::Limit(Cow::Borrowed("regex-left-out"))); }
+        let found = self.pattern.exec_units(input, last_index, budget);
+        if matches!(&found, Err(StageError::Limit(name)) if name.starts_with("regex-")) {
+            self.stopped.store(true, Ordering::Relaxed);
+            self.limits.record_pattern(&self.source, &self.flags);
         }
-        self.pattern.exec_units(input, last_index, budget).inspect_err(|error| {
-            if !matches!(error, StageError::Limit(name) if name.starts_with("regex-")) { return; }
-            self.limits.record_pattern(&self.source, &self.flags, input, later, error, &self.untold);
-        })
+        found
     }
     fn group_names(&self) -> &[(Text, usize)] { self.pattern.group_names() }
 }

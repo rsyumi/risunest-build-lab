@@ -2244,7 +2244,7 @@ fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreRe
         ("character", [id]) => vec![vec!["exists", "conversation", id], vec!["archive", id], vec!["character", id],
             vec!["conversation", id], vec!["messages", id], vec!["order", "conversations", id]],
         ("conversation", [character, id]) => vec![vec!["conversation", character, id], vec!["messages", character, id]],
-        (kind @ ("preset" | "persona" | "appearance-preset"), [id]) => vec![vec![kind, id]],
+        (kind @ ("preset" | "persona"), [id]) => vec![vec![kind, id]],
         (kind, [id]) => vec![vec!["record", kind, id]],
         _ => Vec::new(),
     };

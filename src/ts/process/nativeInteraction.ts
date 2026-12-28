@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
+import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { getDatabase } from '../storage/database.svelte'
 import { getEffectivePresetId } from '../storage/effectiveIdentityState'
-import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd, type NativeLuaNotice } from '../storage/nativeGeneration'
+import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd } from '../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -17,12 +18,10 @@ import { isConversationStop } from './conversationStop'
 import { holdScriptRun } from './generationBackground'
 import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
-import { holdFollowUp } from './leftFollowUps'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
-import { showScriptErrors } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { reserveUserGeneration } from './userGeneration'
 import type { CommandGeneration } from './command'
@@ -55,8 +54,8 @@ interface InteractionEnd {
     readonly redraw?: readonly (number | string | null)[]
     /** The text of a composer send as its listeners left it. */
     readonly text?: string
-    /** The errors of the `editInput` listeners. */
-    readonly listenerNotice?: NativeLuaNotice
+    /** The error of an `editInput` listener, with its line. */
+    readonly listenerError?: string
     /** The arguments of the `/multisend` commands that ran, for this page to send in order. */
     readonly sends?: readonly string[]
 }
@@ -134,12 +133,6 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const authorityEpoch = runtime.getStorageAuthorityEpoch()
     const isCurrent = () => runtime.getStorageAuthorityEpoch() === authorityEpoch && isSelected(runtime, selection)
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
-    let regexTimedOut = false
-    const exchange = async (command: string, payload: Record<string, unknown>) => {
-        const reply = await ask(command, payload)
-        if ((reply.kind === 'done' || reply.kind === 'committed') && reply.end?.regexTimedOut) regexTimedOut = true
-        return reply
-    }
     const halt = (how: 'stop' | 'leave') => retryNativeEnd(() => invoke(STATUS, { operation, halt: how, waitMs: 0 })).catch(() => {})
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
         // Beside a native send the step is stored on what the send stored last.
@@ -153,7 +146,7 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 const request = { operation, characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority, step: step() }
                 expectedRevision = call.expectedRevision
-                return exchange(COMMAND, { request })
+                return ask(COMMAND, { request })
             })
         } catch (error) {
             if (expectedRevision === null) throw error
@@ -208,14 +201,12 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 if (refused) await new Promise(resolve => setTimeout(resolve, refused * 50))
                 reply = await store(() => ({ kind: 'commit', segment }))
             } else if (reply.kind === 'pending' || reply.kind === 'committed') {
-                reply = await exchange(STATUS, { operation, halt: null, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS })
+                reply = await ask(STATUS, { operation, halt: null, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS })
                 requireCurrent()
             } else throw failure(reply)
         }
     } finally {
         signal?.removeEventListener('abort', stop)
-        // Native tells this once, so it is shown also when the chat was left meanwhile.
-        if (regexTimedOut) noticeRegexTimeout()
         if (open) await halt('leave')
         page.stop()
     }
@@ -225,8 +216,9 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
 function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
     if (isCurrent()) {
         applyScriptRedraws(end.redraw ?? [])
-        showScriptErrors(language.risuNest.luaInputError, end.listenerNotice)
         if (end.timedOut) noticeScriptTimeout(false)
+        if (end.regexTimedOut) noticeRegexTimeout()
+        if (end.listenerError !== undefined) alertStore.set({ type: 'error', msg: `${language.risuNest.luaInputError}\n${end.listenerError}` })
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed
@@ -249,18 +241,14 @@ async function sendLeft(runtime: PersistentDataRuntime, selection: Selection, se
         finally { reservation.release() }
     }
     const { multiSend } = await import('./multiSend')
-    for (const [index, text] of sends.entries()) {
+    for (const text of sends) {
         const target = runtime.captureSelectedConversationTarget()
         if (!target || generation.signal.aborted || !isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
         let complete
         try { complete = await runtime.acquireCompleteConversation('chat-multisend', target) }
         catch (error) { throw error instanceof SelectedConversationPromotionStaleError ? new ConversationSessionInactiveError() : error }
-        const releaseRest = index < sends.length - 1 ? holdFollowUp('multisend') : undefined
         try { if (await multiSend(text, generation, true) !== 'sent') throw new ConversationSessionInactiveError() }
-        finally {
-            releaseRest?.()
-            complete.release()
-        }
+        finally { complete.release() }
     }
 }
 
