@@ -1,4 +1,3 @@
-import { hasCbsSyntax } from '../parser/cbsSyntax'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { PersistentStorageQuotaError } from './persistentDataStore'
 import isEqual from 'lodash/isEqual'
@@ -67,7 +66,6 @@ const DATABASE_VERSION = 1
 const DATABASE_SCHEMA_ID = 'risunest-persistent-data-v1'
 const MESSAGE_PAGE_SIZE = 128
 const SNAPSHOT_LEASE_TTL_MS = 24 * 60 * 60 * 1000
-const CURRENT_REVISION_ATTEMPTS = 3
 const MAX_INDEX_VALUE = Number.MAX_SAFE_INTEGER
 // Add every generation-scoped record family here so lease COW and cleanup cannot omit it.
 const INDEXED_GENERATION_STORE_NAMES = [
@@ -721,7 +719,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     ...(role === undefined ? {} : { role }),
                     ...(disabled === undefined ? {} : { disabled }),
                     parserInert: typeof data === 'string'
-                        && !hasCbsSyntax(data)
+                        && !data.includes('{{')
                         && !data.includes('}}')
                         && !data.includes('<Thoughts>')
                         && !data.includes('</Thoughts>'),
@@ -1188,17 +1186,6 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         return projectSelectionIndexes(result)
     }
 
-    /** Another tab can commit between the two steps, so a few newer revisions are followed. */
-    async acquireCurrentRevision(): Promise<PersistentRevisionLease> {
-        for (let attempt = 1; ; attempt++) {
-            try {
-                return await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                if (!(error instanceof RevisionConflictError) || attempt >= CURRENT_REVISION_ATTEMPTS) throw error
-            }
-        }
-    }
-
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
         const database = this.requireDatabase()
         const lease = `snapshot-${revision}-${globalThis.crypto.randomUUID()}`
@@ -1432,7 +1419,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                             ...(role === undefined ? {} : { role }),
                             ...(disabled === undefined ? {} : { disabled }),
                             parserInert: typeof data === 'string'
-                                && !hasCbsSyntax(data)
+                                && !data.includes('{{')
                                 && !data.includes('}}')
                                 && !data.includes('<Thoughts>')
                                 && !data.includes('</Thoughts>'),

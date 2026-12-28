@@ -136,16 +136,19 @@ describe('fetchTauriHttpStream', () => {
             },
         })
         pluginFetch.mockResolvedValue(pluginResponse(upstream))
+        const onChunk = vi.fn()
 
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/stream',
             method: 'GET',
             headers: {},
+            onChunk,
         })
         expect(pulls).toBe(1)
 
         const reader = response.body!.getReader()
         expect(await reader.read()).toEqual({ done: false, value: chunks[0] })
+        expect(onChunk).toHaveBeenCalledExactlyOnceWith(chunks[0])
         await Promise.resolve()
         await Promise.resolve()
         expect(pulls).toBeLessThanOrEqual(2)
@@ -155,6 +158,7 @@ describe('fetchTauriHttpStream', () => {
         expect(pulls).toBe(pullsAfterFirstRead)
 
         expect(await reader.read()).toEqual({ done: false, value: chunks[1] })
+        expect(onChunk).toHaveBeenNthCalledWith(2, chunks[1])
         await Promise.resolve()
         expect(pulls).toBe(pullsAfterFirstRead + 1)
         const pullsAfterSecondRead = pulls
@@ -163,6 +167,7 @@ describe('fetchTauriHttpStream', () => {
         expect(pulls).toBe(pullsAfterSecondRead)
 
         expect(await reader.read()).toEqual({ done: false, value: chunks[2] })
+        expect(onChunk).toHaveBeenNthCalledWith(3, chunks[2])
         await Promise.resolve()
         expect(pulls).toBe(pullsAfterSecondRead + 1)
         await reader.cancel()
@@ -190,6 +195,7 @@ describe('fetchTauriHttpStream', () => {
                 },
             }, { highWaterMark: 0 }))
         })
+        const onFinish = vi.fn()
 
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/timeout',
@@ -197,6 +203,7 @@ describe('fetchTauriHttpStream', () => {
             headers: {},
             signal: caller.controller.signal,
             idleTimeoutMs: 25,
+            onFinish,
         })
         expect(effectiveSignal).not.toBe(caller.controller.signal)
         expect(effectiveSignal?.aborted).toBe(false)
@@ -221,6 +228,7 @@ describe('fetchTauriHttpStream', () => {
         await expect(stalled).rejects.toBe(cancellationError)
         expect(vi.getTimerCount()).toBe(0)
         expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('defaults the inactivity window to ten minutes when unspecified', async () => {
@@ -235,11 +243,13 @@ describe('fetchTauriHttpStream', () => {
                 },
             }, { highWaterMark: 0 }))
         })
+        const onFinish = vi.fn()
 
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/stalled',
             method: 'GET',
             headers: {},
+            onFinish,
         })
         const reader = response.body!.getReader()
         const pendingRead = reader.read()
@@ -252,6 +262,7 @@ describe('fetchTauriHttpStream', () => {
         expect((effectiveSignal?.reason as DOMException).name).toBe('TimeoutError')
         await expect(pendingRead).rejects.toBe(cancellationError)
         expect(vi.getTimerCount()).toBe(0)
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('a nonpositive explicit timeout disables the inactivity timer', async () => {
@@ -290,6 +301,7 @@ describe('fetchTauriHttpStream', () => {
                 }
                 signal.addEventListener('abort', () => reject(cancellationError), { once: true })
             }))
+            const onFinish = vi.fn()
             const pending = fetchTauriHttpStream({
                 url: 'https://example.test/pending',
                 method: 'POST',
@@ -297,6 +309,7 @@ describe('fetchTauriHttpStream', () => {
                 body: new Uint8Array([3]),
                 signal: caller.controller.signal,
                 idleTimeoutMs: 100,
+                onFinish,
             })
             if (!alreadyAborted) caller.controller.abort()
 
@@ -307,6 +320,7 @@ describe('fetchTauriHttpStream', () => {
             if (!alreadyAborted) {
                 expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
             }
+            expect(onFinish).toHaveBeenCalledOnce()
         }
     })
 
@@ -326,11 +340,13 @@ describe('fetchTauriHttpStream', () => {
                 },
             }, { highWaterMark: 0 }))
         })
+        const onFinish = vi.fn()
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/abort-body',
             method: 'GET',
             headers: {},
             signal: caller.controller.signal,
+            onFinish,
         })
         const reader = response.body!.getReader()
         expect(await reader.read()).toMatchObject({ value: new Uint8Array([1]) })
@@ -338,6 +354,7 @@ describe('fetchTauriHttpStream', () => {
         caller.controller.abort()
         await expect(reader.read()).rejects.toBe(cancellationError)
         expect(pulls).toBe(1)
+        expect(onFinish).toHaveBeenCalledOnce()
         expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
     })
 
@@ -350,17 +367,20 @@ describe('fetchTauriHttpStream', () => {
             },
             cancel,
         }, { highWaterMark: 0 })))
+        const onFinish = vi.fn()
 
         await fetchTauriHttpStream({
             url: 'https://example.test/discarded',
             method: 'GET',
             headers: {},
             signal: caller.controller.signal,
+            onFinish,
         })
         caller.controller.abort()
         await Promise.resolve()
 
         expect(cancel).toHaveBeenCalledOnce()
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('forwards downstream cancellation and finalizes once', async () => {
@@ -376,12 +396,14 @@ describe('fetchTauriHttpStream', () => {
             cancel,
         }, { highWaterMark: 0 })
         pluginFetch.mockResolvedValue(pluginResponse(upstream))
+        const onFinish = vi.fn()
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/cancel',
             method: 'GET',
             headers: {},
             signal: caller.controller.signal,
             idleTimeoutMs: 1000,
+            onFinish,
         })
         const reader = response.body!.getReader()
         await reader.read()
@@ -392,6 +414,7 @@ describe('fetchTauriHttpStream', () => {
         expect(pulls).toBe(1)
         expect(vi.getTimerCount()).toBe(0)
         expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('preserves a body read error and response metadata', async () => {
@@ -401,15 +424,18 @@ describe('fetchTauriHttpStream', () => {
                 throw sentinel
             },
         }, { highWaterMark: 0 }), { status: 206, statusText: 'Partial Content' }))
+        const onFinish = vi.fn()
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/error',
             method: 'GET',
             headers: {},
+            onFinish,
         })
 
         expect(response.status).toBe(206)
         expect(response.statusText).toBe('Partial Content')
         await expect(response.body!.getReader().read()).rejects.toBe(sentinel)
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('preserves a fetch error and finalizes once', async () => {
@@ -417,6 +443,7 @@ describe('fetchTauriHttpStream', () => {
         const caller = trackedSignal()
         const sentinel = new Error('fetch failed')
         pluginFetch.mockRejectedValue(sentinel)
+        const onFinish = vi.fn()
 
         await expect(fetchTauriHttpStream({
             url: 'https://example.test/fetch-error',
@@ -424,26 +451,31 @@ describe('fetchTauriHttpStream', () => {
             headers: {},
             signal: caller.controller.signal,
             idleTimeoutMs: 1000,
+            onFinish,
         })).rejects.toBe(sentinel)
 
         expect(vi.getTimerCount()).toBe(0)
         expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('returns a null-body response unchanged and finalizes immediately', async () => {
         const response = pluginResponse(null, { status: 204 })
         pluginFetch.mockResolvedValue(response)
+        const onFinish = vi.fn()
 
         const result = await fetchTauriHttpStream({
             url: 'https://example.test/no-content',
             method: 'DELETE',
             headers: {},
             body: new Uint8Array([1, 2, 3]),
+            onFinish,
         })
 
         expect(result).toBe(response)
         expect(result.body).toBeNull()
         expect(pluginFetch.mock.calls[0][1].body).toEqual(new Uint8Array([1, 2, 3]))
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 
     test('finalizes once after normal EOF and remains finalized after cancellation', async () => {
@@ -455,12 +487,14 @@ describe('fetchTauriHttpStream', () => {
                 controller.close()
             },
         }, { highWaterMark: 0 })))
+        const onFinish = vi.fn()
         const response = await fetchTauriHttpStream({
             url: 'https://example.test/complete',
             method: 'GET',
             headers: {},
             signal: caller.controller.signal,
             idleTimeoutMs: 1000,
+            onFinish,
         })
 
         const reader = response.body!.getReader()
@@ -469,5 +503,6 @@ describe('fetchTauriHttpStream', () => {
         await reader.cancel('after completion')
         expect(vi.getTimerCount()).toBe(0)
         expect(caller.remove).toHaveBeenCalledWith('abort', expect.any(Function))
+        expect(onFinish).toHaveBeenCalledOnce()
     })
 })
