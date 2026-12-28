@@ -83,6 +83,13 @@ export async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: { tts
 /** Speaks the prepared text through a service. Web Speech and VITS voices speak on the device in every build. */
 export type RequestSpeech = (character: character, db: Database, text: string) => Promise<void>
 
+/** The part of `text` that the character speaks. */
+export function spokenText(character: character, text: string): string {
+    text = text.replace(/\*/g,'')
+    if(!character.ttsReadOnlyQuoted) return text
+    return (text.match(/["「](.*?)["」]/g) ?? []).map(match => match.slice(1, -1)).join("")
+}
+
 export async function sayTTSWith(request: RequestSpeech, character: character, text: string) {
     return holdModelCall(() => sayTTSUnderHold(request, character, text))
 }
@@ -100,17 +107,7 @@ async function sayTTSUnderHold(request: RequestSpeech, character:character,text:
         }
     
         let db = getDatabase()
-        text = text.replace(/\*/g,'')
-    
-        if(character.ttsReadOnlyQuoted){
-            const matches = text.match(/["「](.*?)["」]/g)
-            if(matches && matches.length > 0){
-                text = matches.map(match => match.slice(1, -1)).join("");
-            }
-            else{
-                text = ''
-            }
-        }
+        text = spokenText(character, text)
 
         const beforeResult = await runHookPipeline<BeforeTTSContext, BeforeTTSResult>(
             getTTSPreprocessors(),

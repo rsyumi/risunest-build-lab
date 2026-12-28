@@ -1,7 +1,7 @@
 import { get, toStore } from 'svelte/store'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
-import { alertError, alertStore, alertToast } from '../alert'
+import { alertError, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
 import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
@@ -29,6 +29,7 @@ import { newInlayMetadata } from './files/inlays'
 import { isNativeLiveReplyOnScreen } from './nativeLiveReply.svelte'
 import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
+import { createScriptErrorWindow } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
 import { interruptedMessage, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
@@ -339,7 +340,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<string>()
+    const luaErrorWindows = [createScriptErrorWindow(), createScriptErrorWindow(), createScriptErrorWindow()]
+    const reportedLuaTimeouts = new Set<number>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -491,30 +493,25 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         while (shownToolAlerts < alerts.length) alertError(alerts[shownToolAlerts++])
         if (signal?.aborted) return current
         const regexTimeout = current.regexTimeoutNotice && !reportedRegexTimeout
-        let combineTimeouts = false
         const notices = [
-            ['editRequest', current.luaRequestNotice, language.risuNest.luaRequestError],
-            ['editOutput', current.luaOutputNotice, language.risuNest.luaOutputError],
-            ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
+            [current.luaRequestNotice, language.risuNest.luaRequestError],
+            [current.luaOutputNotice, language.risuNest.luaOutputError],
+            [current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
-        for (const [phase, notice, message] of notices) {
-            // The error of a phase can follow its time limit.
-            const report = notice && `${phase}:${notice.kind}`
-            if (!report || reportedLuaNotices.has(report)) continue
-            reportedLuaNotices.add(report)
-            try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
-                else if (regexTimeout) combineTimeouts = true
-                else noticeScriptTimeout(false)
-            } catch (error) { console.error(error) }
-        }
-        if (regexTimeout) {
-            reportedRegexTimeout = true
-            try {
-                if (combineTimeouts) alertToast(`${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}`)
-                else noticeRegexTimeout()
-            } catch (error) { console.error(error) }
-        }
+        let scriptTimeout = false
+        notices.forEach(([notice, title], step) => {
+            try { luaErrorWindows[step](title, notice) } catch (error) { console.error(error) }
+            if (!notice?.timedOut || reportedLuaTimeouts.has(step)) return
+            reportedLuaTimeouts.add(step)
+            scriptTimeout = true
+        })
+        // A window takes the place of a notice that was shown before it.
+        if (regexTimeout) reportedRegexTimeout = true
+        try {
+            if (scriptTimeout && regexTimeout) alertToast(`${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}`)
+            else if (scriptTimeout) noticeScriptTimeout(false)
+            else if (regexTimeout) noticeRegexTimeout()
+        } catch (error) { console.error(error) }
         return current
     }
     // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
@@ -689,7 +686,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const leaveStalled = (stalled: NativeGenerationStatus) => {
         runtime.followStalledNativeGeneration(stalled)
         options.onRerollOwner?.(ticket)
-        return { completed: false as const, error: stalledRecoveryMessage() }
+        return { completed: false as const, error: stalledRecoveryMessage(stalled.replyKept ? 'stalled-reply' : 'stalled') }
     }
     try {
         // The reply could not be stored either, so end the send before its request.
@@ -1013,7 +1010,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
             // The page is free, so only a send that an ended process left can still hold the conversation.
-            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage())
+            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage(runtime.getStalledNativeSend(target) ?? 'stalled'))
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
                 const code = error.message.slice('native-generation:'.length)
                 const message = reservationFailureMessage(code)

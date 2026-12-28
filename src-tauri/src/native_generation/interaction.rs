@@ -32,7 +32,7 @@ use super::{
 use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
 use crate::native_script::cloned_field;
-use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink};
+use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use crate::persistent_store::generation::{self, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
@@ -45,7 +45,6 @@ use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, L
 use risunest_ir::writes::Writes;
 use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
-use risunest_regex::runner::Untold;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, LuaSource, SimilaritySearch, TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -123,9 +122,9 @@ pub(crate) struct End {
     /// The text of [`Action::Input`] as its listeners leave it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The error of an `editInput` listener. The others went on without it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub listener_error: Option<String>,
+    /// The errors of the `editInput` listeners. The others went on without them.
+    #[serde(skip_serializing_if = "ScriptNotice::is_empty")]
+    pub listener_notice: ScriptNotice,
     /// The arguments of the `/multisend` commands, which the page sends in order once the run's writes are stored. None
     /// remains after a stop.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -645,7 +644,7 @@ struct Handler { trigger: usize, code: Text, low_level: bool }
 struct Listeners { codes: Vec<(Text, bool)>, text: String }
 
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, untold: Untold, cut: DependencyCut, input: Option<Listeners> },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, regex_stopped: Arc<AtomicBool>, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
@@ -755,8 +754,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let untold = Untold::default();
-            let patterns = triggers::Patterns::new(None).with_untold(&untold);
+            let patterns = triggers::Patterns::new(None);
+            let regex_stopped = patterns.stopped();
             let run = TriggerRun::new(trigger, text, counter, patterns, runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls().with_loop_pauses();
             let run = if searches {
@@ -764,7 +763,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                     env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
                 run.with_similarity(search)
             } else { run };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), untold, cut: runtime.cut.clone(), input: listeners }, records, ran });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), regex_stopped, cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
@@ -845,7 +844,7 @@ struct Thread {
     ledger: Ledger,
     rows: Option<Vec<Value>>,
     timed_out: Arc<AtomicBool>,
-    listener_error: Arc<Mutex<Option<String>>>,
+    listener_notice: Arc<Mutex<ScriptNotice>>,
     /// A script made a paid call after Stop, which failed.
     refused: bool,
     sends: Vec<String>,
@@ -881,10 +880,10 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
         let Program { work, mut records, ran } = program;
-        let (mut text, mut untold) = (None, Untold::default());
+        let (mut text, mut regex_stopped) = (None, Arc::default());
         let verdict = match work {
-            Work::Trigger { request, run, untold: met, cut, input } => {
-                untold = met;
+            Work::Trigger { request, run, regex_stopped: stopped, cut, input } => {
+                regex_stopped = stopped;
                 match self.trigger(request, *run, cut, &mut records)
                     .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
                     Ok(edited) => { text = edited; Verdict::Whole(None) }
@@ -901,8 +900,9 @@ impl Thread {
         let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
-            listener_error: self.listener_error.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
+        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire),
+            regex_timed_out: regex_stopped.load(Ordering::Relaxed), text,
+            listener_notice: self.listener_notice.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
             Verdict::WithoutMessages(StageError::Cancelled) => return Outcome::End(End::stopped()),
@@ -910,7 +910,6 @@ impl Thread {
             Verdict::WithoutMessages(error) if !self.ledger.acted => return Outcome::Declined(failure_name(&error)),
             Verdict::WithoutMessages(error) => { end.failed = Some(failure_name(&error)); false }
         };
-        end.regex_timed_out = untold.tell();
         if !whole { self.rows = None; }
         end.redraw = std::mem::take(&mut self.ledger.redraw);
         let rows = self.rows.take().filter(|rows| *rows != self.run.base().rows);
@@ -1095,7 +1094,7 @@ impl Thread {
 
     /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
     fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
-        let Self { env, run, ledger, timed_out, listener_error, refused, cloned, .. } = self;
+        let Self { env, run, ledger, timed_out, listener_notice, refused, cloned, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
         ledger.changed.clear();
@@ -1109,13 +1108,11 @@ impl Thread {
             // A trigger's script gets no data, and the user sees its error.
             if matches!(payload, Ir::Undefined) { *payload = Ir::Array(OwnedVec::new(budget)?); }
         }
-        let (late, failed) = (Arc::clone(timed_out), Arc::clone(listener_error));
+        let (late, failed) = (Arc::clone(timed_out), Arc::clone(listener_notice));
         let notice: RequestListenerNoticeSink = Arc::new(move |notice| match notice {
             RequestListenerNotice::Timeout => late.store(true, Ordering::Release),
             // Only a listener's. The page shows a trigger's error by a call of its own.
-            RequestListenerNotice::Error { message } | RequestListenerNotice::Trigger { message, .. } => {
-                failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(message);
-            }
+            raised => { failed.lock().unwrap_or_else(PoisonError::into_inner).raise(raised); }
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
@@ -1552,7 +1549,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
         refused: AtomicBool::new(false), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger, rows: None, timed_out: Arc::default(),
-        listener_error: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }),
+        listener_notice: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }),
         cloned: matches!(action, Action::Trigger { .. } | Action::Input { .. }), beside: Vec::new() };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.

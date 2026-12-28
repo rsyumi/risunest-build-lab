@@ -163,6 +163,11 @@ export const system = {
     luaInputError: "Se produjo un error al ejecutar el listener editInput de Lua.",
     luaOutputError: "Se produjo un error al ejecutar el listener editOutput de Lua.",
     luaOutputTriggerError: "Se produjo un error al ejecutar el activador onOutput de Lua.",
+    moreScriptErrors: "Hay más errores además de estos.",
+    leftFollowUps: {
+        notice: "Saliste del chat mientras se recibía la respuesta, por lo que no se ejecutó lo siguiente: {0}",
+        autoContinue: "Continuar automáticamente",
+    },
     nativeGeneration: {
         unsupported: "No se pudo generar la respuesta porque hay un ajuste o contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         anyPart: "personaje, módulo o preajuste",
@@ -173,6 +178,7 @@ export const system = {
         interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
         replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
+        replyNotStored: "No se pudo guardar la respuesta. Comprueba el espacio de almacenamiento y reinicia la aplicación. La respuesta se guardará tras el reinicio.",
     },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",

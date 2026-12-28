@@ -24,6 +24,8 @@ export interface AlertQueue extends Readable<alertData> {
     update(change: (value: alertData) => alertData): void
     /** Queues a dialog and resolves with the `msg` it closes with. */
     open(value: alertData): Promise<string>
+    /** Shows `next` in place of the visible or queued dialog `shown`. False once that one is closed. */
+    replace(shown: alertData, next: alertData): boolean
     clearStatus(): void
     /** Resolves once no dialog is visible or queued. */
     idle(): Promise<void>
@@ -112,6 +114,13 @@ export function createAlertQueue(initial: alertData, options: { gapMs?: number }
         set,
         update: (change) => set(change(current)),
         open: enqueue,
+        replace(shown, next) {
+            const dialog = dialogs.find(({ data }) => data === shown)
+            if (!dialog) return false
+            dialog.data = next
+            if (headVisible && dialog === dialogs[0]) publish()
+            return true
+        },
         clearStatus() {
             status = null
             publish()

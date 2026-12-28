@@ -163,6 +163,11 @@ export const system = {
     luaInputError: "运行 Lua editInput 监听器时发生错误。",
     luaOutputError: "运行 Lua editOutput 监听器时发生错误。",
     luaOutputTriggerError: "运行 Lua onOutput 触发器时发生错误。",
+    moreScriptErrors: "除此之外还有其他错误。",
+    leftFollowUps: {
+        notice: "接收回复期间离开了聊天，因此未执行以下操作：{0}",
+        autoContinue: "自动继续",
+    },
     nativeGeneration: {
         unsupported: "由于包含 RisuNest 不支持的设置或内容（{0}），无法生成回复。请修改或删除该部分，然后重试。",
         anyPart: "角色、模块或预设",
@@ -173,6 +178,7 @@ export const system = {
         interaction: "由于包含 RisuNest 不支持的内容（{0}），无法运行触发器或按钮。请修改或删除该部分，然后重试。",
         receiveInterrupted: "同步未完成，因此无法发送消息。请重新连接或断开同步，然后重试。",
         replyLimit: "回复超出了应用可处理的上限，因此未能处理完毕。",
+        replyNotStored: "未能保存回复。请检查存储空间，然后重启应用。重启后回复将会保存。",
     },
     displayRecovery: {
         notice: "已关闭“修改显示”并打开聊天。",
