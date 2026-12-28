@@ -1100,7 +1100,6 @@ export class SaveCoordinator {
     }>()
     private readonly materializedCanonicalBaselines = new Map<string, string>()
     private readonly materializedBaselines = new Map<string, CompleteCharacter>()
-    private residency = 0
     private characterBaseline: string | null = null
     private characterBaselineId: string | null = null
     private windowedCharacterBaseline: WindowedSelectedCharacterCapture | null = null
@@ -1416,9 +1415,6 @@ export class SaveCoordinator {
         }, this.authorityEpoch, true)
     }
 
-    /** Moves when a chat or character was opened or closed. A baseline captured before does not describe what the page holds. */
-    get residencyGeneration(): number { return this.residency }
-
     adoptHydratedCharacter(
         revision: DataRevision,
         mutationGeneration: number,
@@ -1443,7 +1439,6 @@ export class SaveCoordinator {
         this.pendingWindowedActivationChange = null
         this.pendingWindowedChatListChange = null
         this.pendingCharacterRecency = null
-        this.residency++
         return true
     }
 
@@ -1509,7 +1504,6 @@ export class SaveCoordinator {
         // The shell is the baseline now. A kept complete one would hold every message of the paged-out chat.
         this.dropMaterializedCharacter(authority.characterId)
         this.pendingWindowedActivationChange = pendingActivation
-        this.residency++
         return true
     }
 
@@ -1518,7 +1512,6 @@ export class SaveCoordinator {
         if (this.hasPendingWorkingSetPersistence || !this.captureMatchesBaseline()) {
             throw new Error('Selected conversation ownership has pending persistence')
         }
-        this.residency++
         this.windowedCharacterBaseline = null
         this.characterBaseline = null
         this.characterBaselineId = null
@@ -6804,6 +6797,19 @@ export class SaveCoordinator {
                     },
                 }
             },
+        }
+    }
+
+    assertReceiveArchiveHasNoPendingEdits(characterIds: ReadonlySet<string>): void {
+        const authority = this.windowedCharacterBaseline?.authority
+        const live = this.dependencies.captureSelectedConversationAuthority?.()
+        if (authority && (authority.overlay?.dirty || live?.sessionVersion !== live?.persistedSessionVersion ||
+            this.pendingWindowedActivationChange || this.pendingCharacterRecency || this.pendingWindowedChatListChange) &&
+            characterIds.has(authority.characterId)) {
+            throw new ConversationJournalConflictError('journal-owner-changed')
+        }
+        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId))) {
+            throw new ConversationJournalConflictError('journal-owner-changed')
         }
     }
 

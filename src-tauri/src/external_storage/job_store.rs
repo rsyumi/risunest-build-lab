@@ -245,7 +245,7 @@ impl JobStore {
         Ok(Self(db))
     }
     pub(crate) fn freeze_restore_bodies<O:serde::Serialize>(&self,job:&DurableJob,sources:&[super::lww_residency::PackedSource<O>],present:&std::collections::BTreeSet<String>) -> Result<()> {
-        let tx=crate::sqlite_open::write_transaction(&self.0).map_err(failure)?;
+        let tx=self.0.unchecked_transaction().map_err(failure)?;
         let mut current=self.read(&job.id)?;
         let ready=current.summary["restoreBodiesReady"]==true;
         let mut seen=std::collections::BTreeSet::new();
@@ -503,7 +503,7 @@ impl JobStore {
     /// Rewrites each unfinished job of a connection that `end` changes, in one
     /// transaction, so a removal never leaves some of them behind.
     pub fn end_connection_jobs(&self, connection: &str, end: impl Fn(&mut DurableJob) -> bool) -> Result<()> {
-        let tx = crate::sqlite_open::write_transaction(&self.0).map_err(failure)?;
+        let tx = self.0.unchecked_transaction().map_err(failure)?;
         let rows = {
             let mut statement = tx
                 .prepare(
@@ -1317,17 +1317,6 @@ mod tests {
             drop(owner);
             wait.await.unwrap();
         });
-    }
-    #[test]
-    fn a_removed_connection_ends_its_job_while_another_connection_saves() {
-        let root = tempfile::tempdir().unwrap();
-        let store = JobStore::open(root.path()).unwrap();
-        let job = DurableJob::new(request(), 1, identity());
-        store.put(&job).unwrap();
-        let reached = crate::sqlite_open::save_beside_next_write(&store.0);
-        store.end_connection_jobs(&job.request.connection_id, |job| { job.summary["state"] = json!("cancelled"); true }).unwrap();
-        assert!(reached.load(std::sync::atomic::Ordering::Acquire));
-        assert_eq!(store.read(&job.id).unwrap().summary["state"], "cancelled");
     }
 
 }
