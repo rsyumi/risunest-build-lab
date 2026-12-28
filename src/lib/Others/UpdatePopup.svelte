@@ -14,9 +14,7 @@
         skipAppUpdate,
     } from 'src/ts/update/controller'
     import { buildUpdateDialogModel } from 'src/ts/gui/updateDialogModel'
-    import { latestEvaluation } from 'src/ts/text/latestEvaluation'
-    import { renderReleaseNotes } from 'src/ts/text/textService'
-    import { readReleaseNotes, selectLocalizedNotes, type ReleaseNoteBlock, type ReleaseNoteInline } from 'src/ts/update/notes'
+    import { parseReleaseNotes, selectLocalizedNotes, type ReleaseNoteInline } from 'src/ts/update/notes'
     import { getCurrentWindow } from '@tauri-apps/api/window'
 
     let panel = $state<HTMLDivElement | undefined>()
@@ -25,21 +23,9 @@
     const open = $derived($appUpdateState.popupVisible)
     const model = $derived(buildUpdateDialogModel($appUpdateState))
     const locale = $derived(getDatabase().language ?? 'en')
-    const notes = $derived($appUpdateState.update
+    const noteBlocks = $derived(parseReleaseNotes($appUpdateState.update
         ? selectLocalizedNotes($appUpdateState.update.localizedNotes, locale, $appUpdateState.update.notes)
-        : '')
-    let noteBlocks = $state.raw<ReleaseNoteBlock[]>([])
-    const renderNotes = latestEvaluation()
-
-    $effect(() => {
-        const markdown = notes
-        void renderNotes(() => renderReleaseNotes(markdown)).then(
-            (html) => { if (html !== undefined) noteBlocks = readReleaseNotes(html) },
-            // The notes stay readable as they were written.
-            () => { noteBlocks = [{ type: 'paragraph', content: [{ type: 'text', text: markdown }] }] },
-        )
-        return () => renderNotes.cancel()
-    })
+        : ''))
 
     onMount(() => {
         const keydown = (event: KeyboardEvent) => {
