@@ -28,8 +28,8 @@ use risunest_url::Url;
 use wire::{base64, buffer_text, bytes_text, form_fetch, global_fetch, json_text, Body, Fetched, Request};
 
 /// The stored database fields image generation reads.
-pub const DATABASE_KEYS: [&str; 30] = [
-    "sdProvider", "webUiUrl", "sdSteps", "sdCFG", "sdConfig", "openAIKey", "dallEQuality", "stabilityModel",
+pub const DATABASE_KEYS: [&str; 31] = [
+    "sdProvider", "usePlainFetch", "webUiUrl", "sdSteps", "sdCFG", "sdConfig", "openAIKey", "dallEQuality", "stabilityModel",
     "stabilityKey", "stabllityStyle", "falModel", "falToken", "falLora", "falLoraScale", "ImagenModel", "ImagenImageSize",
     "ImagenAspectRatio", "ImagenPersonGeneration", "google", "openaiCompatImage",
     "NAIImgUrl", "NAIApiKey", "NAIImgModel", "NAII2I", "NAIImgConfig",
@@ -295,7 +295,8 @@ impl Generation {
     /// `globalFetch(url, { body, headers })`, and its result handled at once when it failed before sending.
     fn send(&mut self, session: &mut Session, provider: Provider, url: &str, headers: &[(&str, Units)], body: &[u16], budget: &Budget) -> Result<Flow, Fault> {
         budget.work(url.len() + body.len() + 1)?;
-        match global_fetch(url, headers, body, budget)? {
+        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
+        match global_fetch(url, headers, body, plain_fetch, budget)? {
             Request::Need(need) => {
                 self.waiting = Waiting::Fetch(provider);
                 Ok(Flow::Need(need))

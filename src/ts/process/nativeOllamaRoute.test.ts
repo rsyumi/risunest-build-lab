@@ -4406,22 +4406,23 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('rejects a delayed AI Access tool after chat navigation', async () => {
+    it.each([
+        ['AI Access', 'internal:aiaccess', { name: 'runLLM', arguments: { model: 'normal', messages: [{ role: 'user', content: 'synthetic' }] } }],
+        ['GraphMem', 'internal:graphmem', { name: 'writeMemory', arguments: { name: 'tide', summary: 'low' } }],
+    ])('rejects a delayed %s tool after chat navigation', async (title, entry, tool) => {
         const h = await fixture({ messageCount: 2 })
         const { changeChatTo } = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const other = h.runtime.captureSelectedConversationTarget()!.conversationId
         await expect(changeChatTo(conversationId)).resolves.toBe(true)
         const provider = h.stubProvider()
-        const entry = 'internal:aiaccess'
         const watcher = deferred<NativeHostExchange>()
         const navigate = deferred<void>()
         const answers: unknown[] = []
         const calls: NativeHostExchange[] = [
             { state: 'call', id: '1', call: { kind: 'mcp', entry, action: 'initialize' } },
             { state: 'call', id: '2', call: { kind: 'mcp', entry, action: 'list' } },
-            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', name: 'runLLM',
-                arguments: { model: 'normal', messages: [{ role: 'user', content: 'synthetic' }] } } },
+            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', ...tool } },
         ]
         h.options.pageCalls = true
         h.options.onHostExchange = async ({ serve, answer }) => {
@@ -4437,12 +4438,65 @@ describe('ordinary native Send', () => {
             await expect(changeChatTo(other)).resolves.toBe(true)
             navigate.resolve()
             await vi.waitFor(() => expect(answers).toHaveLength(3))
-            expect(answers[2]).toEqual({ ok: false, message: 'Error: AI Access conversation changed' })
+            expect(answers[2]).toEqual({ ok: false, message: `Error: ${title} conversation changed` })
             expect(provider).not.toHaveBeenCalled()
+            expect((await h.current.raw.readConversation(characterId, other))!.value.scriptstate ?? {}).toEqual({})
         } finally {
             navigate.resolve()
             watcher.resolve({ state: 'closed' })
             if (h.status().phase === 'running') await h.finish()
+            await expect(sending).resolves.toBe(true)
+        }
+    })
+
+    it.each<{ script: string, mark: { preparing?: true, followUp?: true } }>([
+        { script: 'a start trigger', mark: { preparing: true } },
+        { script: 'an output script', mark: { followUp: true } },
+    ])('stores the memory of $script beside the memory that is stored', async ({ mark }) => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const known = { name: 'known', summary: 'tide table', connections: [] }
+        const entry = 'internal:graphmem'
+        const written = { name: 'tide', summary: 'low', connections: [] }
+        const watcher = deferred<NativeHostExchange>()
+        const answers: unknown[] = []
+        const calls: NativeHostExchange[] = [
+            { state: 'call', id: '1', call: { kind: 'mcp', entry, action: 'initialize', ...mark } },
+            { state: 'call', id: '2', call: { kind: 'mcp', entry, action: 'list', ...mark } },
+            { state: 'call', id: '3', call: { kind: 'mcp', entry, action: 'call', ...mark, name: 'writeMemory', arguments: written } },
+        ]
+        const saved = async () => (await h.current.raw.readConversation(characterId, conversationId))!
+        const graphs: unknown[] = []
+        h.options.pageCalls = true
+        if (mark.preparing) h.options.onPreparation = () => prepared.promise
+        h.options.onHostExchange = async ({ serve, answer }) => {
+            if (!serve) return watcher.promise
+            if (answer) answers.push(JSON.parse(answer.text))
+            if (answers.length === 2 && mark.followUp) {
+                // The status poll has not told the page of the reply and its memory.
+                const { revision, value } = await saved()
+                await h.current.raw.commit({ expectedRevision: revision, unitMutations: [{ type: 'set',
+                    key: JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']),
+                    value: { ...value.scriptstate, $graphmem_graph: JSON.stringify([known]) } }] })
+                await h.finish('checkpoint', true, 'Synthetic native reply')
+            }
+            // The core reads the store again before it adds more.
+            if (answers.length === 3) {
+                graphs.push(JSON.parse((await saved()).value.scriptstate!.$graphmem_graph as string))
+                prepared.resolve()
+            }
+            return calls.shift() ?? { state: 'closed' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await vi.waitFor(() => expect(answers).toHaveLength(3))
+            expect(answers[2]).toMatchObject({ ok: true })
+            await vi.waitFor(() => expect(graphs).toEqual([mark.followUp ? [known, written] : [written]]))
+        } finally {
+            prepared.resolve()
+            watcher.resolve({ state: 'closed' })
+            if (h.status().phase === 'running') await h.finish(false, !!mark.preparing)
             await expect(sending).resolves.toBe(true)
         }
     })

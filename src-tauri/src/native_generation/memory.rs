@@ -10,6 +10,7 @@ use super::{
     provider_http::DiagnosticSecrets,
     rng::{Dependency, DependencyCut, SharedRng},
     scripts::SharedText,
+    tool_entries::{self, ToolUse},
 };
 use risunest_ir::{
     stage::{HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter},
@@ -37,9 +38,10 @@ pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
 /// Even a streaming send may run a buffered summary's after-request hook before the commit.
 pub(super) fn summary_page_calls(snapshot: &PreparationSnapshot) -> bool {
     let db = &snapshot.root;
-    snapshot.host.as_ref().is_some_and(HostCapture::needs_aux_exchange)
-        && active(snapshot, db) && !hanurai_active(snapshot)
+    active(snapshot, db) && !hanurai_active(snapshot)
         && (hypa_v3_active(snapshot, db) || db["supaModelType"] == "subModel")
+        && (snapshot.host.as_ref().is_some_and(HostCapture::needs_aux_exchange)
+            || tool_entries::offered(ToolUse::Memory, snapshot))
 }
 
 pub(super) fn voyage_model(model: &str) -> bool {
