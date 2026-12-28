@@ -1,19 +1,23 @@
 import '../../src/styles.css'
-import { flushSync, mount } from 'svelte'
+import { mount } from 'svelte'
 import ChatPlaceHost from './ChatPlaceHost.svelte'
 import { PersistentConversationViewportSource, SynchronousSessionConversationViewportSource } from '../../src/ts/conversationViewportSource'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
-import type { LiveChatParserProjectionResolver } from '../../src/ts/selectedConversationLiveParserProjection'
 import type { character, Message } from '../../src/ts/storage/database.svelte'
 import { chatScreenState } from '../../src/ts/ui/chatScreenState.svelte'
 
+const list = document.createElement('div')
+list.className = 'h-full w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen'
+document.querySelector('main')!.append(list)
+const input = document.createElement('div')
+input.style.cssText = 'flex-shrink: 0; height: 0'
+list.append(input)
+
 const query = new URLSearchParams(location.search)
 let revision = 1
-// With `?many` the chat is long, and the messages before its last two and around message 50 are low at first and grow later.
-const growsLater = (index: number) => query.has('many') && (index >= 100 && index < 118 || index > 40 && index < 60 && index !== 50)
-let rows: Message[] = Array.from({ length: query.has('many') ? 120 : 30 }, (_, index) => ({
+let rows: Message[] = Array.from({ length: 30 }, (_, index) => ({
     role: index % 2 ? 'char' : 'user', chatId: `message-${index}`,
-    data: query.get('tall') === String(index) ? '500' : query.get('late') === String(index) ? '300+400' : growsLater(index) ? '60+400' : query.get('picture') === String(index) ? '60+1500' : '300',
+    data: query.get('tall') === String(index) ? '500' : query.get('late') === String(index) ? '300+400' : '300',
 }))
 /** The product makes a source each time a chat is opened. */
 const openSource = (conversationId = 'synthetic-chat', messages = () => rows) => new PersistentConversationViewportSource({
@@ -37,47 +41,23 @@ if (session) conversation.message = rows
 // With `?saved` the chat was left with the given message 50 px below the top.
 if (query.has('saved')) chatScreenState.writeAnchor({ characterId: owner.chaId, conversationId: conversation.id! },
     { index: Number(query.get('saved')), messageId: undefined, relativeOffset: 50, latest: false })
-// With `?slow=last` the messages of the page are drawn one after another, the last one last, with `?slow=first` the last one first.
-const slow = query.get('slow')
-let drawLast: (() => void) | undefined
-let held: Promise<void> | undefined
-const resolver = slow ? { resolve: async ({ row, totalMessages }) => {
-    const above = totalMessages - 1 - row.absoluteIndex
-    await new Promise(resolve => setTimeout(resolve, slow === 'last' ? Math.max(0, 150 - above * 50) : Math.min(150, above * 50)))
-    if (!above && totalMessages > other.length) await held
-    return { kind: 'bounded' } as Awaited<ReturnType<LiveChatParserProjectionResolver['resolve']>>
-} } satisfies LiveChatParserProjectionResolver : undefined
-const host = mount(ChatPlaceHost, { target: document.querySelector('main')!, props: {
-    owner, resolver, source: session ? new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character: owner, conversation }) }) : source,
+const host = mount(ChatPlaceHost, { target: list, props: {
+    owner, source: session ? new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character: owner, conversation }) }) : source,
 } })
 
 export const chatPlace = {
-    get list() {
-        return document.querySelector<HTMLElement>('.default-chat-screen')!
-    },
+    list,
     /** Gives the input below the messages the given height. */
-    growInput: (height: number) => flushSync(() => host.growInput(height)),
-    jump: (to: number | 'latest message' | 'bottom') => host.jump(to),
+    growInput(height: number) {
+        input.style.height = `${height}px`
+    },
+    jumpToLatest: () => host.jumpToLatest(),
     /** Opens another chat, and this one again. */
     async reopen() {
         host.open(1, openSource('other-chat', () => other))
-        while (chatPlace.list.querySelectorAll('[data-message]').length !== 1) await new Promise(resolve => requestAnimationFrame(resolve))
-        chatPlace.comeBack()
-    },
-    /** Leaves the last message undrawn until `drawLast` is called. */
-    holdLast() {
-        held = new Promise(resolve => { drawLast = resolve })
-    },
-    drawLast() {
-        held = undefined
-        drawLast?.()
-    },
-    /** Shows another screen, as the settings do. */
-    leave: () => flushSync(() => host.leave()),
-    /** Opens this chat. */
-    comeBack() {
+        while (list.querySelectorAll('[data-message]').length !== 1) await new Promise(resolve => requestAnimationFrame(resolve))
         source = openSource()
-        flushSync(() => host.open(0, source))
+        host.open(0, source)
     },
     /** Changes the last message where it is. */
     changeLast(height: number) {
