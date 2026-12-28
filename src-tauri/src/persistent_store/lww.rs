@@ -177,8 +177,6 @@ impl AdmissionWait {
     }
 }
 
-const LATE_COMMIT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-
 pub(crate) struct AdmissionBackoff {
     wait: AdmissionWait,
     started: std::time::Instant,
@@ -1682,18 +1680,9 @@ impl PersistentStore {
 
     /// Runs `work` with each device admission it takes waiting, up to `admission_wait`, for a commit on
     /// another connection to end instead of failing at once. Only work on a thread that holds no store
-    /// mutex may wait that long.
+    /// mutex may wait.
     pub(crate) fn waiting_for_admission<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-        self.waiting_up_to(self.admission_wait, work)
-    }
-    /// `waiting_for_admission` for a command that holds the store mutex and was let in already. Only a
-    /// commit that began since then can be in its way.
-    pub(super) fn waiting_for_late_commit<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-        let deadline = self.admission_wait.deadline.min(LATE_COMMIT_WAIT);
-        self.waiting_up_to(AdmissionWait { deadline, ..self.admission_wait }, work)
-    }
-    fn waiting_up_to<T>(&mut self, wait: AdmissionWait, work: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.waiting_admission.replace(wait);
+        let outer = self.waiting_admission.replace(self.admission_wait);
         let result = work(self);
         self.waiting_admission = outer;
         result

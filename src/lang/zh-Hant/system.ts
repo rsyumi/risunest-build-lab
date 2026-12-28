@@ -185,6 +185,16 @@ export const system = {
         notice: "已關閉「修改顯示」並開啟對話。",
         turnBackOn: "重新啟用",
     },
+    receiveConflict: {
+        title: "未儲存的對話變更",
+        unsaved: "目前對話的變更尚未儲存。請在結束應用程式前選擇處理方式。",
+        archived: "此角色已封存。開啟中的對話有尚未儲存的變更。請在結束應用程式前選擇處理方式。",
+        copyHelp: "將未儲存的對話儲存為新的角色和對話。",
+        saveCopy: "另存為新角色",
+        discard: "捨棄變更",
+        discardConfirm: "要捨棄未儲存的對話變更並載入目前的資料嗎？",
+        failed: "操作未能完成。請選擇要重試的操作。",
+    },
     localSaveFailure: {
         failed: "無法儲存變更。請在結束應用程式前再次嘗試儲存。",
         invalid: "無法儲存{0}資料。請檢查相關資料後再次嘗試儲存。",
