@@ -190,7 +190,7 @@
         })
       );
 
-      const summarizeResult = await summarize(toSummarize);
+      const summarizeResult = await summarize(toSummarize, false, undefined, true);
 
       rerolled = summarizeResult;
     } catch (error) {

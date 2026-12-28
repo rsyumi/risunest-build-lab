@@ -442,7 +442,11 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         })
         const sending = generate()
         await projected.promise
-        const session = getActiveConversationSession()!
+        // A setter that changes only fields leaves a partly loaded chat as it is, so the edit loads the chat itself.
+        const loading = getActiveConversationSession() ? null : acquireCompleteConversation('edit-message', captureSelectedConversationTarget()!)
+        if (loading) releaseProjection.resolve()
+        const lease = await loading
+        const session = lease?.session ?? getActiveConversationSession()!
         const before = session.generationInvalidationVersion
         if (change === 'an unrelated edit') {
             session.replaceRange(session.positionAt(2), 1, [{ ...initialChat.message[2], data: 'Unrelated edit' }])
@@ -454,6 +458,7 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
             expect(session.version).toBeGreaterThan(version)
             expect(session.generationInvalidationVersion).toBe(before)
         }
+        lease?.release()
         releaseProjection.resolve()
         provider.resolve()
         await expect(pendingWrite).resolves.toBeUndefined()
@@ -563,6 +568,25 @@ describe.each<Mode>(['history-limit', 'complete', 'standard-hypa'])('public chat
         expect(other.value.name).toBe('Other title')
         expect(other.value.message.map((message: Message) => message.data)).toEqual(['Other conversation'])
         expect(output).toHaveBeenCalledOnce()
+    })
+
+    if (mode === 'history-limit') it('keeps the selected viewport for a character setter with chat metadata', async () => {
+        const context = { pluginName: 'fixture', signal: lifetime.signal }
+        await vi.waitFor(() => expect(captureSelectedConversationAuthority()).not.toBeNull())
+        const owner = (await access.getCurrentCharacter(context))!
+        const viewport = getPersistentDataRuntime().getActiveConversationViewportSource()
+        getDatabase().characters[0].chats[0].name = 'Pending title'
+        owner.name = 'Plugin character'
+        owner.chats[0].note = 'Plugin note'
+        await access.setCurrentCharacter(owner, context)
+
+        expect(getPersistentDataRuntime().getActiveConversationViewportSource(), 'character setter keeps selected window').toBe(viewport)
+        expect(getDatabase().characters[0].name).toBe('Plugin character')
+        const stored = await reopen()
+        expect(stored.name).toBe('Pending title')
+        expect(stored.note).toBe('Plugin note')
+        expect(stored.message).toEqual(owner.chats[0].message)
+        expect((await fixture.store.readCharacter(target.characterId)).value.name).toBe('Plugin character')
     })
 
     if (mode === 'history-limit') it('keeps the nonzero admitted window registered after an awaited public metadata write', async () => {

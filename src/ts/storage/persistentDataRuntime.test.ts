@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import type { Database } from './database.svelte'
 import { capturePersistentPluginStorage, capturePersistentPresets, capturePersistentRoot, createPersistentDataRuntime, publishPersistentCharacterMutationToWorkingSet, publishPersistentConversationReplacementToWorkingSet, restoreStableWorkingSetSelection } from './persistentDataRuntime'
-import type { PersistentDataStore } from './persistentDataStore'
+import type { PersistentDataStore, LwwApplyReceive, GeneratingConversation } from './persistentDataStore'
 import { RevisionConflictError } from './persistentDataStore'
 import {
     createCatalogCharacterStub,
@@ -12,6 +12,7 @@ import {
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
+    isWorkingSetCharacterStub,
 } from './workingSetCatalog'
 import { WorkingSetResidencyRegistry } from './workingSetResidency'
 import {
@@ -272,14 +273,19 @@ describe('received unit projection into the selected conversation', () => {
     async function selectedConversationReceiveHarness(receive: (persisted: Database) => string[]) {
         const database = makeConversationDatabase('Initial')
         const persisted = structuredClone(database)
+        const generating: GeneratingConversation[] = []
+        let appliedRequest: LwwApplyReceive | undefined
+        let beforeReply: (() => void) | undefined
         const storage = await createPersistentStoreHarness(structuredClone(persisted))
         // The IndexedDB store has no LWW receive, so the received change lands as one replacement revision.
         const store: PersistentDataStore = Object.assign(storage.store, {
             lwwStageReceive: async () => undefined,
-            lwwApplyReceive: async () => {
+            lwwApplyReceive: async (request: LwwApplyReceive) => {
+                appliedRequest = request
                 const affectedKeys = receive(persisted)
                 let { revision } = await storage.store.readRoot()
                 if (affectedKeys.length) revision = (await storage.store.replaceFromDatabase(structuredClone(persisted), revision)).revision
+                beforeReply?.()
                 return { revision, affectedKeys, heldKeys: [], deferredKeys: [] }
             },
             lwwFinishReceive: async () => undefined,
@@ -291,8 +297,9 @@ describe('received unit projection into the selected conversation', () => {
                 capturePresets: () => database.botPresets,
                 captureCharacters: () => database.characters,
                 captureWorkingSetDatabase: () => database,
-                captureSelectedCharacter: () => database.characters[0] ?? null,
-                captureCharacter: (id) => database.characters.find((character) => character.chaId === id) ?? null,
+                getGeneratingConversations: () => generating,
+                captureSelectedCharacter: () => database.characters.slice(0, 1).find((character) => !isWorkingSetCharacterStub(character)) ?? null,
+                captureCharacter: (id) => database.characters.find((character) => character.chaId === id && !isWorkingSetCharacterStub(character)) ?? null,
                 getSelectedCharacterId: () => database.characters[0]?.chaId,
                 getSelectedConversationId: () => database.characters[0]?.chats[0]?.id,
                 replaceDatabase: vi.fn(),
@@ -309,8 +316,79 @@ describe('received unit projection into the selected conversation', () => {
         const events: unknown[] = []
         session.subscribe((event) => { events.push(event) })
         const applyReceive = () => runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'selected-receive', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
-        return { database, runtime, session, chat, version, events, applyReceive }
+        return { database, runtime, session, chat, version, events, applyReceive, storage, generating, get appliedRequest() { return appliedRequest },
+            onReply(edit: () => void) { beforeReply = edit },
+        }
     }
+
+    it.each(['character', 'conversation'] as const)('applies a received %s deletion and gives up only the unsaved edits of what it removes', async scope => {
+        const harness = await selectedConversationReceiveHarness(persisted => {
+            if (scope === 'character') persisted.characters = []
+            else persisted.characters[0].chats = []
+            return [scope === 'character' ? '["exists","character","char-a"]' : '["exists","conversation","char-a","chat-a"]']
+        })
+        harness.onReply(() => {
+            harness.chat.note = 'Edit of the deleted chat'
+            harness.session.append({ role: 'user', data: 'Row of the deleted chat' })
+            harness.database.username = 'Unrelated pending root edit'
+            harness.runtime.markPersistentDataDirty(1)
+        })
+        await harness.applyReceive()
+        expect(harness.session.isActive).toBe(false)
+        expect(harness.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(harness.database.characters[0]?.chats ?? []).toEqual([])
+        await harness.runtime.flushPendingDataLocally('after-received-deletion')
+        expect((await harness.storage.store.readRoot()).value.username).toBe('Unrelated pending root edit')
+        expect(await harness.storage.store.readConversation('char-a', 'chat-a')).toBeNull()
+    })
+
+    it.each(['character', 'conversation'] as const)('removes a locally added %s that another device deleted', async scope => {
+        const key = scope === 'character' ? '["exists","character","local-owner"]' : '["exists","conversation","char-a","local-chat"]'
+        const harness = await selectedConversationReceiveHarness(() => [key])
+        const addedChat = { ...structuredClone(harness.chat), id: 'local-chat', note: 'New local chat' }
+        const addedOwner = { ...structuredClone(harness.database.characters[0]), chaId: 'local-owner', chats: [addedChat] }
+        harness.onReply(() => {
+            if (scope === 'character') harness.database.characters.push(addedOwner)
+            else harness.database.characters[0].chats.push(addedChat)
+            harness.runtime.markPersistentDataDirty(1)
+        })
+        await harness.applyReceive()
+        expect(harness.database.characters.map(owner => [owner.chaId, owner.chats.map(chat => chat.id)])).toEqual([['char-a', ['chat-a']]])
+        await harness.runtime.flushPendingDataLocally('after-received-deletion')
+        expect((await harness.storage.store.materializeDatabase()).characters.map(owner => [owner.chaId, owner.chats.map(chat => chat.id)]))
+            .toEqual([['char-a', ['chat-a']]])
+    })
+
+    it('preserves an edit made while the committed receive is being projected and saves it afterward', async () => {
+        const harness = await selectedConversationReceiveHarness(persisted => {
+            persisted.characters[0].chats[0].note = 'Remote note'
+            return ['["conversation","char-a","chat-a","note"]']
+        })
+        const projection = harness.storage.gate('acquireRevision')
+        const received = harness.applyReceive()
+        await projection.entered
+        harness.chat.note = 'Local note during projection'
+        harness.runtime.markPersistentDataDirty(1)
+        projection.release()
+        await received
+        expect(harness.chat.note).toBe('Local note during projection')
+        await harness.runtime.flushPendingData('receive-local-edit')
+        expect((await harness.storage.store.readConversation('char-a', 'chat-a'))?.value.note).toBe('Local note during projection')
+    })
+
+    it('captures generating conversations after pending local writes have flushed', async () => {
+        const harness = await selectedConversationReceiveHarness(() => [])
+        harness.database.username = 'Pending local name'
+        harness.runtime.markPersistentDataDirty(1)
+        const saving = harness.storage.gate('commit')
+        const received = harness.applyReceive()
+        await saving.entered
+        harness.generating.push({ characterId: 'char-a', conversationId: 'chat-a' })
+        saving.release()
+        await received
+        expect(harness.appliedRequest?.generating).toEqual([{ characterId: 'char-a', conversationId: 'chat-a' }])
+        expect((await harness.storage.store.readRoot()).value.username).toBe('Pending local name')
+    })
 
     it('leaves the selected conversation alone for a receive that affected nothing', async () => {
         const { database, runtime, session, chat, version, events, applyReceive } = await selectedConversationReceiveHarness(() => [])
