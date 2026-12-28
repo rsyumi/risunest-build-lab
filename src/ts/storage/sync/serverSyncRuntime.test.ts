@@ -91,8 +91,7 @@ async function createRuntime() {
     }
     // Modules are reset per test, so the notifier comes from the registry the production module loads from.
     const { notifyLocalPersistentRevision } = await import('../persistentRevisionEvents')
-    h.runtime = createPersistentDataRuntime({ store, state, prepareDatabase: async candidate => candidate, onLocalRevision: revision => notifyLocalPersistentRevision(revision),
-        nativeGenerationRetry: { attempts: 4, delayMs: 0 } })
+    h.runtime = createPersistentDataRuntime({ store, state, prepareDatabase: async candidate => candidate, onLocalRevision: revision => notifyLocalPersistentRevision(revision) })
     await h.runtime.initializeActiveWorkingSet(workingCopy)
     expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
 }

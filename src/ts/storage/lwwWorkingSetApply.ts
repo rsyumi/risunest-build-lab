@@ -6,7 +6,7 @@ import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { CapturedReceiveConversationEdits } from './saveCoordinator'
 import { CONTENT_CHANGE_PAGE_LIMIT, type ContentChangeKey, type PersistentRevisionReader, type PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
-import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
+import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, isUneditedCharacter, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isArchivedCharacter, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isMemberRootField, rootDraft, type RootEntries } from './entryBaselines'
@@ -16,6 +16,13 @@ import { isMetadataOnlySelectedConversation } from './selectedConversationLifecy
 import { windowedTtsDefault } from './characterTtsConfig'
 
 type CompleteCharacter = character
+
+export class LwwWorkingSetConflictError extends Error {
+    constructor(readonly kind: 'archived-owner', readonly characterId: string) {
+        super('Received archive conflicts with unsaved character edits')
+        this.name = 'LwwWorkingSetConflictError'
+    }
+}
 
 export interface LwwWorkingSetBaseline {
     /** A draft of `rootEntries`: the projection replaces its fields and copies a value before editing it in place. */
@@ -414,6 +421,12 @@ export async function applyLwwWorkingSetUnits(
     const presetSummaries = new Map(presetCatalog?.items.map((summary) => [summary.id, summary]))
     if (verifyProjection) await verifyProjection()
     beforeProjection?.()
+    for (const [kind, id] of keys) if (nativeReceive && kind === 'archive' && summaries.get(id)?.archived) {
+        const live = charactersById.get(id), before = baselineById.get(id)
+        if (live && !isWorkingSetCharacterStub(live) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
+            throw new LwwWorkingSetConflictError('archived-owner', id)
+        }
+    }
     // A receive can see a native reply before the ticket adopts it. Rebase held edits before
     // patchField moves the baseline, or the later adoption sees the new reply as a deleted row.
     if (heldGenerations) {

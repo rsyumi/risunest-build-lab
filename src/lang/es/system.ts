@@ -185,6 +185,16 @@ export const system = {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",
         turnBackOn: "Volver a activar",
     },
+    receiveConflict: {
+        title: "Cambios del chat sin guardar",
+        unsaved: "Los cambios de este chat no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        archived: "Este personaje está archivado. Los cambios del chat abierto no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        copyHelp: "Guarda el chat sin guardar como un personaje y un chat nuevos.",
+        saveCopy: "Guardar como personaje nuevo",
+        discard: "Descartar cambios",
+        discardConfirm: "¿Quieres descartar los cambios del chat sin guardar y cargar los datos actuales?",
+        failed: "No se pudo completar la acción. Elige la acción que quieres volver a intentar.",
+    },
     localSaveFailure: {
         failed: "No se pudieron guardar los cambios. Vuelve a intentar guardarlos antes de cerrar la aplicación.",
         invalid: "No se pudieron guardar estos datos: {0}. Revísalos y vuelve a intentar guardarlos.",
