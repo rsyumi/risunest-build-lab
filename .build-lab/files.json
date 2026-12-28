@@ -32917,6 +32917,12 @@
       "sha256": "4bfc7dea8e6cecc333110db79ffb7e0d1676f97e06bc49c4537ed6b9627cc1e5"
     },
     {
+      "path": "tests/browser/zzBack.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1465,
+      "sha256": "c72873b266416ff81ab19ab0d7559b05434a74e12c1b1e114c4216af8752bc94"
+    },
+    {
       "path": "tests/browser/zzCost.browser.spec.ts",
       "mode": "100644",
       "bytes": 2510,
