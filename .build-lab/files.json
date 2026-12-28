@@ -37699,8 +37699,8 @@
     {
       "path": "translations/ko.json",
       "mode": "100644",
-      "bytes": 307768,
-      "sha256": "e5b525e3ebe08538f0faadfea353c53ed69395850c6a1233ef814766481dac13",
+      "bytes": 307161,
+      "sha256": "4378ec2cbd2886bc4903c1de949734e41f4941ade1ee5af676da6e9a72e69624",
       "reason": "outside-build-inputs"
     },
     {
