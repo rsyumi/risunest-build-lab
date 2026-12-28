@@ -910,6 +910,55 @@ describe('ChatBody deferred inlay lifecycle', () => {
         expect(schedulingMocks.yieldToMainThread).not.toHaveBeenCalled()
     })
 
+    test.each([true, false])('does not translate a row again when rendering the translation fails (original parses: %s)', async (parses) => {
+        chatState.db = { autoTranslate: true, translatorType: 'llm', translateBeforeHTMLFormatting: true }
+        const original = '<em>source</em> &amp;'
+        const { translateHTML } = await import('src/ts/translator/translator')
+        vi.mocked(translateHTML).mockResolvedValue('translated row')
+        parserMocks.ParseMarkdown.mockImplementation(async (message: string) => {
+            if (!parses || message !== original) throw new Error('cannot render')
+            return message
+        })
+        mounted = mount(ChatBodyInlayHarness, {
+            target, props: { initialTranslated: true, initialMessage: original },
+        })
+        await vi.waitFor(() => expect(target.textContent).toContain(parses ? 'source &' : original))
+        expect(target.querySelector('em')?.textContent).toBe(parses ? 'source' : undefined)
+        expect(translateHTML).toHaveBeenCalledOnce()
+    })
+
+    test('allows another explicit translation after a rejection without replaying when the view is turned off', async () => {
+        chatState.db = { autoTranslate: true, translatorType: 'llm', translateBeforeHTMLFormatting: true }
+        const { translateHTML } = await import('src/ts/translator/translator')
+        const lost = new Error('translation reply lost')
+        const retry = deferred<string>()
+        vi.mocked(translateHTML).mockReset()
+            .mockResolvedValueOnce('cached')
+            .mockRejectedValueOnce(lost)
+            .mockReturnValueOnce(retry.promise)
+            .mockRejectedValueOnce(lost)
+            .mockResolvedValue('unexpected replay')
+        parserMocks.ParseMarkdown.mockImplementation(async (value: string) => value)
+        mounted = mount(ChatBodyInlayHarness, { target, props: { initialTranslated: true } })
+        const row = mounted as { requestRetranslation(): void, setTranslated(value: boolean): void }
+        await vi.waitFor(() => expect(target.textContent).toContain('cached'))
+        row.requestRetranslation()
+        await vi.waitFor(() => expect(target.textContent).toContain('first'))
+        row.requestRetranslation()
+        await vi.waitFor(() => expect(translateHTML).toHaveBeenCalledTimes(3))
+        row.requestRetranslation()
+        await domSettled()
+        retry.resolve('regenerated')
+        await vi.waitFor(() => expect(target.textContent).toContain('regenerated'))
+        row.requestRetranslation()
+        await vi.waitFor(() => expect(target.textContent).toContain('first'))
+        row.setTranslated(false)
+        await domSettled()
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
+        expect(target.textContent).toContain('first')
+        expect(vi.mocked(translateHTML).mock.calls.map(call => call[4])).toEqual([false, true, true, true])
+    })
+
     test('ignores a pending translation after translator configuration changes', async () => {
         chatState.db = { autoTranslate: true, translatorType: 'mock', translateBeforeHTMLFormatting: false }
         const { translateHTML } = await import('src/ts/translator/translator')

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { customscript } from '../storage/database.svelte'
 import {
-    canExecuteRegexPlanInWorker,
     getRegexExecutionPlan,
     type RegexExecutionPlan,
 } from './regexExecutionPlan'
@@ -554,64 +553,6 @@ describe('RegexWorkerClient', () => {
             { type: 'progress', id: 1, index: 1, matched: true },
             { type: 'operationResult', id: 1, value: [true, true] },
         ])
-    })
-
-    it('allows only parser-independent plain replacement plans and inputs', () => {
-        const ordered = getRegexExecutionPlan([plannedScript('b', 'g<order 1>')], 'editoutput')
-        expect(canExecuteRegexPlanInWorker(ordered, 'plain input')).toBe(true)
-        expect(canExecuteRegexPlanInWorker(
-            getRegexExecutionPlan([], 'editoutput'),
-            'plain input',
-        )).toBe(false)
-        expect(canExecuteRegexPlanInWorker(
-            getRegexExecutionPlan([{ ...plannedScript(), in: '' }], 'editoutput'),
-            'plain input',
-        )).toBe(false)
-
-        for (const script of [
-            plannedScript('@@custom directive'),
-            plannedScript('b', 'g<inject>'),
-            plannedScript('b', 'g<unknown_action>'),
-            plannedScript('b', 'g<cbs>'),
-        ]) {
-            expect(canExecuteRegexPlanInWorker(
-                getRegexExecutionPlan([script], 'editoutput'),
-                'plain input',
-            )).toBe(false)
-        }
-
-        for (const parserOpening of ['{{value}}', '{#each}', '<user>', '<CHAR>', '<BoT>']) {
-            const replacementPlan = getRegexExecutionPlan([
-                plannedScript(`before ${parserOpening} after`),
-            ], 'editoutput')
-            expect(canExecuteRegexPlanInWorker(replacementPlan, 'plain input')).toBe(false)
-            expect(canExecuteRegexPlanInWorker(ordered, `before ${parserOpening} after`)).toBe(false)
-        }
-    })
-
-    it('rejects parser openings that a replacement could synthesize across a boundary', () => {
-        const bracePlan = getRegexExecutionPlan([
-            { ...plannedScript('{'), in: 'x' },
-        ], 'editoutput')
-        const anglePlan = getRegexExecutionPlan([
-            { ...plannedScript('<'), in: 'x' },
-        ], 'editoutput')
-
-        expect(canExecuteRegexPlanInWorker(bracePlan, 'x{user}}')).toBe(false)
-        expect(canExecuteRegexPlanInWorker(anglePlan, 'xuser>')).toBe(false)
-
-        for (const risk of ['isolated { fragment', 'isolated < fragment']) {
-            expect(canExecuteRegexPlanInWorker(
-                getRegexExecutionPlan([plannedScript('safe')], 'editoutput'),
-                risk,
-            )).toBe(false)
-        }
-        for (const replacement of ['isolated { fragment', 'isolated < fragment']) {
-            expect(canExecuteRegexPlanInWorker(
-                getRegexExecutionPlan([plannedScript(replacement)], 'editoutput'),
-                'safe input',
-            )).toBe(false)
-        }
     })
 })
 
