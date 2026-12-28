@@ -33,6 +33,23 @@ impl PersistentStore {
         }
     }
 
+    /// Whether the device keeps a reply of a running send that still has to be stored in its conversation.
+    pub(crate) fn generation_keeps_reply(&self, ticket: &Ticket) -> StoreResult<bool> {
+        let record = self.generation_record(ticket)?;
+        if record.phase != Phase::Running { return Ok(false); }
+        if let Some(attempt) = record.attempt.as_ref().filter(|attempt| matches!(attempt.kind, AttemptKind::Output { .. })) {
+            // The attempt is recorded before its commit, so a process can end between the two.
+            let offered: bool = self.device_store()?.connection().query_row(
+                "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [&attempt.request_id], |row| row.get(0))?;
+            if offered || read_receipt(&self.connection, &attempt.request_id)?.is_some() { return Ok(true); }
+        }
+        if rowless_dispatch(&record).is_none() && !awaits_choices(&record) { return Ok(false); }
+        match read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket)) {
+            Err(StoreError::Validation { .. }) => Ok(false),
+            saved => Ok(saved?.is_some_and(|saved| !saved.text.is_empty())),
+        }
+    }
+
     /// Gives a commit that was set aside one more try before the record is recovered. When nothing of it was applied, the
     /// attempt is dropped and the recovery stores its reply, which is saved first, with a new commit.
     pub(super) fn generation_retry_set_aside(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Record> {

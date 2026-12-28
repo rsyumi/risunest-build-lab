@@ -36,7 +36,8 @@ fn limits() -> Limits {
     Limits {
         max_owned_bytes: OWNED_BYTES,
         max_json_bytes: OWNED_BYTES,
-        max_text_units: 16 << 20,
+        // An image in a style is written as hex, two characters for each of its own.
+        max_text_units: 32 << 20,
         max_values: 1 << 20,
         max_depth: 128,
         max_work: 1 << 31,

@@ -3,7 +3,6 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
-import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
 import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
@@ -13,6 +12,7 @@ import type { PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
+    type StalledNativeSend,
 } from './nativeGenerationPort'
 
 /** An unsigned 64-bit value as decimal text, so it never passes through a JS number. */
@@ -226,6 +226,7 @@ export interface NativeGenerationStatus {
     pendingCommit: boolean
     /** Nothing runs for this send any more, and native still has to store what it left. */
     recovering?: true
+    replyKept?: true
     /** The candidate decision is separate from the output commit. */
     rerollPending?: true
     /** Only the active list identifies an abandoned renderer. */
@@ -283,10 +284,21 @@ export interface NativeGenerationStatus {
     speech?: { text: string; streamed: boolean }[]
 }
 
-/** `message` is the script's error with its line. */
-export type NativeLuaNotice = { readonly kind: 'error'; readonly message: string } | { readonly kind: 'timeout' }
+/** What the scripts of one step raised. */
+export interface NativeLuaNotice {
+    /** The different errors in order. `message` has the line of the error, and `script` names the card or module. */
+    readonly errors?: readonly { readonly script?: string; readonly message: string }[]
+    /** There were more errors than `errors` lists. */
+    readonly more?: true
+    /** The time limit stopped a script. */
+    readonly timedOut?: true
+}
 
-type ObservedLuaNotice = Pick<NativeLuaNotice, 'kind'>
+type ObservedLuaNotice = Omit<NativeLuaNotice, 'errors'> & { readonly errors: number }
+
+const observeLuaNotice = ({ errors, more, timedOut }: NativeLuaNotice): ObservedLuaNotice => ({
+    errors: errors?.length ?? 0, ...(more && { more }), ...(timedOut && { timedOut }),
+})
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
@@ -304,9 +316,9 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
         ...(status.redraw && { redraw: status.redraw.count }),
-        ...(status.luaRequestNotice && { luaRequestNotice: { kind: status.luaRequestNotice.kind } }),
-        ...(status.luaOutputNotice && { luaOutputNotice: { kind: status.luaOutputNotice.kind } }),
-        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: { kind: status.luaOutputTriggerNotice.kind } }),
+        ...(status.luaRequestNotice && { luaRequestNotice: observeLuaNotice(status.luaRequestNotice) }),
+        ...(status.luaOutputNotice && { luaOutputNotice: observeLuaNotice(status.luaOutputNotice) }),
+        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: observeLuaNotice(status.luaOutputTriggerNotice) }),
         ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
         ...(status.recovering && { recovering: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
@@ -640,7 +652,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'plugin' && failure.field === 'limit') {
         return language.risuNest.plugins.generationTooLarge
     }
-    if (failure.category === 'plugin' && failure.field === 'request-limit') return pluginRequestTooLargeMessage()
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
@@ -653,8 +664,9 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     return `${prefix}${failure.sdkMessage}`.trim()
 }
 
-/** Refuses input in a conversation whose last send could not be settled after its process ended. */
-export function stalledRecoveryMessage(): string {
+/** Tells why a conversation takes no input while its last send could not be settled. */
+export function stalledRecoveryMessage(stalled: StalledNativeSend): string {
+    if (stalled === 'stalled-reply') return language.risuNest.nativeGeneration.replyNotStored
     const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
     return `${title}: ${codeIntentQuarantinedHelp}`
 }

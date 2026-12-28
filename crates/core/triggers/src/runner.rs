@@ -54,7 +54,6 @@ use risunest_cbs_experimental::cbs::processor::Calculator;
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
-use risunest_ir::json::reparsed;
 use risunest_ir::num::{number_to_text, to_number};
 use risunest_ir::provider::OutputShape;
 use risunest_ir::rng::Rng;
@@ -409,7 +408,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             (true, false) => copy_text(self.input.previous_trigger_id.as_ref(), budget)?,
             (true, true) => None,
         };
-        let shown = display.then(|| Var { value: request.display.unwrap_or(Value::Undefined), id: 0 });
+        let shown = display.then(|| match request.display {
+            Some(text) => Var::text(text),
+            None => Var { value: Value::Undefined, id: 0 },
+        });
         let commands = reachable(&program, |op| matches!(op, Op::Command { .. }));
         let own = Records::new(&self.input, reachable(&program, records), commands || reachable(&program, |op| matches!(op, Op::Lua { .. })), budget)?;
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
@@ -473,8 +475,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let (display, temp_vars) = match shown {
             Some(shown) => {
                 let display = match shown.value {
-                    text @ Value::Text(_) if !returned => Some(text),
-                    rows @ Value::Array(_) if mode == "request" && !returned => reparsed(&rows, budget)?,
+                    Value::Text(text) if !returned => Some(text),
+                    rows @ Value::Array(_) if mode == "request" && !returned => Some(stringify(&rows, budget)?),
                     _ => None,
                 };
                 (display, vars.temp_object(budget)?)
@@ -1499,6 +1501,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     for (at, comment) in comments {
                         let input = string_of(Var { value: comment, id: 0 }, budget)?;
                         match pattern.exec(&input, 0, budget) {
+                            // A comment whose test ran out of time in an earlier run, and only that one, has no match.
+                            Err(StageError::Limit(name)) if name == "regex-left-out" => {}
                             // A stopped test keeps the earlier results and leaves out the rest.
                             Err(error) if stopped_search(&error) => break,
                             matched => if matched?.is_some() { found.push(Value::Number(at as f64)); },
@@ -3016,10 +3020,14 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         })
     }
 
-    /// Only request-state operations can see this array. TypeScript parses its JSON for each of them.
+    /// Only request-state operations can see this array, so keep it parsed across effects and preserve every field.
     fn request_rows(&mut self) -> Result<&mut [Value], StageError> {
-        match self.shown.as_mut().map(|shown| &mut shown.value) {
-            Some(Value::Array(rows)) => Ok(rows.as_mut_slice()),
+        let data = &mut self.shown.as_mut().ok_or_else(|| invalid("trigger-request-data"))?.value;
+        if let Value::Text(source) = data {
+            *data = parse(source, self.budget)?.ok_or_else(|| invalid("trigger-request-data"))?;
+        }
+        match data {
+            Value::Array(rows) => Ok(rows.as_mut_slice()),
             _ => Err(invalid("trigger-request-data")),
         }
     }

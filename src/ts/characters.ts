@@ -64,6 +64,7 @@ import { captureStorageAuthority } from './storage/storageAuthorityCheck'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { beginNavigationActivity, navigationSettled, takeBackNavigation, trackClosing } from './ui/navigationActivity'
+import { generationDiagnostics } from './generationDiagnostics'
 import { yieldToUi } from './ui/yieldToUi'
 import { estimateCharacterBytes } from './storage/conversationInsertPages'
 import { forgetDisplayRecovery } from './displayRecovery.svelte'
@@ -1342,6 +1343,7 @@ export async function changeChar(index: number, arg:{
     }
     const restoreNavigationGeneration = fencePersistentNavigation()
     const activity = beginNavigationActivity('character')
+    const startedAt = performance.now()
     const isRestoreCurrent = () =>
         activity.isCurrent() && !sendStarted() &&
         getPersistentNavigationGeneration() === restoreNavigationGeneration
@@ -1376,6 +1378,7 @@ export async function changeChar(index: number, arg:{
             return false
         }
         if (!activity.isCurrent()) return false
+        generationDiagnostics.loadFinished('character-open', startedAt)
         return true
     } catch (error) {
         if (error instanceof PersistentMutationFencedError) {

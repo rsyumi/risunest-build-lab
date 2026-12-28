@@ -1784,7 +1784,12 @@ mod tests {
         use crate::native_file_jobs::{FinalizeOutcome, SourceFingerprintKind};
         use crate::persistent_store::{RootMutation, WorkingSetCommit};
         use sha2::{Digest, Sha256};
-        let database = prepared_legacy_fixture();
+        let mut database = prepared_legacy_fixture();
+        // Another app changed the theme of the root and left the custom CSS out.
+        database["theme"] = serde_json::json!("waifu");
+        database["appearancePresetId"] = serde_json::json!(1);
+        database["appearancePresets"] = serde_json::json!([{"id":"w8-look-a","name":"A"},
+            {"id":"w8-look-b","name":"B","theme":"cardboard","customCSS":"kept{}"}]);
         let bytes = restore::tests::legacy_wire_for_database(&database);
         for action in ["cancel", "stale", "activate"] {
             let (base_url, server) = server(response("200 OK", "", &bytes));
@@ -1857,6 +1862,8 @@ mod tests {
             let root = reopened.read_root(None).unwrap().value;
             assert_eq!(root["botPresetsId"], "incoming-second");
             assert_eq!(root["selectedPersona"], "w8-persona-b");
+            assert_eq!(root["appearancePresetId"], "w8-look-b");
+            for look in [&root["appearancePresets"][1], &root] { assert_eq!((&look["theme"], &look["customCSS"]), (&"waifu".into(), &"kept{}".into())); }
             assert_eq!(root["explicitGlobalChatVariables"], database["globalChatVariables"]);
             assert_eq!(root["protectedPresetValues"]["fallbackWhenBlankResponse"], true);
             assert_eq!(root["characterOrder"], serde_json::json!(["w8-keep"]));

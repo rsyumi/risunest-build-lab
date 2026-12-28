@@ -277,7 +277,7 @@ describe('SqlitePersistentDataStore', () => {
         await gate.runTransition(async () => {
             await expect(native.recover()).resolves.toEqual([])
             pending = Promise.all([
-                native.stageStored(header), native.begin(begin), native.acknowledgeDelivery(delivery),
+                native.stageStored(header, true), native.begin(begin), native.acknowledgeDelivery(delivery),
                 native.finish(header, candidate), native.retire({ capability: candidate, roots }), native.cleanup(candidate),
             ])
             header.requestId = 'later'
@@ -287,7 +287,7 @@ describe('SqlitePersistentDataStore', () => {
             expect(mocks.invoke.mock.calls).toEqual([['pds_native_receive_recover']])
         })
         await pending
-        expect(mocks.invoke).toHaveBeenCalledWith('server_sync_lww_stage_receive', { request: expected.begin.source.header })
+        expect(mocks.invoke).toHaveBeenCalledWith('server_sync_lww_stage_receive', { request: expected.begin.source.header, offline: true })
         expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_begin', { request: expected.begin })
         expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_acknowledge_delivery', { request: expected.delivery })
         expect(mocks.invoke).toHaveBeenCalledWith('pds_lww_finish_receive', { request: expected.begin.source.header, capability: expected.begin.candidate })
