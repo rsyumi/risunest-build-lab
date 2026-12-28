@@ -124,6 +124,22 @@ describe('AlertComp branch view', () => {
         await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(report))
     })
 
+    it('keeps the details of an error open while its dialog gains text, and closed in another dialog', async () => {
+        const dialog = {}
+        alertStore.set({ type: 'error', msg: 'Synthetic first error', dialog })
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = mount(AlertComp, { target })
+        await tick()
+        ;[...target.querySelectorAll('button')].find(button => button.textContent?.includes(language.showErrorDetails))!.click()
+        alertStore.set({ type: 'error', msg: 'Synthetic first error\n\nSynthetic second error', dialog })
+        await tick()
+        expect(target.querySelector('pre.stack-trace')!.textContent).toContain('Synthetic second error')
+        alertStore.set({ type: 'error', msg: 'Synthetic other error', dialog: {} })
+        await tick()
+        expect(target.querySelector('pre.stack-trace')).toBeNull()
+    })
+
     afterEach(async () => {
         alertStore.set({ type: 'none', msg: '' })
         if (mounted) await unmount(mounted)
