@@ -13,6 +13,7 @@ vi.mock('../gui/guisize', () => ({ guiSizeText: vi.fn(), updateGuisize: vi.fn() 
 vi.mock('../gui/colorscheme', () => ({ updateTextThemeAndCSS: vi.fn() }))
 import { changeFullscreen } from '../util'
 import { displayOtherSettingsItems } from './displaySettingsData.svelte'
+import { checkCondition } from './utils'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -25,7 +26,7 @@ beforeEach(() => {
 describe('fullscreen platform admission', () => {
     it('hides the unsupported control and ignores a synced true value outside native desktop', async () => {
         const control = displayOtherSettingsItems.find(item => item.id === 'display.fullScreen')!
-        expect(control.condition?.({} as never)).toBe(false)
+        expect(checkCondition(control, {} as never)).toBe(false)
         await changeFullscreen()
         expect(state.isFullscreen).not.toHaveBeenCalled()
         expect(state.setFullscreen).not.toHaveBeenCalled()
@@ -33,7 +34,7 @@ describe('fullscreen platform admission', () => {
     it('retains the desktop control and applies the stored value', async () => {
         state.desktop = true
         const control = displayOtherSettingsItems.find(item => item.id === 'display.fullScreen')!
-        expect(control.condition?.({} as never)).toBe(true)
+        expect(checkCondition(control, {} as never)).toBe(true)
         await changeFullscreen()
         expect(state.setFullscreen).toHaveBeenCalledExactlyOnceWith(true)
     })

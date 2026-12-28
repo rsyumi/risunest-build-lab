@@ -135,6 +135,7 @@ pub(crate) fn external_storage_set_execution_session(
         };
         leases::set_system_foreground(!hidden);
         if hidden {
+            if let Some(displays) = app.try_state::<crate::render_display::RenderDisplaySessions>() { displays.release_kept_records(); }
             for (_, cancel) in state.active.lock().map_err(local_error)?.values() {
                 cancel.cancel();
             }

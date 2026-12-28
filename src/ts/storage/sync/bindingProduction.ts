@@ -1,5 +1,5 @@
 import { createStorageMutationGate } from '../storageMutationGate'
-import { createSyncBindingFlow, type BindingActivationGuard, type BindingPluginLifecycle, type BindingRecoveryRegistration, type SyncBindingNative } from './bindingFlow'
+import { createSyncBindingFlow, type BindingActivationGuard, type BindingPluginLifecycle, type BindingRecoveryRegistration, type SyncBindingDependencies, type SyncBindingNative } from './bindingFlow'
 import type { PersistentDataRuntime } from '../persistentDataRuntime'
 import type { PersistentMutationToken } from '../saveCoordinator'
 import { registerCommittedWorkingSetContinuation } from '../committedWorkingSetContinuation'
@@ -26,7 +26,7 @@ export function createSyncBindingRecoveryRegistration(
 export function installSyncBindingFlow(dependencies: {
     native?: SyncBindingNative
     plugins: BindingPluginLifecycle
-    withPausedWrites<T>(operation: () => Promise<T>): Promise<T>
+    withPausedWrites: SyncBindingDependencies['withPausedWrites']
     refreshActivatedLibrary(): Promise<void>
     beginActivatedLibraryGuard(): BindingActivationGuard
     recovery: BindingRecoveryRegistration
