@@ -202,7 +202,7 @@ fn invalid_request(field: &str) -> PreparationError { PreparationError::Invalid(
 
 impl Request {
     pub(super) fn screen_media(&self, budget: &Budget) -> Result<(), PreparationError> {
-        // Each item can fit where all of them do not. The page tells the user 90 MB of files, which are 120 MiB as base64.
+        // Each item can fit where all of them do not. The page tells the user 45 MB of files, which are 60 MiB as base64.
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;
@@ -310,10 +310,8 @@ impl Request {
 
 impl Prepared {
     #[cfg(test)]
-    pub(in crate::native_generation) fn limit(&mut self, change: impl FnOnce(&mut risunest_ir::Limits)) {
-        let mut limits = *self.budget.limits();
-        change(&mut limits);
-        self.budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
+    pub(in crate::native_generation) fn limit_work(&mut self, max_work: usize) {
+        self.budget = Budget::new(risunest_ir::Limits { max_work, ..*self.budget.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
     }
 
     /// Holds each reply against the scripts that the page excludes by then. A plugin's own request excludes none.
@@ -351,8 +349,6 @@ impl Prepared {
                     server_error: flags.server_error, no_retry: flags.no_retry, model }
             }
             Ok(Answer { reply: HostReply::Failed { message }, .. }) => Response::fail(saved_text(&message), true),
-            // The page words a limit by its name, as one that was met before the request started.
-            Err(StageError::Limit(name)) => Response::Unsupported { unsupported: format!("limit:{name}") },
             _ => Response::fail("Invalid auxiliary model response".into(), false),
         }
     }

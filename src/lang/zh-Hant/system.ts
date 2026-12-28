@@ -157,7 +157,6 @@ export const system = {
     savingDelayed: "其他作業正在使用資料，儲存已延遲。",
     scriptTimeout: "Lua 腳本執行逾時，已停止執行。",
     displayScriptsLeftOut: "未能對部分訊息套用腳本。",
-    displayMarkdownLeftOut: "未能對部分訊息套用 Markdown。",
     textServiceFailed: "無法處理文字。",
     luaRequestError: "執行 Lua editRequest 監聽器 時發生錯誤。",
     luaInputTriggerError: "執行 Lua onInput Trigger 時發生錯誤。",

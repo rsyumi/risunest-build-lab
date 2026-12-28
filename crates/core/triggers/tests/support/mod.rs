@@ -353,8 +353,8 @@ fn runner_with(database: &Value, input: TriggerInput, tape: &SharedTape, log: Op
 pub fn request(mode: TriggerMode, manual_name: Option<&str>, trigger_id: Option<&str>, budget: &Budget) -> TriggerRequest {
     let text = |value: Option<&str>| value.map(|value| Text::from_str(value, budget).unwrap());
     let (display, cbs_variables) = match mode {
-        TriggerMode::Display => (text(Some("shown")).map(Value::Text), TriggerCbsVariables::Conversation),
-        TriggerMode::Request => (Some(Value::Array(OwnedVec::new(budget).unwrap())), TriggerCbsVariables::Conversation),
+        TriggerMode::Display => (text(Some("shown")), TriggerCbsVariables::Conversation),
+        TriggerMode::Request => (text(Some("[]")), TriggerCbsVariables::Conversation),
         _ => (None, TriggerCbsVariables::TriggerScope),
     };
     TriggerRequest { mode, display, manual_name: text(manual_name), display_mode: matches!(mode, TriggerMode::Display | TriggerMode::Request),

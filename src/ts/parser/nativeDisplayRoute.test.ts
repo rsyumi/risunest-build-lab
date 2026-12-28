@@ -73,8 +73,7 @@ vi.mock(import('../process/scripts'), () => ({
 
 import { invoke } from '@tauri-apps/api/core'
 import ChatBody from '../../lib/ChatScreens/ChatBody.svelte'
-import { language } from 'src/lang'
-import { alertStore, DBState, selIdState } from '../stores.svelte'
+import { DBState, selIdState } from '../stores.svelte'
 import { createCbsHistoryAccess } from '../cbsHistoryAccess'
 import { reactiveCopy } from './nativeDisplayRoute.testSupport.svelte'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
@@ -559,33 +558,6 @@ it('shows a text whose Markdown or styles the app core cannot render', async () 
         serveText({ render_display_styles: failed })
         expect(await native.ParseMarkdown(styled, null, 'normal', 0)).toBe('<p>first</p>')
     } finally {
-        error.mockRestore()
-    }
-})
-
-it('tells once for a conversation that a row is shown without its formatting after its scripts ran', async () => {
-    const { owner, projection } = lastRow('first')
-    const shown = () => native.ParseMarkdown('first', owner as never, 'normal', 7, { chatRole: 'char' }, {
-        scriptContext: projection.context, parserProjection: projection, projectedChatID: 0, returnCSSError: false,
-    })
-    const scriptsOnly = {
-        render_display_start: () => ({ session: 4, step: { kind: 'scripts', text: 'first' } }),
-        render_display_resume: () => ({ failed: 'budget' }),
-    }
-    const toasts: string[] = []
-    const stop = alertStore.subscribe(({ type, msg }) => { if (type === 'toast') toasts.push(msg) })
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-        // The formatting that the display had no room for can still fit by itself.
-        serveText(scriptsOnly)
-        expect(await shown()).toBe('<p>**scripted**</p>')
-        expect(toasts).toEqual([])
-
-        serveText({ ...scriptsOnly, text_markdown: () => { throw { code: 'limit', name: 'input' } } })
-        expect([await shown(), await shown()]).toEqual(['**scripted**', '**scripted**'])
-        expect(toasts).toEqual([language.risuNest.displayMarkdownLeftOut])
-    } finally {
-        stop()
         error.mockRestore()
     }
 })
