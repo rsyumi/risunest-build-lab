@@ -727,6 +727,28 @@ async fn module_tools_go_with_a_page_request_that_asks_for_them() {
 }
 
 #[tokio::test]
+async fn a_page_request_ends_as_a_throw_when_a_server_of_the_modules_does_not_start() {
+    let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({})))));
+    let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({"mcpTools":true}));
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
+    let server = tool_server(false).await;
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let (port, cancel, consumer) = (Arc::new(HostPort::default().with_mcp()), Cancellation::new(), uuid::Uuid::new_v4());
+    let answer = async {
+        let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("expected a start: {call:?}") };
+        assert_eq!(json!(call)["call"]["action"], "initialize");
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":false,"message":"Error: Synthetic failure"}"#})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    };
+    let (reply, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(prepared.execute(&cancel, Some(port.clone())), answer)
+    }).await.expect("the request did not settle");
+    assert_eq!(json!(reply), json!({"type":"fail","thrown":true,"result":"Synthetic failure"}));
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_image_prompt() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-prompt").unwrap();

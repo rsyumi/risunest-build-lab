@@ -87,6 +87,8 @@ async fn tool_session(tools: &AuxTools, port: Option<Arc<HostPort>>, context: &T
     Ok(session)
 }
 
+const ERROR_NAME: &str = "Error: ";
+
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
     mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<Answer, StageError> {
     if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
@@ -108,8 +110,12 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
     let mut session = match tool_session(&plan.tools, context.plugin_port.clone(), &transport).await {
         Ok(session) => session,
-        // `requestChatData` throws when a client of the modules does not start, before it asks any model.
-        Err(Failure::Sdk { message, .. }) if matches!(plan.tools, AuxTools::Modules(_)) => return Ok(Answer::terminal(HostReply::Failed { message })),
+        // `requestChatData` throws when a client of the modules does not start, before it asks any model. The page words its
+        // errors with their name, which whoever throws this one again adds itself.
+        Err(Failure::Sdk { message, .. }) if matches!(plan.tools, AuxTools::Modules(_)) => {
+            let start = if message.units().take(ERROR_NAME.len()).eq(ERROR_NAME.encode_utf16()) { ERROR_NAME.len() } else { 0 };
+            return Ok(Answer::terminal(HostReply::Failed { message: message.slice(start, message.len_units(), budget)? }));
+        }
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
     let edit_request = plan.before_request || rules.is_some();
