@@ -15,6 +15,7 @@ const stats = (values) => ({
 });
 const persistence = read("persistence");
 const reload = read("reload");
+const regex = read("regex");
 assert.equal(reload.revision, persistence.revision);
 assert.equal(reload.finalHash, persistence.finalHash);
 const groups = [];
@@ -34,6 +35,7 @@ for (const size of [1048576, 6291456]) {
     });
   }
 }
+assert.equal(regex.samples.length, 20);
 assert.ok(persistence.memorySamples.some((sample) => sample.pssKiB > 0));
 const summary = {
   persistence: groups,
@@ -46,6 +48,11 @@ const summary = {
       ...persistence.memorySamples.map((sample) => sample.ussKiB),
     ),
     scope: persistence.environment.memoryScope,
+  },
+  regex: {
+    n: regex.samples.length,
+    jsMs: stats(regex.samples.map((sample) => sample.jsMs)),
+    nativeMs: stats(regex.samples.map((sample) => sample.nativeMs)),
   },
 };
 writeFileSync(

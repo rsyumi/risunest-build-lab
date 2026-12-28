@@ -161,6 +161,12 @@ pub(super) fn rebuild(app: &AppHandle) -> Result<(), String> {
     }
     jobs.open_lease_ledger(&app.state::<crate::app_paths::AppPaths>().cache)
         .map_err(|error| refused("cleanup-background-work-unavailable", &error))?;
+    if app
+        .try_state::<crate::regex_shadow::RegexCancellationRegistry>()
+        .is_none()
+    {
+        app.manage(crate::regex_shadow::RegexCancellationRegistry::default());
+    }
     app.state::<crate::NativeStartupState>().finish_cleanup()?;
     crate::native_log::global_state().configure_file_path(&state.paths.data);
     // Recording stays unavailable if the recorder cannot reopen; cleanup itself succeeded.
