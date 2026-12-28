@@ -630,13 +630,10 @@ fn stage_prepared_legacy<R: Read>(
         let selected = prepared_selection_id(&presets, index);
         root.insert("botPresetsId".into(), selected);
     }
-    for (selection, list) in [("selectedPersona", "personas"), ("appearancePresetId", "appearancePresets")] {
-        let Some(index) = root.get(selection) else { continue };
-        let records = root.get(list).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        // A library that never made an appearance preset has none to name.
-        if records.is_empty() { continue; }
-        let selected = prepared_selection_id(records, index);
-        root.insert(selection.into(), selected);
+    if let Some(index) = root.get("selectedPersona") {
+        let personas = root.get("personas").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let selected = prepared_selection_id(personas, index);
+        root.insert("selectedPersona".into(), selected);
     }
 
     job.set_phase(JobPhase::StagingDatabase).map_err(|error| job_error(job, error))?;

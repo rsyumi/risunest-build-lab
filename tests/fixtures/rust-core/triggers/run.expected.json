@@ -27,8 +27,8 @@
     "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
-    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
-    "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18"
+    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/effectiveIdentityState.ts": "0200ba56b1771e75c5e3b7ba3d0973d593a34fb7d413809343abbce1caff6006"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

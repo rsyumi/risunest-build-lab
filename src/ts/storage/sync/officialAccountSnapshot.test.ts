@@ -70,11 +70,6 @@ function makeDatabase(): Database {
     database.botPresets = database.botPresets.map((preset: object, index: number) => ({...preset, id: `synthetic-preset-${index}`}))
     database.customBackground = 'assets/background.png'
     database.userIcon = 'assets/user.png'
-    database.appearancePresets = [{
-        id: 'ap-1',
-        name: 'Alt',
-        customBackground: 'assets/appearance-bg.png',
-    }]
     database.modules = [{
         assets: [['module', 'assets/module.png', 'png']],
         icon: 'assets/module-icon.png',
@@ -1203,24 +1198,6 @@ describe('OfficialAccountSnapshotAdapter pull', () => {
         expect(activated.characters[0].coldStoragedChats).toBeUndefined()
         expect(activated.characters[0].chats.at(-1).message).toEqual([{ data: 'remote message' }])
         expect((await harness.store.readRoot()).value.username).toBe('Prepared remote')
-    })
-
-    it('preserves upstream appearance edits and missing fields through account snapshot preparation', async () => {
-        const remote = makeDatabase()
-        remote.appearancePresetId = 0
-        remote.appearancePresets[0].customCSS = '.before {}'
-        remote.appearancePresets[0].customFont = 'kept'
-        remote.customCSS = '.edited {}'
-        Reflect.deleteProperty(remote, 'customFont')
-        const harness = await makeHarness({
-            databaseRead: { kind: 'value', bytes: encodeRisuSaveLegacy(remote, 'compression') },
-            remoteCold: new Map([['cold-message', { message: [] }]]),
-            prepareCandidate: async value => ({ ...value, customFont: value.customFont ?? '' }),
-        })
-        await expect(harness.adapter.pull()).resolves.toMatchObject({ kind: 'activated' })
-        const root = (await harness.store.readRoot()).value
-        expect(root.appearancePresets[0]).toMatchObject({ name: 'Alt', customCSS: '.edited {}', customFont: 'kept' })
-        expect(root.customFont).toBe('kept')
     })
 
     it('associates compatibility pulls with the native session instead of the incoming account', async () => {
