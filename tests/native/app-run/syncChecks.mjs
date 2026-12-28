@@ -333,6 +333,31 @@ const receives = [
             await done()
         }
     }],
+    ['19.7 Sync now during the last step of a page leaves the app usable', async s => {
+        await s.at('long', 'long-b')
+        await quiet(s)
+        const done = s.expect()
+        const hold = await s.app.holdAt('pds_lww_finish_receive')
+        try {
+            await pictureReply(s.peer, 'LASTSTEPPICTURE')
+            await hold.held()
+            const mark = s.mark()
+            await syncPage(s)
+            await until(() => s.do('clickText', 'Sync now').then(() => true), 'the button Sync now')
+            await until(() => s.app.ipc.slice(mark).some(({ command }) => command === 'server_sync_notify_stop'), 'the stop of the running sync')
+            await hold.release()
+            await until(() => connected(s), 'the connection', 60_000)
+            await s.noDialog()
+            await leaveSettings(s)
+            const times = await works(s, 'LASTSTEP')
+            quick(times)
+            await same(s)
+            return { times }
+        } finally {
+            await hold.release().catch(() => {})
+            await done()
+        }
+    }],
 ]
 
 /** Only with a server to run. */

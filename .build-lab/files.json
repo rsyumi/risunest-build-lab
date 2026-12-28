@@ -35793,8 +35793,8 @@
     {
       "path": "tests/native/app-run/syncChecks.mjs",
       "mode": "100644",
-      "bytes": 16638,
-      "sha256": "86b93a739cd02b2333729c71647916791b8aa08ae6b19dd7fce4181d147ad89e"
+      "bytes": 17711,
+      "sha256": "349c5ac6e5ef0f8dc44585cae8320c44845a836457f150bd9d05618b1ef58c0d"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
