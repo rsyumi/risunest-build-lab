@@ -22,7 +22,6 @@ mod css;
 mod display;
 mod entities;
 mod error;
-mod held;
 mod highlight;
 mod html;
 mod image_hints;
@@ -45,7 +44,6 @@ pub use assets::{asset_name_ranges, parse_additional_assets, AssetAnswers, Asset
     AssetStep, AssetTag, AssetUrlRequest};
 pub use display::{find_math, post_translation_lines, render_display_markdown, render_display_markdown_inline, QuoteMode, QuoteSettings};
 pub use error::RenderError;
-pub use held::Held;
 pub use highlight::{locate_highlights, splice_highlights, Highlight, HighlightKind};
 pub use image_hints::{asset_image_hints, AssetImage, ImageHint, ImageReservation};
 pub use js_engine::{JsEngine, UnicodeVersion};

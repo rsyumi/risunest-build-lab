@@ -21,7 +21,7 @@ pub enum HighlightKind {
 /// One placeholder `rendered.match(/<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms)` returns.
 #[derive(Debug)]
 pub struct Highlight {
-    /// `[start, end)` of the placeholder in UTF-16 units of the rendered HTML, which has marks for its long runs.
+    /// `[start, end)` of the placeholder in UTF-16 units of the rendered HTML.
     pub start: usize,
     pub end: usize,
     /// `placeholder.match(/lang="(.+?)"/)[1]`, before the language switch.
