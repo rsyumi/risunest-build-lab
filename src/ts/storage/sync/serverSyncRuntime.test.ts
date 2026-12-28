@@ -204,12 +204,12 @@ it('retries the exact delivered page after an interrupted transport ACK without 
     expect(h.runtime.revision).toBe(before + 1)
 })
 
-function interruptStoredAdvance(failure: unknown) {
+function interruptStoredAdvance(failure: unknown, lasting = () => false) {
     const invoke = h.invoke.getMockImplementation()!
     let activeNonce: string | undefined
     let interrupted = false
     h.invoke.mockImplementation(async (command, args) => {
-        if (command === 'pds_native_receive_advance' && args.request.capability.mode === 'stored' && !interrupted) {
+        if (command === 'pds_native_receive_advance' && args.request.capability.mode === 'stored' && (!interrupted || lasting())) {
             if (activeNonce) {
                 interrupted = true
                 throw failure
@@ -221,19 +221,16 @@ function interruptStoredAdvance(failure: unknown) {
     return () => activeNonce
 }
 
-it.each([
-    { code: 'server-response-error', status: 429 },
-    { code: 'storage-io', status: 503 },
-    { code: 'metadata-storage', status: 503 },
-    { code: 'storage-unavailable', status: 503 },
-])('ends a partially received page at a custody outage ($code) and takes it again afterwards', async response => {
+it('ends a partially received page whose file lost its grant and takes it again afterwards', async () => {
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
     await production.installServerSyncProduction()
-    const failure = { ...response, retryable: true }
-    const nonce = interruptStoredAdvance(failure)
+    const failure = { code: 'receive-needs-custody', status: 409, retryable: true }
+    let missing = true
+    const nonce = interruptStoredAdvance(failure, () => missing)
     const before = h.runtime.revision
     h.receivedChange = 'retained remote notes'
     await expect(production.receiveAvailableServerChanges()).rejects.toMatchObject(failure)
+    missing = false
     expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
     h.applyError = failure
     await h.runtime.drainLwwDeferred()

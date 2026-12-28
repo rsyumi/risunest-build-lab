@@ -6,7 +6,8 @@
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { getRequestLog } from "src/ts/globalApi.svelte";
-    import { alertMd } from "src/ts/alert";
+    import { alertMd, alertRequestLogs } from "src/ts/alert";
+    import { isTauri } from "src/ts/platform";
     import Accordion from "../UI/Accordion.svelte";
     import { getCharToken, getChatToken } from "src/ts/tokenizer";
     import { tokenizePreset } from "src/ts/process/prompt";
@@ -16,6 +17,7 @@
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import { selectSingleFile } from "src/ts/util";
     import { doingChat, sendChat, type OpenAIChat } from "src/ts/process/index.svelte";
+    import { holdFollowUp } from "src/ts/process/leftFollowUps";
     import { showChatPreview } from "src/ts/process/chatPreview";
     import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
     import { setSelectedChatVariable } from "src/ts/process/selectedChatVariables";
@@ -274,7 +276,9 @@
             currentChar.chats[currentChar.chatPage] = currentChat
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
-            await sendChat({ nativeIntent: 'ordinary' });
+            const releaseRest = i < autopilot.length - 1 ? holdFollowUp('autopilot') : undefined
+            try { await sendChat({ nativeIntent: 'ordinary' }) }
+            finally { releaseRest?.() }
         }
         doingChat.set(false)
     }}>{language.run}</Button>
@@ -354,7 +358,8 @@
 }}>{language.editorText.module}</Button>
 
 <Button className="mt-2" onclick={() => {
-    alertMd(getRequestLog())
+    if (isTauri) alertRequestLogs()
+    else alertMd(getRequestLog())
 }}>{language.editorText.log}</Button>
 {:else}
 <span class="text-textcolor2 p-2">

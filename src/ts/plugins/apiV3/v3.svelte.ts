@@ -27,6 +27,7 @@ import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/t
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
 import { isThemeExcluded } from "src/ts/gui/receivedDisplaySettings";
 import { isTauri } from "src/ts/platform";
+import { chatFetchLogs } from "src/ts/network/networkLog";
 import { get } from "svelte/store";
 import { registerMCPModule, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
 import { getInlayAsset, getInlayAssetMetadata } from "src/ts/process/files/inlays";
@@ -1662,6 +1663,9 @@ const makeRisuaiAPIV3 = (
             const conf = await getPluginPermission(permissionContext, 'fetchLogs');
             if(!conf){
                 return null;
+            }
+            if(isTauri){
+                return await chatFetchLogs()
             }
             return unsafeFetchLog.map(log => {
 

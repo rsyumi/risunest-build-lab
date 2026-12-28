@@ -86,7 +86,7 @@ export const advancedSettingsItems: SettingItem[] = [
     // Request Location (Web)
     {
         id: 'adv.reqLoc', type: 'segmented', labelKey: 'requestLocation', bindKey: 'requestLocation',
-        condition: () => !isTauri,
+        available: () => !isTauri,
         options: {
             segmentOptions: [
                 { value: '', label: 'Default' },
@@ -108,7 +108,7 @@ export const advancedSettingsItems: SettingItem[] = [
         options: {
             selectOptions: [
                 { value: 'webp', labelKey: 'risuNest.inlay.formatWebp' },
-                { value: 'jpeg', label: 'JPEG' },
+                { value: 'jpeg', labelKey: 'risuNest.inlay.formatJpeg' },
                 { value: 'png', labelKey: 'risuNest.inlay.formatPng' },
                 { value: 'original', labelKey: 'risuNest.inlay.formatOriginal' }
             ]
@@ -239,11 +239,11 @@ export const advancedSettingsItems: SettingItem[] = [
     // Tauri Specific
     {
         id: 'adv.promptInfo', type: 'check', labelKey: 'promptInfoInsideChat', bindKey: 'promptInfoInsideChat',
-        condition: () => isTauri, helpKey: 'promptInfoInsideChatDesc', classes: 'mt-4'
+        available: () => isTauri, helpKey: 'promptInfoInsideChatDesc', classes: 'mt-4'
     },
     {
         id: 'adv.promptTextInfo', type: 'check', labelKey: 'promptTextInfoInsideChat', bindKey: 'promptTextInfoInsideChat',
-        condition: (ctx) => isTauri && ctx.db.promptInfoInsideChat, classes: 'mt-4'
+        available: () => isTauri, condition: (ctx) => ctx.db.promptInfoInsideChat, classes: 'mt-4'
     },
     {
         id: 'adv.remoteSave', type: 'check', labelKey: 'enableRemoteSaving', bindKey: 'enableRemoteSaving',
@@ -290,7 +290,7 @@ export const advancedSettingsItems: SettingItem[] = [
     // Unrecommended Extra (Condition: showUnrecommended)
     {
         id: 'adv.plainFetch', type: 'check', labelKey: 'forcePlainFetch', bindKey: 'usePlainFetch',
-        condition: (ctx) => ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
+        available: () => !isTauri, condition: (ctx) => ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
     },
     {
         id: 'adv.depTrig', type: 'check', labelKey: 'showDeprecatedTriggerV1', bindKey: 'showDeprecatedTriggerV1',

@@ -409,7 +409,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     // A preview can already contain a Start image through a Lua editOutput listener.
     let prepared_inlays = host_port.as_deref().map(HostPort::take_prepared_inlays)
         .filter(|ids| !ids.is_empty()).map(Arc::<[String]>::from);
-    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id));
+    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id.clone()));
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let (streaming, batch) = (data.config.is_streaming(), data.config.is_batch());
     let live_output = streaming.then(|| lifecycle.start_stream(info.clone(), batch || data.fallbacks.has_next(), prepared_inlays.clone()));
@@ -434,6 +434,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
     };
     if body_intercepters { context.interceptors = host_port.clone(); }
+    context.reply_id = Some(ready.status.message_id.into());
     let dispatched = Instant::now();
     let (card_request, continued_message_id) = match claim {
         Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {
@@ -483,13 +484,14 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let alerts = send_tools.alerts.take();
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
+            let stop = tools::StopWait::new(lifecycle.cancel.clone(), STREAM_STOP_LIMIT);
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
                 access: access.clone(), owner: owner.clone(), port: host_port.clone(),
-                records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
+                records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(), stop: stop.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
                 Ok((mut tools, offered)) => {
-                    tools.begin_calls(&lifecycle.hard_cancel);
+                    tools.begin_calls(&lifecycle.hard_cancel, &stop);
                     let mut session = ToolSession::new(tools, Box::new(follow_ups), records.clone());
                     session.offered = offered;
                     Some(match alerts { Some(sink) => session.with_alerts(sink), None => session })

@@ -8,7 +8,7 @@
     "src/ts/process/ttsHooks.ts": "a2336e06faddacb10bdc67851c596428269983d9d82ae7edf0e9271add464a70",
     "src/ts/translator/translator.ts": "4ca5571af4b97e02ba2cdecce5e970540179c25eca1468fe9ed9e2432d02ee6a",
     "src/ts/translator/webTranslator.ts": "1c13fa5087b73648335e9799fc12873f671149439a9c5633b88f2b558278a229",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/globalApi.svelte.ts": "a1b098769e26ff2d7ce9f458f17a602a256d4e3d06781695b346bda80830ff8d",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
     "src/ts/util/byteBudgetLru.ts": "d1177bf0916409d518f46e243fe677be61b60602c985f1ec43cdbdc57aae24e3",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
@@ -2240,7 +2240,7 @@
         "hookText": "Plain",
         "requests": [
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "POST",
             "url": "https://api.openai.com/v1/audio/speech",
             "headers": [
@@ -2780,7 +2780,7 @@
         "hookText": "Plain",
         "requests": [
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "GET",
             "url": "https://api.novelai.net/ai/generate-voice?text=Plain&voice=-1&seed=Aini&opus=false&version=v2",
             "headers": [
@@ -4118,7 +4118,7 @@
             "body": null
           },
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "POST",
             "url": "http://127.0.0.1:9880/tts",
             "headers": [
@@ -4469,7 +4469,7 @@
         "hookText": "Plain",
         "requests": [
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "POST",
             "url": "https://api.fish.audio/v1/tts",
             "headers": [

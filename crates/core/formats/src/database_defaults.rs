@@ -14,6 +14,7 @@
 //! that is neither an array nor an empty string, or an entry that is not an object) and `toPrimitive` (a chat page
 //! count that is an object with an own `toString`).
 
+use crate::appearance;
 use crate::ids::Ids;
 use crate::js::{
     array, coalesce, copy, copy_or_undefined, empty_array, empty_object, field, field_mut, has_proto_key, insert, invalid, nullish,
@@ -147,7 +148,7 @@ fn ollama_cloud(data: &Value, budget: &Budget) -> Result<bool, StageError> {
     Ok(is_text(field(data, "aiModel", budget)?, "ollama-cloud") || is_text(field(data, "subModel", budget)?, "ollama-cloud"))
 }
 
-fn numbered(prefix: &str, index: usize, budget: &Budget) -> Result<Value, StageError> { Ok(text(&format!("{prefix}{}", index + 1), budget)?) }
+pub(crate) fn numbered(prefix: &str, index: usize, budget: &Budget) -> Result<Value, StageError> { Ok(text(&format!("{prefix}{}", index + 1), budget)?) }
 
 /// `createHypaV3Preset(name, existing)` (`src/ts/process/memory/hypav3.ts:1837-1881`): the default settings, each
 /// overridden by an own entry of a plain-object `existing` whose key names a setting and whose `typeof` matches.
@@ -630,6 +631,7 @@ pub(crate) fn normalize(data: &mut Value, platform: Platform, ids: &mut dyn Ids,
         "keepSessionAlive", "loadouts", "loadoutApplyOptions", "longPressToPopupEditor", "customSidebarItems",
         "moveInsteadOfCopyOnCMPConvert", "skipSavingAssetsOnWebSync",
     ], budget)?;
+    appearance::normalize(data, ids, constants, budget)?;
     clear_streaming(data, budget)
 }
 

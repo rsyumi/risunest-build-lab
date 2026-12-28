@@ -19,7 +19,7 @@ use super::{
     profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},
     tool_driver::{FollowUps, ToolLoopSettings, ToolSession},
-    tool_entries::{Entry, Internal, Kind, ToolSelection, RISU_ACCESS},
+    tool_entries::{self, Entry, Internal, Kind, ToolSelection, ToolUse, RISU_ACCESS},
     tool_records::ToolRecords,
     tools,
 };
@@ -152,6 +152,8 @@ pub(super) struct Overrides {
     pub(super) ban_characterset: Vec<String>,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
+    /// Offers the tools of the conversation's modules, whose switch the page read.
+    pub(super) mcp_tools: bool,
     /// A schema the caller names in place of the stored one. It reads the whole reply.
     pub(super) schema: Option<String>,
 }
@@ -219,11 +221,31 @@ async fn check_attempt(guard: Option<&AttemptGuard>, cancel: &Cancellation) -> R
 /// Receives the text so far of a streamed reply.
 pub(super) type Progress = Arc<dyn Fn(String) + Send + Sync>;
 
+/// The tools a request offers.
+#[derive(Debug, Default)]
+enum AuxTools {
+    #[default]
+    None,
+    /// `internal:risuai`, which the page lists and runs.
+    RisuAccess,
+    /// Those of the conversation's modules, through the clients that its sends use.
+    Modules(ToolSelection),
+}
+
+impl AuxTools {
+    fn retained_bytes(&self) -> usize {
+        let Self::Modules(tools) = self else { return 0 };
+        tools.selected.iter().chain(&tools.call_only).map(|key| size_of::<String>() + key.len()).sum::<usize>()
+            + tools.entries.iter().map(|entry| size_of::<Entry>() + entry.key.len()
+                + match &entry.kind { Kind::Remote { url } => url.len(), _ => 0 }).sum::<usize>()
+    }
+}
+
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
     pub(super) guard: Option<AttemptGuard>,
     progress: Option<Progress>,
-    risu_access: bool,
+    tools: AuxTools,
     mode: &'static str,
     direct: bool,
     http_error_prefix: String,
@@ -372,7 +394,7 @@ impl AuxPlan {
     }
 
     pub(super) fn needs_plugin_port(&self) -> bool {
-        self.before_request || self.after_request || self.body_intercepters || self.risu_access
+        self.before_request || self.after_request || self.body_intercepters || !matches!(self.tools, AuxTools::None)
             || self.targets.iter().any(|target| match &target.attempt {
                 Attempt::Compatible(CompatibleProvider::Plugin(_)) => true,
                 // The page stores the images of the reply.
@@ -399,7 +421,7 @@ impl AuxPlan {
 
     /// The heap the plan holds outside any budget.
     pub(super) fn retained_bytes(&self) -> usize {
-        self.http_error_prefix.len() + self.banned.retained_bytes() + self.targets.iter().map(|target| {
+        self.http_error_prefix.len() + self.banned.retained_bytes() + self.tools.retained_bytes() + self.targets.iter().map(|target| {
             let bytes = match &target.attempt {
                 Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
                     + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes)
@@ -430,7 +452,7 @@ impl AuxPlan {
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
-        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
+        Self { guard: None, progress: None, tools: AuxTools::None, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
             blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false,
             rules: RequestRules::None, images: None }
     }

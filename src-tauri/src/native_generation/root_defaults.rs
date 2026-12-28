@@ -183,7 +183,8 @@ mod tests {
         let (mut elsewhere, mut missing) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         let mut compared = 0;
         // The store holds each of these records under a name of its own.
-        let name = |root: &mut Value| for (list, field) in [("modules", "id"), ("loadouts", "id"), ("customModels", "id"), ("personas", "id"), ("plugins", "name")] {
+        let name = |root: &mut Value| for (list, field) in [("modules", "id"), ("loadouts", "id"), ("customModels", "id"), ("personas", "id"),
+            ("appearancePresets", "id"), ("plugins", "name")] {
             for (index, record) in root.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
                 record[field] = json!(format!("{list}-{index}"));
             }
@@ -230,7 +231,7 @@ mod tests {
             .partition(|key| risunest_records::preset::MIRRORS.iter().any(|(name, _)| name == key));
         assert_eq!(mirrors, ["NAIsettings", "formatingOrder", "localNetworkMode", "localNetworkTimeoutSec", "openrouterProvider",
             "promptSettings", "promptTemplate", "seperateModels", "seperateParameters", "top_p"]);
-        assert_eq!(screens, ["chatLoadAdditionalPages", "chatLoadInitialPages", "customTextTheme", "hotkeys", "loreBookPage",
+        assert_eq!(screens, ["appearancePresetId", "appearancePresets", "chatLoadAdditionalPages", "chatLoadInitialPages", "customTextTheme", "hotkeys", "loreBookPage",
             "translatorMaxResponse", "translatorPresetId", "translatorPresets", "translatorPrompt"]);
     }
 
