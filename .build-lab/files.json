@@ -21249,8 +21249,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 261481,
-      "sha256": "0d24eb7cac42aa3d53458d6728e8eb66a7a4dfb644ebbbf12ab67a2302d99015"
+      "bytes": 263046,
+      "sha256": "aa8472059dbd15b753cd575f00ca119ee40ce4a975d9e2a3d50f6ced5a5ea53d"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -21267,8 +21267,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 106814,
-      "sha256": "46dd628fa00812b2af8c548dd5ae2cd1a6ffcf20aff1b83eac32ba621af67cee"
+      "bytes": 106896,
+      "sha256": "481eb8eeedda69cbd578b12fb57ad989d226d00347a60f1c58b0221450ae6189"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -21723,8 +21723,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 343259,
-      "sha256": "6a54dde445e26544a17078cd0e5fc279fa8cf7ca585e85e598745eff5e0a60c3"
+      "bytes": 343251,
+      "sha256": "e2734cb61e33dd42cb39cca6a09d9714a3c89edc53ab4914f3ccffc15da994f9"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",

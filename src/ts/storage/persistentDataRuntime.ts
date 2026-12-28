@@ -1274,7 +1274,8 @@ export function createPersistentDataRuntime(
             return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
         }) : result.affectedKeys
         const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, keys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            if (localIntent) coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            else coordinator.assertQueuedMutationAllowed(authorityEpoch)
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()
             rootBefore = rootFields.map(rootValue)
@@ -1379,9 +1380,9 @@ export function createPersistentDataRuntime(
                 throw error
             }
             fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
             await projectReceivedUnits(result, baseline)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
         })
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {

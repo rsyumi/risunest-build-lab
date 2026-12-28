@@ -1578,6 +1578,26 @@ describe('received changes around the selected character or conversation', () =>
         expect(when === 'none' ? paused : null).toBeNull()
     })
 
+    it.each([true, false])('REVIEW the open chat is removed while a replacement waits (windowed=%s)', async windowed => {
+        const { store, runtime } = await receiveRuntime(windowed, 1)
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        const key = '["exists","conversation","char-b","b-chat-1"]'
+        let fence: Promise<unknown> | undefined
+        store.lwwStageReceive = async () => undefined
+        store.lwwFinishReceive = async () => {
+            getDatabase().username = 'Typed before the replacement'
+            fence = runtime.acquireDestructiveReplacementFence(token).then(() => 'held', error => (error as Error).name)
+        }
+        store.lwwApplyReceive = async () => {
+            const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ key, type: 'delete' }] })
+            return { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+        }
+        const outcome = await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'page', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' }).then(() => 'done', error => (error as Error).name)
+        const fenced = await fence
+        await new Promise(resolve => setTimeout(resolve, 500))
+        console.log('REVIEW_MAIN', JSON.stringify({ source: 'removal', when: 'waits', windowed, outcome, fenced, paused: runtime.pendingWorkingSetRefreshRevision, open: runtime.captureSelectedConversationTarget()?.conversationId ?? null, saveFailures: [] }))
+    })
+
     it.each([true, false])('REVIEW a branch that a person makes while a page arrives (windowed=%s)', async windowed => {
         const { store, runtime } = await receiveRuntime(windowed, 1)
         const { createCapturedConversationBranch } = await import('../chatBranchUi')

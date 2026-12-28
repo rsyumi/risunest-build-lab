@@ -6629,7 +6629,7 @@ export class SaveCoordinator {
         }
     }
 
-    private assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
+    assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
         this.assertSelectedConversationTransitionInactive()
         if (
             this.committedRefreshRevision !== null ||
