@@ -409,6 +409,24 @@ async function notes(s, place, text) {
     await s.submit(`/send ${text}`)
     await s.stored(...place, value => last(value).data === text, `the message ${text}`)
 }
+/** Gives a chat another name in the list on the left. */
+async function renames(s, place, name) {
+    await s.at(...place)
+    const { name: before } = await s.conversation(...place)
+    const pencil = () => s.app.evaluate(() => {
+        const found = __appRun.all('button svg.lucide-pencil').filter(element => !element.closest('[data-chat-index]'))
+        if (found.length !== 1) throw new Error(`${found.length} pencils beside the chats`)
+        found[0].closest('button').click()
+    })
+    await pencil()
+    const field = await until(() => s.app.evaluate(value => {
+        const found = __appRun.all('button[data-risu-chat-idx] input').find(element => element.value === value)
+        return found && `button[data-risu-chat-idx="${found.closest('button').dataset.risuChatIdx}"] input`
+    }, before), 'the field for the name')
+    await s.do('fill', field, name)
+    await until(async () => (await s.conversation(...place)).name === name, 'the stored name')
+    await pencil()
+}
 const editorAt = index => `[data-chat-index="${index}"] textarea`
 async function typeOver(s, index, text) {
     await s.press(index, '.button-icon-edit')
@@ -431,7 +449,7 @@ async function saveOpen(s, place, text) {
  * A chat whose reply is still running is opened while the page of the other app is taken over: the app has noted what it
  * holds, and has not stored the page yet.
  */
-async function openedMeanwhile(s, { replying, beside, label, note, open, meanwhile = () => {} }) {
+async function openedMeanwhile(s, { replying, beside, label, there, open, meanwhile = () => {} }) {
     await s.at(...beside)
     await s.at(...replying)
     await s.peer.at(...theirs)
@@ -455,7 +473,7 @@ async function openedMeanwhile(s, { replying, beside, label, note, open, meanwhi
             if (call.args.conversationId === replying[1]) break
             await hold.pass(read)
         }
-        await notes(s.peer, theirs, note)
+        await there(s.peer)
         await hold.held(look)
         await hold.release(read)
         await s.shown(label)
@@ -471,10 +489,13 @@ async function openedMeanwhile(s, { replying, beside, label, note, open, meanwhi
     await s.noDialog()
     return { reply, calls: s.app.ipc.slice(mark).map(({ command }) => command).filter(command => /^pds_(?:native_receive_|read_native_receive_|read_conversation$|commit)/.test(command)) }
 }
+/** Restarts both apps, because macOS hides the second window behind the new one of the first app, and its page then stops to sync. */
 async function restart(s) {
-    await s.app.close()
-    await s.app.launch()
-    await s.ready()
+    for (const { app } of [s, s.peer]) await app.close()
+    for (const each of [s, s.peer]) {
+        await each.app.launch()
+        await each.ready()
+    }
 }
 
 /** The core stores the replies of a chat by itself, also in the middle of what the app does with a page of the other one. */
@@ -530,7 +551,7 @@ const pages = [
     ['19.11a a message is edited in a chat that was opened while a page was taken over', async s => {
         const place = mine, text = 'EDITEDMEANWHILE in the opened chat.'
         let index
-        const { reply, calls } = await openedMeanwhile(s, { replying: place, beside: ['long', 'long-a'], label: 'OPENEDCHAT', note: 'A row beside the opened chat.', open: ({ name }) => s.pressChat(name),
+        const { reply, calls } = await openedMeanwhile(s, { replying: place, beside: ['long', 'long-a'], label: 'OPENEDCHAT', there: peer => notes(peer, theirs, 'A row beside the opened chat.'), open: ({ name }) => s.pressChat(name),
             meanwhile: async before => {
                 index = before.length - 2
                 await typeOver(s, index, text)
@@ -546,15 +567,20 @@ const pages = [
         assert.equal((await s.conversation(...place)).message[index].data, text, 'the edited text after a restart')
         return { calls }
     }],
-    ['19.11b a received message shows in a character that was opened while a page was taken over', async s => {
-        const note = 'A row for the opened character.'
-        const { reply, calls } = await openedMeanwhile(s, { replying: theirs, beside: mine, label: 'OPENEDCHARACTER', note,
+    // The core keeps received messages of this chat back until its reply has ended, but not its name.
+    ['19.11b a received name shows in a character that was opened while a page was taken over', async s => {
+        const name = 'Named meanwhile', shown = () => s.app.evaluate(() => __appRun.all('button[data-risu-chat-idx]').map(element => __appRun.text(element)))
+        let early
+        const { reply, calls } = await openedMeanwhile(s, { replying: theirs, beside: mine, label: 'OPENEDCHARACTER', there: peer => renames(peer, theirs, name),
             open: (_, [character] = mine) => s.app.evaluate(id => { document.querySelector(`[data-char-id="${id}"]`).click() }, character) })
-        await s.stored(...theirs, value => value.some(({ data }) => data === note), 'the received message')
-        await storedOnScreen(s, theirs, note, reply)
+        await until(async () => (await s.conversation(...theirs)).name === name, 'the received name in the store')
+        await until(async () => (early = await shown()).some(text => text.includes(name)), 'the received name in the list').catch(error => { throw new Error(`${error.message}: ${JSON.stringify(early)}`) })
+        await storedOnScreen(s, theirs, reply)
         await same(s)
         const times = await works(s, 'AFTEROPENING')
         quick(times)
+        await same(s)
+        for (const each of [s, s.peer]) assert.equal((await each.conversation(...theirs)).name, name)
         return { calls, times }
     }],
     ['19.12a a message is edited here and in the other app while its editor is open', async s => {

@@ -169,6 +169,9 @@ function judge(session, exit, directory) {
     const raced = ({ at, command, result, args }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
         || (command === 'pds_commit' && result?.code === 'revision-conflict'
             && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at && written(call) === written({ args })))
+        // The sweep of the maintenance and a page find each other busy, and the app takes the next turn.
+        || (command === 'pds_message_object_sweep' && result?.code === 'commit-busy')
+        || (command === 'server_sync_lww_stage_receive' && result?.code === 'library-operation-busy' && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at))
         || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
     // On iOS Tauri takes over the output of the app, so there only the app's own log tells of a panic.
     const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]
