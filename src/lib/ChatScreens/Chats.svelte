@@ -1493,6 +1493,7 @@
             hasNewLastMessage(sourceSnapshot))) {
             initialLatestFollow = false
             takePlace()
+            pendingMissingRowsAnchor = null
         }
         if (initialLatestFollow) initialLatestMessageCount = messageCount
         syncIdentityRegistration(scope, reloadPointerMap)
