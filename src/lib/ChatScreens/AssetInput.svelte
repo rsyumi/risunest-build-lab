@@ -1,11 +1,11 @@
 <script lang="ts">
-    import { imageAliases } from "src/ts/media/imageFormats"
-    import { selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
+    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
+    import { mapSelectedFiles } from "src/ts/util"
     import ListPager from "src/lib/UI/GUI/ListPager.svelte"
     import { FileMusicIcon, PlusIcon } from "@lucide/svelte";
     import { type character } from "src/ts/storage/database.svelte";
-    import { getFileSrc } from "src/ts/globalApi.svelte";
-    import { alertError } from "src/ts/alert";
+    import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { selectMultipleFile } from "src/ts/util";
     interface Props {
         currentCharacter: character;
         onSelect: (additionalAsset:[string,string,string])=>void;
@@ -33,14 +33,21 @@
 
 </script>
 <button class="hover:text-green-500 bg-textcolor2 flex justify-center items-center w-16 h-16 m-1 rounded-md" onclick={async () => {
-        const target = currentCharacter
-        try {
-            const assets = await selectStoredAssets([...imageAliases, 'mp4', 'mp3'])
-            if (!assets.length) return
-            target.additionalAssets ??= []
-            for (const { name, key, ext } of assets) target.additionalAssets.push([name, key, ext])
-        } catch (error) {
-            alertError(error instanceof Error ? error : String(error))
+        {
+            const target = currentCharacter
+            const failures: string[] = []
+            const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3'], { failures })
+            if(!da?.length){
+                return
+            }
+            target.additionalAssets = target.additionalAssets ?? []
+            await mapSelectedFiles(da, async f => {
+                const img = f.data
+                const name = f.name
+                const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
+                const imgp = await saveAsset(img,'',extension)
+                target.additionalAssets.push([name, imgp, extension])
+            }, failures)
         }
     }}>
         <PlusIcon />
