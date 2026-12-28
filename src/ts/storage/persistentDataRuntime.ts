@@ -22,7 +22,7 @@ import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
-import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
+import { createNativeReceiveDriver, invalidateReceiveGaps, isLastingConflict, prepareStoredReceive, receiveFailure, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
@@ -425,12 +425,6 @@ export interface PersistentDataRuntimeDependencies {
      * after its adoption or release once the working set takes writes again.
      */
     onNativeGenerationSettled?(event: NativeGenerationSettledEvent): void
-}
-
-/** A refusal that no retry changes, because it compares edits and stored rows that both stay as they are. */
-function isLastingConflict(error: unknown): boolean {
-    return error instanceof LwwWorkingSetConflictError || error instanceof ConversationJournalConflictError &&
-        !['journal-changed', 'active-generation', 'receive-authority-changed'].includes(error.reason)
 }
 
 export type NativeGenerationSettledEvent =
@@ -1499,7 +1493,9 @@ export function createPersistentDataRuntime(
     const adoptNativeScriptCommit = async (commit: NativeScriptCommit, token: PersistentMutationToken): Promise<DataRevision> => {
         const target = { characterId: commit.characterId, conversationId: commit.conversationId }
         const assertCurrent = () => {
-            coordinator.assertPersistentMutationAllowed(commit.authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(commit.authorityEpoch)
+            // A refresh that waits loads the commit itself.
+            if (coordinator.hasCommittedWorkingSetRefreshFence) throw new PersistentMutationFencedError()
             coordinator.assertPausedPersistentWrites(token)
         }
         assertCurrent()
@@ -1631,9 +1627,9 @@ export function createPersistentDataRuntime(
     /**
      * Adopts again under the committed-refresh fence. After a failed adoption the target is reloaded,
      * behind a receive only when the edits it preserved cannot be merged. Only a standalone refresh
-     * can reload after the close bound.
+     * can reload after the close bound. With `keepEdits` a target whose edits cannot be merged stays fenced instead.
      */
-    const retryNativeAdoptions = async (): Promise<CommittedApplyOutcome | 'reload'> => {
+    const retryNativeAdoptions = async (keepEdits = false): Promise<CommittedApplyOutcome | 'reload'> => {
         const owner = await coordinator.acquireCommittedWorkingSetRefreshFence()
         let reload = unconfirmedRerolls.size > 0 || refusedReceive
         try {
@@ -1655,6 +1651,7 @@ export function createPersistentDataRuntime(
                     const receiving = pendingStoredReceiveRecovery !== null
                     if (receiving && result === 'pending') continue
                     const merged = receiving && await refreshUnavailableTarget(id, owner)
+                    if (keepEdits && !merged) continue
                     await abandonNativeRecovery(port, id, result === 'pending')
                     if (merged) {
                         pruneNativeTickets()
@@ -2489,6 +2486,8 @@ export function createPersistentDataRuntime(
             // if its navigation gate is closed or if it starts while the content is read.
             void Promise.resolve().then(async () => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
+                // No chat can be opened until a replacement that waits behind this operation had its turn.
+                if (coordinator.hasDestructiveReplacementFence) return coordinator.afterReplacement(open)
                 if (!isClosed()) {
                     const sendStarted = dependencies.state.watchForSend?.() ?? (() => false)
                     if (await activate({ onNavigation: own => { generation = own }, sendStarted }) || !isClosed() && !sendStarted()) return
@@ -2740,8 +2739,7 @@ export function createPersistentDataRuntime(
             }
             applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, projectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
-                else if (recovery?.verifyProjection) coordinator.assertQueuedMutationAllowed(authorityEpoch)
-                else coordinator.assertPersistentMutationAllowed(authorityEpoch)
+                else coordinator.assertQueuedMutationAllowed(authorityEpoch)
                 if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
                 dependencies.state.beforeCapture?.()
                 if (recovery?.verifyProjection && workingSet.navigationGenerationToken !== navigation) {
@@ -2976,7 +2974,7 @@ export function createPersistentDataRuntime(
                 publishReceiveConflict(conflict.kind, recovery.captureDiscard(characterId, conversationId), failedCopy)
             } else publishReceiveConflict()
         }
-        const recover = async (discard?: CapturedReceiveConversationEdits, saveCopy = false): Promise<CommittedApplyOutcome> => {
+        const recover = async (discard?: CapturedReceiveConversationEdits, saveCopy = false, keepEdits = false): Promise<CommittedApplyOutcome> => {
             if (!received) {
                 const confirmed = readProcessed?.()
                 const copying = saveCopy || !!confirmed?.copy
@@ -3008,8 +3006,9 @@ export function createPersistentDataRuntime(
             // A running ticket can settle behind the receive. Keep the write gate until its own
             // proof projects, and never repeat delivery or a confirmed discard on a proof retry.
             if (nativeRecoveries.size) {
-                const adopted = await retryNativeAdoptions()
+                const adopted = await retryNativeAdoptions(keepEdits)
                 if (adopted === 'reload') {
+                    if (keepEdits) return requireCommittedRefresh(coordinator.revision, new NativeGenerationAdoptionError('fenced'))
                     pendingStoredReceiveRecovery = null
                     return runtime.refreshActiveWorkingSetFromStore(coordinator.pendingWorkingSetRefreshRevision ?? coordinator.revision)
                 }
@@ -3017,7 +3016,10 @@ export function createPersistentDataRuntime(
             }
             pendingStoredReceiveRecovery = null
             try { await afterRelease?.() }
-            catch (error) { return requireCommittedRefresh(coordinator.revision, error) }
+            catch (error) {
+                if (drainLeftRows()) return requireCommittedRefresh(coordinator.revision, error)
+                reportDrainFailure(error)
+            }
             return { kind: 'committed', revision: coordinator.revision,
                 projection: coordinator.pendingWorkingSetRefreshRevision === null ? 'applied' : 'refresh-required' }
         }
@@ -3051,6 +3053,14 @@ export function createPersistentDataRuntime(
         pendingStoredReceiveRecovery = recovery
         coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
         publish(error)
+        // A running reply can be all that kept the rows away. Its end shows them, unless an edit is in their way as well.
+        const afterReplies = () => {
+            const [running] = generatingConversations.snapshot()
+            if (running) return generatingConversations.afterRelease(running, afterReplies)
+            if (pendingStoredReceiveRecovery !== recovery || committedWorkingSetRecovery || receiveConflict) return
+            void startRecovery(() => recover(undefined, false, true)).catch(error => dependencies.onBackgroundError?.(error))
+        }
+        if (generatingConversations.snapshot().length) afterReplies()
     }
     let deferredReceive: { capability: NativeReceiveCapability; presets: botPreset[] | null } | null = null
     /** The receive that has to go on before anything is saved, because it blocks every other commit. */
@@ -3072,7 +3082,16 @@ export function createPersistentDataRuntime(
         const trace = dependencies.diagnostics?.storeOperation('sync-apply')
         trace?.phase('preparation')
         try {
-            const completion = (await runNativeReceive(input, coordinator.storageAuthorityEpoch, signal))!
+            const receive = async (retry = 0): Promise<NativeReceiveCompletion> => {
+                try { return (await runNativeReceive(input, coordinator.storageAuthorityEpoch, signal))! }
+                catch (error) {
+                    // The sync itself asks again when the store is busy.
+                    if (pendingStoredReceiveRecovery || storeBusy(error) || receiveFailure(error, false) !== 'again' || retry + 1 >= nativeRetryAttempts) throw error
+                }
+                await waitForNativeRetry(retry)
+                return receive(retry + 1)
+            }
+            const completion = await receive()
             trace?.phase('settled', completion.revision)
             return completion
         } catch (error) {
@@ -3356,15 +3375,31 @@ export function createPersistentDataRuntime(
                     throw new ConversationJournalConflictError('receive-authority-changed')
                 }
                 receivingNative = true
-                const completion = await driver.run(attempt())
+                // An operation that stopped keeps its turn for a few more tries, so that editing pauses only when its rows cannot be shown.
+                const take = async (retry = 0, failure?: { error: unknown }): Promise<NativeReceiveCompletion | null> => {
+                    try {
+                        if (failure) {
+                            const resumed = await driver.resume(attempt())
+                            if (resumed) return resumed
+                            if (driver.ended && (input || driver.unreported)) throw failure.error
+                        }
+                        return await driver.run(attempt())
+                    } catch (error) {
+                        if (receiveFailure(error, driver.pending) !== 'resume' || retry + 1 >= nativeRetryAttempts) throw error
+                        failure ??= { error }
+                    }
+                    await waitForNativeRetry(retry)
+                    return take(retry + 1, failure)
+                }
+                const completion = await take()
                 if (!completion && input) throw new Error('Native receive completion is missing')
                 if (deferred === deferredReceive) deferredReceive = null
                 await releaseLeases()
                 return completion
             } catch (error) {
-                if (!driver.pending) {
+                if (!driver.missing) {
                     await releaseLeases()
-                    if (!driver.ended) throw error
+                    if (!driver.ended && !driver.pending) throw error
                     if (deferred === deferredReceive) deferredReceive = null
                     // The next sync reports an ended page. What fails after it is the drain itself.
                     // A drain that made way for a replacement is a refused one, and its rows wait for the next.
@@ -3397,22 +3432,32 @@ export function createPersistentDataRuntime(
         const result = deferred ? coordinator.enqueueWithoutFlush(() => receive())
             : coordinator.withPausedPersistentWrites(input ? 'lww-receive' : 'generation-deferred-drain', receive)
         return result.finally(() => {
-            if (pendingStoredReceiveRecovery) return
-            // No chat can be opened until the replacement that waited behind the receive had its turn.
-            if (openings.length && coordinator.hasDestructiveReplacementFence) {
-                void coordinator.enqueueWithoutFlush(async () => {}).then(openAfterPause)
-            } else openAfterPause()
+            if (!pendingStoredReceiveRecovery) openAfterPause()
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
-    /** A drain that found the store busy received nothing, so its rows wait for the next one. */
-    const drainWhenFree = async (authorityEpoch: number) => {
-        await waitForNativeRetry(2)
-        if (authorityEpoch !== coordinator.storageAuthorityEpoch) return
-        try { await drainLwwDeferred(authorityEpoch) }
-        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+    /** Whether a failed drain left rows in the store that the page lacks. A store that drains in one call cannot tell. */
+    const drainLeftRows = () => !dependencies.store.nativeReceive || pendingStoredReceiveRecovery !== null
+    const reportDrainFailure = (error: unknown) => {
+        if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error)
     }
-    const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
+    const drainAgain = async (retry?: number) => {
+        try { await drainLwwDeferred(undefined, retry) }
+        catch (error) { reportDrainFailure(error) }
+    }
+    /** For a drain that took nothing over. After about two minutes its rows are left to the next one. */
+    const drainLater = async (authorityEpoch: number, retry: number) => {
+        if (retry >= 8) return
+        await waitForNativeRetry(retry)
+        // A refresh or a replacement that is under way comes first.
+        if (authorityEpoch === coordinator.storageAuthorityEpoch) coordinator.afterReplacement(() => { void drainAgain(retry + 1) })
+    }
+    const drainLwwDeferred = (authorityEpoch = coordinator.storageAuthorityEpoch, retry = 0): Promise<void> => runLwwDrain(authorityEpoch, retry).catch(error => {
+        // A replacement refused it. Nothing else would show its rows until the next reply ends.
+        if (error instanceof PersistentMutationFencedError && error.replacing) coordinator.afterReplacement(() => { void drainAgain() })
+        throw error
+    })
+    const runLwwDrain = async (authorityEpoch: number, retry: number): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
         if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
         if (dependencies.store.nativeReceive) {
@@ -3421,8 +3466,8 @@ export function createPersistentDataRuntime(
                 if (queuedNativeDrain?.promise === promise) queuedNativeDrain = undefined
                 try { await runNativeReceive(null, authorityEpoch) }
                 catch (error) {
-                    if (pendingStoredReceiveRecovery || !storeBusy(error)) throw error
-                    void drainWhenFree(authorityEpoch)
+                    if (pendingStoredReceiveRecovery || receiveFailure(error, false) !== 'again') throw error
+                    void drainLater(authorityEpoch, retry)
                 }
             })
             queuedNativeDrain = { authorityEpoch, promise }
@@ -3443,9 +3488,9 @@ export function createPersistentDataRuntime(
                 throw error
             }
             fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
             await projectReceivedUnits(result, baseline)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
         })
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
@@ -3584,7 +3629,7 @@ export function createPersistentDataRuntime(
                 return { kind: 'conflict-changed' }
             }
         },
-        drainLwwDeferred,
+        drainLwwDeferred: authorityEpoch => drainLwwDeferred(authorityEpoch),
         async commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check) {
             // Translation reads the effective identity records, so unsaved mirror
             // edits reach them first.
@@ -3701,13 +3746,14 @@ export function createPersistentDataRuntime(
             try {
                 await drain
             } catch (error) {
-                // A failed adoption has already fenced the page. The refresh will retry the drain.
-                if (nativeRecoveries.size > 0 && coordinator.pendingWorkingSetRefreshRevision !== null) {
+                // What failed before it has already fenced the page. The refresh will retry the drain.
+                if ((nativeRecoveries.size > 0 || dependencies.store.nativeReceive) && coordinator.pendingWorkingSetRefreshRevision !== null) {
                     startupDrainFailure = { error }
                     return result
                 }
-                if (error instanceof PersistentMutationFencedError) throw error
-                startupDrainFailure = { error }
+                if (error instanceof PersistentMutationFencedError && !(dependencies.store.nativeReceive && error.replacing)) throw error
+                if (drainLeftRows()) startupDrainFailure = { error }
+                else reportDrainFailure(error)
             }
             const reinstalled = await reinstall
             // A recreated WebView starts from a projection of the current
@@ -3781,9 +3827,10 @@ export function createPersistentDataRuntime(
                         try {
                             await drainLwwDeferred()
                         } catch (error) {
-                            startupDrainFailure = { error }
+                            if (drainLeftRows()) startupDrainFailure = { error }
                             if (error instanceof PersistentMutationFencedError) throw error
-                            return requireCommittedRefresh(coordinator.revision, error)
+                            if (startupDrainFailure) return requireCommittedRefresh(coordinator.revision, error)
+                            reportDrainFailure(error)
                         }
                     }
                     return outcome
