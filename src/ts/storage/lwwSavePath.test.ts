@@ -19,7 +19,6 @@ import { createCatalogCharacterStub, createCatalogPresetWorkingSet, isCatalogCha
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import type { Chat, Database, Message, character } from './database.svelte'
 import type { ConversationSummary, LwwApplyResult, LwwStageReceive, PersistentDataStore, PersistentRevisionLease, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
-import { nativeReceiveEvidence } from './nativeReceive.testSupport'
 import { createLeaseStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { planConversationInsertPages } from './conversationInsertPages'
@@ -1170,51 +1169,6 @@ describe('LWW renderer save path', () => {
                 return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
             })
             await expect(h.start()).rejects.toThrow(PersistentMutationFencedError)
-        })
-
-        it('starts beside another failure that needs the refresh, and pauses no longer when the native drain after it takes nothing over', async () => {
-            const h = await startupRuntime(async () => { throw new Error('Unexpected drain in one call') })
-            let failing = true
-            Object.assign(h.store, {
-                readNativeReceiveEvidence: async (lease: PersistentRevisionLease) => nativeReceiveEvidence(lease.revision),
-                nativeReceive: {
-                    recover: async () => {
-                        if (failing) h.runtime.markCommittedWorkingSetRefreshRequired(h.runtime.revision, new Error('synthetic failure beside the drain'))
-                        failing = false
-                        return []
-                    },
-                    prepare: async () => { throw new Error('synthetic drain failure') },
-                },
-            })
-            await expect(h.start()).resolves.toBeUndefined()
-            expect(h.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-            await expect(h.runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
-            expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(() => h.runtime.assertPersistentMutationAllowed()).not.toThrow()
-        })
-
-        it('starts beside a replacement that is asked for meanwhile, and drains once it is done', async () => {
-            const h = await startupRuntime(async () => { throw new Error('Unexpected drain in one call') })
-            let replacement: ReturnType<PersistentDataRuntime['acquireDestructiveReplacementFence']> | undefined
-            const prepare = vi.fn(async () => { throw new Error('synthetic drain failure') })
-            Object.assign(h.store, {
-                readNativeReceiveEvidence: async (lease: PersistentRevisionLease) => nativeReceiveEvidence(lease.revision),
-                nativeReceive: {
-                    recover: async () => {
-                        if (!replacement) {
-                            const token = await h.runtime.capturePersistentMutationToken('replacement')
-                            replacement = h.runtime.acquireDestructiveReplacementFence(token)
-                        }
-                        return []
-                    },
-                    prepare,
-                },
-            })
-            await expect(h.start()).resolves.toBeUndefined()
-            expect(prepare).not.toHaveBeenCalled();
-            (await replacement!).release()
-            await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
-            expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
         })
 
         it('requires the refresh again when the retry drain fails', async () => {

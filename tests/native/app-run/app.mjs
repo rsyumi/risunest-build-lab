@@ -13,7 +13,7 @@ const normal = path => resolve(path).toLowerCase()
 const pageUrl = /^https?:\/\/tauri\.localhost(?:\/|$)/
 const ipcUrl = /^https?:\/\/ipc\.localhost\/(.+)$/
 // The answers that say which route ran, why another one did not and what an earlier process left open.
-export const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/
+export const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/
 
 export async function until(read, label, timeoutMs = 30_000) {
     const end = Date.now() + timeoutMs
@@ -26,6 +26,25 @@ export async function until(read, label, timeoutMs = 30_000) {
         } catch (error) { last = error }
         if (Date.now() >= end) throw new Error(`timeout: ${label}${last ? ` (${last.message})` : ''}`)
         await delay(50)
+    }
+}
+
+/** For a page that holds calls back itself: runs in the first document of a start, before the app's own code. One that loads again has no holds. */
+export const startHolds = commands => commands ? `if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') globalThis.__appRunHolds = ${JSON.stringify(Object.fromEntries(commands.map(command => [command, []])))};` : ''
+
+/** What `holdAt` does in such a page. */
+export async function holdInPage(app, commands, { next = false } = {}) {
+    if (next) app.atStart = commands
+    else await app.evaluate(names => { for (const name of names) (globalThis.__appRunHolds ??= {})[name] = [] }, commands)
+    return {
+        held: (command, timeoutMs = 60_000) => until(() => app.evaluate(name => globalThis.__appRunHolds?.[name]?.length, command), `the call of ${command}`, timeoutMs),
+        pass: command => app.evaluate(name => { for (const release of globalThis.__appRunHolds[name].splice(0)) release() }, command),
+        release: command => app.evaluate(name => {
+            const held = globalThis.__appRunHolds?.[name]
+            if (!held) return
+            delete globalThis.__appRunHolds[name]
+            for (const release of held) release()
+        }, command),
     }
 }
 
@@ -137,6 +156,8 @@ export class App {
             this.pending.clear()
         }
         await this.observe()
+        await this.startHold?.()
+        this.startHold = undefined
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
         this.own(await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')"))
         await this.send('Page.enable')
@@ -174,7 +195,7 @@ export class App {
         const { method, params } = message
         if (method === 'Fetch.requestPaused') {
             if (params.request.method === 'OPTIONS') this.send('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {})
-            else this.paused?.(params.requestId)
+            else this.paused?.(params.requestId, ipcUrl.exec(params.request.url)?.[1])
         } else if (method === 'Network.requestWillBeSent') {
             const command = ipcUrl.exec(params.request.url)?.[1]
             if (!command || params.request.method === 'OPTIONS') return
@@ -299,16 +320,25 @@ export class App {
         return { reached }
     }
 
-    /** Holds the next call of a command back from the core until it is released. */
-    async holdAt(command) {
-        const calls = []
-        this.paused = requestId => calls.push(requestId)
-        await this.send('Fetch.enable', { patterns: [{ urlPattern: `*://ipc.localhost/${command}*`, requestStage: 'Request' }] })
+    /** Holds the calls of these commands back from the core until each command is released, with `next` from the next start of the app on. */
+    async holdAt(commands, { next = false } = {}) {
+        const calls = new Map(commands.map(command => [command, []]))
+        const start = async () => {
+            this.paused = (requestId, command) => calls.get(command)?.push(requestId) ?? this.send('Fetch.continueRequest', { requestId }).catch(() => {})
+            await this.send('Fetch.enable', { patterns: commands.map(command => ({ urlPattern: `*://ipc.localhost/${command}*`, requestStage: 'Request' })) })
+        }
+        if (next) this.startHold = start
+        else await start()
         return {
-            held: () => until(() => calls.length, `the call of ${command}`, 60_000),
-            release: async () => {
+            held: (command, timeoutMs = 60_000) => until(() => calls.get(command)?.length, `the call of ${command}`, timeoutMs),
+            // Lets the held calls go on and holds the next ones.
+            pass: async command => { for (const requestId of calls.get(command).splice(0)) await this.send('Fetch.continueRequest', { requestId }) },
+            release: async command => {
+                const held = calls.get(command) ?? []
+                if (!calls.delete(command)) return
+                for (const requestId of held) await this.send('Fetch.continueRequest', { requestId })
+                if (calls.size) return
                 this.paused = undefined
-                for (const requestId of calls) await this.send('Fetch.continueRequest', { requestId })
                 await this.send('Fetch.disable')
             },
         }
