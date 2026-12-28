@@ -339,6 +339,27 @@ fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions(
 }
 
 #[test]
+fn rules_past_the_memory_of_an_evaluation_apply_from_the_store_and_the_page() {
+    on_stack(|| {
+        let rules = |pattern: &str, out: &str| json!([script("no cat", &"x".repeat(2 << 20)), script(pattern, out)]);
+        let mut data = database();
+        data["botPresets"][0]["regex"] = rules("cat", "dog");
+        data["characters"][0]["customscript"] = rules("dog", "bird");
+        let (_directory, _, store) = opened(&data);
+        let run = |target: Json| {
+            let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host(), "text": "cat"})).unwrap();
+            let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, ..limits() }, Arc::default()).unwrap();
+            let reply = scripts::run(&store, &request, Tape::new(vec![]), &budget).map_err(TextFailure::from);
+            let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
+            text.clone()
+        };
+        assert_eq!(run(target()), "bird");
+        assert_eq!(run(unsaved(json!({"character": {"customscript": rules("dog", "fish")}}))), "fish");
+        assert_eq!(run(unsaved(json!({"settings": {"presetRegex": rules("cat", "frog")}}))), "frog");
+    });
+}
+
+#[test]
 fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apart() {
     on_stack(|| {
         let mut data = database();
