@@ -483,6 +483,34 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
     });
 }
 
+/// Card makers put whole images into their rules.
+#[test]
+fn rules_past_the_memory_of_a_display_apply_to_every_text_of_the_chat() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat((1 << 20) / 12));
+        let rules = |pattern: &str, out: &str| json!([rule(&format!("no {pattern}"), &image), rule(&format!("no other {pattern}"), &image), rule(pattern, out)]);
+        file["base"]["preset"]["regex"] = rules("Hi", "Hey");
+        file["base"]["root"]["modules"][0]["regex"] = rules("Hey", "Hello");
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":rules("\\.", "!")}, "lua":[]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        for index in [1, -1] {
+            let shown = page.show(index, &case["text"]).value;
+            assert_eq!((&shown["text"], shown.get("skipped")), (&json!("Hello!"), None), "{index}");
+        }
+        let context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
+            "totalMessages":page.messages.len(), "index":1, "nativeHistory":{"edits":[]}});
+        let text = crate::text_service::tests::display_text(&page.sessions, &page.access, json!({"context":context, "host":display_host(&expected()),
+            "text":"Hi.", "live":true, "scripts":{"regexExcluded":false, "displayRecovery":false, "pluginEditDisplay":0}}));
+        assert_eq!(text["step"]["text"], "Hello!", "{text}");
+
+        // What a text shows still counts for it.
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule("Hi", &image.repeat(4))]}, "lua":[]});
+        let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi."), &json!(["regex"])));
+    });
+}
+
 /// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
 #[test]
 fn rows_of_one_revision_read_the_records_once() {
@@ -1047,10 +1075,10 @@ fn review_measure_rows_that_start_together() {
             let begin = |index: i64| {
                 let request = page.request(index, &data);
                 let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
-                start["session"].as_u64().map(|id| id as u32).ok_or_else(|| start.to_string().chars().take(80).collect::<String>())
+                start["session"].as_u64().unwrap_or_else(|| panic!("{start}")) as u32
             };
             let started = Instant::now();
-            let sessions: Vec<Result<u32, String>> = if together {
+            let sessions: Vec<u32> = if together {
                 let barrier = std::sync::Barrier::new(4);
                 std::thread::scope(|scope| {
                     let rows: Vec<_> = (0..4).map(|index| {
@@ -1060,19 +1088,25 @@ fn review_measure_rows_that_start_together() {
                     rows.into_iter().map(|row| row.join().unwrap()).collect()
                 })
             } else { (0..4).map(begin).collect() };
+            let lists = {
+                let sessions_ = page.sessions.lock();
+                let mut lists: Vec<usize> = sessions.iter().map(|id| sessions_.waiting.get(id).map_or(0, |entry| match &entry.scripts {
+                    Scripts::Stored { records, .. } => records.history.as_ref().map_or(0, |history| Arc::as_ptr(&history.stored().rules()[0]) as *const () as usize),
+                    _ => 0,
+                })).collect();
+                lists.sort(); lists.dedup(); lists.len()
+            };
             let waiting = status("VmRSS:");
             let begun = started.elapsed().as_millis();
             let mut times = Vec::new();
             for session in sessions {
-                let session = match session { Ok(session) => session, Err(start) => { print!("NO START {start} "); continue } };
                 let one = Instant::now();
                 let ran = page.resume(session, page.run_scripts());
                 let step = &ran["step"]["value"];
-                let shown = step["skipped"].is_null() && step["text"].as_str().is_some_and(|text| text.contains("<img"));
-                if !shown { print!("LEFT OUT {} {} ", step["skipped"], ran["failed"]); }
+                assert!(step["skipped"].is_null() && step["text"].as_str().is_some_and(|text| text.contains("<img")), "{}", ran.to_string().chars().take(200).collect::<String>());
                 times.push(one.elapsed().as_millis());
             }
-            println!("ROW {count} rules of 1 MB, four rows {}: starts {begun} ms, scripts {times:?} ms; resident {before} -> {waiting} MB waiting, peak {} MB",
+            println!("ROW {count} rules of 1 MB, four rows {}: {lists} sets of rules; starts {begun} ms, scripts {times:?} ms; resident {before} -> {waiting} MB waiting, peak {} MB",
                 if together { "at once" } else { "one by one" }, status("VmHWM:"));
         }
     });

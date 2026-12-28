@@ -339,6 +339,27 @@ fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions(
 }
 
 #[test]
+fn rules_past_the_memory_of_an_evaluation_apply_from_the_store_and_the_page() {
+    on_stack(|| {
+        let rules = |pattern: &str, out: &str| json!([script("no cat", &"x".repeat(2 << 20)), script(pattern, out)]);
+        let mut data = database();
+        data["botPresets"][0]["regex"] = rules("cat", "dog");
+        data["characters"][0]["customscript"] = rules("dog", "bird");
+        let (_directory, _, store) = opened(&data);
+        let run = |target: Json| {
+            let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host(), "text": "cat"})).unwrap();
+            let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, ..limits() }, Arc::default()).unwrap();
+            let reply = scripts::run(&store, &request, Tape::new(vec![]), &budget).map_err(TextFailure::from);
+            let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
+            text.clone()
+        };
+        assert_eq!(run(target()), "bird");
+        assert_eq!(run(unsaved(json!({"character": {"customscript": rules("dog", "fish")}}))), "fish");
+        assert_eq!(run(unsaved(json!({"settings": {"presetRegex": rules("cat", "frog")}}))), "frog");
+    });
+}
+
+#[test]
 fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apart() {
     on_stack(|| {
         let mut data = database();
@@ -617,46 +638,20 @@ fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
     });
 }
 
-/// The two calls of `activateLore`, as the page makes them.
+/// The page's second way for a message that the display session could not finish.
 #[test]
-fn review_probe_lore_tool_counts_then_selects() {
+#[ignore]
+fn review_measure_markdown_of_large_messages() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let entry = |key: &str, content: &str| json!({"key": key, "secondkey": "", "comment": content, "content": content, "mode": "normal",
-            "insertorder": 100, "alwaysActive": false, "selective": false, "useRegex": true, "id": content});
-        let mut target = unsaved(json!({"messages": [{"start": 0, "deleteCount": null, "messages": [{"role": "user", "data": format!("{}!", "a".repeat(63))}]}],
-            "character": {"globalLore": [entry("/(?:a+)+$/", "Slow"), entry("/a!/", "Kept")]}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-        let started = std::time::Instant::now();
-        let reply = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
-        let Ok(TextLoreReply::Count { revision, count, draws }) = reply else { panic!("{reply:?}") };
-        let first = started.elapsed().as_secs();
-        target["revision"] = json!(revision);
-        let reply = run_lore(&store, target, json!({"tokens": vec![1; count.len()], "draws": draws}), vec![]);
-        let Ok(TextLoreReply::Lore { actives, skipped, .. }) = reply else { panic!("{reply:?}") };
-        panic!("PROBE lore tool: first call {first} s, actives {}, skipped (the notice) {skipped}, seconds {}", actives.len(), started.elapsed().as_secs());
-    });
-}
-
-/// The two calls of `runScripts` when a later rule needs the page's strings of a time.
-#[test]
-fn review_probe_scripts_ask_for_a_time_and_run_again() {
-    on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let started = std::time::Instant::now();
-        let mut request = json!({
-            "target": unsaved(json!({"character": {"customscript": [script("(?:a+)+$", "X"), script("!", "{{messagetime}}")]}})),
-            "host": host(), "text": format!("{}!", "a".repeat(64)), "index": 1,
-        });
-        let run = |request: &Json| {
-            let request: TextScriptsRequest = serde_json::from_value(request.clone()).unwrap();
-            attempt(false, |budget| scripts::run(&store, &request, Tape::new(vec![]), budget))
-        };
-        let first = run(&request);
-        let Ok(TextScriptsReply::MessageTimes { .. }) = first else { panic!("{first:?}") };
-        let waited = started.elapsed().as_secs();
-        request["messageTime"] = json!({"timestamp": 2000.0, "date": "D", "time": "T"});
-        let second = run(&request);
-        let Ok(TextScriptsReply::Text { skipped, .. }) = second else { panic!("{second:?}") };
-        panic!("PROBE scripts time: first call {waited} s, skipped (the notice) {skipped}, seconds {}", started.elapsed().as_secs());
+        for (count, megabytes) in [(1usize, 3usize), (1, 4), (1, 6), (1, 8), (1, 10), (1, 12), (1, 15), (4, 1), (6, 1), (8, 1), (11, 1)] {
+            let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(megabytes * 1024 * 1024 / 12));
+            let text = format!("\"Good{}\n\n**evening**,\" she says.", image.repeat(count));
+            let started = std::time::Instant::now();
+            let line = match render_markdown(json!([{ "text": text }]), "highlight") {
+                Ok(replies) => { let html = replies[0]["html"].as_str().unwrap_or(""); format!("{} KB, bold {}", html.len() >> 10, html.contains("<strong>")) }
+                Err(error) => format!("{error:?}"),
+            };
+            println!("ROW markdown {count} of {megabytes} MB: {line}, {} ms", started.elapsed().as_millis());
+        }
     });
 }
