@@ -51,11 +51,11 @@ export async function exchange(s, { character = 'long', chat = 'long-a', questio
     const drops = seen.filter((entry, index) => index && entry.length < seen[index - 1].length)
     const evidence = await s.ranOnRoute(mark)
     assert.equal(s.main().length, from + 1, 'one provider request')
-    return { shownMs, request: { path: request.path, streamed: request.streamed, messages: request.body.messages.length }, steps: seen.length,
+    return { shownMs, request: { path: request.path, streamed: request.streamed, messages: (request.body.messages ?? request.body.contents).length }, steps: seen.length,
         ...(drops.length ? { shrank: drops } : {}), counts: evidence.counts, reads: evidence.reads.slice(0, 12), display: evidence.display }
 }
 
-async function setStreaming(s, value) {
+export async function setStreaming(s, value) {
     await openSettings(s)
     await s.app.evaluate(wanted => {
         const input = document.querySelector('input[type="checkbox"][alt="Response Streaming"]')
@@ -91,7 +91,7 @@ export async function openSettings(s, page = 'Chat Bot') {
     await until(() => s.app.evaluate(() => __appRun.all('.rs-setting-cont-3').length === 1), 'the settings')
     await s.do('clickText', page)
 }
-async function leaveSettings(s) {
+export async function leaveSettings(s) {
     // The close button is the only control of the open settings page without a name.
     const close = () => s.app.evaluate(() => {
         const found = __appRun.all('.rs-setting-cont button').filter(element => element.matches('.absolute.top-2.right-2'))
@@ -111,7 +111,7 @@ export async function closeSettings(s) {
     await until(() => s.app.evaluate(() => __appRun.all('textarea.text-input-area').length === 1), 'the chat behind the settings')
     await s.closeSidebar()
 }
-async function rootField(s, field) {
+export async function rootField(s, field) {
     return (await s.app.invoke('pds_read_root_selection', { selection: { fields: [field] }, lease: null })).fields[field]
 }
 
@@ -142,7 +142,7 @@ function holdsLittle(s, { held, by }, when) {
 }
 
 /** Turns the wheel over the chat; the chat loads older messages only for the user's own scrolling. */
-async function wheel(s, deltaY) {
+export async function wheel(s, deltaY) {
     const point = await s.app.evaluate(() => {
         const { left, top, width, height } = document.querySelector('.default-chat-screen').getBoundingClientRect()
         return { x: Math.round(left + width / 2), y: Math.round(top + height / 2) }
@@ -150,7 +150,7 @@ async function wheel(s, deltaY) {
     await s.app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY })
     await delay(200)
 }
-async function editMessage(s, index, text, character = 'long', chat = 'long-a') {
+export async function editMessage(s, index, text, character = 'long', chat = 'long-a') {
     const editor = `[data-chat-index="${index}"] textarea`
     await s.press(index, '.button-icon-edit')
     await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, editor), 'the editor')
@@ -286,7 +286,7 @@ async function besideReply(s, question, label, character = 'long', chat = 'long-
     return { before, beside, loadingMs: await openBeside(s, beside) }
 }
 
-async function openBeside(s, beside) {
+export async function openBeside(s, beside) {
     await s.do('watchLoading')
     await s.pressChat(beside.name)
     await until(() => s.opened(last(beside.message)), 'the other chat')
@@ -298,10 +298,13 @@ async function leaveReply(s, { question, label, character = 'long', chat = 'long
     await s.at(character, chat)
     const before = await s.conversation(character, chat), beside = await s.conversation(character, other)
     const from = s.main().length
-    s.plans.push({ parts: words(label, 500), delayMs: 40 })
+    // The rest waits until the first words are on the screen: a plugin that stops answering at a later word would keep them off it.
+    s.plans.push({ parts: words(label, 500), delayMs: 40, holdAfter: 4 })
     await s.submit(question)
     const request = await s.request(from)
     await s.shown(label)
+    await until(() => request.held, 'the held stream')
+    s.provider.release()
     await until(() => request.sent >= after, `${after} words of the reply`)
     return { before, beside, request, loadingMs: await openBeside(s, beside) }
 }
@@ -951,6 +954,40 @@ const sends = [
         assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
         await exchange(s, { question: 'After the close beside.', label: 'AFTERBESIDE' })
         return { ms, exit, stored: message.slice(before.message.length + 1).map(({ data }) => data), loadingMs }
+    }],
+    // The next start stores the end of an interrupted reply with its first look at it. The holds let that come after the start has begun to read what sync left.
+    ['2.32 the app starts while the end of an interrupted reply is stored', async s => {
+        if (s.route !== 'native') return { skipped: true }
+        const { before, beside } = await besideReply(s, 'Question thirty-two.', 'ENDEDATSTART')
+        // The first words are stored within two seconds. Without them the end adds nothing to the chat.
+        await delay(5_000)
+        const { exited } = s.app, done = s.expect()
+        s.app.kill()
+        await exited
+        s.app.exits.pop()
+        s.provider.release()
+        const steps = ['native_generation_status', 'pds_native_receive_prepare'], [look, read] = steps
+        const hold = await s.app.holdAt(steps, { next: true })
+        let reading
+        try {
+            await s.app.launch()
+            await hold.held(look)
+            // A start that reads only once the end is stored has nothing to hold here, which is as good.
+            reading = await hold.held(read, 10_000).then(() => true, () => false)
+            const mark = s.mark()
+            await hold.release(look)
+            await until(() => s.app.ipc.slice(mark).some(({ command, ms }) => command === 'native_generation_proof' && ms !== undefined), 'the stored end of the reply')
+        } finally { for (const step of steps) await hold.release(step).catch(() => {}) }
+        await s.ready()
+        await done()
+        const { message } = await s.conversation('long', 'long-a')
+        unchanged(message, before.message)
+        assert.equal(message[before.message.length]?.data, 'Question thirty-two.')
+        assert.equal(message.length, before.message.length + 2)
+        const { text } = keptPart(message, before.message, 'ENDEDATSTART', 4)
+        assert.deepEqual(await s.conversation('long', 'long-b'), beside, 'the other chat stays as it was')
+        await exchange(s, { question: 'After the end at the start.', label: 'AFTERATSTART' })
+        return { reading, text }
     }],
     ['2.31 chat folders are opened and closed during a reply and stay so after a restart', async s => {
         if (s.route !== 'native') return { skipped: true }
@@ -1632,7 +1669,7 @@ const images = [
     }],
 ]
 /** The images that the message with this text shows, once all are drawn. */
-const imagesOf = (s, text, count) => until(() => s.app.evaluate((value, wanted) => {
+export const imagesOf = (s, text, count) => until(() => s.app.evaluate((value, wanted) => {
     const shown = __appRun.all('.chattext').filter(element => element.textContent.includes(value)).flatMap(element => __appRun.all('img', element))
     return shown.length === wanted && shown.every(image => image.complete && image.naturalWidth === 1) && shown.map(image => image.currentSrc.slice(0, 60))
 }, text, count), `${count} images in ${text}`)
@@ -1894,7 +1931,7 @@ const writes = [
     }],
 ]
 
-const hypa = origin => ({
+export const hypa = origin => ({
     hypaV3: true, hypaV3PresetId: 0, hypaModel: 'custom', hypaCustomSettings: { url: `${origin}/v1/embeddings`, key: 'sk-synthetic', model: 'app-run-embedding' },
     hypaV3Presets: [{ name: 'Synthetic memory', settings: { summarizationModel: 'subModel', summarizationPrompt: 'SUMMARY-PROMPT: summarize the history.',
         reSummarizationPrompt: '', memoryTokensRatio: 0.3, extraSummarizationRatio: 0, maxChatsPerSummary: 6, recentMemoryRatio: 0.5, similarMemoryRatio: 0.5,
@@ -1925,19 +1962,19 @@ async function besideStream(s, label, act, open, between) {
     const parts = [request.sent]
     const done = s.expect()
     let result, stored = [...before, { data: question }]
-    const hold = between ? await s.app.holdAt('native_file_job_start') : undefined
+    const step = 'native_file_job_start', hold = between ? await s.app.holdAt([step]) : undefined
     s.beforeJob = hold && (async () => {
-        await hold.held()
+        await hold.held(step)
         plan.delayMs = 0
         stored = (await whole()).message
-        await hold.release()
+        await hold.release(step)
     })
     try {
         result = await act({ label, texts: () => stored.map(({ data }) => data) })
         parts.push(request.sent)
         if (!between) assert.ok(parts[1] > parts[0] && !request.finished && !request.closed, 'the reply still arrives after the export')
     } catch (error) {
-        await hold?.release().catch(() => {})
+        await hold?.release(step).catch(() => {})
         throw error
     } finally { plan.delayMs = 0; s.beforeJob = undefined }
     await s.idle()
