@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { syntheticPluginSyncServer } from '../../../benchmarks/device-backup/plugin-sync-driver.mjs'
 import { until } from './app.mjs'
 import { editMessage, exchange, imagesOf, last, leaveSettings, openSettings, stillSaves, words } from './checks.mjs'
-import { pixel } from './fixture.mjs'
+import { crowned, pixel } from './fixture.mjs'
 import { Session } from './session.mjs'
 
 /** A way to the server that can be closed, or stay open and bring nothing. */
@@ -378,14 +378,89 @@ async function said(s, [character, chat], name, plan = {}) {
 /** The last messages on the screen are the stored ones. */
 async function shows(s, character, chat, count) {
     await s.at(character, chat)
+    await onScreen(s, character, chat, count)
+}
+/** The same for the chat that is open, which is not opened again. */
+async function onScreen(s, character, chat, count) {
     const wanted = (await s.conversation(character, chat)).message.map(({ data }, index) => [index, data.trim()]).slice(-count)
+    let rows
     await until(async () => {
-        const rows = await s.rows()
+        rows = await s.rows()
         return wanted.every(([index, text]) => rows.some(row => row.index === index && row.text === text))
-    }, `the stored messages of ${chat} on the screen`)
+    }, `the stored messages of ${chat} on the screen`).catch(error => {
+        throw new Error(`${error.message}: ${JSON.stringify({ stored: wanted, shown: rows.slice(-count).map(({ index, text }) => [index, text.slice(0, 80)]) })}`)
+    })
 }
 const mine = ['long', 'long-b'], theirs = ['second', 'second-c']
 const conflicts = (s, mark) => s.app.ipc.slice(mark).filter(({ answer, result }) => answer === 'error' && result?.code === 'revision-conflict').map(({ command }) => command)
+
+/** A message without a reply. */
+async function notes(s, place, text) {
+    await s.at(...place)
+    await s.submit(`/send ${text}`)
+    await s.stored(...place, value => last(value).data === text, `the message ${text}`)
+}
+const editorAt = index => `[data-chat-index="${index}"] textarea`
+async function typeOver(s, index, text) {
+    await s.press(index, '.button-icon-edit')
+    await until(() => s.app.evaluate(value => __appRun.all(value).length === 1, editorAt(index)), 'the editor')
+    await s.do('fill', editorAt(index), text)
+}
+/** Saves the only open editor, wherever its message is now, and expects its text to be stored without a notice. */
+async function saveOpen(s, place, text) {
+    const open = await s.app.evaluate(() => __appRun.all('[data-chat-index] textarea').map(element => ({ index: Number(element.closest('[data-chat-index]').dataset.chatIndex), text: element.value })))
+    assert.deepEqual(open.map(value => value.text), [text], 'the typed text stays in the editor')
+    const from = await s.app.evaluate(() => __appRun.dialogs.length), notices = () => s.app.evaluate(start => __appRun.dialogs.slice(start).map(dialog => dialog.text), from)
+    await s.press(open[0].index, '.button-icon-edit')
+    const saved = async () => (await s.conversation(...place)).message.filter(({ data }) => data === text).length === 1
+    await until(async () => (await notices()).length || saved(), 'the end of the save', 20_000).catch(() => {})
+    assert.deepEqual({ notices: await notices(), stored: await saved() }, { notices: [], stored: true })
+    return open[0].index
+}
+
+/**
+ * A chat whose reply is still running is opened while the page of the other app is taken over: the app has noted what it
+ * holds, and has not stored the page yet.
+ */
+async function openedMeanwhile(s, { replying, beside, label, note, open, meanwhile = () => {} }) {
+    await s.at(...beside)
+    await s.at(...replying)
+    await s.peer.at(...theirs)
+    await quiet(s)
+    const { message: before } = await s.conversation(...replying), other = await s.conversation(...beside)
+    const parts = words(label, 6), from = s.main().length
+    s.plans.push({ parts, holdAfter: 4 })
+    await s.submit(`What does ${label} say?`)
+    await until(() => s.main()[from]?.held, 'the held stream')
+    await s.shown(label)
+    await open(other)
+    await until(() => s.opened(last(other.message)), 'the other chat')
+    await quiet(s)
+    const read = 'pds_read_conversation', look = 'pds_read_native_receive_evidence', mark = s.mark(), hold = await s.app.holdAt([read, look])
+    try {
+        await open({ name: (await s.peer.conversation(...replying)).name }, replying)
+        await hold.held(read)
+        await notes(s.peer, theirs, note)
+        await hold.held(look)
+        await hold.release(read)
+        await s.shown(label)
+        await meanwhile(before)
+    } finally {
+        await hold.release(read).catch(() => {})
+        await hold.release(look).catch(() => {})
+    }
+    await quiet(s)
+    s.provider.release()
+    const { message } = await s.stored(...replying, value => value.some(({ data }) => data.trim() === parts.join('').trim()), 'the whole reply')
+    await s.idle()
+    await s.noDialog()
+    return { before, message, calls: s.app.ipc.slice(mark).map(({ command }) => command).filter(command => /^pds_(?:native_receive_|read_native_receive_|read_conversation$|commit)/.test(command)) }
+}
+async function restart(s) {
+    await s.app.close()
+    await s.app.launch()
+    await s.ready()
+}
 
 /** The core stores the replies of a chat by itself, also in the middle of what the app does with a page of the other one. */
 const pages = [
@@ -437,6 +512,68 @@ const pages = [
         await shows(s, ...theirs, 4)
         return { conflicts: [conflicts(s, mark), conflicts(s.peer, others)], received: s.app.ipc.slice(mark).filter(({ command, answer }) => command === 'server_sync_lww_ack' && answer === 'ok').length }
     }],
+    ['19.11a a message is edited in a chat that was opened while a page was taken over', async s => {
+        const place = mine, text = 'EDITEDMEANWHILE in the opened chat.'
+        let index
+        const { calls } = await openedMeanwhile(s, { replying: place, beside: ['long', 'long-a'], label: 'OPENEDCHAT', note: 'A row beside the opened chat.', open: ({ name }) => s.pressChat(name),
+            meanwhile: async before => {
+                index = before.length - 2
+                await typeOver(s, index, text)
+                // The app stores no edit of a message during a reply.
+                const done = s.expect()
+                await s.notice('Wait until the current response finishes.', () => s.press(index, '.button-icon-edit'))
+                await done()
+            } })
+        await saveOpen(s, place, text)
+        await onScreen(s, ...place, 3)
+        await same(s)
+        await restart(s)
+        assert.equal((await s.conversation(...place)).message[index].data, text, 'the edited text after a restart')
+        return { calls }
+    }],
+    ['19.11b a received message shows in a character that was opened while a page was taken over', async s => {
+        const { calls } = await openedMeanwhile(s, { replying: theirs, beside: mine, label: 'OPENEDCHARACTER', note: 'A row for the opened character.',
+            open: (_, [character] = mine) => s.app.evaluate(id => { document.querySelector(`[data-char-id="${id}"]`).click() }, character) })
+        await s.stored(...theirs, value => value.some(({ data }) => data === 'A row for the opened character.'), 'the received message')
+        await onScreen(s, ...theirs, 3)
+        await same(s)
+        const times = await works(s, 'AFTEROPENING')
+        quick(times)
+        return { calls, times }
+    }],
+    ['19.12a a message is edited here and in the other app while its editor is open', async s => {
+        const place = mine, text = 'TYPEDHERE over the received edit.', received = 'RECEIVEDEDIT of the same message.'
+        await s.at(...place)
+        await s.peer.at(...place)
+        await quiet(s)
+        const { message: before } = await s.conversation(...place), index = before.length - 2
+        await typeOver(s, index, text)
+        await editMessage(s.peer, index, received, ...place)
+        await s.stored(...place, value => value[index].data === received, 'the received edit')
+        await quiet(s)
+        await saveOpen(s, place, text)
+        const { message } = await s.conversation(...place)
+        assert.deepEqual(message.map(({ data }) => data), before.map(({ data }, at) => at === index ? text : data))
+        await onScreen(s, ...place, 3)
+        await same(s)
+    }],
+    ['19.12b a message is added above the one whose editor is open', async s => {
+        const place = ['crowned', 'crowned-chat'], text = 'TYPEDBELOW a received message.'
+        await s.at(...place)
+        await s.peer.at(...place)
+        await quiet(s)
+        const { message: before } = await s.conversation(...place), index = before.length - 2
+        await typeOver(s, index, text)
+        await s.peer.do('click', '[risu-btn="crown"]')
+        await s.stored(...place, value => value.length === before.length + 1, 'the received message')
+        await quiet(s)
+        const at = await saveOpen(s, place, text)
+        const { message } = await s.conversation(...place)
+        assert.deepEqual(message.map(({ data }) => data), ['A message above all others.', ...before.map(({ data }, row) => row === index ? text : data)])
+        await onScreen(s, ...place, 3)
+        await same(s)
+        return { from: index, at }
+    }],
 ]
 
 /** Only with a server to run. */
@@ -444,5 +581,5 @@ export const syncGroups = [
     { id: 'sync', session: SyncSession, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
         // A model that takes pictures. For any other the page describes them with a model that it fetches first.
         customProxyRequestModel: 'gemini-app-run', outputImageModal: true, enableCustomFlags: true, customFlags: [0, 8] } }), checks: receives },
-    { id: 'pages', session: SyncSession, options: () => ({}), checks: pages },
+    { id: 'pages', session: SyncSession, options: () => ({ more: [crowned()] }), checks: pages },
 ]

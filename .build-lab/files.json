@@ -35733,8 +35733,8 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 23010,
-      "sha256": "e4dcaad6582c402924fb2d9036a1fd32aa6abe8fcd77c27398d8f1dc77073823"
+      "bytes": 23589,
+      "sha256": "ccee162c032c0f9054cf02273a13fa74f124416b7b8c7c42a2ca157b034d8e3a"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",
@@ -35763,8 +35763,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 10210,
-      "sha256": "f423f3e033f4c50932e4bd9c062a04146ed4b5279addc884ec3cb3d5bc138eb7"
+      "bytes": 10511,
+      "sha256": "96a9fcb6354b2823107a2ad70980e6b7d5fc40776a4c33ddb385b52c7ab3ca96"
     },
     {
       "path": "tests/native/app-run/provider.mjs",
@@ -35775,8 +35775,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 13387,
-      "sha256": "9a9e048f269654cdedda676c006da39b0d85b0ea2844e5244f93ba5017345817"
+      "bytes": 13509,
+      "sha256": "971799c46bd99ceb9b7afae9c7fe58adc45ef8e6266fb133a0948d2829df35c0"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -35793,8 +35793,8 @@
     {
       "path": "tests/native/app-run/syncChecks.mjs",
       "mode": "100644",
-      "bytes": 22648,
-      "sha256": "bf29013d1c733e6bd624808214fcc3a367a88364c3faf0506ab6a2cf9951a75e"
+      "bytes": 30170,
+      "sha256": "03a167eeed5290e697c6f2ab9f8af808fe275f3adecd94108cf95ca5e62b14a6"
     },
     {
       "path": "tests/native/appLockFrames.ps1",

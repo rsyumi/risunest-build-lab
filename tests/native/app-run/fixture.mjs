@@ -149,6 +149,15 @@ export const edited = () => character('edited', 'Edited', [
     sleep(id, string.find(value, "STALLED") and string.find(value, "word9 ") and 6000 or 400):await()
     return value .. " [edited]"
 end)`)] })
+/** A character whose card puts a message above all others. */
+export const crowned = () => character('crowned', 'Crowned', [
+    chat('crowned-chat', 'Crowned chat', [...longChat('ZC', 7), { role: 'char', chatId: 'zc-card', time: start + 3_600_000, data: 'A crown [[crown]]' }]),
+], {
+    customscript: [{ comment: 'crown', type: 'editdisplay', in: '\\[\\[crown\\]\\]', flag: 'g', ableFlag: true, out: '<button risu-btn="crown">Crown</button>' }],
+    triggerscript: [lua(`function onButtonClick(id, data)
+    insertChat(id, 0, "user", "A message above all others.")
+end`)],
+})
 /** A character with a closed and an open folder of chats. */
 export const foldered = () => character('foldered', 'Foldered', [
     chat('foldered-outside', 'Outside', longChat('Y', 20)),
