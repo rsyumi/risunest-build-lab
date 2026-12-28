@@ -3,7 +3,6 @@ import { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings, type 
 import { get } from 'svelte/store'
 import { MobileGUI } from '../gui/mobileGui'
 import { isTauri } from '../platform'
-import { mcpToolSwitches } from '../process/mcp/toolUse'
 
 export const risuNestUiSettingsItems: SettingItem[] = [
     {
@@ -104,25 +103,4 @@ export const risuNestStreamingSettingsItems: SettingItem[] = [
     },
 ]
 
-/** The web build sends the tools with every request. */
-export const risuNestMcpSettingsItems: SettingItem[] = [
-    {
-        id: 'risunest.mcp.header',
-        type: 'header',
-        labelKey: 'risuNest.mcp.title',
-        options: { level: 'h2' },
-        condition: () => isTauri,
-    },
-    ...Object.entries(mcpToolSwitches).map(([use, [bindKey, defaultValue]]): SettingItem => ({
-        id: `risunest.mcp.${use}`,
-        type: 'check',
-        labelKey: `risuNest.mcp.${use}`,
-        helpKey: `risuNest.mcp.${use}Help`,
-        bindKey,
-        defaultValue,
-        condition: () => isTauri,
-        keywords: ['mcp', 'tool', '도구'],
-    })),
-]
-
-export const risuNestSettingsItems: SettingItem[] = [...risuNestUiSettingsItems, ...risuNestStreamingSettingsItems, ...risuNestMcpSettingsItems]
+export const risuNestSettingsItems: SettingItem[] = [...risuNestUiSettingsItems, ...risuNestStreamingSettingsItems]

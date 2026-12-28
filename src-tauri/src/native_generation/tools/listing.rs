@@ -32,6 +32,6 @@ impl Tools {
             };
             Ok(Slot { key, client: Client::Own { executor, ready: false } })
         }).collect::<Result<_, ToolsError>>()?;
-        Ok(Self { registry, selected, call_only, slots, stop: StopWait::none(&cancel), cancel })
+        Ok(Self { registry, selected, call_only, slots, cancel })
     }
 }

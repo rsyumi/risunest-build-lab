@@ -61,8 +61,8 @@ fn advance(sessions: &RenderDisplaySessions, mut pass: DisplayPass, step: Step<D
     let waits = matches!(step, Step::NeedsHost(_));
     // A plugin hook reads the conversation, so the listeners' writes have to be in it by then.
     let variables = if matches!(step, Step::NeedsHost(HostRequest::PluginHook { .. })) { pass.take_variables() } else { Vec::new() };
-    let step = WireScriptStep::from_step(step, variables)?;
     budget.check().map_err(StageError::from)?;
+    let step = WireScriptStep::from_step(step, variables)?;
     let session = waits.then(|| sessions.texts().keep(pass, budget.clone()));
     Ok(TextDisplayStep { session, step })
 }

@@ -1,7 +1,7 @@
 //! The Google Search client stays in the MCP registry across sends, including after a cancelled handshake.
 
 use super::{check_cancel, copy_value, json, service_error, Budget, Builtin, Call, Cancellation, Executor, Machine, McpOwner, Outcome, Pending,
-    Run, Server, Settled, Step, StopWait, Text, ToolsError, Value};
+    Run, Server, Settled, Step, Text, ToolsError, Value};
 use crate::native_mcp::{GoogleClient, PageRequest};
 use risunest_ir::rng::OsEntropy;
 use risunest_services::exchange::{Need, Reply, Setting, Transport};
@@ -11,7 +11,6 @@ pub(super) struct GoogleExecutor {
     // A late provider reply must never pick up the credentials of a replacement client.
     client: GoogleClient,
     cancel: Cancellation,
-    stop: StopWait,
 }
 
 const GONE: ToolsError = ToolsError::Protocol("google-search-client");
@@ -24,7 +23,7 @@ fn quoted(value: Text, budget: &Budget) -> Result<String, ToolsError> {
 
 impl GoogleExecutor {
     pub(super) fn new(owner: McpOwner, cancel: Cancellation) -> Self {
-        Self { client: owner.google_client(), owner, stop: StopWait::none(&cancel), cancel }
+        Self { client: owner.google_client(), owner, cancel }
     }
 
     async fn lock<'a>(&self, client: &'a GoogleClient) -> Result<tokio::sync::MutexGuard<'a, Option<Server>>, ToolsError> {
@@ -111,7 +110,7 @@ impl GoogleExecutor {
                         None => {
                             // The parameters follow the last `?`, whatever the address holds.
                             let query = http.request.url.rsplit_once('?').map(|(_, query)| query.to_owned()).unwrap_or_default();
-                            let (mut reply, held) = self.stop.answer(self.owner.google_http.send_private(http, budget)).await??;
+                            let (mut reply, held) = self.owner.google_http.send_private(http, budget).await?;
                             if let Reply::Http(response) = &mut reply {
                                 if !(200..=299).contains(&response.status) {
                                     mask_credentials(&query, &mut response.body, budget)?;
@@ -165,10 +164,7 @@ fn mask_credentials(query: &str, body: &mut [u8], budget: &Budget) -> Result<(),
 }
 
 impl Executor for GoogleExecutor {
-    fn begin_calls(&mut self, hard_cancel: &Cancellation, stop: &StopWait) {
-        self.cancel = hard_cancel.clone();
-        self.stop = stop.clone();
-    }
+    fn begin_calls(&mut self, hard_cancel: &Cancellation) { self.cancel = hard_cancel.clone(); }
 
     fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> {
         Box::pin(async move {

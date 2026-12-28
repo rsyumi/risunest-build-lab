@@ -19,31 +19,22 @@ pub(in crate::native_generation) fn request_mode(name: &Text) -> &'static str {
         .find(|mode| name.equals_ascii(mode.as_bytes())).unwrap_or("submodel")
 }
 
-/// The plan of the `requestChatData` call of an emotion, image or IGP request in `mode`, or the refusal of a request the
-/// native transports do not send as TS would. `db` is the effective settings of the reserved records.
+/// The plan of a `requestChatData` call in `mode`, or the refusal of a request the native transports do not send as TS
+/// would. `db` is the effective settings of the reserved records.
 pub(in crate::native_generation) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    let tools = module_tools(ToolUse::Emotion.enabled(db), snapshot, db, host)?;
-    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, false, BannedScripts::compile(db)?, tools)
-}
-
-pub(super) fn module_tools(offered: bool, snapshot: &PreparationSnapshot, db: &Value, host: Option<&HostCapture>) -> Result<AuxTools, PreparationError> {
-    if !offered { return Ok(AuxTools::None); }
-    let tools = tool_entries::auxiliary(snapshot, db, host)?;
-    Ok(if tools.entries.is_empty() { AuxTools::None } else { AuxTools::Modules(tools) })
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, false, BannedScripts::compile(db)?)
 }
 
 /// Declarative Start triggers can also consume a stream, collected into one final text.
 pub(in crate::native_generation) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    let tools = module_tools(ToolUse::Script.enabled(db), snapshot, db, host)?;
-    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, true, BannedScripts::compile(db)?, tools)
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, true, BannedScripts::compile(db)?)
 }
 
 pub(in crate::native_generation) fn resolve_summary(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     let overrides = Overrides { no_multi_gen: true, ..Default::default() };
-    let tools = module_tools(ToolUse::Memory.enabled(db), snapshot, db, snapshot.host.as_ref())?;
-    resolve_targets("memory", &overrides, snapshot, db, snapshot.host.as_ref(), user_agent, false, BannedScripts::compile(db)?, tools)
+    resolve_targets("memory", &overrides, snapshot, db, snapshot.host.as_ref(), user_agent, false, BannedScripts::compile(db)?)
 }
 
 pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value) -> bool {
@@ -51,9 +42,8 @@ pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &Preparati
 }
 
 /// `script` selects the plugin providers the page reported for the calls of a script.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
-    host: Option<&HostCapture>, user_agent: &str, script: bool, banned: BannedScripts, tools: AuxTools) -> Result<AuxPlan, PreparationError> {
+    host: Option<&HostCapture>, user_agent: &str, script: bool, banned: BannedScripts) -> Result<AuxPlan, PreparationError> {
     let providers = host.and_then(|host| host.plugins.as_ref()).filter(|report| report.settled)
         .map(|report| if script { report.script_providers.as_slice() } else { report.aux_providers.as_slice() })
         .unwrap_or_default();
@@ -71,7 +61,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
     let after_request = host.is_some_and(|host| host.has_after_request(false)) && targets.iter().any(|target| target.attempt.can_replace_after());
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
-    Ok(AuxPlan { guard: None, progress: None, tools, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
+    Ok(AuxPlan { guard: None, progress: None, risu_access: overrides.risu_access, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
         before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters, schema: None,
         rules: if request_triggers::may_apply(snapshot) { RequestRules::Pending } else { RequestRules::None }, images: None })
 }
