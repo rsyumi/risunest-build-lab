@@ -102,7 +102,6 @@ function reportInputNotices(reply: NativeInputReply) {
         showScriptErrors(language.risuNest.luaInputError, reply.luaInputNotice)
         if (reply.luaInputTriggerNotice?.timedOut || reply.luaInputNotice?.timedOut) noticeScriptTimeout(false)
     } catch (error) { console.error(error) }
-    if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -196,6 +195,8 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
             reportInputNotices(reply)
         }
+        // Native tells this once, so it is shown also when the send was stopped meanwhile.
+        if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.

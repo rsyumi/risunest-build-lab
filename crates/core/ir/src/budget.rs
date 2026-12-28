@@ -118,6 +118,8 @@ impl Budget {
         }).ok().map(|_| taken)
     }
 
+    /// Whether both count the same.
+    pub(crate) fn is(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
     pub fn context_bytes() -> usize { size_of::<BudgetState>() + 2 * size_of::<usize>() }
     pub fn reserve_owned(&self, bytes: usize) -> Result<Charge, Error> { self.charge(bytes) }
     pub fn owned_bytes(&self) -> usize { self.0.owned.load(Ordering::Relaxed) }
@@ -126,6 +128,9 @@ impl Budget {
 
 #[derive(Debug)]
 pub struct Charge { budget: Budget, bytes: usize }
+impl Charge {
+    pub(crate) fn budget(&self) -> &Budget { &self.budget }
+}
 impl Drop for Charge {
     fn drop(&mut self) { if self.bytes != 0 { self.budget.0.owned.fetch_sub(self.bytes, Ordering::Relaxed); } }
 }
@@ -269,10 +274,38 @@ impl<T: Copy> OwnedVec<T> {
 
 #[derive(Debug)]
 pub(crate) struct OwnedString { pub(crate) data: String, charge: Charge }
+/// The bytes from which the first room of a text has no spare.
+const LONG_TEXT: usize = 1 << 20;
+
 impl OwnedString {
     pub(crate) fn new(budget: &Budget) -> Result<Self, Error> { Ok(Self { data: String::new(), charge: budget.charge(0)? }) }
     pub(crate) fn budget(&self) -> &Budget { &self.charge.budget }
+    /// An empty string with room for `capacity` bytes and no more.
+    pub(crate) fn with_capacity(capacity: usize, budget: &Budget) -> Result<Self, Error> {
+        let mut empty = Self::new(budget)?;
+        empty.grow(capacity)?;
+        Ok(empty)
+    }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), Error> { self.ensure(additional) }
+    /// Makes room for `bytes` in an empty string at once, and no more than that.
+    pub(crate) fn reserve_exact(&mut self, bytes: usize) -> Result<(), Error> {
+        debug_assert_eq!(self.data.capacity(), 0);
+        let charge = self.budget().charge(bytes)?;
+        let mut data = String::new();
+        data.try_reserve_exact(bytes).map_err(|_| Error::Allocation)?;
+        *self = Self { data, charge };
+        Ok(())
+    }
+    /// `data` as it is, with a charge for its capacity.
+    pub(crate) fn adopt(data: String, budget: &Budget) -> Result<Self, Error> {
+        let charge = budget.charge(data.capacity())?;
+        Ok(Self { data, charge })
+    }
+    /// The string with its charge, which leaves an empty one behind.
+    pub(crate) fn take(&mut self) -> Result<Self, Error> {
+        let empty = Self::new(self.budget())?;
+        Ok(std::mem::replace(self, empty))
+    }
     /// `data` with the charge for its capacity, as [`Budget::grown`] made it.
     pub(crate) fn charged(data: String, charge: Charge) -> Self {
         debug_assert_eq!(data.capacity(), charge.bytes);
@@ -288,7 +321,11 @@ impl OwnedString {
         let needed = self.data.len().checked_add(additional).ok_or(Error::Limit("owned-bytes"))?;
         if needed <= self.data.capacity() { return self.budget().check(); }
         self.budget().work(self.data.len())?;
-        let target = needed.checked_next_power_of_two().unwrap_or(needed);
+        // A long text is mostly only read after it is made.
+        if self.data.is_empty() && needed >= LONG_TEXT { return self.grow(needed); }
+        self.grow(needed.checked_next_power_of_two().unwrap_or(needed))
+    }
+    fn grow(&mut self, target: usize) -> Result<(), Error> {
         let mut charge = self.budget().charge(target)?;
         let mut next = String::new();
         next.try_reserve_exact(target).map_err(|_| Error::Allocation)?;

@@ -11,15 +11,19 @@
 //! Two forms run the same stages. [`DisplaySession`] keeps what each stage computed and takes one [`DisplayReply`]
 //! per request, so every stage runs once and the host sends the message once. [`render_display`] is stateless: it
 //! takes every answer given so far and reruns the stages before the first request it cannot answer.
+//!
+//! The stages see a short mark in place of the middle of each long Base64 run. What leaves this module has the run.
 
-use crate::assets::{parse_additional_assets, AssetAnswers, AssetCharacter, AssetInputs, AssetLookup, AssetMode, AssetPath, AssetStep, AssetUrlRequest};
+use crate::assets::{asset_name_ranges, parse_additional_assets, AssetAnswers, AssetCharacter, AssetInputs, AssetLookup, AssetMode, AssetPath, AssetStep, AssetUrlRequest};
 use crate::display::{find_math, render_display_markdown, QuoteSettings};
 use crate::error::{RenderError, Result};
+use crate::held::Held;
 use crate::highlight::{locate_highlights, splice_highlights, Highlight, HighlightKind};
 use crate::js_engine::JsEngine;
 use crate::stages::{encode_style, find_inlays, parse_inlay_assets, parse_thoughts_and_tools, InlayEntry, InlayInputs, InlayRegistration, ThoughtLabels,
     ThoughtMode};
 use crate::style::has_risu_style;
+use crate::utils::units_of;
 use crate::Engine;
 use risunest_ir::{Budget, Text};
 
@@ -127,44 +131,84 @@ struct Progress {
     first: Option<Text>,
     /// The text the inlays read: after the scripts and the second asset pass.
     data: Option<Text>,
+    /// The long runs that `data`, `styled` and `rendered` have marks for, of the [`whole`] text.
+    held: Option<Held>,
+    /// Runs every stage on the whole text.
+    #[cfg(test)]
+    unheld: bool,
     styled: Option<Styled>,
     /// The Markdown with its highlight placeholders.
     rendered: Option<(Text, Vec<Highlight>)>,
 }
 
-fn asset_pass(data: &Text, inputs: &AssetInputs, answers: &AssetAnswers, pass: usize, budget: &Budget) -> Result<std::result::Result<Text, DisplayStep>> {
-    Ok(match parse_additional_assets(data, inputs, answers, budget)? {
-        AssetStep::Lookups(lookups) => Err(DisplayStep::AssetLookups { pass, lookups }),
-        AssetStep::Urls(requests) => Err(DisplayStep::AssetUrls { pass, requests }),
-        AssetStep::Done(text) => Ok(text),
+/// The text the stages after the scripts read.
+fn whole<'a>(input: &DisplayInput<'a>, answers: &DisplayAnswers<'a>) -> &'a Text {
+    if input.character.is_some() { answers.scripted.unwrap_or(input.text) } else { input.text }
+}
+
+/// `text` with marks for its long runs, unless the render runs on the whole text.
+fn hold(text: &Text, _progress: &Progress, budget: &Budget) -> Result<Option<(Text, Held)>> {
+    #[cfg(test)]
+    if _progress.unheld { return Ok(None); }
+    Held::new(text, budget)
+}
+
+fn held_or_copied(text: &Text, progress: &Progress, budget: &Budget) -> Result<(Text, Option<Held>)> {
+    Ok(match hold(text, progress, budget)? {
+        Some((text, held)) => (text, Some(held)),
+        None => (text.copy(budget)?, None),
     })
 }
 
-fn copy_highlights(found: &[Highlight], budget: &Budget) -> Result<Vec<Highlight>> {
-    found.iter().map(|highlight| Ok(Highlight { start: highlight.start, end: highlight.end, lang: highlight.lang.copy(budget)?,
-        code: highlight.code.copy(budget)?, kind: highlight.kind })).collect()
+/// `text` with what its marks stand for.
+fn restored(held: Option<&Held>, text: Text, whole: &Text, budget: &Budget) -> Result<Text> {
+    match held { Some(held) => held.restore(text, whole, budget), None => Ok(text) }
+}
+
+fn asset_pass(data: &Text, inputs: &AssetInputs, answers: &AssetAnswers, pass: usize, progress: &Progress, budget: &Budget)
+    -> Result<std::result::Result<(Text, Option<Held>), DisplayStep>> {
+    // The host looks a name up as it is written.
+    let named = |text: &Text, held: &Held| -> Result<bool> {
+        let units = units_of(text);
+        let _charge = budget.reserve_owned(2 * units.len())?;
+        Ok(asset_name_ranges(&units, budget)?.as_slice().iter().any(|(_, name)| held.marks(&units[name.clone()])))
+    };
+    let (short, held) = match hold(data, progress, budget)? {
+        Some((text, held)) if !named(&text, &held)? => (Some(text), Some(held)),
+        _ => (None, None),
+    };
+    Ok(match parse_additional_assets(short.as_ref().unwrap_or(data), inputs, answers, budget)? {
+        AssetStep::Lookups(lookups) => Err(DisplayStep::AssetLookups { pass, lookups }),
+        AssetStep::Urls(requests) => Err(DisplayStep::AssetUrls { pass, requests }),
+        AssetStep::Done(text) => Ok((text, held)),
+    })
+}
+
+fn copy_highlights(found: &[Highlight], held: Option<&Held>, whole: &Text, budget: &Budget) -> Result<Vec<Highlight>> {
+    found.iter().map(|highlight| Ok(Highlight { start: highlight.start, end: highlight.end, lang: restored(held, highlight.lang.copy(budget)?, whole, budget)?,
+        code: restored(held, highlight.code.copy(budget)?, whole, budget)?, kind: highlight.kind })).collect()
 }
 
 /// Runs the stages `progress` has not finished with `answers`, up to the first request they leave open.
 fn advance(input: &DisplayInput, answers: &DisplayAnswers, progress: &mut Progress, budget: &Budget) -> Result<DisplayStep> {
     if progress.data.is_none() && progress.styled.is_none() {
-        let data = match input.character {
-            None => input.text.copy(budget)?,
+        let (data, held) = match input.character {
+            None => held_or_copied(input.text, progress, budget)?,
             Some(character) => {
                 let mode = if input.mode == DisplayMode::Back { AssetMode::Back } else { AssetMode::Normal };
                 let inputs = AssetInputs { character, hide_all_images: input.hide_all_images, mode };
                 if progress.first.is_none() {
-                    match asset_pass(input.text, &inputs, &answers.assets[0], 0, budget)? {
-                        Ok(text) => progress.first = Some(text),
+                    match asset_pass(input.text, &inputs, &answers.assets[0], 0, progress, budget)? {
+                        Ok((text, held)) => progress.first = Some(restored(held.as_ref(), text, input.text, budget)?),
                         Err(step) => return Ok(step),
                     }
                 }
                 let first = progress.first.as_ref().expect("first asset pass");
                 let Some(scripted) = answers.scripted else { return Ok(DisplayStep::Scripts(first.copy(budget)?)) };
                 let data = if scripted.equals(first) {
-                    scripted.copy(budget)?
+                    held_or_copied(scripted, progress, budget)?
                 } else {
-                    match asset_pass(scripted, &inputs, &answers.assets[1], 1, budget)? {
+                    match asset_pass(scripted, &inputs, &answers.assets[1], 1, progress, budget)? {
                         Ok(text) => text,
                         Err(step) => return Ok(step),
                     }
@@ -174,18 +218,30 @@ fn advance(input: &DisplayInput, answers: &DisplayAnswers, progress: &mut Progre
             }
         };
         progress.data = Some(data);
+        progress.held = held;
     }
+    let whole = whole(input, answers);
     if progress.styled.is_none() {
-        let data = progress.data.as_ref().expect("scripted text");
-        let ids = find_inlays(data, budget)?;
+        let mut data = progress.data.take().expect("scripted text");
+        let mut ids = find_inlays(&data, budget)?;
+        if let Some(held) = progress.held.take() {
+            // The host looks an id up as it is written.
+            if ids.iter().any(|id| held.marks(&units_of(id))) {
+                data = held.restore(data, whole, budget)?;
+                ids = find_inlays(&data, budget)?;
+            } else { progress.held = Some(held); }
+        }
         let sources = match answers.inlays {
             _ if ids.is_empty() => &[][..],
-            None => return Ok(DisplayStep::Inlays(ids)),
+            None => {
+                progress.data = Some(data);
+                return Ok(DisplayStep::Inlays(ids));
+            }
             Some(sources) => sources,
         };
         let inlay_inputs = InlayInputs { sources, hide_all_images: input.hide_all_images, first_slot: input.first_slot, image_reservation: input.image_reservation };
-        let inlaid = parse_inlay_assets(data, &inlay_inputs, budget)?;
-        progress.data = None;
+        let inlaid = parse_inlay_assets(&data, &inlay_inputs, budget)?;
+        drop(data);
         let labels = ThoughtLabels { cot: input.labels.cot, tool_called: input.labels.tool_called };
         let thoughts = parse_thoughts_and_tools(&inlaid.text, input.thought_mode, &labels, input.js, budget)?;
         let text = encode_style(&thoughts, budget)?;
@@ -197,13 +253,14 @@ fn advance(input: &DisplayInput, answers: &DisplayAnswers, progress: &mut Progre
         progress.styled = Some(Styled { text, registrations: inlaid.registrations, tex });
     }
     let styled = progress.styled.as_ref().expect("styled text");
+    let held = progress.held.as_ref();
     let html = match input.mode {
         DisplayMode::Back | DisplayMode::Pretranslate => None,
         DisplayMode::Normal | DisplayMode::Notrim => {
             if progress.rendered.is_none() {
                 let results = match answers.math {
                     _ if styled.tex.is_empty() => &[][..],
-                    None => return Ok(DisplayStep::Math(styled.tex.iter().map(|tex| tex.copy(budget)).collect::<std::result::Result<_, _>>()?)),
+                    None => return Ok(DisplayStep::Math(styled.tex.iter().map(|tex| restored(held, tex.copy(budget)?, whole, budget)).collect::<Result<_>>()?)),
                     Some(results) => results,
                 };
                 let rendered = render_display_markdown(&styled.text, Engine::Highlight, input.quotes, results, input.js, budget)?;
@@ -214,7 +271,7 @@ fn advance(input: &DisplayInput, answers: &DisplayAnswers, progress: &mut Progre
             let languages = found.iter().filter(|highlight| matches!(highlight.kind, HighlightKind::Language { .. })).count();
             let values = match answers.highlights {
                 _ if languages == 0 => &[][..],
-                None => return Ok(DisplayStep::Highlights(copy_highlights(found, budget)?)),
+                None => return Ok(DisplayStep::Highlights(copy_highlights(found, held, whole, budget)?)),
                 Some(values) if values.len() != languages => return Err(RenderError::Unsupported("display-highlights")),
                 Some(values) => values,
             };
@@ -222,12 +279,17 @@ fn advance(input: &DisplayInput, answers: &DisplayAnswers, progress: &mut Progre
         }
     };
     let styled = progress.styled.take().expect("styled text");
+    let held = progress.held.take();
+    let restored = |text| restored(held.as_ref(), text, whole, budget);
     let (html, highlights) = match html {
         Some(html) => (html, progress.rendered.take().expect("rendered Markdown").1),
         None => (styled.text, Vec::new()),
     };
     let style_history = has_risu_style(&html);
-    Ok(DisplayStep::Done(DisplayOutput { html, registrations: styled.registrations, math: styled.tex, highlights, trim: input.mode != DisplayMode::Notrim,
+    let math = styled.tex.into_iter().map(restored).collect::<Result<_>>()?;
+    let highlights = highlights.into_iter()
+        .map(|highlight| Ok(Highlight { lang: restored(highlight.lang)?, code: restored(highlight.code)?, ..highlight })).collect::<Result<_>>()?;
+    Ok(DisplayStep::Done(DisplayOutput { html: restored(html)?, registrations: styled.registrations, math, highlights, trim: input.mode != DisplayMode::Notrim,
         style_history }))
 }
 
@@ -367,11 +429,149 @@ impl DisplaySession {
         if stage >= 1 {
             replies.lookups = [None, None];
             replies.urls = [None, None];
-            replies.scripted = None;
+            if self.progress.held.is_none() { replies.scripted = None; }
         }
         if stage >= 2 { replies.inlays = None; }
         if stage >= 3 { replies.math = None; }
         if stage >= 4 { replies.highlights = None; }
         Ok(step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::held::cases::{budget, check_all, recorded, run, same, with_runs, Compared};
+    use crate::{InlayKind, InlaySource};
+
+    /// A display with host answers that depend only on what the host is asked.
+    fn session(source: &str, choice: usize, unheld: bool, budget: &Budget) -> DisplaySession {
+        let text = |value: &str| Text::from_str(value, budget).expect("text");
+        let mode = match choice % 8 { 3 => DisplayMode::Back, 5 => DisplayMode::Pretranslate, _ => DisplayMode::Notrim };
+        let custom = (choice % 3 == 1).then(|| ["«$&", "$`»", "‹$1", "›"].map(text));
+        let quotes = QuoteSettings::from_settings(custom.is_some(), custom, choice % 7 == 2, choice % 5 == 3, budget).expect("quotes");
+        let character = (choice % 2 == 0).then(|| DisplayCharacter {
+            asset_width: Some(2.0), chat_id: 1.0, cha_id: text("held"), character_image: Some(text("char.png")), user_image: None, sources_throw: false,
+        });
+        let request = DisplayRequest {
+            text: text(source), mode, character, hide_all_images: false, first_slot: Some(0), image_reservation: choice % 2 == 0,
+            thought_mode: [ThoughtMode::Off, ThoughtMode::Recent, ThoughtMode::Collapsed][choice % 3], cot: text("Thoughts"),
+            tool_called: text("{{tool}} called"), error: text("Error"), quotes, js: JsEngine::UNICODE_16,
+        };
+        DisplaySession { request, replies: Replies::default(), progress: Progress { unheld, ..Progress::default() }, pending: None }
+    }
+
+    /// Every request of a display and its result or error, answered by `scripts` and by what each request names.
+    fn trace(mut session: DisplaySession, scripts: &dyn Fn(&str) -> String, budget: &Budget) -> Vec<String> {
+        let text = |value: &str| Text::from_str(value, budget).expect("text");
+        let string = |value: &Text| value.as_unicode().expect("well-formed text").to_owned();
+        let mut steps = Vec::new();
+        let mut step = session.advance(budget);
+        loop {
+            let reply = match step {
+                Err(error) => {
+                    steps.push(format!("{error:?}"));
+                    return steps;
+                }
+                Ok(DisplayStep::AssetLookups { pass, lookups }) => {
+                    steps.extend(lookups.iter().map(|lookup| format!("lookup {pass} {:?} {}", lookup.tag, string(&lookup.name))));
+                    DisplayReply::AssetLookups(lookups.iter().enumerate().map(|(index, lookup)| (index % 5 != 4)
+                        .then(|| AssetPath { src_paths: vec![text(&format!("assets/{}", string(&lookup.name)))], ext: Some(text("png")) })).collect())
+                }
+                Ok(DisplayStep::AssetUrls { pass, requests }) => {
+                    steps.extend(requests.iter().map(|request| format!("url {pass} {}", string(&request.path))));
+                    DisplayReply::AssetUrls(requests.iter().map(|request| text(&format!("risu://{}", string(&request.path)))).collect())
+                }
+                Ok(DisplayStep::Scripts(read)) => {
+                    steps.push(format!("scripts {}", string(&read)));
+                    DisplayReply::Scripts(text(&scripts(read.as_unicode().expect("well-formed text"))))
+                }
+                Ok(DisplayStep::Inlays(ids)) => {
+                    steps.extend(ids.iter().map(|id| format!("inlay {}", string(id))));
+                    DisplayReply::Inlays(ids.iter().map(|id| InlayEntry { id: text(&string(id)),
+                        source: InlaySource { kind: InlayKind::Image, mime: text("image/png"), width: Some(4.0), height: Some(3.0) } }).collect())
+                }
+                Ok(DisplayStep::Math(tex)) => {
+                    steps.extend(tex.iter().map(|tex| format!("math {}", string(tex))));
+                    DisplayReply::Math(tex.iter().map(|tex| Some(text(&format!("<math>{}</math>", string(tex))))).collect())
+                }
+                Ok(DisplayStep::Highlights(found)) => {
+                    steps.extend(found.iter().map(|block| format!("code {:?} {} {}", block.kind, string(&block.lang), string(&block.code))));
+                    DisplayReply::Highlights(found.iter().filter(|block| matches!(block.kind, HighlightKind::Language { .. }))
+                        .map(|block| Some(text(&format!("<i>{}</i>", string(&block.code))))).collect())
+                }
+                Ok(DisplayStep::Done(output)) => {
+                    steps.extend(output.registrations.iter().map(|entry| format!("slot {} {}", entry.slot, string(&entry.id))));
+                    steps.extend(output.math.iter().map(|tex| format!("math {}", string(tex))));
+                    steps.extend(output.highlights.iter().map(|block| format!("code {:?} {} {}", block.kind, string(&block.lang), string(&block.code))));
+                    steps.push(format!("{} {} {}", output.trim, output.style_history, string(&output.html)));
+                    return steps;
+                }
+            };
+            step = session.resume(reply, budget);
+        }
+    }
+
+    /// The display of `source` with marks for its long runs against the display of the whole text.
+    fn compare(choice: usize, source: &str) -> Compared {
+        let scripts = |read: &str| if choice % 4 == 2 { format!("{read}\n\n**w** {{{{img::Smile}}}} {{{{inlay::i}}}}") } else { read.to_owned() };
+        let traced = |unheld| {
+            let budget = budget(1 << 30);
+            trace(session(source, choice, unheld, &budget), &scripts, &budget)
+        };
+        let (held, whole) = (traced(false), traced(true));
+        let named = |error| format!("choice {choice}: {error}");
+        for (held, whole) in held.iter().zip(&whole) { same(held, whole).map_err(named)?; }
+        if held.len() == whole.len() { Ok(()) } else { Err(named(format!("{} steps, {} on the whole text", held.len(), whole.len()))) }
+    }
+
+    /// Every recorded source with a long run in each of its places: in attributes, links, labels, code, tables, quotes,
+    /// formulas, tags, entities, styles, thoughts, asset names and plain text.
+    #[test]
+    fn a_long_run_changes_nothing_but_itself_wherever_it_stands() {
+        const FILES: [&[u8]; 3] = [
+            include_bytes!("../../../../tests/fixtures/rust-core/render/pipeline.cases.json"),
+            include_bytes!("../../../../tests/fixtures/rust-core/render/markdown.cases.json"),
+            include_bytes!("../../../../tests/fixtures/rust-core/render/display.cases.json"),
+        ];
+        let sources: Vec<String> = FILES.iter().flat_map(|file| recorded(file, "source")).enumerate()
+            .flat_map(|(seed, source)| with_runs(&source, seed)).collect();
+        assert!(sources.len() > 1500, "{} sources", sources.len());
+        check_all(&sources, compare);
+    }
+
+    /// Two labels that differ in case name one reference, and a run may look like a mark.
+    #[test]
+    fn runs_that_a_stage_compares_keep_their_result() {
+        let (upper, digits) = (run(0, 1, 5000), run(2, 2, 5000));
+        let lower = upper.to_ascii_lowercase();
+        // The only `/` and `+` are where a mark stands.
+        let letters = run(1, 3, 2500);
+        let [slash, plus] = ['/', '+'].map(|special| format!("{letters}{special}{letters}"));
+        let sources = [
+            format!("[{upper}]: /x 'title'\n\n[{upper}] and [{lower}] and [{digits}]"),
+            format!("[{lower}]: /x\n[{upper}]: /y\n\n[a][{upper}]"),
+            format!("Qheld0000000000 5168656c6430303030303030303030 {upper}\n\n<style>.a{{x:Qheld0000000000{digits}}}</style>"),
+            format!("<Thoughts>first {upper}\nsecond {digits} third"),
+            format!("<Thoughts>{upper}</Thoughts><Thoughts>{digits}</Thoughts> \"{upper}\" '{digits}'"),
+            format!("<{slash}> <{plus}> <{letters}{letters}> <a {slash}=1> <a {plus}=1> <{slash}@a.test> <a@{plus}.test> <a href={slash}>"),
+            format!("{{{{inlay::{upper}}}}} {{{{inlayed::a{digits}}}}} {{{{img::{upper}}}}} {{{{raw::x}}}}"),
+        ];
+        for source in &sources { for choice in 0..24 { compare(choice, source).unwrap_or_else(|error| panic!("{error}")); } }
+    }
+
+    /// A rule that writes an image into a message leaves the message its paragraphs, up to what the scripts can write.
+    #[test]
+    fn a_message_with_a_large_image_is_rendered_within_the_memory_of_a_session() {
+        let message = |data: &str| format!("**Hi** <img src=\"data:image/png;base64,{data}==\">\n\n\"Said\" she.\n\n```js\na()\n```\n");
+        let shown = |data: &str| {
+            // An eighth of what a session has, and an image of an eighth of the longest that the scripts write.
+            let budget = budget(8 << 20);
+            trace(session("**Hi** IMG", 0, false, &budget), &|_| message(data), &budget).pop().expect("a result")
+        };
+        let (small, large) = (run(0, 5, 3000), run(0, 6, 3 << 19));
+        let expected = shown(&small).replace(&small, &large);
+        assert!(expected.contains("<strong>Hi</strong>") && expected.contains(&large));
+        same(&shown(&large), &expected).unwrap_or_else(|error| panic!("{error}"));
     }
 }

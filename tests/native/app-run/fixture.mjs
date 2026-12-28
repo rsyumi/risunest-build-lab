@@ -60,8 +60,8 @@ const injecting = () => character('injecting', 'Injecting', [
     chat('injecting-long', 'Injecting long', longChat('H', 2000, index => index % 10 === 9 ? ' [[aside:{{char}}]]' : '')),
 ], { customscript: [{ comment: 'aside', type: 'editdisplay', in: '\\[\\[aside:.*?\\]\\]', out: '@@inject', flag: 'g', ableFlag: true }] })
 
-/** A PNG of one pixel, and with a card the character it carries. `padding` makes the file so many bytes longer. */
-export function pixel(red, green, blue, card, padding) {
+/** A PNG of one pixel, and with a card the character it carries. */
+export function pixel(red, green, blue, card) {
     const chunk = (type, data) => {
         const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
         const framed = Buffer.alloc(body.length + 8)
@@ -73,7 +73,6 @@ export function pixel(red, green, blue, card, padding) {
     const header = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
         ...(card ? [chunk('tEXt', Buffer.from(`chara\0${Buffer.from(JSON.stringify(card)).toString('base64')}`, 'latin1'))] : []),
-        ...(padding ? [chunk('paDd', Buffer.alloc(padding, 85))] : []),
         chunk('IDAT', deflateSync(Buffer.from([0, red, green, blue]))), chunk('IEND', Buffer.alloc(0))]).toString('base64')
 }
 /** Names of files that do not exist: which one the view asks for is what counts. */
@@ -205,56 +204,7 @@ export const marks = [30, 1200, 2500, 3700, 4700]
 export const marked = () => character('marked', 'Marked', [chat('marked-long', 'Marked long', longChat('U', 5000),
     { bookmarks: marks.map(index => `u-${index}`), bookmarkNames: Object.fromEntries(marks.map(index => [`u-${index}`, `Mark ${index}`])) })])
 
-/** A second character whose chat is summarized. */
-export const recalling = () => character('recalling', 'Recalling', [chat('recalling-chat', 'Recalling chat', longChat('O', 60))], { supaMemory: true })
-/** A plugin that says what it gets of the request log, from an entry of the chat menu. */
-export const logPlugin = {
-    name: 'app-run-logs', version: '3.0', enabled: true, arguments: {}, realArg: {}, customLink: [], argMeta: {},
-    script: `//@name app-run-logs
-//@api 3.0
-await Risuai.registerButton({ name: 'Count the requests', icon: '', iconType: 'none', location: 'chat' }, async () => {
-    const logs = await Risuai.getFetchLogs()
-    const seen = logs.map(({ url, status, body, response }) => status + ' ' + new URL(url).pathname + (body.includes('Synthetic main prompt') ? ' asked' : '')
-        + (response.includes('RETRIEDREPLY') ? ' answered' : ''))
-    await Risuai.alert('REQUESTS ' + logs.length + ': ' + seen.join(', ') + (JSON.stringify(logs).includes('sk-synthetic') ? ' with the key' : ' without the key'))
-})`,
-}
-
-/** A character and a module whose scripts both fail for every reply. Only this chat uses the module. */
-export const failing = () => character('failing', 'Failing card', [chat('failing-chat', 'Failing chat', longChat('ZF', 6), { modules: ['app-run-fails'] })],
-    { triggerscript: [lua('listenEdit("editOutput", function(id, value) error("no tide table") end)')] })
-export const failingModule = { id: 'app-run-fails', name: 'Failing module', description: '', regex: [], lorebook: [],
-    trigger: [lua('listenEdit("editOutput", function(id, value) error("no harbour bell") end)')] }
-/** A character with a rule that never comes to an end in a long row of the same letter. */
-export const searching = () => character('searching', 'Searching', [chat('searching-chat', 'Searching chat', longChat('ZS', 6))],
-    { customscript: [{ comment: 'rows', type: 'editoutput', in: '(?:a+)+$', out: 'a row', flag: 'g', ableFlag: true }] })
-
-const light = { bgcolor: '#fdf6e3', darkbg: '#eee8d5', borderc: '#93a1a1', selected: '#d9d2bd', draculared: '#dc322f', textcolor: '#073642', textcolor2: '#586e75',
-    darkBorderc: '#c9c2ad', darkbutton: '#e4ddc8', type: 'light' }
-/** Two appearance presets that differ in what a look at the screen tells. */
-export const looks = [{ id: 'look-first', name: 'First look' }, { id: 'look-second', name: 'Second look', colorSchemeName: 'custom', colorScheme: light, customColorScheme: light, zoomsize: 130 }]
-
-/** The size of the picture that each of the rules of `pictured` puts in, in MB of the rule. */
-export const rulePictures = { pier: 1, mole: 2, quay: 4 }
-export const pictured = () => character('pictured', 'Pictured', [chat('pictured-chat', 'Pictured chat', [...longChat('ZP', 6), ...Object.keys(rulePictures).map((name, index) => ({
-    role: index % 2 ? 'char' : 'user', chatId: `zp-${name}`, time: start + (index + 10) * 60_000, data: `The **${name}** at dawn: [[${name}]] and *then* the rest of the ${name}.` }))])], {
-    firstMessage: 'Greeting of Pictured, the **pier** at dawn: [[pier]] and *then* the rest.',
-    customscript: Object.entries(rulePictures).map(([name, size], index) => ({ comment: name, type: 'editdisplay', in: `\\[\\[${name}\\]\\]`, flag: 'g', ableFlag: true,
-        out: `<img class="app-run-${name}" src="data:image/png;base64,${pixel(40 * index, 120, 200, undefined, size * 750_000)}">` })),
-})
-
-/** Sound files of noise in the store, 14 MiB each. Six of them go out with one request, seven are too many. */
-export const sounds = Array.from({ length: 7 }, (_, index) => ({ key: `app-run-sound-${index}`, sound: 14 * 1024 * 1024 }))
-const loud = (id, count, extra) => character(id, `Sounds ${id}`, [chat(`${id}-chat`, `${id} chat`, [...longChat('ZL', 2), ...sounds.slice(0, count).map(({ key }, index) => ({
-    role: 'user', chatId: `${id}-${index}`, time: start + (index + 10) * 60_000, data: `Sound ${index} {{inlay::${key}}}` }))])], extra)
-export const loudChats = () => [
-    loud('whole', 6),
-    loud('edited-request', 6, { triggerscript: [{ comment: '', type: 'request', conditions: [], effect: [
-        { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'EDITED by the trigger.', valueType: 'value', indent: 0 }] }] }),
-    loud('refused', 7),
-]
-
-/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters and `stored` the files they show. */
+/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters and `stored` the pictures they show. */
 export function library(origin, { root = {}, preset = {}, more = [], stored = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
     const presetValue = {
