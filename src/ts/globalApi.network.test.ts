@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 import type { PlatformShape } from './platform.testSupport'
 
 const state = vi.hoisted(() => ({
@@ -214,7 +214,7 @@ describe('Tauri route request bodies', () => {
         expect(init.headers).toEqual({ 'X-Request': 'value' })
     })
 
-    test('nativeFetch logs a string body without encoding it for the Tauri route', async () => {
+    test('nativeFetch sends a string body without encoding it for the Tauri route', async () => {
         const body = '{"stream":true,"prompt":"synthetic"}'
         const encode = vi.spyOn(TextEncoder.prototype, 'encode')
         try {
@@ -225,38 +225,25 @@ describe('Tauri route request bodies', () => {
         }
         const [, init] = vi.mocked(pluginFetch).mock.calls[0] as [string, any]
         expect(init.dataText).toBe(body)
-        expect(getFetchLogs()[0]).toMatchObject({ url: 'https://api.example.invalid/v1', body })
     })
 
-    test('nativeFetch keeps a streamed response in its own log entry when another request is logged before it ends', async () => {
-        let stream!: ReadableStreamDefaultController<Uint8Array>
-        vi.mocked(pluginFetch).mockResolvedValueOnce(new Response(
-            new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller } }),
-            { status: 429 },
-        ))
-        const first = await fetchNative('https://api.example.invalid/first', { method: 'POST', body: '{}' })
-        const second = await fetchNative('https://api.example.invalid/second', { method: 'POST', body: '{}' })
-        await second.text()
-        stream.enqueue(new TextEncoder().encode('first answer'))
-        stream.close()
-        await expect(first.text()).resolves.toBe('first answer')
-
-        expect(getFetchLogs().slice(0, 2)).toMatchObject([
-            { url: 'https://api.example.invalid/second', response: '{"fixture":true}', status: 200, success: true },
-            { url: 'https://api.example.invalid/first', response: 'first answer', status: 429, success: false },
-        ])
+    test('leaves the log of the page empty, as the network log records these requests', async () => {
+        const before = getFetchLogs().length
+        await globalFetch('https://api.example.invalid/global', { body: {} })
+        await (await fetchNative('https://api.example.invalid/native', { method: 'POST', body: '{}' })).text()
+        expect(vi.mocked(pluginFetch)).toHaveBeenCalledTimes(2)
+        expect(getFetchLogs()).toHaveLength(before)
     })
 
-    test('keeps the latest requests in the log, and fewer of them when they are large', () => {
-        const log = (url: string, body: string) => addFetchLog({ url, body, response: 'Streaming', success: true })
-        const urls = () => getFetchLogs().map(({ url }) => url)
-        for (let index = 0; index < 30; index++) log(`small-${index}`, 'body')
-        expect(urls()).toEqual(Array.from({ length: 20 }, (_, index) => `small-${29 - index}`))
-
-        for (let index = 0; index < 10; index++) log(`large-${index}`, 'x'.repeat(2_500_000))
-        expect(urls()).toEqual(['large-9', 'large-8', 'large-7'])
-        log('largest', 'x'.repeat(9_000_000))
-        expect(urls()).toEqual(['largest'])
+    test('sends every request natively although a stored database asks for direct requests', async () => {
+        state.database.usePlainFetch = true
+        const pageFetch = vi.fn()
+        vi.stubGlobal('fetch', pageFetch)
+        onTestFinished(() => { vi.unstubAllGlobals() })
+        await expect(globalFetch('https://api.example.invalid/global', { body: {} })).resolves.toMatchObject({ ok: true })
+        await fetchNative('https://api.example.invalid/native', { method: 'POST', body: '{}' })
+        expect(vi.mocked(pluginFetch)).toHaveBeenCalledTimes(2)
+        expect(pageFetch).not.toHaveBeenCalled()
     })
 
     test('nativeFetch keeps a byte body as bytes', async () => {
@@ -269,5 +256,19 @@ describe('Tauri route request bodies', () => {
         const [, init] = vi.mocked(pluginFetch).mock.calls[0] as [string, any]
         expect(init.body).toBe(body)
         expect(init.dataText).toBeUndefined()
+    })
+})
+
+describe('request log of the web build', () => {
+    test('keeps the latest requests in the log, and fewer of them when they are large', () => {
+        const log = (url: string, body: string) => addFetchLog({ url, body, response: 'Streaming', success: true })
+        const urls = () => getFetchLogs().map(({ url }) => url)
+        for (let index = 0; index < 30; index++) log(`small-${index}`, 'body')
+        expect(urls()).toEqual(Array.from({ length: 20 }, (_, index) => `small-${29 - index}`))
+
+        for (let index = 0; index < 10; index++) log(`large-${index}`, 'x'.repeat(2_500_000))
+        expect(urls()).toEqual(['large-9', 'large-8', 'large-7'])
+        log('largest', 'x'.repeat(9_000_000))
+        expect(urls()).toEqual(['largest'])
     })
 })

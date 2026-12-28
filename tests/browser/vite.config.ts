@@ -58,6 +58,9 @@ export default defineConfig(({ mode }) => {
                         return resolve(import.meta.dirname, 'Empty.svelte').replaceAll('\\', '/')
                     }
                 }
+                if (owner.endsWith('/src/lib/SideBars/chatFolderFolds.svelte.ts') && /(^|\/)(alert|persistentDataRuntime\.svelte)$/.test(source)) {
+                    return adapter('chatListAdapters.svelte.ts')
+                }
                 if (owner.endsWith('/src/ts/plugins/apiV3/v3.svelte.ts') && adapters.has(source)) {
                     return adapter('hostAdapters.ts')
                 }

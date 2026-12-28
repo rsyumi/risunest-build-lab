@@ -50,6 +50,7 @@ export interface CbsHistoryAccess {
     peek(index: number): Message | undefined
     preparedMessages(): Iterable<Message>
     preparedRows(): Iterable<[number, Message]>
+    preparedSearches?(): Iterable<string>
     row(index: number): Message | undefined
     previous(role: Message['role'], before: number, count: number): readonly Message[]
     all(): readonly Message[]
@@ -74,6 +75,7 @@ export function createCbsHistoryAccess(input: {
         peek(index) { return input.rows.get(index) ?? input.complete?.[index] },
         preparedMessages() { return input.complete ?? input.rows.values() },
         preparedRows() { return input.complete?.entries() ?? input.rows.entries() },
+        preparedSearches() { return input.searches?.keys() ?? [] },
         row(index) {
             if (!Number.isInteger(index) || index < 0 || index >= input.length) return undefined
             return input.rows.get(index) ?? input.complete?.[index] ?? miss(`row ${index}`)
