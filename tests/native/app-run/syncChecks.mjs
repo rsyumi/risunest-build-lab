@@ -658,6 +658,59 @@ const pages = [
         await same(s)
         return { tries, times }
     }],
+    // The check before this one meets that moment only by chance, so here the looks at the store wait for the end of the reply.
+    ['19.14 a reply ends between the looks of a start that takes a received page up again', async s => {
+        if (process.platform === 'win32') return { skipped: true }
+        const step = 'pds_native_receive_advance', look = 'pds_read_native_receive_evidence', tries = []
+        await s.peer.at(...theirs)
+        for (const which of ['first', 'last']) {
+            const label = `TAKENUP${which.toUpperCase()}`, parts = words(label, 6), note = `A row before the ${which} look.`, from = s.main().length
+            await s.at(...mine)
+            await quiet(s)
+            const { message: before } = await s.conversation(...mine)
+            const whole = value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim()
+            s.plans.push({ parts, holdAfter: 4 })
+            await s.submit(`What ends at the ${which} look?`)
+            await until(() => s.main()[from]?.held, 'the held stream')
+            await s.shown(label)
+            const open = await s.app.holdAt([step])
+            let looks
+            try {
+                await notes(s.peer, theirs, note)
+                await open.held(step)
+                looks = await s.app.holdAt([look], { reload: true })
+            } finally { await open.release(step) }
+            const done = s.expect()
+            await s.app.reload()
+            // What the new page does counts.
+            await done()
+            const mark = s.mark()
+            let reached = false, ended = false
+            try {
+                while (!reached && await looks.held(look, 20_000).then(() => true, () => false)) {
+                    const calls = s.app.ipc.slice(mark).map(({ command }) => command), stored = calls.lastIndexOf(step)
+                    reached = which === 'first' || (stored >= 0 && calls.slice(stored).filter(command => command === look).length > 1)
+                    if (!reached) await looks.pass(look)
+                }
+                s.provider.release()
+                // A page that stores the end only after the received page has nothing between its looks.
+                ended = await until(async () => whole((await s.conversation(...mine)).message), 'the end of the reply', 10_000).then(() => true, () => false)
+            } finally { await looks.release(look) }
+            await s.ready()
+            await s.stored(...mine, whole, 'the whole reply')
+            await s.stored(...theirs, value => last(value).data === note, 'the received row')
+            await s.at(...mine)
+            await s.shown(label)
+            await s.idle()
+            await s.noDialog()
+            tries.push({ which, reached, ended, conflicts: conflicts(s, mark) })
+        }
+        await same(s)
+        const times = await works(s, 'AFTERLOOKS')
+        quick(times)
+        await same(s)
+        return { tries, times }
+    }],
 ]
 
 /** Only with a server to run. */
