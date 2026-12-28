@@ -3477,8 +3477,8 @@
     {
       "path": "crates/core/ir/src/compat_tests.rs",
       "mode": "100644",
-      "bytes": 29732,
-      "sha256": "e018f59639e2c58252a986bca9932a52bb9dab2aee54f8f29d1d1f93f934b134"
+      "bytes": 29844,
+      "sha256": "662784594d67f09f98a76dcc6e95caab3233391952833c275d94da8bc42779d0"
     },
     {
       "path": "crates/core/ir/src/json.rs",

@@ -324,6 +324,8 @@ fn a_text_that_another_budget_holds_counts_against_that_budget() {
     let wide = limited(|limits| limits.max_text_units *= 2);
     let mut other = held.copy(&wide).unwrap();
     other.append(&Text::from_str("!", &wide).unwrap()).unwrap();
+    assert_eq!(source.owned_bytes(), empty + long.len());
+    assert!(wide.owned_bytes() > empty + long.len());
     assert_eq!((other.len_units(), held.append(&again).unwrap_err()), (long.len() + 1, Error::Limit("text-units")));
     drop((held, again, other));
     assert_eq!([&source, &holder, &wide].map(|budget| budget.owned_bytes()), [empty; 3]);
