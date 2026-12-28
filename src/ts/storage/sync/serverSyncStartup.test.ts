@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
-import type { LwwApplyResult } from '../persistentDataStore'
+import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -24,9 +24,7 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
     refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
-    applyPersistentLwwReceive: async (): Promise<LwwApplyResult> => ({
-        revision: f.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], hasBodyReferences: false,
-    }),
+    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
     flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
@@ -69,7 +67,7 @@ beforeEach(async () => {
         }
         if (command === 'server_sync_configure') f.pending = { endpoint: args.config.endpoint, libraryId: args.config.libraryId, epoch: 'epoch', serverEmpty: true }
         if (command === 'server_sync_lww_push') { if (f.pushError) throw f.pushError; if (!f.outbox) return null; f.outbox -= 1; f.pushed += 1; return { accepted: 1 } }
-        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', changes: [] }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', incomingKeys: [], receivedUnits: 0, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
         if (command === 'server_sync_lww_pending_binding') return structuredClone(f.pending)
         if (command === 'server_sync_lww_pending_count') return f.outbox
         if (command === 'server_sync_lww_inspect') {
@@ -616,6 +614,22 @@ describe('review of the late activation', () => {
         await production.connectServerSync(config); await flush(); await vi.advanceTimersByTimeAsync(120_000); await flush()
         expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '' })
         expect(new Set(transfers())).toEqual(new Set(transferNames))
+    })
+    it('K opens no notification channel for an answer that comes after the app left', async () => {
+        await silentStart(); await installed
+        show(false); await flush()
+        const stopped = commands().lastIndexOf('server_sync_notify_stop')
+        answer(); await flush(); await vi.advanceTimersByTimeAsync(3_000); await flush()
+        console.log('REVIEW-K', stopped, JSON.stringify(commands().filter(command => command.startsWith('server_sync_') && command !== 'server_sync_status')))
+        expect(commands().slice(stopped + 1)).not.toContain('server_sync_notify_start')
+    })
+    it('L sends a change saved during the silent start once the server answers', async () => {
+        await silentStart(); await installed
+        f.outbox = 2
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(f.pushed).toBe(0)
+        answer(); await flush(); await vi.advanceTimersByTimeAsync(5_000); await flush()
+        expect(f.pushed).toBe(2); expect(f.outbox).toBe(0)
     })
     it('H imports a file during the silent start and syncs on afterwards', async () => {
         await silentStart(); await installed

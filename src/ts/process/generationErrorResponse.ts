@@ -1,6 +1,7 @@
+import { v4 } from 'uuid'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { WindowedConversationMutationController } from '../storage/activeWorkingSet.svelte'
-import type { Chat, Message } from '../storage/database.svelte'
+import type { Chat, Message, MessageGenerationInfo } from '../storage/database.svelte'
 
 export interface GenerationErrorResponseOptions {
     windowedController?: WindowedConversationMutationController | null
@@ -77,4 +78,18 @@ function applyFullArrayFallback(options: GenerationErrorResponseOptions): boolea
 
 function isOwnerCurrent(options: GenerationErrorResponseOptions): boolean {
     return (options.isOwnerCurrent?.() ?? true) && options.getCurrentChat() === options.chat
+}
+
+/** The fence an error response appends to the last reply, and the row it stores when the last row is not a reply. */
+export function generationErrorResponseRows(error: string, saying?: string, generationInfo?: MessageGenerationInfo):
+    Pick<GenerationErrorResponseOptions, 'suffix' | 'appendMessage'> {
+    const appendMessage: Message = {
+        role: 'char',
+        data: `\`\`\`risuerror\n${error}\n\`\`\``,
+        time: Date.now(),
+        chatId: v4(),
+    }
+    if (saying) appendMessage.saying = saying
+    if (generationInfo) appendMessage.generationInfo = generationInfo
+    return { suffix: `\n\`\`\`risuerror\n${error}\n\`\`\``, appendMessage }
 }
