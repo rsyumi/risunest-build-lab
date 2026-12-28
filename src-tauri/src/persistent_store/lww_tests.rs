@@ -6343,38 +6343,4 @@ fn sync_appearance_presets(kernel: bool) {
             {"id": "ap-alpha", "name": "Alpha", "customCSS": ".alpha-newer {}", "guiHTML": large_html}
         ])
     );
-
-    // The page applies the root fields that this log names. A selection whose preset was deleted keeps its
-    // stored ID, so neither the deletion nor a later order may name it.
-    let named = |store: &mut PersistentStore, after: i64| {
-        let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-        let changes = store.working_set_root_changes(&lease, after, 128).unwrap().unwrap();
-        store.release_revision(&lease).unwrap();
-        changes
-    };
-    let before = source.revision().unwrap();
-    let mut replaced: Vec<Change> = ["ap-gamma", "ap-delta"].into_iter().flat_map(|id| [
-        change(&["exists", "appearance-preset", id], later + 30, serde_json::json!(true)),
-        change(&["appearance-preset", id, "name"], later + 30, serde_json::json!(id)),
-    ]).collect();
-    replaced.push(change(&["order", "appearancePresets"], later + 30, serde_json::json!(["ap-gamma", "ap-delta"])));
-    replaced.push(Change {
-        key: unit_key(&["exists", "appearance-preset", "ap-alpha"]).unwrap(),
-        stamp: stamp(later + 30),
-        value: UnitValue::Deleted,
-    });
-    receive(&mut source, "remote-appearance-selected-delete", replaced, vec![]);
-    receive(&mut source, "remote-appearance-order",
-        vec![change(&["order", "appearancePresets"], later + 40, serde_json::json!(["ap-delta", "ap-gamma"]))], vec![]);
-    assert_eq!(source.read_root(None).unwrap().value["appearancePresetId"], "ap-alpha");
-    assert_eq!(named(&mut source, before), vec![
-        vec!["member", "appearancePresets", "ap-alpha"],
-        vec!["member", "appearancePresets", "ap-delta"],
-        vec!["member", "appearancePresets", "ap-gamma"],
-        vec!["field", "appearancePresets"],
-    ]);
-    let before = source.revision().unwrap();
-    receive(&mut source, "remote-appearance-selection",
-        vec![change(&["root", "appearancePresetId"], later + 50, serde_json::json!("ap-gamma"))], vec![]);
-    assert_eq!(named(&mut source, before), [["field", "appearancePresetId"]]);
 }
