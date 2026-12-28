@@ -565,6 +565,225 @@ async fn graphmem_stop_preserves_write() {
     }
 }
 
+// Another writer, such as a button's model call or the user, changes the graph while the reply waits for its next round.
+#[tokio::test]
+async fn graphmem_keeps_what_another_writer_changed_while_the_reply_ran() {
+    use crate::persistent_store::{lww::UnitMutation, WorkingSetCommit};
+
+    let added = r#"[{"name":"stored"},{"name":"script"}]"#;
+    let cases: [(bool, bool, &str, &[&str]); 3] = [
+        (true, true, added, &["stored", "script", "A", "B"]), (false, true, added, &["stored", "script", "A", "B"]), (false, false, "[]", &[]),
+    ];
+    for (streaming, stop, graph, names) in cases {
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let first = if streaming { graphmem_stream() } else { graphmem_calls(false) };
+        let server = serve(vec![first, if stop { Reply::HoldHeaders } else { gated(&release, graphmem_done()) }]).await;
+        let mut db = graphmem_database(&server.origin);
+        db["useStreaming"] = json!(streaming);
+        db["characters"][0]["chats"][0]["scriptstate"]["$graphmem_graph"] = json!(r#"[{"name":"stored"}]"#);
+        let mut harness = setup_database(db);
+        let ready = prepare(&mut harness, &server.origin).await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        follow_up_sent(&server).await;
+        // The later write has a later time.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let mut variables = harness.conversation()["scriptstate"].clone();
+        variables["$graphmem_graph"] = json!(graph);
+        let key = serde_json::from_value(json!(r#"["conversation","character","conversation","scriptstate"]"#)).unwrap();
+        harness.commit(WorkingSetCommit { unit_mutations: Some(vec![UnitMutation::Set { key, value: variables }]), ..Default::default() });
+        if stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); } else { release.notify_one(); }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), if stop { Phase::Cancelled } else { Phase::Completed }, "{execution:?}");
+        let graph: Value = serde_json::from_str(harness.conversation()["scriptstate"]["$graphmem_graph"].as_str().unwrap()).unwrap();
+        assert_eq!(graph.as_array().unwrap().iter().map(|entry| &entry["name"]).collect::<Vec<_>>(), names, "streaming={streaming}, stop={stop}");
+        assert_graph_writes(&harness);
+    }
+}
+
+// A server that answers by method. `answer` gets the method (`chat` for the model) and how often it was asked.
+async fn review_server(answer: impl Fn(&str, usize) -> Option<Reply> + Send + Sync + 'static) -> Server {
+    use std::{collections::HashMap, sync::{Arc, Mutex}};
+    let (_, remote) = case("remote");
+    let counts = Mutex::new(HashMap::<String, usize>::new());
+    let route: Arc<dyn Fn(&super::loopback::Request) -> Option<Reply> + Send + Sync> = Arc::new(move |request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let method = if request.path == "/mcp" { body["method"].as_str().unwrap().to_owned() } else { "chat".to_owned() };
+        let index = { let mut counts = counts.lock().unwrap(); let count = counts.entry(method.clone()).or_default(); *count += 1; *count };
+        answer(&method, index).or_else(|| Some(if method == "chat" { chat_reply(remote["replies"][0]["body"]["choices"][0]["message"].clone()) }
+            else { mcp_reply(&method, &remote["remote"]) }))
+    });
+    serve((0..400).map(|_| Reply::Route(route.clone())).collect()).await
+}
+
+fn review_methods(server: &Server) -> Vec<String> {
+    server.requests().iter().map(|request| if request.path == "/mcp" {
+        serde_json::from_slice::<Value>(&request.body).unwrap()["method"].as_str().unwrap().to_owned()
+    } else { "chat".to_owned() }).collect()
+}
+
+async fn review_send(harness: &mut Harness, origin: &str, registry: &crate::native_mcp::McpOwner) -> (Ticket, tokio::task::JoinHandle<super::OwnerExecution>) {
+    let mut ready = harness.ready().await;
+    ready.set_openai_direct_test_url(format!("{origin}/v1/chat/completions"));
+    ready.attach_tools_with(registry.clone(), Box::new(Tape::new(vec![0.5, 0.0, 0.5, 0.0])));
+    let ticket = ready.ticket().clone();
+    (ticket, harness.execute(ready))
+}
+
+async fn review_wait(server: &Server, method: &str, count: usize) {
+    while review_methods(server).iter().filter(|seen| *seen == method).count() < count {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+// The server that is silent at the call is as often silent at the list that comes before every call.
+#[tokio::test]
+async fn review_a_stop_beside_a_server_that_is_silent_at_the_list_of_a_call() {
+    let (first, remote) = case("remote");
+    let mut found = Vec::new();
+    for silent in ["tools/list", "tools/call"] {
+        let server = review_server(move |method, index| (method == silent && (index == 2 || silent == "tools/call")).then_some(Reply::HoldHeaders)).await;
+        let mut harness = setup_database(database(&first, &remote, &server.origin));
+        let registry = crate::native_mcp::tests::standard().as_ref().clone();
+        let (ticket, task) = review_send(&mut harness, &server.origin, &registry).await;
+        review_wait(&server, silent, if silent == "tools/list" { 2 } else { 1 }).await;
+        let pressed = std::time::Instant::now();
+        service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        let execution = finish(task).await;
+        found.push((silent, pressed.elapsed().as_millis(), phase(&execution), review_methods(&server)));
+    }
+    for row in &found { println!("REVIEW silent: {row:?}"); }
+    for (silent, elapsed, ended, _) in found {
+        assert_eq!(ended, Phase::Cancelled);
+        assert!(elapsed < 4_000, "{silent}: the chat is busy for {elapsed} ms after the Stop");
+    }
+}
+
+// An answer within the limit stays. A later one writes nothing, also not into the next send of the same chat.
+#[tokio::test]
+async fn review_an_answer_around_the_limit_and_the_next_send() {
+    use std::{sync::Arc, time::Duration};
+    let (first, remote) = case("remote");
+    let mut found = Vec::new();
+    for delay in [300u64, 1_500, 3_500] {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        let held = remote["remote"].clone();
+        let server = review_server(move |method, index| match (method, index) {
+            ("tools/call", 1) => Some(gated(&gate, mcp_reply("tools/call", &held))),
+            ("chat", 2) => Some(chat_reply(json!({"role":"assistant","content":"Done."}))),
+            _ => None,
+        }).await;
+        let mut harness = setup_database(database(&first, &remote, &server.origin));
+        let registry = crate::native_mcp::tests::standard().as_ref().clone();
+        let before = harness.conversation();
+        let (ticket, task) = review_send(&mut harness, &server.origin, &registry).await;
+        review_wait(&server, "tools/call", 1).await;
+        let pressed = std::time::Instant::now();
+        service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        let answer = tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(delay)).await; release.notify_one(); });
+        let execution = finish(task).await;
+        let elapsed = pressed.elapsed().as_millis();
+        assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+        let ended = harness.conversation();
+        let revision = harness.store.revision().unwrap();
+        answer.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let late = harness.conversation();
+        let quiet = ended == late && revision == harness.store.revision().unwrap();
+        let kept = ended["toolCalls"].get("call_remote").is_some();
+        let (_, task) = review_send(&mut harness, &server.origin, &registry).await;
+        let execution = finish(task).await;
+        let chat = harness.conversation();
+        found.push((delay, elapsed, kept, quiet, ended["scriptstate"] == before["scriptstate"], phase(&execution),
+            chat["message"].as_array().unwrap().last().unwrap()["data"].clone(), chat["toolCalls"] == ended["toolCalls"], review_methods(&server)));
+    }
+    for row in &found { println!("REVIEW limit: {row:?}"); }
+    for (delay, elapsed, kept, quiet, variables, second, text, calls, methods) in found {
+        assert_eq!(kept, delay < 2_000, "delay={delay}");
+        assert!(elapsed < 4_000 && quiet && variables && calls, "delay={delay}");
+        assert_eq!((second, text), (Phase::Completed, json!("Done.")), "delay={delay}");
+        assert_eq!(methods.iter().filter(|method| *method == "tools/call").count(), 1, "delay={delay}");
+    }
+}
+
+// Many Stops beside the same silent server.
+#[tokio::test]
+async fn review_many_stops_leave_nothing_once_the_server_is_gone() {
+    use std::time::Duration;
+    const ROUNDS: usize = 6;
+    let (first, remote) = case("remote");
+    let alive = || tauri::async_runtime::handle().inner().metrics().num_alive_tasks();
+    let server = review_server(|method, _| (method == "tools/call").then_some(Reply::HoldHeaders)).await;
+    let mut harness = setup_database(database(&first, &remote, &server.origin));
+    let registry = crate::native_mcp::tests::standard().as_ref().clone();
+    let mut counts = vec![alive()];
+    let mut waits = Vec::new();
+    for round in 1..=ROUNDS {
+        let (ticket, task) = review_send(&mut harness, &server.origin, &registry).await;
+        review_wait(&server, "tools/call", round).await;
+        let pressed = std::time::Instant::now();
+        service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        assert_eq!(phase(&finish(task).await), Phase::Cancelled);
+        waits.push(pressed.elapsed().as_millis());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        counts.push(alive());
+    }
+    let methods = review_methods(&server);
+    drop(server);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    println!("REVIEW leak: waits={waits:?} tasks={counts:?} after the server went={} calls={} starts={}", alive(),
+        methods.iter().filter(|method| *method == "tools/call").count(), methods.iter().filter(|method| *method == "initialize").count());
+    assert!(alive() <= counts[0] + 2, "{counts:?} then {}", alive());
+}
+
+// The Stop falls into a page tool, and the next call of the round goes to a server that answers at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_a_server_call_after_a_long_page_tool() {
+    use super::super::{commands, host_port::HostExchange};
+    let (first, remote) = case("remote");
+    let mut found = Vec::new();
+    for wait in [200u64, 3_000] {
+        let server = review_server(|method, _| (method == "chat").then(|| chat_reply(json!({"role":"assistant","content":"Looking up.","tool_calls":[
+            {"id":"call_slow","type":"function","function":{"name":"slow","arguments":"{}"}},
+            {"id":"call_remote","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"cats\"}"}}]})))).await;
+        let mut db = database(&first, &remote, &server.origin);
+        db["modules"] = json!([{"id":"page","mcp":{"url":"plugin:registered"}},{"id":"remote","mcp":{"url":format!("{}/mcp", server.origin)}}]);
+        db["enabledModules"] = json!(["page", "remote"]);
+        let harness = setup_database(db);
+        let (app, ticket) = reserve_chat(&harness, &server, true).await;
+        let handle = || app.handle().clone();
+        let task = tokio::spawn(commands::execute(handle(), ticket.clone()));
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer| commands::host_exchange(handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+        let mut next = exchange(None, None).await.unwrap();
+        while let HostExchange::Call { id, .. } = next {
+            let call = &serde_json::to_value(&next).unwrap()["call"];
+            let value = match call["action"].as_str().unwrap() {
+                "initialize" => json!(true),
+                "list" => json!([{"name":"slow","description":"","inputSchema":{"type":"object"}}]),
+                _ => {
+                    commands::cancel(handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    json!([{"type":"text","text":"Slow."}])
+                }
+            };
+            let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()})).unwrap();
+            next = exchange(Some(id), Some(part)).await.unwrap();
+        }
+        task.await.unwrap().unwrap();
+        let status = terminal_status(&app, &ticket).await;
+        let calls: Vec<String> = harness.conversation()["toolCalls"].as_object().map(|calls| calls.keys().filter(|key| key.starts_with("call_")).cloned().collect()).unwrap_or_default();
+        found.push((wait, status.phase, review_methods(&server), calls));
+    }
+    for row in &found { println!("REVIEW after page tool: {row:?}"); }
+    for (wait, ended, methods, calls) in found {
+        assert_eq!(ended, Phase::Cancelled);
+        let ran = methods.iter().any(|method| method == "tools/call");
+        assert_eq!(ran, calls.iter().any(|call| call == "call_remote"), "after {wait} ms: ran={ran}, records={calls:?}");
+    }
+}
+
 fn rpc(result: Value) -> Reply {
     Reply::Respond { status: "200 OK", body: serde_json::to_vec(&json!({"jsonrpc":"2.0","result":result})).unwrap() }
 }
@@ -850,6 +1069,66 @@ async fn first_streamed_call(follow_up: Option<&str>) {
     }
 }
 
+// Such a server is given up only after minutes, and the chat is busy until its send has ended.
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_a_server_that_never_answers() {
+    for id in ["remote", "stream-remote"] {
+        let (first, remote) = case(id);
+        let mut script = replies(&remote);
+        let call = remote["events"].as_array().unwrap().iter().position(|event| event == "tools/call").unwrap();
+        script.truncate(call);
+        script.push(Reply::HoldHeaders);
+        let server = serve(script).await;
+        let mut harness = setup_database(database(&first, &remote, &server.origin));
+        let before = harness.conversation();
+        let ready = prepare(&mut harness, &server.origin).await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        while server.requests().len() <= call { server.seen().await; }
+        service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+        assert_eq!(server.requests().len(), call + 1, "{id}");
+        let chat = harness.conversation();
+        assert_eq!(chat["toolCalls"], before["toolCalls"], "{id}");
+        assert_eq!(chat["message"][harness.message_count]["data"], if id == "remote" { Value::Null } else { json!("Looking up.") }, "{id}");
+    }
+}
+
+// The Google search and the embeddings of the memory graph ask servers as well.
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_a_search_that_never_answers() {
+    let silent = serve(vec![Reply::HoldHeaders]).await;
+    let registry = google_owner(&silent);
+    let settings = json!(["synthetic", "engine"]);
+    let (_provider, mut harness, ready) = google_chat(&registry, &settings, json!([google_call("first", "moon")])).await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    tokio::select! {
+        _ = silent.seen() => (),
+        _ = crate::native_mcp::tests::google_page(&registry, &settings, &[], |_, _| panic!("unexpected settings edit")) => unreachable!(),
+    }
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+    assert!(harness.conversation()["toolCalls"].get("first").is_none());
+
+    let server = serve(vec![graphmem_calls(true)]).await;
+    let silent = serve(vec![Reply::HoldHeaders]).await;
+    let mut db = graphmem_database(&server.origin);
+    db["hypaCustomSettings"]["url"] = json!(silent.origin);
+    let mut harness = setup_database(db);
+    let ready = prepare(&mut harness, &server.origin).await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    silent.seen().await;
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+    assert_graph(&harness, None);
+    assert_graph_writes(&harness);
+}
+
 #[tokio::test]
 async fn empty_chat_follow_up_does_not_repeat_the_call() {
     first_streamed_call(Some("")).await;
@@ -975,6 +1254,22 @@ async fn a_remote_tool_over_the_text_limit_fails_before_another_request() {
     assert_eq!(last["method"], "tools/call");
     assert_eq!(harness.messages(), original);
     assert!(harness.conversation()["toolCalls"].get("call_remote").is_none());
+}
+
+#[tokio::test]
+async fn a_chat_reply_offers_no_tools_with_its_switch_off() {
+    let server = serve(vec![chat_reply(json!({"role":"assistant","content":"No roll."}))]).await;
+    let (first, dice) = case("dice");
+    let mut db = database(&first, &dice, &server.origin);
+    db["risunestMcpChat"] = json!(false);
+    let mut harness = setup_database(db);
+    let ready = prepare(&mut harness, &server.origin).await;
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let [request] = server.requests().try_into().unwrap_or_else(|requests: Vec<_>| panic!("{} requests", requests.len()));
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "No roll.");
 }
 
 #[tokio::test]

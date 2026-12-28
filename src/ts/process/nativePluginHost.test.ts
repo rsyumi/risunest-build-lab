@@ -101,7 +101,9 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
         return respond(args)
     })
     return host = owner === 'send' ? startNativePluginHost(ticket, undefined, options)
-        : owner === 'view' ? startNativeEmotionHost(ticket, () => {}, options?.preparingProviders)
+        : owner === 'view' ? startNativeEmotionHost(ticket, () => {}, options?.preparingProviders && {
+            preparingProviders: options.preparingProviders, target: options.target ?? { characterId: 'character', conversationId: 'conversation' },
+        })
         : owner === 'input' ? startNativeInputHost('synthetic')
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
@@ -205,7 +207,7 @@ describe('native MCP page entries', () => {
     })
 
     function exchange(calls: Extract<NativeHostCall, { kind: 'mcp' }>[],
-        options?: Parameters<typeof startNativePluginHost>[2], afterAnswer?: (index: number) => void | Promise<void>) {
+        options?: Parameters<typeof startNativePluginHost>[2], afterAnswer?: (index: number) => void | Promise<void>, owner?: 'view') {
         const replies: unknown[] = []
         const active = serve(async args => {
             if (!args.serve) return observation.promise
@@ -216,7 +218,7 @@ describe('native MCP page entries', () => {
             }
             const next = calls[replies.length]
             return next ? { state: 'call', id: String(replies.length + 1), call: next } : closed
-        }, { target: { characterId: 'character', conversationId: 'conversation' }, ...options })
+        }, { target: { characterId: 'character', conversationId: 'conversation' }, ...options }, owner)
         return { ...active, replies }
     }
 
@@ -236,6 +238,17 @@ describe('native MCP page entries', () => {
             { ok: true, value: [tool(entry)] }, { ok: true, value: [tool(other)] }, { ok: true, value: content },
         ])
         expect(effects).toEqual([entry, other, entry, other, { identifier: other, name: call.name, args: call.arguments }])
+    })
+
+    it.each([
+        ['a start trigger', { preparing: true }, undefined],
+        ['an emotion or image view', { followUp: true }, 'view'],
+    ] as const)('runs a tool for the model call of %s', async (_caller, mark, owner) => {
+        await register(entry)
+        const active = exchange([{ ...initialize, ...mark }, { ...list, ...mark }, { ...call, ...mark }],
+            { preparingProviders: new Map() }, undefined, owner)
+        await active.finished
+        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }, { ok: true, value: content }])
     })
 
     it('rejects a replacement after listing', async () => {

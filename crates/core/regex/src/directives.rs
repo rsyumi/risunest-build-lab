@@ -7,7 +7,7 @@
 
 use crate::flags::parse_int;
 use crate::replacement::{tokenize, UnitMatch};
-use crate::script::{ascii, find, starts_with, PlanEntry, PlanRule};
+use crate::script::{ascii, find, starts_with, PlanEntry};
 use risunest_ir::budget::Budget;
 use risunest_ir::stage::StageError;
 use risunest_ir::Text;
@@ -22,13 +22,10 @@ pub enum Directive {
     Replace,
 }
 
-/// Whether a matching entry reads its [`emotion_name`].
-pub fn names_emotion(rule: &PlanRule) -> bool { starts_with(&rule.replacement, "@@emo ") }
-
 /// The branch a matching entry takes.
 pub fn on_match(entry: &PlanEntry, chat_index: i64) -> Directive {
     let replacement = &entry.replacement;
-    if names_emotion(entry) { return Directive::Emotion; }
+    if starts_with(replacement, "@@emo ") { return Directive::Emotion; }
     if (starts_with(replacement, "@@inject") || entry.has_action("inject")) && chat_index != -1 { return Directive::Inject; }
     if starts_with(replacement, "@@move_top") || starts_with(replacement, "@@move_bottom")
         || entry.has_action("move_top") || entry.has_action("move_bottom") {
