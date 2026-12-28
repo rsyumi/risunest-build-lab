@@ -216,7 +216,7 @@ impl PersistentStore {
             !edits.rows.is_empty() && edits.start + edits.base.len() == edits.base_count);
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = response_fields(&previous, plan)?.with_tool_calls(records);
-        let resolved = self.generation_commit_rowless(owner, previous, editing_tail, &fields, false, |store, record, mut snapshot, tail, root| {
+        let resolved = self.generation_commit_rowless(owner, previous, editing_tail, &fields, None, |store, record, mut snapshot, tail, root| {
             let mut written = BTreeSet::new();
             let before_count = history_count_before_output(record);
             let (mut units, mut messages) = match variable_mutation(&store.connection, &snapshot, root, plan, &keys, record, before_count)? {
@@ -307,7 +307,7 @@ impl PersistentStore {
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         let effects = if matches!(write, CheckpointWrite::Partial { .. }) {
             let device = self.device_store()?.connection();
-            effects.filter(|plan| !previous.applied_tool_graph() && !retired_graph(device, &owner.ticket, &previous, plan))
+            effects.filter(|plan| previous.graph_entries.is_none() && !previous.applied_tool_graph() && !retired_graph(device, &owner.ticket, &previous, plan))
         } else { effects };
         if !preparation_ready(&previous) { return Err(invalid("preparation-pending")); }
         let output_hash = output.hash(&checkpoint.text);
@@ -564,7 +564,8 @@ impl PersistentStore {
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 kind: AttemptKind::Output { sequence: checkpoint.sequence, output_hash: output_hash.clone(), tool_calls: tools.is_some() },
                 expected_revision: snapshot.revision,
-                edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place };
+                edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place,
+                graph_entries: effects.map(merge::graph_entries).filter(|count| *count != 0) };
             let mut issued = previous.clone();
             issued.staged_choices = staged_choices;
             issued.tool_variables |= (closing || tools.is_some()) && effects.is_some_and(|plan| !plan.assignments.is_empty());

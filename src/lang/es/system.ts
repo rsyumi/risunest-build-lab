@@ -157,6 +157,7 @@ export const system = {
     savingDelayed: "El guardado se está retrasando porque otra operación está usando los datos.",
     scriptTimeout: "Se detuvo un script de Lua porque superó el tiempo límite de ejecución.",
     displayScriptsLeftOut: "No se pudieron aplicar los scripts a algunos mensajes.",
+    displayMarkdownLeftOut: "No se pudo aplicar Markdown a algunos mensajes.",
     textServiceFailed: "No se pudo procesar el texto.",
     luaRequestError: "Se produjo un error al ejecutar el listener editRequest de Lua.",
     luaInputTriggerError: "Se produjo un error al ejecutar el activador onInput de Lua.",

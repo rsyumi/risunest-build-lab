@@ -204,6 +204,36 @@ it('retries the exact delivered page after an interrupted transport ACK without 
     expect(h.runtime.revision).toBe(before + 1)
 })
 
+it('confirms a page once and keeps editing open when Sync now is pressed while the page finishes', async () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+    await production.installServerSyncProduction()
+    const invoke = h.invoke.getMockImplementation()!
+    let finishing!: () => void, finish!: () => void
+    const reached = new Promise<void>(resolve => { finishing = resolve })
+    const held = new Promise<void>(resolve => { finish = resolve })
+    h.invoke.mockImplementation(async (command, args) => {
+        if (command === 'pds_lww_finish_receive') { finishing(); await held }
+        return invoke(command, args)
+    })
+    const before = h.runtime.revision
+    h.receivedChange = 'received while Sync now was pressed'
+    const running = production.receiveAvailableServerChanges().catch(() => {})
+    await reached
+    const syncNow = production.retryServerSync()
+    workingCopy.username = 'typed while Sync now was pressed'
+    h.runtime.markPersistentDataDirty(1)
+    await settle()
+    finish()
+    await running
+    await syncNow
+    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    expect(h.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_ack')).toHaveLength(1)
+    expect(await h.runtime.store.nativeReceive!.recover()).toMatchObject([{ state: { phase: 'settled' } }])
+    await h.runtime.flushPendingData('after-sync-now')
+    expect(h.runtime.revision).toBe(before + 2)
+    expect(workingCopy).toMatchObject({ username: 'typed while Sync now was pressed', characters: [{ notes: 'received while Sync now was pressed' }] })
+})
+
 function interruptStoredAdvance(failure: unknown, lasting = () => false) {
     const invoke = h.invoke.getMockImplementation()!
     let activeNonce: string | undefined

@@ -704,8 +704,9 @@ pub enum TriggerCbsVariables {
 #[derive(Debug)]
 pub struct TriggerRequest {
     pub mode: TriggerMode,
-    /// `displayData` for the display and request modes.
-    pub display: Option<Text>,
+    /// `displayData`: the text of the display mode, or the messages of the request mode as the array that TypeScript passes
+    /// as JSON.
+    pub display: Option<Value>,
     /// `manualName`: the triggers whose `comment` is this name run instead of those of `mode`
     /// (`src/ts/process/triggers.ts:1179-1182`), and a Lua effect calls the function of that name in manual mode
     /// (`:1729-1740`).
@@ -732,8 +733,8 @@ pub struct TriggerOutput {
     pub tokens: u32,
     pub stop_sending: bool,
     pub send_ai_prompt: bool,
-    /// `displayData` after a display or request trigger.
-    pub display: Option<Text>,
+    /// `displayData` after a display or request trigger, of the kind that the request held.
+    pub display: Option<Value>,
     pub temp_vars: Option<Value>,
     /// After success, manual calls keep their new ID and other calls restore the captured previous ID.
     /// On a failed invocation the caller retains its previous ID instead.

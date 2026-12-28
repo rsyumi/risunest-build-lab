@@ -143,8 +143,8 @@ pub(super) fn replacer_diagnostic(stage: &str, detail: &str, message: Option<Vec
     Diagnostic { failure, message, prefix: None }
 }
 
-fn hook_messages(messages: &[PromptMessage], previous: Option<&Text>, budget: &Budget) -> Result<ir::Value, CompatError> {
-    if let Some(previous) = previous { return ir::json::parse_json_text(previous, budget); }
+fn hook_messages(messages: &[PromptMessage], previous: Option<&ir::Value>, budget: &Budget) -> Result<ir::Value, CompatError> {
+    if let Some(previous) = previous { return ir::chat::copy_value(previous, 0, budget); }
     let mut payload = ir::OwnedVec::new(budget)?;
     for message in messages {
         payload.push(message.to_value(budget)?)?;
@@ -168,6 +168,7 @@ pub(in crate::native_generation) fn replacer_result(reply: HostAnswer) -> Result
             message: Some("Plugin sandbox terminated".encode_utf16().collect()) }),
         HostAnswer::Cancelled => Err(ReplacerFailure::Cancelled),
         HostAnswer::Limit => Err(ReplacerFailure::Failed { detail: "limit", message: None }),
+        HostAnswer::RequestLimit => Err(ReplacerFailure::Failed { detail: REQUEST_LIMIT, message: None }),
         HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ReplacerFailure::Failed { detail: "result", message: None }),
     }
 }
@@ -227,23 +228,23 @@ pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMess
     messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
 }
 
-// A model owns its original prompt and the exact JSON of the preceding attempt. The caller
+// A model owns its original prompt and the messages of the preceding attempt as its JSON holds them. The caller
 // refreshes the selected conversation after the plugin returns and before running the rules.
 pub(in crate::native_generation) struct RequestEdit<'a> {
     messages: &'a mut Vec<PromptMessage>,
-    previous: &'a mut Option<Text>,
+    previous: &'a mut Option<ir::Value>,
     context: &'a TransportContext,
     raw: Option<ir::Value>,
 }
 
-pub(in crate::native_generation) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>,
+pub(in crate::native_generation) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>,
     port: Option<&HostPort>, context: &'a TransportContext, first: bool, mode: &str, before_request: bool)
     -> Result<RequestEdit<'a>, ReplacerFailure> {
     RequestEdit::new(messages, previous, context, first, before_request)?.replace(port, mode).await
 }
 
 impl<'a> RequestEdit<'a> {
-    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>, context: &'a TransportContext,
+    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>, context: &'a TransportContext,
         first: bool, before_request: bool) -> Result<Self, CompatError> {
         let budget = &context.budget;
         if first { unescape_messages(messages, budget)?; }
@@ -277,7 +278,7 @@ impl<'a> RequestEdit<'a> {
             return Ok(finish_hook_attempt(replaced, previous, budget, retry_available)?);
         }
         if let Some(previous) = previous {
-            return Ok(read_replacer_messages(ir::json::parse_json_text(previous, budget)?, budget)?);
+            return Ok(read_replacer_messages(ir::chat::copy_value(previous, 0, budget)?, budget)?);
         }
         Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
@@ -289,7 +290,7 @@ impl<'a> RequestEdit<'a> {
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
         let raw = self.take_raw().map_err(input_error)?;
-        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, self.context.cancel.clone())
+        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, &self.context.budget, &self.context.cancel)
             .await.map_err(EditFailure::Trigger)?;
         let budget = &self.context.budget;
         budget.check().map_err(input_error)?;
@@ -298,15 +299,15 @@ impl<'a> RequestEdit<'a> {
     }
 }
 
-fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<Text>, budget: &Budget, retry_available: bool)
+fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<ir::Value>, budget: &Budget, retry_available: bool)
     -> Result<Vec<PromptMessage>, CompatError> {
     // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
-    if retry_available { *previous = ir::json::stringify(&raw, budget)?; }
+    if retry_available { *previous = ir::json::reparsed(&raw, budget)?; }
     read_replacer_messages(raw, budget)
 }
 
 impl CheckpointSink {
-    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>,
+    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<ir::Value>,
         context: &TransportContext, first: bool, retry_available: bool, request_triggers: bool,
         schema: Option<(&mut RequestSchema, &mut serde_json::Value)>)
         -> Result<Vec<PromptMessage>, BeforeFailure> {
@@ -344,15 +345,14 @@ impl CheckpointSink {
 
         let mut raw = edit.take_raw().map_err(input_error)?;
         let cancel = self.cancel.clone();
+        let worker = super::request_triggers::worker_budget(budget, &cancel).map_err(input_error)?;
         let current = Box::new(current);
         let (transformed, conversation) = self.response_worker(move || {
             if cancel.is_cancelled() { return Err(Refusal::Cancelled); }
-            let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
-                .map_err(|error| owner_response::stage_error(error.into()))?;
             let runtime = super::rng::RunEntropy::new(&response.draws());
-            let rules = Rules::capture(&current, RequestView::default(), &budget).map_err(owner_response::stage_error)?;
+            let rules = Rules::capture(&current, RequestView::default(), &worker).map_err(owner_response::stage_error)?;
             if let Some(rules) = rules.map(|rules| rules.with_limits(Some(response.output_limits()))) {
-                rules.apply(&mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
+                rules.apply(&mut raw, runtime, &worker).map_err(owner_response::stage_error)?;
             }
             Ok((raw, current.history.conversation))
         }).await.map_err(BeforeFailure::Trigger)?;
