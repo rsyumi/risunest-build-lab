@@ -168,6 +168,7 @@ pub(in crate::native_generation) fn replacer_result(reply: HostAnswer) -> Result
             message: Some("Plugin sandbox terminated".encode_utf16().collect()) }),
         HostAnswer::Cancelled => Err(ReplacerFailure::Cancelled),
         HostAnswer::Limit => Err(ReplacerFailure::Failed { detail: "limit", message: None }),
+        HostAnswer::RequestLimit => Err(ReplacerFailure::Failed { detail: REQUEST_LIMIT, message: None }),
         HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ReplacerFailure::Failed { detail: "result", message: None }),
     }
 }

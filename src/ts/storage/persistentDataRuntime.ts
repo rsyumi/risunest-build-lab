@@ -20,7 +20,7 @@ import {
 } from './nativeGenerationGuard'
 import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
+import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
@@ -734,9 +734,7 @@ export interface PersistentDataRuntime {
     /** Waits until no native generation runs in the conversation. */
     waitForNativeGenerationTarget(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
     /** Resolves once native tried to settle a send that an ended process left in the conversation, and could not. */
-    waitForStalledNativeRecovery(target: NativeGenerationGuardTarget): Promise<StalledNativeSend>
-    /** What native last said about such a send in the conversation. */
-    getStalledNativeSend(target: NativeGenerationGuardTarget): StalledNativeSend | undefined
+    waitForStalledNativeRecovery(target: NativeGenerationGuardTarget): Promise<'stalled'>
     /** Adopts what a native generation in the conversation stored so far. Never call it inside the save queue. */
     adoptNativeTargetCommits(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
 }
@@ -900,7 +898,7 @@ export function createPersistentDataRuntime(
         unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
-        stalled?: { reached: Promise<StalledNativeSend>; report(outcome: StalledNativeSend): void; outcome?: StalledNativeSend; replaced?: boolean }
+        stalled?: { reached: Promise<'stalled'>; report(): void; replaced?: boolean }
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /** The reply that the last ticket of each conversation stored. */
@@ -1688,12 +1686,8 @@ export function createPersistentDataRuntime(
         const record = nativeTickets.get(id)!
         if (newlyFollowed) record.restored = 'following'
         if (newlyFollowed && initial.recovering) {
-            let resolve!: (outcome: StalledNativeSend) => void
-            const reached = new Promise<StalledNativeSend>(resolved => { resolve = resolved })
-            record.stalled = { reached, report(outcome) {
-                this.outcome = outcome
-                resolve(outcome)
-            } }
+            let report!: () => void
+            record.stalled = { reached: new Promise(resolve => { report = () => resolve('stalled') }), report }
         }
         const page = newlyFollowed && port ? dependencies.restoreGeneration?.(() => {
             void port.cancel(initial.ticket, 'user', { onScreen: dependencies.isNativeLiveReplyOnScreen?.(record.target) }).catch(error => dependencies.onBackgroundError?.(error))
@@ -1787,7 +1781,7 @@ export function createPersistentDataRuntime(
                     status = await requireNativePort().status(status.ticket, waitMs)
                     waitMs = NATIVE_GENERATION_STATUS_WAIT_MS
                     failures = 0
-                    if (status.recovering) record.stalled?.report(status.replyKept ? 'stalled-reply' : 'stalled')
+                    if (status.recovering) record.stalled?.report()
                 } catch (error) {
                     if (!(error instanceof NativeGenerationUnknownTicketError) && ++failures < nativeRetryAttempts) {
                         await waitForNativeRetry(failures - 1)
@@ -1811,9 +1805,6 @@ export function createPersistentDataRuntime(
         })
         return startup
     }
-    const stalledNativeSends = ({ characterId, conversationId }: NativeGenerationGuardTarget) => [...nativeTickets.values()]
-        .filter(({ target }) => target.characterId === characterId && target.conversationId === conversationId)
-        .flatMap(({ stalled }) => stalled ? [stalled] : [])
     const followStalledNativeGeneration = (status: NativeGenerationRouteStatus) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
         if (!record || !status.recovering) return
@@ -4161,8 +4152,9 @@ export function createPersistentDataRuntime(
         waitForNativeGenerationTarget: ({ characterId, conversationId }) => nativeGuard.holdConflict([
             { kind: 'conversation', key1: characterId, key2: conversationId },
         ])?.settled ?? Promise.resolve('released'),
-        waitForStalledNativeRecovery: target => Promise.race(stalledNativeSends(target).map(({ reached }) => reached)),
-        getStalledNativeSend: target => stalledNativeSends(target)[0]?.outcome,
+        waitForStalledNativeRecovery: ({ characterId, conversationId }) => Promise.race([...nativeTickets.values()]
+            .filter(({ target }) => target.characterId === characterId && target.conversationId === conversationId)
+            .flatMap(({ stalled }) => stalled ? [stalled.reached] : [])),
         async adoptNativeTargetCommits({ characterId, conversationId }) {
             const adopting = nativeGuard.holdWrite({ conversations: [{ type: 'replace-range', characterId, conversationId }] })
             if (adopting && await adopting.settled === 'fenced') return 'fenced'
