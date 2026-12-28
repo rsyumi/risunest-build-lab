@@ -1538,7 +1538,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
         ledger.note = Note::read(stored_note(&snapshot.history.conversation), snapshot.root.get("authorNotePresets"), operation.budget())?;
         ledger.fences = record_units(selected_persona_id(&snapshot.root, &snapshot.history.conversation)).map(|unit| (unit, None)).collect();
         let user_name = prepare::names(&snapshot, &db, operation.budget()).map_err(admission_error)?.user_name;
-        let port = finish.port();
+        let port = Arc::new(HostPort::clone(&finish.port()).with_mcp());
         let env = Env { page: port.preparing(), port, snapshot, db, user_name, operation: operation.clone(), host, cache,
             transport: OwnerLimits::production().transport, reads };
         let program = admit(&env, action, RunEntropy::new(&draws))?;

@@ -21,8 +21,10 @@ use risunest_services::exchange::{Machine, ServiceError, Step};
 use risunest_services::tools::{self as builtins, Builtin, Call, Outcome, Run, Server};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::async_runtime::JoinHandle;
+use tokio::time::Instant;
 
 /// A future an [`Executor`] returns.
 pub(super) type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -55,10 +57,38 @@ fn check_cancel(cancel: &Cancellation) -> Result<(), ToolsError> {
     Ok(())
 }
 
+/// How long a stopped request still waits for a server outside the app, which can stay silent for minutes. The calls of
+/// a round share the time, and an answer that comes later is dropped.
+#[derive(Clone)]
+pub(super) struct StopWait {
+    cancel: Cancellation,
+    limit: Duration,
+    stopped: Arc<OnceLock<Instant>>,
+}
+
+impl StopWait {
+    pub(super) fn new(cancel: Cancellation, limit: Duration) -> Self { Self { cancel, limit, stopped: Arc::default() } }
+
+    pub(super) fn none(cancel: &Cancellation) -> Self { Self::new(cancel.clone(), Duration::ZERO) }
+
+    async fn over(&self) {
+        self.cancel.cancelled().await;
+        tokio::time::sleep_until(*self.stopped.get_or_init(Instant::now) + self.limit).await;
+    }
+
+    async fn answer<T>(&self, call: impl Future<Output = T>) -> Result<T, Error> {
+        tokio::select! {
+            biased;
+            answer = call => Ok(answer),
+            () = self.over() => Err(Error::Cancelled),
+        }
+    }
+}
+
 /// One selected page, plugin or built-in client, as `MCPs[key]` holds it.
 pub(super) trait Executor: Send {
     /// After discovery, lookup and execution of a dispatched round outlive a user Stop.
-    fn begin_calls(&mut self, _hard_cancel: &Cancellation) {}
+    fn begin_calls(&mut self, _hard_cancel: &Cancellation, _stop: &StopWait) {}
     /// What `connectMCPs` does for this entry: whether the entry has a client afterwards.
     fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>>;
     /// `getToolList()`.
@@ -101,8 +131,10 @@ pub(super) struct Tools {
     call_only: Vec<String>,
     /// The kept entries, in selection order.
     slots: Vec<Slot>,
-    // Discovery stops on User. Once dispatched, only a hard cancellation stops the round.
+    // Discovery stops on User. Once dispatched, only a hard cancellation stops the round, or a server that stays silent
+    // after the Stop.
     cancel: Cancellation,
+    stop: StopWait,
 }
 
 impl Tools {
@@ -125,24 +157,26 @@ impl Tools {
                     let rng = rng.take().ok_or(ToolsError::Protocol("dice-rng"))?;
                     own(Box::new(BuiltinExecutor { server: Server::new(Builtin::Dice, rng), graph: None }))
                 }
-                Kind::Internal(Internal::GraphMem) => {
-                    let host = graph.take().ok_or(ToolsError::Protocol("graphmem-host"))?;
-                    own(Box::new(BuiltinExecutor { server: Server::new(Builtin::GraphMem, Box::new(risunest_ir::rng::OsEntropy)), graph: Some(host) }))
+                Kind::Internal(Internal::GraphMem) if graph.is_some() => {
+                    let host = graph.take();
+                    own(Box::new(BuiltinExecutor { server: Server::new(Builtin::GraphMem, Box::new(risunest_ir::rng::OsEntropy)), graph: host }))
                 }
-                Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) => {
+                // The memory graph of a request without a journal is the page's.
+                Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess | Internal::GraphMem) => {
                     let port = port.clone().ok_or(ToolsError::Page("lost"))?;
                     own(Box::new(PageExecutor { port, entry: key.clone(), cancel: cancel.clone(), in_round: false }))
                 }
             };
             slots.push(Slot { key, client });
         }
-        Ok(Self { registry, selected, call_only, slots, cancel })
+        Ok(Self { registry, selected, call_only, slots, stop: StopWait::none(&cancel), cancel })
     }
 
     #[cfg(test)]
     pub(super) fn with_executors(registry: McpOwner, selected: Vec<String>, slots: Vec<(String, Box<dyn Executor>)>) -> Self {
         let slots = slots.into_iter().map(|(key, executor)| Slot { key, client: Client::Own { executor, ready: false } }).collect();
-        Self { registry, selected, call_only: Vec::new(), slots, cancel: Cancellation::new() }
+        let cancel = Cancellation::new();
+        Self { registry, selected, call_only: Vec::new(), slots, stop: StopWait::none(&cancel), cancel }
     }
 
     #[cfg(test)]
@@ -154,10 +188,11 @@ impl Tools {
         self.slots.iter().any(|slot| !self.call_only.contains(&slot.key))
     }
 
-    pub(super) fn begin_calls(&mut self, hard_cancel: &Cancellation) {
+    pub(super) fn begin_calls(&mut self, hard_cancel: &Cancellation, stop: &StopWait) {
         self.cancel = hard_cancel.clone();
+        self.stop = stop.clone();
         for slot in &mut self.slots {
-            if let Client::Own { executor, .. } = &mut slot.client { executor.begin_calls(&self.cancel); }
+            if let Client::Own { executor, .. } = &mut slot.client { executor.begin_calls(&self.cancel, stop); }
         }
     }
 
@@ -295,7 +330,7 @@ impl Tools {
             let Slot { key, client } = &mut self.slots[index];
             return match client {
                 Client::Own { executor, .. } => executor.call(name, arguments, budget).await,
-                Client::Server { .. } => call_server(&self.registry, key, &tool, arguments, budget).await,
+                Client::Server { .. } => self.stop.answer(call_server(&self.registry, key, &tool, arguments, budget)).await?,
             };
         }
         if let Some(error) = self.registry.lost_tool(self.slots.iter().map(|slot| slot.key.as_str()), &tool) {
@@ -363,7 +398,7 @@ impl PageExecutor {
 }
 
 impl Executor for PageExecutor {
-    fn begin_calls(&mut self, hard_cancel: &Cancellation) {
+    fn begin_calls(&mut self, hard_cancel: &Cancellation, _stop: &StopWait) {
         self.cancel = hard_cancel.clone();
         self.in_round = true;
     }

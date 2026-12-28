@@ -279,7 +279,7 @@ pub(super) fn machine_failure(error: BuildError, tools_ran: bool) -> Failure {
     loop_failure(error, tools_ran, Stage::StreamJson)
 }
 
-/// A call in progress finishes even after Stop. The transport still checks cancellation before each send and read.
+/// A call in progress finishes even after Stop, unless a server stays silent. The transport still checks cancellation before each send and read.
 pub(super) fn loop_budget(context: &TransportContext) -> Result<Budget, Failure> {
     Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))
 }
@@ -289,7 +289,7 @@ const ABORTED: &str = "AbortError: signal is aborted without reason";
 
 /// Runs a buffered tool loop from the first response the family read (`status` and its body text) to the machine's
 /// outcome. A stop after a tool call or during a follow-up aborts the machine, which sends nothing more; the calls of
-/// the round finish first, since `callTool` ignores the stop, and the send then ends as stopped.
+/// the round finish first, since `callTool` ignores the stop, unless a server stays silent, and the send then ends as stopped.
 pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u16, body: &Text, session: &mut ToolSession,
     sender: &mut dyn FollowUpSend<M>, context: &TransportContext) -> Result<Outcome, Failure> {
     let budget = loop_budget(context)?;

@@ -108,6 +108,7 @@ impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
 /// Prepare with fresh draws and a read-only cache for memory, Additional Text and trigger searches. Drop variable and memory plans.
 pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<HostPort>>,
     mcp: McpOwner, cache: NativeCache, max_bytes: usize, emotions: &Mutex<Vec<String>>, read_variables: impl Fn(i64) -> R) -> Outcome {
+    let port = port.map(|port| Arc::new(HostPort::clone(&port).with_mcp()));
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
@@ -218,7 +219,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
 async fn list_tools(selection: super::tool_entries::ToolSelection, mcp: McpOwner, port: Option<Arc<HostPort>>, context: &TransportContext)
     -> Result<Vec<ToolSpec>, Failure> {
     if selection.entries.is_empty() { return Ok(Vec::new()); }
-    let port = port.map(|port| Arc::new(HostPort::clone(&port).with_mcp()));
     let mut tools = Tools::for_preview(mcp, selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
     let listed = tools.list(&context.budget).await.map_err(tool_driver::tools_failure)?;
     Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect())
