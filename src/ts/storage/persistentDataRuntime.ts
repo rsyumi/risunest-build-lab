@@ -2740,7 +2740,6 @@ export function createPersistentDataRuntime(
             }
             applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, projectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
-                else if (recovery?.verifyProjection) coordinator.assertQueuedMutationAllowed(authorityEpoch)
                 else coordinator.assertPersistentMutationAllowed(authorityEpoch)
                 if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
                 dependencies.state.beforeCapture?.()
@@ -3217,17 +3216,14 @@ export function createPersistentDataRuntime(
                         throw new ConversationJournalConflictError('journal-changed')
                     }
                 }
+                let ending = false
                 const assertCurrent = () => {
                     if (!owner) {
-                        // A replacement that is asked for meanwhile waits in the queue behind this receive.
-                        coordinator.assertQueuedMutationAllowed(authorityEpoch)
+                        if (!ending) signal?.throwIfAborted()
+                        coordinator.assertPersistentMutationAllowed(authorityEpoch)
                         if (token) coordinator.assertPausedPersistentWrites(token)
                     }
                     assertAuthority()
-                }
-                const assertWanted = () => {
-                    if (!owner) assertPreparing()
-                    assertCurrent()
                 }
                 const project = async (operation: NativeReceiveState, scope: ReceiveProjectionScope, history: ReceiveHistory) => {
                     assertRetryState(operation)
@@ -3346,7 +3342,7 @@ export function createPersistentDataRuntime(
                         }
                     } finally { await releaseLeases(false) }
                 }
-                return { assertCurrent, assertWanted, delayed: () => {
+                return { assertCurrent, ending: () => { ending = true }, delayed: () => {
                     if (!delayed) dependencies.onBackgroundError?.({ code: 'saving-delayed' })
                     delayed = true
                 }, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
@@ -3367,8 +3363,7 @@ export function createPersistentDataRuntime(
                     if (!driver.ended) throw error
                     if (deferred === deferredReceive) deferredReceive = null
                     // The next sync reports an ended page. What fails after it is the drain itself.
-                    // A drain that made way for a replacement is a refused one, and its rows wait for the next.
-                    if (input || !driver.unreported || error instanceof PersistentMutationFencedError) throw error
+                    if (input || !driver.unreported) throw error
                     dependencies.onBackgroundError?.(error)
                     return null
                 }
@@ -3397,11 +3392,7 @@ export function createPersistentDataRuntime(
         const result = deferred ? coordinator.enqueueWithoutFlush(() => receive())
             : coordinator.withPausedPersistentWrites(input ? 'lww-receive' : 'generation-deferred-drain', receive)
         return result.finally(() => {
-            if (pendingStoredReceiveRecovery) return
-            // No chat can be opened until the replacement that waited behind the receive had its turn.
-            if (openings.length && coordinator.hasDestructiveReplacementFence) {
-                void coordinator.enqueueWithoutFlush(async () => {}).then(openAfterPause)
-            } else openAfterPause()
+            if (!pendingStoredReceiveRecovery) openAfterPause()
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined

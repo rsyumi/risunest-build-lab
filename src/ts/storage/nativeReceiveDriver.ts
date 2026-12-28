@@ -26,13 +26,9 @@ interface UnresumableReceive { capability: NativeReceiveCapability; error: unkno
 /** Whether the pages list what a receive changed, cannot be read, or are given up together with the whole history. */
 export type ReceiveHistory = 'read' | 'unread' | 'abandoned'
 interface ReceiveAttempt {
-    /** Throws once another library, binding or store took the place of the one this attempt receives into. */
     assertCurrent(): void
-    /**
-     * Throws as well once the sync was stopped or a replacement waits for its turn. Asked only until the page is
-     * sealed: the steps after that, and those that end an open page, are local and few, and editing waits for them.
-     */
-    assertWanted(): void
+    /** A cancelled sync no longer stops this attempt, which now ends the operation that the sync left open. */
+    ending(): void
     /** The store has been busy for so long that the user has to hear of it. */
     delayed(): void
     assertRetryState?(state: NativeReceiveState): void
@@ -62,7 +58,7 @@ const BUSY_NOTICE_MS = 30_000
  * Asks again until the store is free, and less often once the user knows. Giving up between two steps would leave
  * an operation that blocks every save, over a state that this page does not show yet.
  */
-async function whenFree<T>(attempt: ReceiveAttempt, invoke: () => Promise<T>, assertCurrent = attempt.assertCurrent): Promise<T> {
+async function whenFree<T>(attempt: ReceiveAttempt, invoke: () => Promise<T>): Promise<T> {
     let since: number | undefined
     let told = false
     for (;;) {
@@ -74,7 +70,7 @@ async function whenFree<T>(attempt: ReceiveAttempt, invoke: () => Promise<T>, as
             attempt.delayed()
         }
         await new Promise(resolve => setTimeout(resolve, told ? 1_000 : 50))
-        assertCurrent()
+        attempt.assertCurrent()
     }
 }
 function competingReceive(): Error {
@@ -203,16 +199,15 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
     let unreported = false
     const produce = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveRecovery> => {
         const fences = beginReceivePluginFences(plugins)
-        const waiting = <T>(invoke: () => Promise<T>) => whenFree(attempt, invoke, attempt.assertWanted)
         const replay = async <T>(invoke: () => Promise<T>): Promise<T> => {
             const started = !!operation.owner || !!operation.uncertainBegin
-            try { return await (started ? waiting(invoke) : invoke()) }
+            try { return await (started ? whenFree(attempt, invoke) : invoke()) }
             catch (error) {
                 if (rejectedCandidate(error)) throw error
                 if (!operation.owner) {
                     if (storeBusy(error)) {
                         const { candidate } = operation.request!
-                        const admitted = (await waiting(() => native.recover())).some(entry => sameReceiveCapability(entry.state.capability, candidate))
+                        const admitted = (await whenFree(attempt, () => native.recover())).some(entry => sameReceiveCapability(entry.state.capability, candidate))
                         if (!admitted) {
                             pending = undefined
                             throw error
@@ -221,8 +216,8 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                     operation.uncertainBegin = true
                 }
                 fences.unknown()
-                attempt.assertWanted()
-                return waiting(invoke)
+                attempt.assertCurrent()
+                return whenFree(attempt, invoke)
             }
         }
         try {
@@ -231,7 +226,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 const reply = await replay(() => native.begin(request))
                 if (reply.status === 'recovery') {
                     fences.unknown()
-                    const prior = (await waiting(() => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
+                    const prior = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
                     if (!prior) throw competingReceive()
                     operation.owner = prior
                 } else {
@@ -246,7 +241,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             const owner = operation.owner
             let rescanning = false
             while (producing(owner.state)) {
-                attempt.assertWanted()
+                attempt.assertCurrent()
                 if (owner.source?.mode === 'stored' && !samePage(owner.source, prepared)) {
                     throw competingReceive()
                 }
@@ -273,6 +268,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
     // An open producer blocks every other commit. One that cannot go on is ended with the rows it already
     // stored. Its source is neither applied nor finished, so a later receive takes the whole page again.
     const end = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
+        attempt.ending()
         attempt.assertCurrent()
         const capability = operation.owner?.state.capability ?? operation.request!.candidate
         const owner = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
@@ -442,7 +438,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             }
             // The next sync takes an ended page again. A drain still shows what earlier pages left waiting.
             if (failure && (source.mode !== 'drain' || unreported)) throw failure.error
-            attempt.assertWanted()
+            attempt.assertCurrent()
             if (staged) {
                 if (!store.lwwStageReceive) throw new Error('LWW staging is unavailable')
                 await store.lwwStageReceive(staged)
@@ -450,7 +446,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 throw competingReceive()
             }
             if (matched) return matched
-            attempt.assertWanted()
+            attempt.assertCurrent()
             let candidate: NativeReceiveCapability | null
             try { candidate = await native.prepare(source, options.baseline()) }
             catch (error) {
@@ -458,10 +454,9 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 if (source.mode === 'drain' && receiveError(error, 'native-receive-drain-quarantined')) return null
                 throw error
             }
-            attempt.assertWanted()
+            attempt.assertCurrent()
             if (!candidate) return null
             await attempt.verifyBaseline()
-            attempt.assertWanted()
             const request = { candidate, source, nativeBaseline: options.baseline() }
             const completion = await complete({ request }, attempt)
             if (!completion || !sameReceiveCapability(completion.capability, candidate)) throw competingReceive()

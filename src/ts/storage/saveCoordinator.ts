@@ -7537,8 +7537,7 @@ export class SaveCoordinator {
         }
     }
 
-    /** For work that has its turn in the save queue. A replacement that only waits for its own turn does not stop it. */
-    assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
+    private assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
         this.assertSelectedConversationTransitionInactive()
         if (
             this.committedRefreshRevision !== null ||
