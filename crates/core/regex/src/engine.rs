@@ -4,7 +4,7 @@
 //! runs on UTF-16 units. A pattern in the safe IR subset ([`crate::safe_ir`]) also compiles on the `regex` crate,
 //! which runs `test` and `replace` whenever the input and the template are well-formed UTF-16.
 
-use crate::replacement::{tokenize, UnitMatch};
+use crate::replacement::{tokenize, Token, UnitMatch};
 use crate::safe_ir::{self, SafeRegex};
 use crate::script::Units16;
 use regex_compat_experimental::js::{self, CompileFailure, JsRegex, MatchAbort, MatchBudget};
@@ -13,7 +13,7 @@ use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{Pattern, PatternEngine, PatternMatch, StageError};
 use risunest_ir::Text;
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -252,21 +252,19 @@ impl CompiledPattern {
 
     /// [`Self::replace`] into a buffer whose growth is charged to owned bytes before it is allocated.
     pub(crate) fn replace_units(&self, input: &[u16], template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Units16, StageError> {
-        // Most rules of a card match nothing in a text, and a template can hold a whole image.
-        let tokens = OnceCell::new();
+        let tokens = tokenize(template, self.captures(), !self.names.is_empty());
         let max_units = budget.limits().max_text_units;
         let mut output = Units16::with_capacity(input.len(), budget)?;
         let mut next = 0;
         self.each_match(input, limits, budget, |groups| {
             let whole = groups[0].clone().expect("whole match");
             let found = UnitMatch { input, groups, names: &self.names };
-            let tokens = tokens.get_or_init(|| tokenize(template, self.captures(), !self.names.is_empty()));
-            let added = whole.start - next + found.substituted_len(tokens);
+            let added = whole.start - next + found.substituted_len(&tokens);
             budget.work(added)?;
             if output.data.len() + added > max_units { return Err(StageError::Limit(Cow::Borrowed("text-units"))); }
             output.reserve(added, budget)?;
             output.data.extend_from_slice(&input[next..whole.start]);
-            found.substitute(tokens, &mut output.data);
+            found.substitute(&tokens, &mut output.data);
             next = whole.end;
             Ok(())
         })?;
@@ -275,11 +273,12 @@ impl CompiledPattern {
         Ok(output)
     }
 
-    /// The safe engine's `replace`, when the template of a match is well-formed.
+    /// The safe engine's `replace`, when the template is well-formed.
     pub fn safe_replace(safe: &SafeRegex, input: &str, template: &[u16], budget: &Budget) -> Result<Option<String>, StageError> {
+        if !well_formed(template) { return Ok(None); }
         budget.work(input.len() + template.len())?;
-        let tokens = || well_formed(template).then(|| tokenize(template, safe.captures(), false));
-        let Some(output) = safe.replace(input, tokens) else { return Ok(None) };
+        let tokens: Vec<Token> = tokenize(template, safe.captures(), false);
+        let output = safe.replace(input, &tokens);
         budget.work(output.len())?;
         Ok(Some(output))
     }

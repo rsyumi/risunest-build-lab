@@ -19,10 +19,9 @@
 //! before the Lua listeners and hooks. A decline that still arises after a served host request fails the run as
 //! `Invalid("<name>-after-host")`.
 
-use crate::cache::{Compiled, PatternCache, PatternLimits, ResultCache, ResultLimits};
+use crate::cache::{PatternCache, PatternLimits, ResultCache, ResultLimits};
 use crate::directives::{self, Directive, MoveMatch};
 use crate::engine::{ran_out_of_time, regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
-use crate::prepared::PreparedScripts;
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
 use crate::timeout_memory::TimeoutMemory;
@@ -61,9 +60,6 @@ pub struct ScriptRunnerConfig {
     /// `presetRegex`, `char.customscript` and the module scripts in that order, or only the character's scripts when
     /// regex is excluded at startup.
     pub scripts: Vec<CustomScript>,
-    /// The same scripts as lists that other runners share, in place of `scripts`. Each run is of the mode they were
-    /// prepared for. A runner keeps its lists, since the key of a result does not name them.
-    pub prepared: Vec<Arc<PreparedScripts>>,
     /// `options.captureContext` is set: no host callbacks, and CBS gets the condition's role.
     pub capture_context: bool,
     /// The display recovery mark is set for the character; it applies to `editdisplay` only.
@@ -98,15 +94,11 @@ pub struct ScriptRunnerConfig {
 impl ScriptRunnerConfig {
     pub fn new(scripts: Vec<CustomScript>) -> Self {
         Self {
-            scripts, prepared: Vec::new(), capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
+            scripts, capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
             emotions: None, dynamic_assets: false, dynamic_assets_edit_display: false, result_cache: true,
             preserve_unserved_output: false, skip_declined: false, skip_limited: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
         }
     }
-
-    pub fn of_prepared(prepared: Vec<Arc<PreparedScripts>>) -> Self { Self { prepared, ..Self::new(Vec::new()) } }
-
-    fn has_scripts(&self) -> bool { !self.scripts.is_empty() || self.prepared.iter().any(|list| !list.is_empty()) }
 }
 
 /// The stage an [`EngineUse`] belongs to.
@@ -201,23 +193,6 @@ struct KeyPart {
 struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, runs_again: bool }
 
 impl ModePlan {
-    fn of(config: &ScriptRunnerConfig, mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
-        if config.prepared.is_empty() { Self::build(&config.scripts, mode, budget) } else { Self::join(&config.prepared, mode) }
-    }
-
-    // The key leaves out what is the same in every run: each part but the chat index and the patterns that CBS parses.
-    fn join(lists: &[Arc<PreparedScripts>], mode: ScriptMode) -> Result<Self, StageError> {
-        let part = |cbs_pattern| KeyPart { cbs_pattern, before_chat: ascii("|||"), after_chat: Vec::new() };
-        let (mut entries, mut key, mut start) = (Vec::new(), vec![part(None)], 0);
-        for list in lists {
-            if list.mode() != mode { return Err(invalid("script-mode")); }
-            entries.extend(list.entries().iter().map(|entry| PlanEntry { source_index: start + entry.source_index, ..entry.clone() }));
-            key.extend(list.cbs_patterns().map(|pattern| part(Some(pattern.to_vec()))));
-            start += list.len();
-        }
-        Ok(Self { entries: script::ordered(entries), key, runs_again: lists.iter().any(|list| list.runs_again()) })
-    }
-
     fn build(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
         let entries = script::plan(scripts, mode, budget)?;
         let separator = ascii("|||");
@@ -232,7 +207,7 @@ impl ModePlan {
             after_chat.push(if script.able_flag { 49 } else { 48 });
             KeyPart { cbs_pattern: cbs.then(|| script.pattern.units().collect()), before_chat, after_chat }
         }).collect();
-        let runs_again = entries.iter().any(|entry| directives::runs_again(entry));
+        let runs_again = entries.iter().any(directives::runs_again);
         Ok(Self { entries, key, runs_again })
     }
 }
@@ -461,7 +436,7 @@ impl<P: TextProcessor> Runner<P> {
     /// A preview needs its source before the first editoutput run. Keep the plan for that run.
     pub fn needs_repeat_back(&mut self, chat_index: i64, budget: &Budget) -> Result<bool, StageError> {
         let slot = mode_slot(ScriptMode::EditOutput);
-        if self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::of(&self.config, ScriptMode::EditOutput, budget)?); }
+        if self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::build(&self.config.scripts, ScriptMode::EditOutput, budget)?); }
         Ok(self.plans[slot].as_ref().expect("plan").entries.iter()
             .any(|entry| !entry.pattern.is_empty() && directives::repeats_back(entry, chat_index)))
     }
@@ -523,11 +498,11 @@ impl<P: TextProcessor> Runner<P> {
 
     /// The declines a run can show before its first host request.
     fn admit(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
-        if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || !self.config.has_scripts() { return Ok(()); }
+        if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || self.config.scripts.is_empty() { return Ok(()); }
         let assets = mode == ScriptMode::EditOutput || (mode == ScriptMode::EditDisplay && self.config.dynamic_assets_edit_display);
         if self.config.dynamic_assets && assets { return Err(unsupported("dynamicAssets")); }
         let slot = mode_slot(mode);
-        if self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::of(&self.config, mode, budget)?); }
+        if self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::build(&self.config.scripts, mode, budget)?); }
         let Self { config, patterns, plans, .. } = self;
         let entries = &plans[slot].as_ref().expect("plan").entries;
         // Only the message count tells whether `chat.message[chatID]` exists.
@@ -536,7 +511,7 @@ impl<P: TextProcessor> Runner<P> {
             if unknown_message && directives::on_match(entry, chat_index) == Directive::Inject { return Err(unsupported("@@inject")); }
             // A `<cbs>` pattern exists only after CBS parses it.
             if entry.dynamic_pattern { continue; }
-            match compiled(patterns, entry, &entry.pattern, budget)? {
+            match patterns.get_or_compile(&entry.pattern, &entry.flags, budget)?.0 {
                 Err(CompileError::Unsupported(declined)) if !config.skip_declined && !config.skip_limited => return Err(unsupported(declined)),
                 _ => {}
             }
@@ -553,10 +528,10 @@ impl<P: TextProcessor> Runner<P> {
         let context = TextContext { chat_index, role, run_var: false, rm_var: false, visualize: false, conditions, ..TextContext::default() };
         let recovery = mode == ScriptMode::EditDisplay && self.config.display_recovery;
         let slot = mode_slot(mode);
-        if !recovery && self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::of(&self.config, mode, budget)?); }
+        if !recovery && self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::build(&self.config.scripts, mode, budget)?); }
         let Self { config, processor, cache, patterns, report, plans, .. } = self;
         let config: &ScriptRunnerConfig = config;
-        let has_scripts = !recovery && config.has_scripts();
+        let has_scripts = !recovery && !config.scripts.is_empty();
         let empty = ModePlan { entries: Vec::new(), key: Vec::new(), runs_again: false };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
@@ -747,12 +722,7 @@ fn after_host(error: StageError, served: bool) -> StageError {
     }
 }
 
-/// `entry` compiled with `pattern`, which CBS gave for a `<cbs>` rule.
-fn compiled(patterns: &mut PatternCache, entry: &PlanEntry, pattern: &[u16], budget: &Budget) -> Result<Compiled, StageError> {
-    match &entry.compiled { Some(compiled) => Ok(compiled.clone()), None => Ok(patterns.get_or_compile(pattern, &entry.flags, budget)?.0) }
-}
-
-pub(crate) fn parses_cache_pattern(script: &CustomScript) -> bool {
+fn parses_cache_pattern(script: &CustomScript) -> bool {
     if let Some(flag) = script.flag.as_unicode() { return flag.contains("<cbs>"); }
     let units: Vec<u16> = script.flag.units().collect();
     script::find(&units, &ascii("<cbs>"), 0).is_some()
@@ -1004,7 +974,8 @@ impl<P: TextProcessor> Run<'_, P> {
             let pattern = pattern.units(budget)?.to_vec();
             Cow::Owned(pattern)
         } else { Cow::Borrowed(&entry.pattern[..]) };
-        let compiled: Arc<CompiledPattern> = match compiled(self.patterns, entry, &pattern, budget)? {
+        let (compiled, _) = self.patterns.get_or_compile(&pattern, &entry.flags, budget)?;
+        let compiled: Arc<CompiledPattern> = match compiled {
             Ok(compiled) => compiled,
             Err(CompileError::Syntax) => return Err(invalid("regex-syntax")),
             Err(CompileError::Unsupported(name)) if self.config.skip_limited => {
@@ -1455,47 +1426,6 @@ mod tests {
             cases.len(), tally.matched_cases, tally.matched_runs, tally.unsupported, tally.mismatches.len());
         assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
         assert!(tally.matched_cases >= 400, "{} matched cases", tally.matched_cases);
-    }
-
-    /// Over the recorded cases, whose rules use the actions, orders and flags that lists can hold.
-    #[test]
-    fn lists_prepared_apart_run_as_one_list_of_scripts() {
-        let setup = budget();
-        let parsed = |bytes| risunest_ir::parse_json(std::str::from_utf8(bytes).unwrap(), &setup).unwrap();
-        let (cases, expected) = (parsed(CASES), parsed(EXPECTED));
-        let mut compared = 0;
-        for (case, expected) in list(field(&cases, "cases")).iter().zip(list(field(&expected, "cases"))) {
-            for (run, result) in list(field(case, "runs")).iter().zip(list(field(expected, "result"))) {
-                if field(run, "fill").is_some() { continue; }
-                let budget = budget();
-                let observe = |config: ScriptRunnerConfig| {
-                    let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
-                    assert!(runner.set_message_count(Some(initial_messages(case).len())));
-                    // The second run finds the result of the first where one is kept.
-                    [(); 2].map(|()| {
-                        let seen = drive(&mut runner, run, Some(result), input(field(run, "input").unwrap()), &budget);
-                        let output = seen.outcome.map(|output| {
-                            let mut messages = initial_messages(case);
-                            apply_message_effects(&mut messages, &output.effects);
-                            (lossy(&output.text), output.emotion_changed, messages)
-                        });
-                        let report = runner.report();
-                        let emotions: Vec<_> = report.emotions.iter().map(|event| (lossy(&event.name), event.image.as_ref().map(lossy))).collect();
-                        (output, seen.lua, seen.hooks, seen.reads, emotions, report.skipped.clone(), report.engines.clone(), report.cache_hit)
-                    })
-                };
-                let scripts = config(case, &budget);
-                let mut prepared = config(case, &budget);
-                let mut first = std::mem::take(&mut prepared.scripts);
-                let second = first.split_off(first.len() / 2);
-                let mode = mode(field(run, "mode").unwrap(), &budget);
-                prepared.prepared = [first, second].into_iter()
-                    .map(|list| Arc::new(PreparedScripts::read(list.into_iter().map(Ok), mode, &budget).unwrap())).collect();
-                assert_eq!(observe(prepared), observe(scripts), "{}", string(field(case, "id").unwrap()));
-                compared += 1;
-            }
-        }
-        assert!(compared >= 400, "{compared} compared runs");
     }
 
     fn plain(pattern: &str, out: &str, mode: ScriptMode, flag: &str, budget: &Budget) -> CustomScript {

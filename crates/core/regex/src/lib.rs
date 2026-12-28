@@ -7,6 +7,5 @@ pub mod replacement;
 pub mod engine;
 pub mod safe_ir;
 pub mod cache;
-pub mod prepared;
 pub mod runner;
 pub mod timeout_memory;

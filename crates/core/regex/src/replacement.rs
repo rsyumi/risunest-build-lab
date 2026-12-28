@@ -30,10 +30,8 @@ pub fn tokenize(template: &[u16], captures: usize, named: bool) -> Vec<Token> {
     let mut index = 0;
     while index < template.len() {
         if template[index] != 36 || index + 1 == template.len() {
-            // A template can hold a whole image, so what holds no reference is copied at once.
-            let end = template[index + 1..].iter().position(|unit| *unit == 36).map_or(template.len(), |at| index + 1 + at);
-            push_literal(&mut tokens, &template[index..end]);
-            index = end;
+            push_literal(&mut tokens, &template[index..index + 1]);
+            index += 1;
             continue;
         }
         match template[index + 1] {
