@@ -1,7 +1,7 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, OwnerCalls, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, LIMITS, NestedCall, RequestListenerNotice, RequestListenerNoticeSink, handler_error};
+pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, LIMITS, NestedCall, RequestListenerNotice, RequestListenerNoticeSink, ScriptNotice, handler_error};
 pub(crate) use super::lua_model_call::{ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
 #[cfg(test)]
 use super::lua_edit::answer;
@@ -439,13 +439,18 @@ mod tests {
         reply
     }
 
+    fn without_script(mut notice: RequestListenerNotice) -> RequestListenerNotice {
+        if let RequestListenerNotice::Error { script, .. } | RequestListenerNotice::Trigger { script, .. } = &mut notice { *script = None; }
+        notice
+    }
+
     #[test]
     fn listener_notices_preserve_the_batch_and_its_prior_writes() {
         let mut config = config();
         config.deadlines.listener = Duration::from_millis(250);
         let thread = LuaThread::spawn(config).unwrap();
         let budget = budget();
-        let error = |message: &str| Some(RequestListenerNotice::Error { message: format!("[string \"...\"]:2: {message}") });
+        let error = |message: &str| Some(RequestListenerNotice::Error { message: format!("[string \"...\"]:2: {message}"), script: None });
         for (registration, mode) in [
             ("editRequest", LuaMode::EditRequest), ("editOutput", LuaMode::Script(ScriptMode::EditOutput)),
             ("editInput", LuaMode::Script(ScriptMode::EditInput)),
@@ -469,7 +474,7 @@ mod tests {
                         payload: Value::Text(Text::from_str("original", &budget).unwrap()), view: LuaView::default() },
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
-                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
+                    request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(without_script(notice)))),
                     record_writes: false, interactions: false, output_waits: false, reread: false, calls: None, stopped: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
@@ -497,7 +502,7 @@ mod tests {
         job.request_listener_notice = Some(Arc::new(move |notice| sender.send(notice).unwrap()));
         assert_eq!(text(&response_once(thread.submit(job).ok().unwrap())), Some("not json+"));
         assert_eq!(notices.try_iter().collect::<Vec<_>>(),
-            [RequestListenerNotice::Error { message: "SyntaxError: The listener result is not valid JSON".into() }]);
+            [RequestListenerNotice::Error { message: "SyntaxError: The listener result is not valid JSON".into(), script: Some(code.into()) }]);
     }
 
     #[test]
@@ -514,7 +519,7 @@ mod tests {
         job.triggers = vec![code];
         job.request_listener_notice = Some(Arc::new(move |notice| sender.send(notice).unwrap()));
         assert_eq!(text(&response_once(thread.submit(job).ok().unwrap())), Some("original"));
-        let Ok(RequestListenerNotice::Error { message }) = notices.try_recv() else { panic!("no error notice") };
+        let Ok(RequestListenerNotice::Error { message, .. }) = notices.try_recv() else { panic!("no error notice") };
         assert!(!message.contains("synthetic0") && message.contains(". *** . ."), "{message}");
         assert!(message.starts_with("[string \"...\"]:1: . . "), "{message}");
         assert_eq!(message.chars().count(), 2000);
@@ -527,9 +532,9 @@ mod tests {
         let thread = LuaThread::spawn(config).unwrap();
         let budget = budget();
         let line = |message: &str| format!("[string \"...\"]:2: {message}");
-        let error = |message: &str| Some(RequestListenerNotice::Error { message: line(message) });
+        let error = |message: &str| Some(RequestListenerNotice::Error { message: line(message), script: None });
         // A trigger without a notice of its own is named by what it ran.
-        let named = |name: &str, message: &str| Some(RequestListenerNotice::Trigger { name: name.into(), message: line(message) });
+        let named = |name: &str, message: &str| Some(RequestListenerNotice::Trigger { name: name.into(), message: line(message), script: None });
         for (entry, trigger_mode, ending, expected_notice) in [
             ("output", TriggerMode::Output, Some("error('Synthetic handler error')"), error("Synthetic handler error")),
             ("output", TriggerMode::Output, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
@@ -553,7 +558,7 @@ mod tests {
             call.entry = Text::from_str(entry, &budget).unwrap();
             let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
             let observed = notices.clone();
-            job.request_listener_notice = Some(Arc::new(move |notice| observed.lock().unwrap().push(notice)));
+            job.request_listener_notice = Some(Arc::new(move |notice| observed.lock().unwrap().push(without_script(notice))));
 
             let reply = response_once(thread.submit(job).ok().unwrap());
             if ending.is_some() {

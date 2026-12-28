@@ -163,6 +163,11 @@ export const system = {
     luaInputError: "Se produjo un error al ejecutar el listener editInput de Lua.",
     luaOutputError: "Se produjo un error al ejecutar el listener editOutput de Lua.",
     luaOutputTriggerError: "Se produjo un error al ejecutar el activador onOutput de Lua.",
+    moreScriptErrors: "Hay más errores además de estos.",
+    leftFollowUps: {
+        notice: "Saliste del chat mientras se recibía la respuesta, por lo que no se ejecutó lo siguiente: {0}",
+        autoContinue: "Continuar automáticamente",
+    },
     nativeGeneration: {
         unsupported: "No se pudo generar la respuesta porque hay un ajuste o contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         anyPart: "personaje, módulo o preajuste",
@@ -173,6 +178,7 @@ export const system = {
         interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
         replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
+        replyNotStored: "No se pudo guardar la respuesta. Comprueba el espacio de almacenamiento y reinicia la aplicación. La respuesta se guardará tras el reinicio.",
     },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",
@@ -517,6 +523,21 @@ export const system = {
         thoughtModeHelp: "«Últimas líneas» muestra solo las últimas cuatro líneas del razonamiento. «Contraído» mantiene el razonamiento oculto hasta que lo expandas.",
         deferEffects: "Posponer el procesamiento visual durante la generación",
         deferEffectsHelp: "Durante la generación, la respuesta aparece como texto sin formato. Las expresiones regulares, Lua, los plugins, la traducción y el formato se aplican juntos al terminar. Así se reduce la carga gráfica en las respuestas largas.",
+    },
+    mcp: {
+        title: "Herramientas MCP",
+        chat: "Respuestas del chat",
+        chatHelp: "Si se activa, el modelo puede usar las herramientas MCP de tus módulos al generar respuestas del chat.",
+        script: "Scripts de Lua y activadores",
+        scriptHelp: "Si se activa, el modelo al que llama un script de Lua o un activador puede usar las herramientas MCP de tus módulos.",
+        memory: "Resúmenes de la memoria a largo plazo",
+        memoryHelp: "Si se activa, el modelo puede usar las herramientas MCP de tus módulos al resumir la memoria a largo plazo.",
+        translation: "Traducción",
+        translationHelp: "Si se activa, el modelo puede usar las herramientas MCP de tus módulos al traducir mensajes, imágenes y subtítulos.",
+        suggestion: "Auto Sugerir",
+        suggestionHelp: "Si se activa, el modelo puede usar las herramientas MCP de tus módulos al generar sugerencias.",
+        emotion: "Imágenes de emoción y prompts de imagen",
+        emotionHelp: "Si se activa, el modelo puede usar las herramientas MCP de tus módulos al elegir una imagen de emoción o al escribir un prompt de generación de imágenes.",
     },
     startup: {
         storage: "Abriendo el almacenamiento",

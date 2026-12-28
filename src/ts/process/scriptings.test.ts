@@ -1821,6 +1821,7 @@ test('records the synthetic LLM Promise await result in a supported listener mod
     formated: [{ role: 'user', content: 'synthetic fixture' }],
     bias: {},
     nativeAux: 'stream',
+    toolUse: 'script',
     useStreaming: false,
     forceStreaming: false,
     noMultiGen: true,

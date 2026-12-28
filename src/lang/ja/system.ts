@@ -163,6 +163,11 @@ export const system = {
     luaInputError: "LuaのeditInputリスナーの実行中にエラーが発生しました。",
     luaOutputError: "LuaのeditOutputリスナーの実行中にエラーが発生しました。",
     luaOutputTriggerError: "LuaのonOutputトリガーの実行中にエラーが発生しました。",
+    moreScriptErrors: "このほかにもエラーがあります。",
+    leftFollowUps: {
+        notice: "応答の受信中にチャットを離れたため、次の処理は実行されませんでした: {0}",
+        autoContinue: "自動継続",
+    },
     nativeGeneration: {
         unsupported: "RisuNestが対応していない設定や内容（{0}）が含まれているため、応答を生成できませんでした。該当する部分を変更または削除してから、もう一度お試しください。",
         anyPart: "キャラクター、モジュール、またはプリセット",
@@ -173,6 +178,7 @@ export const system = {
         interaction: "RisuNestが対応していない内容（{0}）が含まれているため、トリガーまたはボタンを実行できませんでした。該当する部分を変更または削除してから、もう一度お試しください。",
         receiveInterrupted: "同期が完了しなかったため、メッセージを送信できませんでした。しばらくしてからもう一度お試しください。失敗が続く場合は、アプリを再起動してください。",
         replyLimit: "応答がアプリで処理できる上限を超えたため、最後まで処理できませんでした。",
+        replyNotStored: "応答を保存できませんでした。空き容量を確認してから、アプリを再起動してください。再起動すると応答が保存されます。",
     },
     displayRecovery: {
         notice: "「表示を編集」をオフにしてチャットを開きました。",
@@ -517,6 +523,21 @@ export const system = {
         thoughtModeHelp: "「直近の数行」では推論の最後の4行のみ表示します。「折りたたむ」では推論を折りたたんでおき、必要に応じて展開できます。",
         deferEffects: "表示処理を生成後まで延期",
         deferEffectsHelp: "生成中は正規表現、Lua、プラグイン、翻訳、書式を適用せずにテキストを表示し、生成後にまとめて適用します。長い応答で画面描画の負荷が軽減されます。",
+    },
+    mcp: {
+        title: "MCPツールの使用",
+        chat: "チャットの応答",
+        chatHelp: "オンにすると、モデルがチャットの応答を生成するときにモジュールのMCPツールを使用できます。",
+        script: "Luaスクリプトとトリガー",
+        scriptHelp: "オンにすると、Luaスクリプトやトリガーが呼び出したモデルがモジュールのMCPツールを使用できます。",
+        memory: "長期記憶の要約",
+        memoryHelp: "オンにすると、モデルが長期記憶を要約するときにモジュールのMCPツールを使用できます。",
+        translation: "翻訳",
+        translationHelp: "オンにすると、モデルがメッセージ、画像、字幕を翻訳するときにモジュールのMCPツールを使用できます。",
+        suggestion: "自動提案",
+        suggestionHelp: "オンにすると、モデルが自動提案を生成するときにモジュールのMCPツールを使用できます。",
+        emotion: "感情画像と画像プロンプト",
+        emotionHelp: "オンにすると、モデルが感情画像を選ぶときや画像生成プロンプトを作成するときにモジュールのMCPツールを使用できます。",
     },
     startup: {
         storage: "ストレージを開いています",

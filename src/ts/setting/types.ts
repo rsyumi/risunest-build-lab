@@ -178,6 +178,9 @@ export interface SettingItem {
      */
     getValue?: (db: Database, ctx?: SettingContext) => any;
 
+    /** The value of a `bindKey` that the library does not hold. */
+    defaultValue?: unknown;
+
     /** Subscribe to value changes outside the reactive database, returning cleanup. */
     subscribeValue?: (listener: () => void) => () => void;
 
