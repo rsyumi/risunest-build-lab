@@ -7,7 +7,7 @@ it('renders every aggregate control in a settings group', () => {
     // The sync status components read this field; the web build has no sync to show.
     const syncUi = risuNestUiSettingsItems.find(item => item.id === 'risunest.ui.syncStatusUi')!
     expect(syncUi).toMatchObject({ type: 'check', bindKey: 'risunestSyncStatusUi' })
-    expect(syncUi.condition?.({ db: {} } as any)).toBe(false)
+    expect(syncUi.available?.()).toBe(false)
     const columns = risuNestUiSettingsItems.find(item => item.id === 'risunest.ui.sidebarColumns')!
     expect(columns.condition?.({ db: {} } as any)).toBe(true)
     expect(columns.condition?.({ db: { menuSideBar: true } } as any)).toBe(false)
