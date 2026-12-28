@@ -1,22 +1,29 @@
 <script lang="ts">
     import { language } from "src/lang";
+    import { defaultCBSRegisterArg, registerCBS } from "src/ts/cbs";
     import TextInput from "../UI/GUI/TextInput.svelte";
-    import cbsDocs from "src/ts/text/cbsDocs.json";
-    import { renderSafeMarkdown } from "src/ts/text/textService";
+    import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
 
 
-    const doc: {
+    let doc: {
         name: string;
         description: string;
-        alias: string[];
-        html?: string
-    }[] = $state(cbsDocs.map(item => ({ ...item })))
+        alias: string[]
+    }[] = $state([])
     let searchTerm = $state("");
 
-    renderSafeMarkdown(cbsDocs.map(item => item.description), {
-        forbidTags: ['mark']
-    }).then((html) => {
-        doc.forEach((item, index) => { item.html = html[index] })
+    registerCBS({
+        ...defaultCBSRegisterArg,
+        registerFunction: (arg) => {
+            if(arg.internalOnly){
+                return
+            }
+            doc.push({
+                name: arg.name,
+                description: arg.description,
+                alias: arg.alias || []
+            });
+        }
     })
 
     let searchedDoc = $derived(doc.filter(item => {
@@ -43,7 +50,9 @@
                     <h3 class="text-xl font-semibold text-textcolor">{item.name}</h3>
                 </div>
                 
-                <div class="text-textcolor2 mb-4 leading-relaxed">{#if item.html === undefined}{item.description}{:else}{@html item.html}{/if}</div>
+                <div class="text-textcolor2 mb-4 leading-relaxed">{@html parseMarkdownSafe(item.description, {
+                    forbidTags: ['mark']
+                })}</div>
                 
                 {#if item.alias.length > 0}
                     <div class="flex flex-wrap gap-2">
