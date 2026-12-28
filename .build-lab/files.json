@@ -32953,10 +32953,40 @@
       "sha256": "f9eba66c98bb49c2a9a56c8072fe4b229e554a00ade70bb46cd06805cbc587c3"
     },
     {
+      "path": "tests/browser/zz4End.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 2201,
+      "sha256": "036aa2837dc34e566b1c13e3c36acff5d5b7ef1841ca9dcb689c9ffc978fd4d5"
+    },
+    {
+      "path": "tests/browser/zz4Hold.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 2990,
+      "sha256": "376ecede9f774f4c985cc2fba6281ad8cb2a57cd451f56d7e7631f283685d3fa"
+    },
+    {
+      "path": "tests/browser/zz4Late.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1381,
+      "sha256": "24f9c6536e2e5762f8a644fb1ff87d8193131eaea4da92313e35cc5b514bacf6"
+    },
+    {
+      "path": "tests/browser/zz4Live.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 2522,
+      "sha256": "00cdca49175f0fc092d2d054c6119e13628faabd2f2315947ee2d9705c20d1f2"
+    },
+    {
       "path": "tests/browser/zz4Move.browser.spec.ts",
       "mode": "100644",
       "bytes": 4223,
       "sha256": "a57faf1d481addcb701d8a39a5d4c5d2ebdad5f6f10c6df468f51dffdf7315ed"
+    },
+    {
+      "path": "tests/browser/zz4Return.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1748,
+      "sha256": "d14bbd106b88d9ef658683e0b6d7a72f8c2df5c00eba36e641a791ae0126059a"
     },
     {
       "path": "tests/browser/zzBack.browser.spec.ts",
