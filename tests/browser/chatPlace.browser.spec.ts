@@ -188,6 +188,26 @@ for (const { prior, up, name, change } of [
     expect(errors).toEqual([])
 })
 
+test('a reader above the end stays at the message when the list gets narrower and wide again', async ({ page }) => {
+    const errors = await open(page)
+    await page.mouse.wheel(0, -600)
+    await expect.poll(() => position(page)).toBeLessThan(-700)
+    await wheelRest(page)
+    const read = await page.evaluate(() => {
+        const start = (row: Element) => Math.abs(row.getBoundingClientRect().top)
+        const rows = [...window.chatPlace.list.querySelectorAll('[data-message]')].filter(row => row.getBoundingClientRect().bottom > 0)
+        return Number((rows.reduce((nearest, row) => start(row) < start(nearest) ? row : nearest) as HTMLElement).dataset.message)
+    })
+    const place = await top(page, read), height = () => page.locator('[data-message="29"]').evaluate(element => element.getBoundingClientRect().height)
+    await narrower(page)
+    await expect.poll(height).toBe(450)
+    await expect.poll(async () => Math.abs(await top(page, read) - place)).toBeLessThan(1)
+    await page.setViewportSize({ width: 800, height: 700 })
+    await expect.poll(height).toBe(300)
+    await expect.poll(async () => Math.abs(await top(page, read) - place)).toBeLessThan(1)
+    expect(errors).toEqual([])
+})
+
 test('a reader just above the end stays there when the input grows before another commit', async ({ page }) => {
     const errors = await open(page)
     await scrollToEnd(page)

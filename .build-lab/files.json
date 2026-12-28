@@ -32487,8 +32487,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 13448,
-      "sha256": "ad9eb85e4bb3aad311b297847d7afd8afba5d23c2dfdf52283ab84d7ee6fd7a1"
+      "bytes": 14662,
+      "sha256": "0dc3fa448f8f8fab00291a9ba884ee8dca589f397d8267497239ebe4f1e90980"
     },
     {
       "path": "tests/browser/chatPlace.html",
