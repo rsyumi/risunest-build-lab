@@ -75,6 +75,7 @@ import {
     type PersistentDestructiveReplacementFence,
     type PersistentDataRuntime,
     type PersistentDataRuntimeStateAdapter,
+    type PersistentReceiveConflict,
 } from './persistentDataRuntime'
 import type { OfficialRevisionPublisher } from './saveCoordinator'
 import type { PersistentPresetMutation } from './saveCoordinator'
@@ -106,6 +107,9 @@ export type {
     PersistentDestructiveReplacementFence,
     PersistentDataRuntime,
     PersistentDataRuntimeStateAdapter,
+    PersistentReceiveConflict,
+    PersistentReceiveConflictRequest,
+    PersistentReceiveConflictOutcome,
 } from './persistentDataRuntime'
 export { createPersistentDataRuntime } from './persistentDataRuntime'
 
@@ -511,10 +515,12 @@ function reportBackgroundError(error: unknown): void {
 }
 let productionRuntime: PersistentDataRuntime | null = null
 const workingSetRefreshRevision = writable<DataRevision | null>(null)
+const receiveConflict = writable<PersistentReceiveConflict | null>(null)
 const destructiveReplacementActive = writable(false)
 const localSaveFailure = writable<unknown | null>(null)
 export const persistentLocalSaveFailure = readonly(localSaveFailure)
 export const persistentWorkingSetRefreshRevision = readonly(workingSetRefreshRevision)
+export const persistentReceiveConflict = readonly(receiveConflict)
 export const persistentWorkingSetInputBlocked = derived(
     [destructiveReplacementActive, workingSetRefreshRevision],
     ([active, revision]) => active || revision !== null,
@@ -547,6 +553,7 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             restoreGeneration: (stop) => restoreGeneration(store, stop),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
+            onReceiveConflictChanged: (conflict) => receiveConflict.set(conflict),
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),
             prepareDatabase: prepareDatabaseForPersistence,
             prepareRoot: (root) => preparePersistentRootForWorkingSet(root),
@@ -575,6 +582,8 @@ export const initializeActiveWorkingSet = (database: Database): Promise<void> =>
     getPersistentDataRuntime().initializeActiveWorkingSet(database)
 export const refreshActiveWorkingSetFromStore = (revision: DataRevision): Promise<CommittedApplyOutcome> =>
     getPersistentDataRuntime().refreshActiveWorkingSetFromStore(revision)
+export const resolveStoredReceiveConflict: PersistentDataRuntime['resolveStoredReceiveConflict'] = (request) =>
+    getPersistentDataRuntime().resolveStoredReceiveConflict(request)
 export const retryCommittedWorkingSetRefresh = async (): Promise<CommittedApplyOutcome | null> => {
     const runtime = getPersistentDataRuntime()
     return retryCommittedWorkingSetRefreshWithContinuation(

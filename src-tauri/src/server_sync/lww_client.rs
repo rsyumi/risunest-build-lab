@@ -760,7 +760,7 @@ impl LwwClient {
         former: &super::credentials::StoredConfig,
         authorization_id: &str,
     ) -> Result<()> {
-        let tx = crate::sqlite_open::write_transaction(&self.log.0)?;
+        let tx = self.log.0.unchecked_transaction()?;
         for publication in self.log.pending()? {
             if publication.config.library_id != former.library_id
                 || publication.config.device_id != former.device_id

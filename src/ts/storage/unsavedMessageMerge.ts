@@ -74,9 +74,8 @@ function mergeRow(before: Message, live: Message, stored: Message): Message {
  * Puts the rows a page changed since `before` onto the rows another writer stored since then. Each row keeps
  * the fields the page changed, a row either side removed stays removed, and rows both sides added at one
  * place come with the stored ones first. The page's stay above `replyId`, an answer that was still awaited.
- * With `keepEdited`, a row the page changed comes back when the other writer removed it.
  */
-export function mergeUnsavedMessages(before: readonly Message[], live: readonly Message[], stored: readonly Message[], replyId?: string, keepEdited = false): Message[] {
+export function mergeUnsavedMessages(before: readonly Message[], live: readonly Message[], stored: readonly Message[], replyId?: string): Message[] {
     const inLive = pairRows(before, live)
     const inStored = pairRows(before, stored)
     const origin = new Map([...inLive].map(([row, at]) => [at, row]))
@@ -98,7 +97,6 @@ export function mergeUnsavedMessages(before: readonly Message[], live: readonly 
         last = row
         const at = inStored.get(row)
         if (at !== undefined) groups.push({ stored: at, message: mergeRow(before[row], message, stored[at]), added: [] })
-        else if (keepEdited && !canonicalValuesEqual(before[row], message)) groups.at(-1)!.added.push(message)
     })
     // Only a page that moved rows itself decides their order.
     if (!moved) groups.sort((a, b) => a.stored - b.stored)

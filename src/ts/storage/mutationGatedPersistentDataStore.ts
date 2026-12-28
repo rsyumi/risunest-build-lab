@@ -98,6 +98,13 @@ export function createMutationGatedPersistentDataStore(
             gate.runWrite(() => store.deleteAssetAlias(identity, expectedRevision)),
         commit: (input: WorkingSetCommit) => gate.runWrite(() => store.commit(input)),
         readNativeReceiveEvidence: store.readNativeReceiveEvidence ? (lease) => store.readNativeReceiveEvidence!(lease) : undefined,
+        readConflictCopySource: store.readConflictCopySource ? (...args) => store.readConflictCopySource!(...args) : undefined,
+        verifyConflictCopyTarget: store.verifyConflictCopyTarget ? (...args) => store.verifyConflictCopyTarget!(...args) : undefined,
+        hydrateConflictCopy: store.hydrateConflictCopy ? (...args) => store.hydrateConflictCopy!(...args) : undefined,
+        copyConflictedConversation: store.copyConflictedConversation ? (request, signal) => {
+            const captured = prepareNativePersistenceValue(request, 'commit')
+            return gate.runWrite(() => store.copyConflictedConversation!(captured, signal))
+        } : undefined,
         archiveReconcileHistories: store.archiveReconcileHistories ? (...args) => store.archiveReconcileHistories!(...args) : undefined,
         hydrateArchiveReconcile: store.hydrateArchiveReconcile ? (...args) => store.hydrateArchiveReconcile!(...args) : undefined,
         reconcileArchivedCharacter: store.reconcileArchivedCharacter ? (request, signal) => {

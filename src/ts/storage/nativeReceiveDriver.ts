@@ -2,14 +2,11 @@ import { beginReceivePluginFences } from '../plugins/pluginStorageProtection'
 import { ConversationJournalConflictError } from './conversationJournalRebase'
 import type { Database } from './database.svelte'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
-import { RevisionConflictError } from './persistentDataStore'
 import type {
     GeneratingConversation, LwwReceiveHeader, LwwStageReceive, NativeReceiveBegin, NativeReceiveCapability, NativeReceiveCompletion,
     NativeReceiveEvidence, NativeReceiveRecovery, NativeReceiveSource, NativeReceiveState, NativeReceiveStore,
     PersistentDataStore,
 } from './persistentDataStore'
-import { PersistentMutationFencedError } from './saveCoordinator'
-import { isWorkingSetCharacterStub } from './workingSetCatalog'
 
 type PluginState = Parameters<typeof beginReceivePluginFences>[0]
 
@@ -38,6 +35,7 @@ interface ReceiveAttempt {
     assertWanted(): void
     /** The store has been busy for so long that the user has to hear of it. */
     delayed(): void
+    assertRetryState?(state: NativeReceiveState): void
     verifyBaseline(): Promise<void>
     project(state: NativeReceiveState, scope: ReceiveProjectionScope, history: ReceiveHistory): Promise<NativeReceiveEvidence>
 }
@@ -58,29 +56,6 @@ function rejectedCandidate(error: unknown): boolean {
 /** Another connection was committing for longer than the app core waits. The refused call changed nothing. */
 export function storeBusy(error: unknown): boolean {
     return receiveError(error, 'commit-busy', 'library-operation-busy')
-}
-/** What a projection was planned from changed under it, so it has to be planned again. */
-export function isJournalChange(error: unknown): boolean {
-    return error instanceof ConversationJournalConflictError && error.reason === 'journal-changed'
-}
-/** A refusal that no retry changes, because it compares edits and stored rows that both stay as they are. */
-export function isLastingConflict(error: unknown): boolean {
-    return error instanceof ConversationJournalConflictError &&
-        !['journal-changed', 'receive-authority-changed'].includes(error.reason)
-}
-/**
- * What an error that left a receive or a drain asks of this page. Editing may pause only while the store holds rows
- * that the page lacks, so an error that left no operation behind never pauses it.
- * - `again`: nothing was taken over, and the next try starts from the revision the store has then.
- * - `leave`: nothing was taken over. The rows wait for the next receive or drain.
- * - `resume`: the operation is still there, and taking it up again can show its rows beside every edit.
- * - `ask`: its rows cannot be shown beside the page as it is, because the library was replaced or is being replaced.
- */
-export function receiveFailure(error: unknown, pending: boolean): 'again' | 'leave' | 'resume' | 'ask' {
-    const conflict = error instanceof ConversationJournalConflictError ? error.reason : undefined
-    if (!pending) return storeBusy(error) || error instanceof RevisionConflictError || conflict === 'receive-authority-changed' ? 'again' : 'leave'
-    return error instanceof PersistentMutationFencedError ||
-        conflict !== undefined && conflict !== 'journal-changed' ? 'ask' : 'resume'
 }
 const BUSY_NOTICE_MS = 30_000
 /**
@@ -186,8 +161,7 @@ async function projectionScope(options: ReceiveDriverOptions, state: NativeRecei
             return
         }
         scope.characters.add(owner)
-        // A character that is not loaded can be opened before the page is placed.
-        if (kind === 'messages' && (isWorkingSetCharacterStub(live) || live.chats.some(chat => chat.id === field))) {
+        if (kind === 'messages' && live.chats.some(chat => chat.id === field)) {
             let chats = scope.messages.get(owner)
             if (!chats) scope.messages.set(owner, chats = new Set())
             chats.add(field)
@@ -216,8 +190,6 @@ interface Operation {
     owner?: NativeReceiveRecovery
     /** The app core gave the damaged history up. What it changed must still be read again. */
     abandoned?: boolean
-    /** The page shows what it stored, so only the records of the app core are left to settle. */
-    shown?: boolean
     cleaning?: boolean
     uncertainBegin?: boolean
 }
@@ -380,7 +352,6 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 history = 'unread'
             }
             const projection = await whenFree(attempt, () => attempt.project(sealed, scope, history))
-            operation.shown = true
             attempt.assertCurrent()
             owner.state = await whenFree(attempt, () => native.acknowledgeDelivery({ capability, roots, projection }))
             if (!sameReceiveCapability(owner.state.capability, capability) || owner.state.outcome !== outcome ||
@@ -405,62 +376,42 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
         return completion
     }
 
-    const helpingPrior = () => pending !== undefined && (!pending.request || !!pending.owner &&
-        !sameReceiveCapability(pending.request.candidate, pending.owner.state.capability))
-    const prepareRetry = async (assertCurrent: () => void, offline = false) => {
-        if (!pending || pending.abandoned || pending.owner && !producing(pending.owner.state)) return
-        const target = pending.owner ? pending.owner.source : pending.request?.source
-        unresumable = undefined
-        if (target?.mode === 'stored') {
-            const capability = pending.owner?.state.capability ?? pending.request!.candidate
-            const header = await prepareStoredReceive(native, offline ? undefined : target.header, assertCurrent, receive => {
-                if (!sameReceiveCapability(capability, receive.capability)) throw receive.error
-                unresumable = receive
-            })
-            prepared = offline ? header ?? prepared : header
-        }
-    }
-    const retry = async (attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
-        if (!pending) return
-        if (pending.abandoned) return reload(pending.owner!, attempt)
-        if (pending.owner) {
-            const capability = pending.owner.state.capability
-            const exact = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
-            if (!exact) {
-                if (!pending.cleaning) throw new Error('Native receive operation is unavailable')
-                pending = undefined
-                return
-            }
-            pending.owner = exact
-        }
-        try { return await complete(pending, attempt, unresumable) }
-        catch (error) { if (pending) throw error }
-    }
-
     return {
         get pending() { return pending !== undefined },
-        /** Whether the store may hold rows of the pending operation that the page lacks. */
-        get missing() {
-            const owner = pending?.owner
-            return pending !== undefined && !pending.shown &&
-                !(owner && !owner.damaged && ['delivered', 'settled', 'cleanup'].includes(owner.state.phase))
-        },
         /** Whether a receive was ended because it could not go on. */
         get ended() { return ended },
         /** Whether no later sync tells the user about an ended receive. */
         get unreported() { return unreported },
-        get helpingPrior() { return helpingPrior() },
-        prepareRetry: (assertCurrent: () => void) => prepareRetry(assertCurrent),
-        retry,
-        /**
-         * Takes the pending operation up again within the same turn of the save queue, so nothing is fetched for it.
-         * Answers with the completion of the requested receive, and with nothing after another one that was in its way.
-         */
-        async resume(attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> {
-            const requested = !helpingPrior()
-            await prepareRetry(attempt.assertCurrent, true)
-            const completion = await retry(attempt)
-            return requested ? completion : undefined
+        get helpingPrior() { return pending !== undefined && (!pending.request || !!pending.owner &&
+            !sameReceiveCapability(pending.request.candidate, pending.owner.state.capability)) },
+        async prepareRetry(assertCurrent: () => void) {
+            if (!pending || pending.abandoned || pending.owner && !producing(pending.owner.state)) return
+            const target = pending.owner ? pending.owner.source : pending.request?.source
+            unresumable = undefined
+            if (target?.mode === 'stored') {
+                const capability = pending.owner?.state.capability ?? pending.request!.candidate
+                prepared = await prepareStoredReceive(native, target.header, assertCurrent, receive => {
+                    if (!sameReceiveCapability(capability, receive.capability)) throw receive.error
+                    unresumable = receive
+                })
+            }
+        },
+        async retry(attempt: ReceiveAttempt): Promise<void> {
+            if (!pending) return
+            if (pending.abandoned) return reload(pending.owner!, attempt)
+            if (pending.owner) {
+                const capability = pending.owner.state.capability
+                const exact = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
+                if (!exact) {
+                    if (!pending.cleaning) throw new Error('Native receive operation is unavailable')
+                    pending = undefined
+                    return
+                }
+                attempt.assertRetryState?.(exact.state)
+                pending.owner = exact
+            }
+            try { await complete(pending, attempt, unresumable) }
+            catch (error) { if (pending) throw error }
         },
         async run(attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | null> {
             attempt.assertCurrent()
