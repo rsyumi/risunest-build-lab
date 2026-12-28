@@ -33,7 +33,7 @@ import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { createScriptErrorWindow } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { interruptedMessage, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
+import { interruptedMessage, isRequestTooLarge, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -53,6 +53,9 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
+// A limit that is met while the request is written has no stage, or that of the request triggers.
+const refusalName = (category: string, field: string | null, stage: string | null) =>
+    category === 'limit' && field && (!stage || stage === 'request') ? `limit:${field}` : field
 // What the user reads when the app cannot generate this send, at reservation or while the send runs.
 function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
     if (category === 'context-limit') return language.errors.toomuchtoken
@@ -63,7 +66,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     const limited = category === 'limit' || field === 'lua-host-limit'
     if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(field)
+        return unsupportedReplyMessage(refusalName(category, field, stage))
     }
     return null
 }
@@ -1129,6 +1132,11 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
         throw error
     }
     if ('unsupported' in reply) return { refused: reply.unsupported }
-    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
+    if ('failure' in reply) {
+        const { category, field, stage } = reply.failure
+        // A preview fits less than a request does.
+        if (isRequestTooLarge(refusalName(category, field, stage))) return { refused: 'preview-limit' }
+        throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
+    }
     return reply
 }

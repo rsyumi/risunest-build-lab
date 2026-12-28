@@ -5,6 +5,12 @@ const requestSizes = new Set([
     'limit:json-bytes', 'limit:json-values', 'limit:owned-bytes', 'limit:text-units', 'limit:request-size-limit',
     'request-bytes', 'request-body-bytes', 'limit:request-bytes', 'limit:request-body-bytes',
 ])
+// The same of a request that a plugin, a page step or a Lua script has to read.
+const readRequestSizes = new Set(['limit:page-request', 'lua-request-limit'])
+
+// The files that fit in a request, in MB, and in one that something has to read.
+const requestFiles = '90'
+const readRequestFiles = '45'
 
 // The sizes only a reply can pass.
 const replySizes = new Set([
@@ -18,7 +24,7 @@ const longChat = new Set(['limit:history', 'history-limit'])
 
 /** What the app core names in a refusal, as the setting or content the user knows. */
 function part(name: string | null | undefined): string {
-    const [kind] = /^[A-Za-z]+/.exec(name ?? '') ?? []
+    const [, kind] = /^(?:limit:)?([A-Za-z]+)/.exec(name ?? '') ?? []
     switch (kind) {
         case 'lua': return 'Lua'
         case 'cbs': return 'CBS'
@@ -46,9 +52,22 @@ function message(form: 'unsupported' | 'interaction', name: string | null | unde
     return texts[form].replace('{0}', () => part(name))
 }
 
+/** Whether a refusal named `name` is about the size of a request. */
+export function isRequestTooLarge(name?: string | null): boolean {
+    return !!name && (requestSizes.has(name) || readRequestSizes.has(name))
+}
+
+/** What the user reads when a request is too large to be given to a plugin. */
+export function pluginRequestTooLargeMessage(): string {
+    return language.errors.requestTooLarge.replace('{0}', readRequestFiles)
+}
+
 /** What the user reads when the app cannot generate a reply for the reason `name`. */
 export function unsupportedReplyMessage(name?: string | null): string {
-    if (name && requestSizes.has(name)) return language.errors.requestTooLarge
+    if (name && isRequestTooLarge(name)) {
+        return language.errors.requestTooLarge.replace('{0}', readRequestSizes.has(name) ? readRequestFiles : requestFiles)
+    }
+    if (name === 'preview-limit') return language.errors.previewTooLarge
     if (name && replySizes.has(name)) return language.risuNest.nativeGeneration.replyLimit
     return message('unsupported', name)
 }
