@@ -45,6 +45,7 @@ use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, L
 use risunest_ir::writes::Writes;
 use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
+use risunest_regex::runner::Untold;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, LuaSource, SimilaritySearch, TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -644,7 +645,7 @@ struct Handler { trigger: usize, code: Text, low_level: bool }
 struct Listeners { codes: Vec<(Text, bool)>, text: String }
 
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, regex_stopped: Arc<AtomicBool>, cut: DependencyCut, input: Option<Listeners> },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, untold: Untold, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
@@ -754,8 +755,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let patterns = triggers::Patterns::new(None);
-            let regex_stopped = patterns.stopped();
+            let untold = Untold::default();
+            let patterns = triggers::Patterns::new(None).with_untold(&untold);
             let run = TriggerRun::new(trigger, text, counter, patterns, runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls().with_loop_pauses();
             let run = if searches {
@@ -763,7 +764,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                     env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
                 run.with_similarity(search)
             } else { run };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), regex_stopped, cut: runtime.cut.clone(), input: listeners }, records, ran });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), untold, cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
@@ -880,10 +881,10 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
         let Program { work, mut records, ran } = program;
-        let (mut text, mut regex_stopped) = (None, Arc::default());
+        let (mut text, mut untold) = (None, Untold::default());
         let verdict = match work {
-            Work::Trigger { request, run, regex_stopped: stopped, cut, input } => {
-                regex_stopped = stopped;
+            Work::Trigger { request, run, untold: met, cut, input } => {
+                untold = met;
                 match self.trigger(request, *run, cut, &mut records)
                     .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
                     Ok(edited) => { text = edited; Verdict::Whole(None) }
@@ -900,8 +901,7 @@ impl Thread {
         let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
         // TypeScript has sent these by now, so a failure no longer gives the run back.
         self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire),
-            regex_timed_out: regex_stopped.load(Ordering::Relaxed), text,
+        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
             listener_error: self.listener_error.lock().unwrap_or_else(PoisonError::into_inner).clone(), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
@@ -910,6 +910,7 @@ impl Thread {
             Verdict::WithoutMessages(error) if !self.ledger.acted => return Outcome::Declined(failure_name(&error)),
             Verdict::WithoutMessages(error) => { end.failed = Some(failure_name(&error)); false }
         };
+        end.regex_timed_out = untold.tell();
         if !whole { self.rows = None; }
         end.redraw = std::mem::take(&mut self.ledger.redraw);
         let rows = self.rows.take().filter(|rows| *rows != self.run.base().rows);

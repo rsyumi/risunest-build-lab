@@ -171,7 +171,7 @@ export const system = {
         newerData: "Auf diesem Gerät befinden sich Daten einer neueren Version von RisuNest. Aktualisieren Sie die App und versuchen Sie es erneut.",
         requestHeader: "Die Nachricht konnte nicht gesendet werden, da ein Anfrage-Header einen Namen oder Wert enthält, der nicht gesendet werden kann.",
         interaction: "Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
-        receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Versuchen Sie es in Kürze noch einmal. Wenn es weiterhin fehlschlägt, starten Sie die App neu.",
+        receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Verbinden Sie die Synchronisierung erneut oder trennen Sie die Verbindung, und versuchen Sie es dann noch einmal.",
         replyLimit: "Die Antwort konnte nicht vollständig verarbeitet werden, weil sie das Limit überschritten hat, das die App verarbeiten kann.",
     },
     displayRecovery: {
