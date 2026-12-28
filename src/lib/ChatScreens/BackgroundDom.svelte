@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { risuChatParser } from 'src/ts/parser/parser.svelte'
+    import { routesDisplayNatively } from 'src/ts/parser/nativeDisplayRouting'
+    import { risuChatParser } from 'src/ts/text/webParser'
     import { type character } from 'src/ts/storage/database.svelte'
     import { DBState } from 'src/ts/stores.svelte'
     import { moduleBackgroundEmbedding, ReloadGUIPointer, ScriptDisplayRebuildPointer, ScriptDisplayRefreshPointer, selIdState } from 'src/ts/stores.svelte'
@@ -25,14 +26,14 @@
                 >
                     {#snippet children(signal, projection)}
                         <DeferredMarkdown
-                            data={projection?.parsedSource ?? risuChatParser(
+                            data={projection?.parsedSource ?? (routesDisplayNatively('') ? '' : risuChatParser(
                                 (backgroundHTML || '') + '\n' + ($moduleBackgroundEmbedding || ''),
                                 projection ? {
                                     ...projection.context.parserContext,
                                     db: projection.context.parserContext.database,
                                     chara: projection.context.parserContext.character,
                                 } : { chara: currentChar },
-                            )}
+                            ))}
                             root={backgroundRoot}
                             character={currentChar}
                             mode="back"

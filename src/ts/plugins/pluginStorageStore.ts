@@ -1,6 +1,5 @@
 import { PluginStorageObservation, type PluginStorageWriteCheck } from './pluginStorageProtection'
 import {
-    readCurrentRevision,
     type PersistentDataStore,
     type PluginStorageMutation,
     type PluginStorageSummary,
@@ -9,7 +8,6 @@ import {
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { ByteBudgetLru } from '../util/byteBudgetLru'
 import {
-    acquireCurrentRevisionWithRetry,
     withPersistentRevisionLease,
 } from '../storage/persistentRecordIterator'
 import { UNOWNED_PLUGIN_OWNER } from './pluginOwner'
@@ -240,10 +238,7 @@ export function createPluginStorageStore(
     const acquirePinnedPluginStorageLease = async () => {
         const store = getStore()
         await store.open()
-        return acquireCurrentRevisionWithRetry(
-            (revision) => store.acquireRevision(revision),
-            () => readCurrentRevision(store),
-        )
+        return store.acquireCurrentRevision()
     }
 
     const initialize = async (): Promise<void> => {

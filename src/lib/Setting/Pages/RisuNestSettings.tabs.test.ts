@@ -18,6 +18,7 @@ vi.mock('../RisuNest/RisuNestSettingRows.svelte', async () => {
     const groups = new Map<unknown, string>([
         [data.risuNestUiSettingsItems, 'ui'],
         [data.risuNestStreamingSettingsItems, 'streaming'],
+        [data.risuNestMcpSettingsItems, 'mcp'],
     ])
     return { default: (anchor: never, props: { items: unknown }) => Stub(anchor, { name: `rows:${groups.get(props.items)}` }) }
 })
@@ -97,9 +98,9 @@ describe('RisuNest settings tabs', () => {
     })
 
     it.each([
-        ['Windows', desktop, ['update', 'app-image', 'log-viewer']],
-        ['Android', android, ['update', 'android-platform', 'log-viewer']],
-        ['iOS', ios, ['update', 'ios-platform', 'log-viewer']],
+        ['Windows', desktop, ['rows:mcp', 'update', 'app-image', 'log-viewer']],
+        ['Android', android, ['rows:mcp', 'update', 'android-platform', 'log-viewer']],
+        ['iOS', ios, ['rows:mcp', 'update', 'ios-platform', 'log-viewer']],
         ['the web', web, []],
     ] as const)('orders the settings tab with the platform sections for %s', (_name, shape, native) => {
         render(shape)
