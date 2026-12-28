@@ -1,13 +1,13 @@
+import type { OutputPluginDispatch } from '../../request/request'
 import { MCPClientLike } from '../internalmcp'
 import type { MCPTool, MCPToolHandler, RPCToolCallContent } from '../mcplib'
 import { CharacterHandler } from './characters'
 import { ChatHandler } from './chats'
+import type { RisuAccessTarget } from './handler'
 import { ModuleHandler } from './modules'
 
 export class RisuAccessClient extends MCPClientLike {
-  private handlers: MCPToolHandler[]
-
-  constructor() {
+  constructor(private readonly target?: RisuAccessTarget) {
     const additionalServerInfo = `
 <About RisuNest Features>
 Characters are the AI personas that RisuNest users chat with. Fields:
@@ -69,21 +69,24 @@ backgroundEmbedding is an HTML string mainly for custom styling. It can, and mos
     this.serverInfo.instructions =
       "RisuNest Access MCP provides access to RisuNest's features and tools, which is the software currently running on. Use the available tools to interact with RisuNest's functionalities." +
       additionalServerInfo
+  }
 
-    this.handlers = [new CharacterHandler(), new ChatHandler(), new ModuleHandler()]
+  private handlers(signal?: AbortSignal): MCPToolHandler[] {
+    return [new CharacterHandler(signal, this.target), new ChatHandler(signal, this.target), new ModuleHandler(signal)]
   }
 
   async getToolList(): Promise<MCPTool[]> {
     let tools: MCPTool[] = []
-    for (const handler of this.handlers) {
+    for (const handler of this.handlers()) {
       tools = tools.concat(handler.getTools())
     }
     return tools
   }
 
-  async callTool(toolName: string, args: any): Promise<RPCToolCallContent[]> {
+  async callTool(toolName: string, args: any, dispatch?: OutputPluginDispatch): Promise<RPCToolCallContent[]> {
     try {
-      for (const handler of this.handlers) {
+      for (const handler of this.handlers(dispatch?.signal)) {
+        dispatch?.signal.throwIfAborted()
         const result = await handler.handle(toolName, args)
         if (result) {
           return result

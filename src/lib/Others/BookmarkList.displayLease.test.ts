@@ -67,7 +67,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
         },
     }),
 }))
-vi.mock('src/ts/characters', () => ({ getCharImage: async () => '' }))
+vi.mock('src/ts/characters', () => ({ getCharImage: async (loc: string) => loc && `css of ${loc}` }))
 vi.mock('src/ts/util', () => ({
     findCharacterbyId: (id: string) =>
         state.database.characters.find((character) => character.chaId === id),
@@ -388,6 +388,20 @@ test('plain expanded bookmark remains windowed without acquiring complete histor
     await openExpanded()
     await vi.waitFor(() => expect(mounts).toHaveLength(1))
     expect(state.acquireCompleteConversation).not.toHaveBeenCalled()
+})
+
+test('an expanded bookmark shows the picture of its sender and follows a change of it', async () => {
+    prepare(false)
+    const reactive = createBookmarkDisplayDatabase(state.database)
+    state.reactiveDatabase = reactive
+    reactive.current.characters[0].image = 'first.png'
+    await openExpanded()
+    const image = () => target.querySelector<HTMLElement>('[data-bookmark-chat]')?.dataset.image
+    await vi.waitFor(() => expect(image()).toBe('css of first.png'))
+    reactive.current.characters[0].image = 'second.png'
+    await vi.waitFor(() => expect(image()).toBe('css of second.png'))
+    reactive.current.characters[0].image = ''
+    await vi.waitFor(() => expect(image()).toBe(''))
 })
 
 test('failed display lease acquisition renders only an error until retry succeeds', async () => {
