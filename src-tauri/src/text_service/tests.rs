@@ -612,7 +612,7 @@ fn render_markdown(texts: Json, option: &str) -> Result<Vec<Json>, TextFailure> 
         "quotes": {"customQuotes": false, "customQuotesData": null, "unformatQuotes": false, "blockquoteStyling": false},
         "js": {"caseUnicode": null, "segmenter": null},
     })).unwrap();
-    attempt(true, |budget| Ok(markdown::render(&request, budget)?))
+    markdown_of(&request)
         .map(|replies| replies.iter().map(|reply| serde_json::to_value(reply).unwrap()).collect())
 }
 
@@ -660,9 +660,13 @@ fn markdown_renders_a_text_with_a_large_image() {
         // The page sends a style as hex, two characters for each of its own.
         let style = "<risu-style>DATA</risu-style>\n\n**b**";
         let everywhere = " <b>DATA</b> \n$$DATA$$ [DATA](DATA)\n\n```js\nDATA\n```\n\n`DATA`";
+        // Data in short pieces is read whole by every step.
+        let encoded = "**b** <img src=\"data:image/svg+xml,DATA\"> \"q\"";
         let small = "Ab+9/".repeat(200);
-        for (option, source, length) in [("highlight", everywhere, 5000), ("postTranslation", everywhere, 5000), ("inline", everywhere, 5000), ("highlight", image, 4 << 20), ("highlight", style, 17 << 20)] {
-            let large = "xY/0+Zk".repeat(length / 7);
+        for (option, source, piece, length) in [("highlight", everywhere, "xY/0+Zk", 5000), ("postTranslation", everywhere, "xY/0+Zk", 5000),
+            ("inline", everywhere, "xY/0+Zk", 5000), ("highlight", image, "xY/0+Zk", 4 << 20), ("highlight", style, "xY/0+Zk", 17 << 20),
+            ("highlight", encoded, "%3Cpath%20d%3D%22M1%22%2F%3E", 6 << 20)] {
+            let large = piece.repeat(length / piece.len());
             let (asked, html) = shown(option, source, &small);
             let expected = (asked.iter().map(|asked| asked.replace(&small, &large)).collect::<Vec<_>>(), html.replace(&small, &large));
             assert!(expected.1.len() > length, "{option} {length}: {html}");

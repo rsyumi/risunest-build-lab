@@ -239,25 +239,61 @@ const receives = [
             s.way.set('silent')
             const mark = s.mark(), from = Date.now()
             await s.app.launch()
-            await s.ready([['The sync server is unavailable.', 'OK']])
+            await s.ready()
             const startMs = Date.now() - from
             // The new window can cover the other app, and a page that is not seen syncs nothing.
             await s.peer.app.placed?.()
             const calls = s.app.ipc.slice(mark), found = calls.find(({ command }) => command === 'pds_native_receive_recover')?.result
             assert.ok(found?.some(({ state }) => ['admitting', 'producing', 'finalizing'].includes(state.phase)), `the page was open: ${JSON.stringify(found)}`)
-            // The start asks the server once, for up to 30 s. What it does with the page comes before that and needs no server.
+            // The start asks the server and goes on after 4 s without an answer. What it does with the page comes before that and needs no server.
             const asked = calls.findIndex(({ command }) => command === 'server_sync_lww_activate'), ended = calls.findLast(({ command }, index) => index < asked && command === 'pds_native_receive_retire')
             assert.ok(ended, 'the page ends before the start asks the server')
             const pageMs = ended.at - calls[0].at
-            assert.ok(pageMs < 10_000 && startMs < 45_000, `the page took ${pageMs} ms and the start ${startMs} ms`)
+            // The request itself ends after 30 s. A start that waits for it takes longer than that.
+            assert.ok(pageMs < 10_000 && startMs < 15_000, `the page took ${pageMs} ms and the start ${startMs} ms`)
+            // The plugins still wait for the server, and a send for the plugins. A person can load them at once.
+            await until(() => s.do('clickText', 'Load plugins').then(() => true), 'the button that loads the plugins')
+            await until(() => s.app.evaluate(() => __appRun.all('[data-plugin-startup]').length === 0), 'the end of the notice about the plugins')
+            await s.clear()
             const times = await works(s, 'ENDED')
             quick(times)
+            await s.dialog('The sync server is unavailable.', () => s.choose('OK'), 40_000)
+            const toldMs = Date.now() - from
             s.way.set('open')
             await syncNow(s)
             await same(s)
             await s.at('second', 'second-c')
             await imagesOf(s, 'ENDEDPICTURE', 1)
-            return { pageMs, startMs, times }
+            return { pageMs, startMs, times, toldMs }
+        } finally {
+            s.way.set('open')
+            await done()
+        }
+    }],
+    ['19.5 the app ends without sync beside a silent server and keeps what it did not send', async s => {
+        await s.at('long', 'long-b')
+        await quiet(s)
+        const done = s.expect()
+        try {
+            s.way.set('silent')
+            const { message } = await s.conversation('long', 'long-b'), index = message.length - 2, text = 'UNSENTEDITED just before the end.'
+            await editMessage(s, index, text, 'long', 'long-b')
+            const ended = s.app.close()
+            ended.catch(() => {})
+            await s.dialog('Synchronization is taking longer than usual.', () => s.choose('Exit without syncing'))
+            const from = Date.now()
+            await ended
+            const endMs = Date.now() - from
+            // A request that waits for the server ends after 30 s.
+            assert.ok(endMs < 10_000, `the app took ${endMs} ms to end`)
+            s.way.set('open')
+            await s.app.launch()
+            await s.ready()
+            await s.peer.app.placed?.()
+            assert.equal((await s.conversation('long', 'long-b')).message[index].data, text, 'the edit is still there')
+            await syncNow(s)
+            await same(s)
+            return { endMs }
         } finally {
             s.way.set('open')
             await done()
