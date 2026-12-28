@@ -33043,6 +33043,12 @@
       "sha256": "d6a96c1cba53fdc96d9808a4966982565eb6405212a8dafb177903b3c4217173"
     },
     {
+      "path": "tests/browser/zzv/fix2.txt",
+      "mode": "100644",
+      "bytes": 202780,
+      "sha256": "0a5b35446f6826de5c45bda72c97a4ad330efc6e30d20770d547bfcd35a0e6ca"
+    },
+    {
       "path": "tests/browser/zzv/head.txt",
       "mode": "100644",
       "bytes": 202426,
