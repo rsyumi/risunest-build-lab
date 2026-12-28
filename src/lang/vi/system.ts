@@ -185,6 +185,16 @@ export const system = {
         notice: "Đã tắt “Sửa đổi hiển thị” và mở cuộc trò chuyện.",
         turnBackOn: "Bật lại",
     },
+    receiveConflict: {
+        title: "Thay đổi cuộc trò chuyện chưa được lưu",
+        unsaved: "Các thay đổi của cuộc trò chuyện này chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
+        archived: "Nhân vật này đã được lưu trữ. Các thay đổi của cuộc trò chuyện đang mở chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
+        copyHelp: "Lưu cuộc trò chuyện chưa được lưu thành nhân vật và cuộc trò chuyện mới.",
+        saveCopy: "Lưu thành nhân vật mới",
+        discard: "Bỏ thay đổi",
+        discardConfirm: "Bỏ các thay đổi chưa lưu của cuộc trò chuyện và tải dữ liệu hiện tại?",
+        failed: "Không thể hoàn tất thao tác. Hãy chọn thao tác để thử lại.",
+    },
     localSaveFailure: {
         failed: "Không thể lưu thay đổi. Hãy thử lưu lại trước khi thoát ứng dụng.",
         invalid: "Không thể lưu dữ liệu: {0}. Hãy kiểm tra dữ liệu này rồi thử lưu lại.",
