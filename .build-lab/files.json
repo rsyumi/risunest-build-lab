@@ -35775,8 +35775,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 13939,
-      "sha256": "d257a1156b1812e61cfdad0fccf573bb27ebd7d1f75b6dc11467de08ee1dc62a"
+      "bytes": 14221,
+      "sha256": "218ea156b3a0a36756f0bb136a87f4eafd9a73764122340d2b9c6be2d0c81788"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",

@@ -136,9 +136,15 @@ async function recover(session) {
     session.plans.length = 0
     session.provider.release()
     const done = session.expect()
+    const reloaded = async one => {
+        await one.app.reload()
+        await one.ready()
+    }
     try {
-        await session.app.reload()
-        await session.ready()
+        for (const one of [session, session.peer]) if (one?.app.child) {
+            // A reply that ends beside the reload can pause the new page, and the next reload ends that.
+            await reloaded(one).catch(() => reloaded(one))
+        }
         await done()
     } catch (error) { console.log(`       not recovered: ${describe(error)}`) }
 }
