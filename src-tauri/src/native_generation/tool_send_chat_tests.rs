@@ -565,6 +565,43 @@ async fn graphmem_stop_preserves_write() {
     }
 }
 
+// Another writer, such as a button's model call, adds an entry while the reply that wrote its own waits for its next round.
+#[tokio::test]
+async fn review_a_stopped_send_keeps_the_entry_of_another_writer() {
+    use crate::persistent_store::{UnitMutation, WorkingSetCommit};
+    let mut found = Vec::new();
+    for (streaming, other, stored_stop) in [(true, true, true), (true, true, false), (false, true, true), (true, false, true)] {
+        let first = if streaming { graphmem_stream() } else { graphmem_calls(false) };
+        let server = serve(vec![first, Reply::HoldHeaders]).await;
+        let mut db = graphmem_database(&server.origin);
+        db["useStreaming"] = json!(streaming);
+        db["characters"][0]["chats"][0]["scriptstate"]["$graphmem_graph"] = json!("[]");
+        let mut harness = setup_database(db);
+        let ready = prepare(&mut harness, &server.origin).await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        follow_up_sent(&server).await;
+        if other {
+            let mut variables = harness.conversation()["scriptstate"].clone();
+            variables["$graphmem_graph"] = json!(r#"[{"name":"script","summary":"s","connections":[]}]"#);
+            let key = serde_json::from_value(json!(r#"["conversation","character","conversation","scriptstate"]"#)).unwrap();
+            harness.store.commit(&WorkingSetCommit { expected_revision: harness.store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: variables }]), ..Default::default() }).unwrap();
+        }
+        if stored_stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+        else { assert!(matches!(owner::signal(&owner::scope(&harness.store).unwrap(), &ticket, CancelReason::User), owner::Presence::Live)); }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+        let graph: Value = serde_json::from_str(harness.conversation()["scriptstate"]["$graphmem_graph"].as_str().unwrap()).unwrap();
+        let names: Vec<String> = graph.as_array().unwrap().iter().map(|entry| entry["name"].to_string()).collect();
+        found.push((streaming, other, stored_stop, names));
+    }
+    println!("REVIEW send: {found:?}");
+    for (streaming, other, stored_stop, names) in found {
+        assert_eq!(names.iter().any(|name| name.contains("script")), other, "streaming={streaming} stored_stop={stored_stop}: {names:?}");
+    }
+}
+
 fn rpc(result: Value) -> Reply {
     Reply::Respond { status: "200 OK", body: serde_json::to_vec(&json!({"jsonrpc":"2.0","result":result})).unwrap() }
 }
@@ -975,6 +1012,22 @@ async fn a_remote_tool_over_the_text_limit_fails_before_another_request() {
     assert_eq!(last["method"], "tools/call");
     assert_eq!(harness.messages(), original);
     assert!(harness.conversation()["toolCalls"].get("call_remote").is_none());
+}
+
+#[tokio::test]
+async fn a_chat_reply_offers_no_tools_with_its_switch_off() {
+    let server = serve(vec![chat_reply(json!({"role":"assistant","content":"No roll."}))]).await;
+    let (first, dice) = case("dice");
+    let mut db = database(&first, &dice, &server.origin);
+    db["risunestMcpChat"] = json!(false);
+    let mut harness = setup_database(db);
+    let ready = prepare(&mut harness, &server.origin).await;
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let [request] = server.requests().try_into().unwrap_or_else(|requests: Vec<_>| panic!("{} requests", requests.len()));
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert!(body.get("tools").is_none(), "{body}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "No roll.");
 }
 
 #[tokio::test]
