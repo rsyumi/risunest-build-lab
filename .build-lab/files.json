@@ -32481,8 +32481,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 9927,
-      "sha256": "37024bcab576b0e9b852db1d1102010320f92805670bec91be182a7200051b93"
+      "bytes": 13448,
+      "sha256": "ad9eb85e4bb3aad311b297847d7afd8afba5d23c2dfdf52283ab84d7ee6fd7a1"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -32499,8 +32499,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 4197,
-      "sha256": "ee9d75c33800fb6f217d8ef6b5ca876313f80e5f33fcfaa8554540dac1c771c5"
+      "bytes": 4737,
+      "sha256": "514cf4915c970f8feecffcefb9a9b1b1cb33d9bde61e68c341fa1fe4aea79598"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",

@@ -156,6 +156,74 @@ for (const { name, change } of [
     expect(errors).toEqual([])
 })
 
+const narrower = async (page: Page) => {
+    await page.addStyleTag({ content: '@media (max-width: 600px) { [data-message] { height: 450px !important } }' })
+    await page.setViewportSize({ width: 520, height: 700 })
+}
+const grown = (page: Page) => page.locator('[data-message="28"]').evaluate(element => { element.style.height = '600px' })
+for (const { prior, up, name, change } of [
+    { prior: 'opened again', up: 0, name: 'the list gets narrower', change: narrower },
+    { prior: 'opened again', up: 0, name: 'a message grows', change: grown },
+    { prior: 'opened again', up: 20, name: 'the list gets narrower', change: narrower },
+    { prior: 'swiped', up: 0, name: 'the list gets narrower', change: narrower },
+]) test(`the end of a chat that was ${prior} stays in view when ${name} (${up} px above the end)`, async ({ page }) => {
+    const errors = await open(page)
+    await scrollToEnd(page)
+    if (up) {
+        await page.mouse.wheel(0, -up)
+        await expect.poll(() => position(page)).toBe(-up)
+        await wheelRest(page)
+    }
+    if (prior === 'swiped') await page.evaluate(() => window.chatPlace.replaceLast('reply', 200))
+    else await page.evaluate(() => window.chatPlace.reopen())
+    await expect(page.locator('[data-message="29"]')).toHaveText(prior === 'swiped' ? '200' : '300')
+    await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
+    await wheelRest(page)
+    const size = () => page.evaluate(() => window.chatPlace.list.scrollHeight)
+    const before = await size()
+    await change(page)
+    await expect.poll(size).toBeGreaterThan(before)
+    await wheelRest(page)
+    expect(await position(page)).toBe(0)
+    expect(errors).toEqual([])
+})
+
+test('a reader just above the end stays there when the input grows before another commit', async ({ page }) => {
+    const errors = await open(page)
+    await scrollToEnd(page)
+    await page.mouse.wheel(0, -20)
+    await expect.poll(() => position(page)).toBe(-20)
+    await wheelRest(page)
+    await page.evaluate(() => window.chatPlace.growInput(200))
+    await wheelRest(page)
+    await page.evaluate(() => window.chatPlace.remove(3))
+    await expect(page.locator('[data-message="29"]')).toHaveCount(0)
+    await wheelRest(page)
+    expect(await position(page)).toBe(-20)
+    expect(errors).toEqual([])
+})
+
+// Nobody has scrolled since the chat was opened.
+for (const again of [false, true]) for (const change of ['swiped to', 'followed by']) test(`the last message of a chat that was opened${again ? ' again' : ''} is ${change} a long one`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setViewportSize({ width: 800, height: 700 })
+    await page.goto('/chatPlace.html')
+    const last = page.locator('[data-message="29"]')
+    await expect(last).toHaveText('300')
+    if (again) await page.evaluate(() => window.chatPlace.reopen())
+    await expect(last).toHaveText('300')
+    await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
+    await wheelRest(page)
+    const place = await top(page, 28)
+    if (change === 'swiped to') await page.evaluate(() => window.chatPlace.replaceLast('reply', 1500))
+    else await page.evaluate(() => window.chatPlace.append('reply', 1500))
+    await expect(page.getByText('1500', { exact: true })).toHaveCount(1)
+    await wheelRest(page)
+    expect(Math.abs(await top(page, 28) - place)).toBeLessThan(1)
+    expect(errors).toEqual([])
+})
+
 // A reply that is higher than the list when the keyboard opens would start above it.
 for (const height of [150, 900]) test(`a new last message starts on the screen when the keyboard opened after one of ${height} px was removed`, async ({ page }) => {
     const errors = await open(page)
