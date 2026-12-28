@@ -9,7 +9,7 @@ import type {
     PersistentDataRuntime,
     PersistentDestructiveReplacementFence,
 } from './storage/persistentDataRuntime'
-import { RevisionConflictError, type CharacterDetail } from './storage/persistentDataStore'
+import type { CharacterDetail } from './storage/persistentDataStore'
 import { omitShownConversationDefaults, omitShownDefaults } from './storage/shownDefaults'
 import {
     copyPinnedConversationBranch,
@@ -74,7 +74,6 @@ function requireCurrentTarget(
 
 export async function createCapturedConversationBranch(
     options: CreateCapturedConversationBranchOptions,
-    retries = 3,
 ): Promise<boolean> {
     try {
         requireCurrentTarget(options.target, options.context)
@@ -165,10 +164,6 @@ export async function createCapturedConversationBranch(
         })
     } catch (error) {
         if (error instanceof CapturedConversationBranchStaleError) return false
-        // A received page or a save came in between. Before the fence is held nothing is stored, so copy again from there.
-        if (!fence && error instanceof RevisionConflictError && retries > 0) {
-            return createCapturedConversationBranch(options, retries - 1)
-        }
         throw error
     } finally {
         fence?.release()

@@ -86,6 +86,7 @@
 		3255A339DDEA4F848AF1B3AC /* spool.rs */ = {isa = PBXFileReference; path = spool.rs; sourceTree = "<group>"; };
 		326DAF9794B1211F8B61E7CD /* error.rs */ = {isa = PBXFileReference; path = error.rs; sourceTree = "<group>"; };
 		32C22C8C74B8622F67E3D2EA /* character_charx_export.rs */ = {isa = PBXFileReference; path = character_charx_export.rs; sourceTree = "<group>"; };
+		3508C99574EEE04880B3475E /* regex_shadow.rs */ = {isa = PBXFileReference; path = regex_shadow.rs; sourceTree = "<group>"; };
 		357965B02A26AB2E285C4300 /* server_sync_journal.rs */ = {isa = PBXFileReference; path = server_sync_journal.rs; sourceTree = "<group>"; };
 		36C563ECDCC59F70E8C358FD /* server_sync_outbox.rs */ = {isa = PBXFileReference; path = server_sync_outbox.rs; sourceTree = "<group>"; };
 		396F9463EF502333521E7509 /* asset_alias_tests.rs */ = {isa = PBXFileReference; path = asset_alias_tests.rs; sourceTree = "<group>"; };
@@ -642,6 +643,7 @@
 				97E9DC9EC2C1E7A1C265E6F9 /* persistent_commit_raw.rs */,
 				5EAE2747379B48BD6B2BC20E /* persistent_commit_transport.rs */,
 				666BF71319C9190F4C6B8F63 /* publication_upload.rs */,
+				3508C99574EEE04880B3475E /* regex_shadow.rs */,
 				41938EE1FC55EA505349324C /* trust_boundary.rs */,
 				5E18E7D6C678B9A1E98646D5 /* windows_appearance.rs */,
 				6DB7C4C19E421D4049973F3E /* app_data_root */,

@@ -19,7 +19,6 @@ import {
     type PersistentConversationReadDependencies,
 } from './storage/persistentConversationRead'
 import type { PersistentRevisionLease } from './storage/persistentDataStore'
-import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from './storage/nativePersistentExport'
 import { releasePersistentRevisionLease } from './storage/persistentRecordIterator'
 import type { WindowedConversationPersistenceAuthority } from './storage/saveCoordinator'
 
@@ -251,7 +250,6 @@ export async function openChatScreenshotSourceLease(
             chatId: snapshot.chatId,
             revision: snapshot.revision,
             totalTurns: snapshot.totalTurns,
-            nativeLease: hasNativePersistentRevisionLease(lease) ? lease[nativePersistentRevisionLease] : undefined,
             async readRange(startIndex, limit, readSignal) {
                 assertNotAborted(readSignal)
                 const result = await lease.readConversationWindow({

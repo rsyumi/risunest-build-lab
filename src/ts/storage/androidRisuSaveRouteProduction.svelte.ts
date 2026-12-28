@@ -12,7 +12,6 @@ import {
     getAndroidSafExportStatus,
     isAndroidSafDestinationRequestActive,
     isAndroidSafFileJobsEnabled,
-    isAndroidPresetPickerDestination,
     listenAndroidSafDestinationEvents,
     listenAndroidSpoolBatches,
     type AndroidSpoolBatch,
@@ -73,13 +72,6 @@ export function createAndroidSpoolBatchRouter(
         const setupDone = routing.firstSetupDone()
         setupDone.catch(() => {})
         const routed = queue.then(async () => {
-            // Recovered picker failures can arrive alongside unrelated Open-With files.
-            const presetFailures = batch.failures.filter((failure) => isAndroidPresetPickerDestination(failure.importDestination))
-            if (presetFailures.length) {
-                await routing.dispatch({ requestId: batch.requestId, ready: [], failures: presetFailures })
-                batch.failures = batch.failures.filter((failure) => !presetFailures.includes(failure))
-                if (!batch.ready.length && !openedFiles.length && !batch.failures.length) return
-            }
             if (!await setupDone) {
                 // Opened or shared while onboarding is on screen: not imported, and their copies are let go.
                 for (const source of batch.ready) if (!source.importDestination) void routing.discard(source)
@@ -148,32 +140,17 @@ export async function dispatchAndroidOpenedSpoolBatch(
     dependencies: AndroidOpenedSpoolDispatchDependencies,
     handledCharacterTokens?: Set<string>,
 ): Promise<void> {
-    const contentSources: AndroidSpoolReady[] = []
-    const restoreSources: AndroidSpoolReady[] = []
-    const interrupted: AndroidSpoolFailure[] = []
-    for (const source of batch.ready) {
-        if (isAndroidPresetPickerDestination(source.importDestination)) {
-            if (handledCharacterTokens?.has(source.token)) continue
-            handledCharacterTokens?.add(source.token)
-            const discarded = await discardAndroidSafSource(source.token).catch(() => false)
-            interrupted.push({ displayName: source.displayName, code: discarded ? 'import-interrupted' : 'cleanup-failed' })
-        } else if (isAndroidNativeContentSpool(source)) {
-            if (!handledCharacterTokens?.has(source.token)) contentSources.push(source)
-        } else {
-            restoreSources.push(source)
-        }
-    }
-    const contentFailures = batch.failures.filter((failure) =>
-        !isAndroidPresetPickerDestination(failure.importDestination) && isAndroidNativeContentSpool(failure))
+    const contentSources = batch.ready.filter((source) =>
+        isAndroidNativeContentSpool(source) && !handledCharacterTokens?.has(source.token))
+    const contentFailures = batch.failures.filter(isAndroidNativeContentSpool)
     const batched = contentSources.length + contentFailures.length > 1
     // Backups keep their own restore, which runs before the content files.
     await dependencies.enqueueRestore({
         ...batch,
-        ready: restoreSources,
-        failures: [
-            ...batch.failures.filter((failure) => !batched || !contentFailures.includes(failure)),
-            ...interrupted,
-        ],
+        ready: batch.ready.filter((source) => !isAndroidNativeContentSpool(source)),
+        failures: batched
+            ? batch.failures.filter((failure) => !isAndroidNativeContentSpool(failure))
+            : batch.failures,
     })
     for (const source of contentSources) handledCharacterTokens?.add(source.token)
     if (batched) {
@@ -278,11 +255,6 @@ async function openedPreparedContentDependencies(): Promise<AndroidOpenedPrepare
     }
 }
 
-// A preset pick the app lost before it finished is not imported from the opened files.
-async function discardInterruptedPresetSpool(source: AndroidSpoolReady): Promise<void> {
-    if (!await discardAndroidSafSource(source.token)) throw new NativeFileJobError('discard-failed', 'Interrupted preset source cleanup failed')
-}
-
 export async function importAndroidContentSpoolBatch(
     sources: AndroidSpoolReady[],
     failures: AndroidSpoolFailure[],
@@ -292,10 +264,6 @@ export async function importAndroidContentSpoolBatch(
         openedPreparedContentDependencies(),
     ])
     return await importOpenedAndroidContentSpools(sources, failures, async (source, context) => {
-        if (isAndroidPresetPickerDestination(source.importDestination)) {
-            await discardInterruptedPresetSpool(source)
-            return null
-        }
         const result = await importAndroidOpenedPreparedContent(
             source,
             dependencies,
@@ -308,10 +276,6 @@ export async function importAndroidContentSpoolBatch(
 export async function importAndroidCharacterSpool(
     source: AndroidSpoolReady,
 ): Promise<NativeAndroidCharacterSpoolResult<string>> {
-    if (isAndroidPresetPickerDestination(source.importDestination)) {
-        await discardInterruptedPresetSpool(source)
-        return { kind: 'declined' }
-    }
     const { androidSpoolReplayDestination, importReplayedAndroidContentSpool } = await import(
         './androidContentPicker'
     )
