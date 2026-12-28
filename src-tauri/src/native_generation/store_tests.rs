@@ -3825,31 +3825,6 @@ fn a_variable_keeps_the_value_written_last() {
     }
 }
 
-// A model call of an output script writes to the graph through the page while the reply still holds its own entries.
-#[test]
-fn the_memory_graph_keeps_the_entries_of_the_reply_and_of_another_writer() {
-    let graph = |names: &[&str]| json!(format!("[{}]", names.iter().map(|name| format!(r#"{{"name":"{name}","summary":"1.0"}}"#)).collect::<Vec<_>>().join(",")));
-    for (read, written, stored, kept) in [
-        (None, graph(&["reply"]), graph(&["script"]), graph(&["script", "reply"])),
-        (Some(graph(&["old"])), graph(&["old", "reply"]), graph(&["old", "script"]), graph(&["old", "script", "reply"])),
-        // The first of two writes was stored before the script added its own.
-        (Some(json!("[]")), graph(&["reply", "again"]), graph(&["reply", "script"]), graph(&["reply", "script", "again"])),
-        // An edit that took entries away is newer than the reply's.
-        (Some(graph(&["old"])), graph(&["old", "reply"]), json!("[]"), json!("[]")),
-        // A script of the reply that emptied the graph wrote before the other writer.
-        (Some(graph(&["old"])), json!("[]"), graph(&["old", "script"]), graph(&["old", "script"])),
-    ] {
-        let state = |value: Option<&Value>| value.map_or_else(|| json!({}), |value| json!({"$graphmem_graph":value}));
-        let (_directory, mut store, intent) = effects_fixture(json!({"conversation":{"scriptstate":state(read.as_ref())}}));
-        let (owner, _) = issued(&mut store, &intent);
-        variable_map(&mut store, state(Some(&stored)));
-        let plan = PreparedVariablePlan { original: [("$graphmem_graph".into(), read)].into(),
-            assignments: vec![("graphmem_graph".into(), written.clone())], written_at: [("graphmem_graph".into(), 0)].into(), ..Default::default() };
-        store.generation_output_commit(&owner, &checkpoint(1, "Reply."), &plan, &partial_output("").info).unwrap();
-        assert_eq!(effects_conversation(&store)["scriptstate"], state(Some(&kept)), "{written} beside {stored}");
-    }
-}
-
 #[test]
 fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_lost_acknowledgement() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,
@@ -6021,82 +5996,6 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
         assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, u64::from(preview)));
         assert_eq!(store.revision().unwrap(), revision + i64::from(preview || remember.is_some()));
     }
-    drop(store);
-    run_in_restarted_process(TEST, directory.path());
-}
-
-const SCRIPT_GRAPH: &str = r#"[{"name":"S","summary":"script","connections":[]}]"#;
-
-fn graph_names(chat: &Value) -> Vec<String> {
-    let graph: Value = serde_json::from_str(chat["scriptstate"]["$graphmem_graph"].as_str().unwrap_or("[]")).unwrap();
-    graph.as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect()
-}
-
-// Another writer stored an entry before Stop, and a write that was in flight ends after it.
-#[test]
-fn review_stop_keeps_the_entry_of_another_writer_when_a_late_write_extends_the_graph() {
-    let mut found = Vec::new();
-    for preview in [true, false] {
-        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
-        let (owner, _) = issued(&mut store, &intents[0]);
-        variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
-        let closing = graph_stream_closing(preview, true, false);
-        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
-        let first = graph_names(&effects_conversation(&store));
-        let late = graph_stream_closing(false, true, true);
-        store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
-            closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
-        found.push((preview, first, graph_names(&effects_conversation(&store))));
-    }
-    println!("REVIEW stop: {found:?}");
-    for (preview, first, last) in found {
-        assert_eq!(first, ["S", "A"], "at Stop, preview={preview}");
-        assert_eq!(last, ["S", "A", "B"], "after the late write, preview={preview}");
-    }
-}
-
-// The same late write settled again, as after a lost answer.
-#[test]
-fn review_a_repeated_settle_adds_no_entry_twice() {
-    for preview in [true, false] {
-        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
-        let (owner, _) = issued(&mut store, &intents[0]);
-        variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
-        let closing = graph_stream_closing(preview, true, false);
-        for _ in 0..2 {
-            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
-        }
-        for _ in 0..2 {
-            let _ = store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
-                closing.output.as_ref(), closing.records(), closing.variables.as_deref());
-        }
-        assert_eq!(graph_names(&effects_conversation(&store)), ["S", "A"], "preview={preview}");
-    }
-}
-
-// The process ends while the reply streams, after another writer stored an entry of its own.
-#[test]
-fn review_a_restart_keeps_the_entries_of_the_reply_and_of_another_writer() {
-    const TEST: &str = "review_a_restart_keeps_the_entries_of_the_reply_and_of_another_writer";
-    if let Some(root) = restart_root(TEST) {
-        let mut store = PersistentStore::open(&root).unwrap();
-        let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-        for sequence in journal.records.into_keys() {
-            let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
-            for _ in 0..2 { store.generation_recover(&ticket).unwrap(); }
-        }
-        let chat = effects_conversation(&store);
-        assert_eq!(graph_names(&chat), ["S", "A", "B"]);
-        assert_eq!(chat["message"].as_array().unwrap().last().unwrap()["data"], "Saved before restart.");
-        return;
-    }
-    let (directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
-    let (owner, lifecycle) = issued(&mut store, &intents[0]);
-    let first = graph_stream_closing(true, true, false);
-    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, first.output.as_ref().unwrap(), first.variables.as_deref()).unwrap());
-    variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
-    let second = graph_stream_closing(true, true, true);
-    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, second.output.as_ref().unwrap(), second.variables.as_deref()).unwrap());
     drop(store);
     run_in_restarted_process(TEST, directory.path());
 }

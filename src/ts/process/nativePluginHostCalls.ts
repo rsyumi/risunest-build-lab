@@ -584,9 +584,9 @@ export function previewHook(preview: NativePreviewHost, call: NativeHostCall): b
     return call.kind === 'replacerBeforeRequest' && !!preview.beforeRequest && call.mode === 'model'
 }
 
-/** The page calls of a start trigger and the listing of page tools. The request that a preview shows never runs a tool. */
+/** The page calls of a start trigger and the listing of page tools. A preview never runs a tool. */
 export function previewPageCall(call: NativeHostCall): boolean {
-    if (call.kind === 'mcp') return call.action !== 'call' || !!call.preparing
+    if (call.kind === 'mcp') return call.action !== 'call'
     // Native marks no dialog as `preparing`.
     return call.kind === 'dialog'
         || !!call.preparing && (call.kind === 'image' || call.kind === 'luaAvatar' || call.kind === 'storeInlay')
@@ -599,7 +599,7 @@ export interface NativePluginHostOptions {
     providerPins?: typeof pluginV2.providers
     /** Resolve the main provider response type before forwarding its first answer. */
     onProviderStart?(): (streaming: boolean) => void
-    /** The conversation whose MCP entries this page serves. Only the page that initiated Send may serve them. */
+    /** Only the page that initiated Send may serve its MCP entries. */
     target?: Readonly<{ characterId: string; conversationId: string }>
     pageLost?: boolean
     igpPrimary?(messageId: string, outputHash: string, signal: AbortSignal): Promise<void>
@@ -614,8 +614,6 @@ export interface NativePluginHostOptions {
     bufferedProviders?: true
     /** Serves the tools of `internal:risuai` to a request that no conversation owns. */
     risuAccess?: boolean
-    /** Serves the tools of the modules to a request of the page, whose `target` is missing without an open conversation. */
-    moduleTools?: boolean
     /** Runs before each call into plugin code. A rejection ends the host. */
     beforePlugin?(): Promise<void>
     /** Adopt buffered Lua edits or a preceding choice and return a live ownership check for the handler. */

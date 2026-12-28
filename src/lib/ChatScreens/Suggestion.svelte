@@ -110,7 +110,6 @@
 
             const rq2 = await requestChatData({
                 nativeAux: true,
-                toolUse: 'suggestion',
                 formated: promptbody,
                 bias: {},
                 currentChar : currentChar as character,
