@@ -11,8 +11,6 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
 
 /// Applies platform verification to a builder another component created.
 pub(crate) fn apply(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    #[cfg(test)]
-    let builder = builder.dns_resolver(loopback::resolver());
     #[cfg(not(target_os = "android"))]
     {
         builder.use_native_tls()
@@ -29,8 +27,6 @@ pub(crate) fn apply(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 /// A blocking client builder whose servers are verified by the platform.
 pub(crate) fn blocking_client_builder() -> reqwest::blocking::ClientBuilder {
     let builder = reqwest::blocking::Client::builder();
-    #[cfg(test)]
-    let builder = builder.dns_resolver(loopback::resolver());
     #[cfg(not(target_os = "android"))]
     {
         builder.use_native_tls()
@@ -56,79 +52,6 @@ pub(crate) fn websocket_connector() -> Option<tokio_tungstenite::Connector> {
     {
         android::websocket_config()
             .map(|config| tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(config)))
-    }
-}
-
-/// Keeps the requests of a test on this machine.
-#[cfg(test)]
-pub(crate) mod loopback {
-    use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-    use std::{
-        io::Write,
-        net::{Ipv4Addr, SocketAddr},
-        sync::{Arc, Once},
-    };
-
-    /// `localhost` and the names that are reserved for it or for nobody.
-    fn is_local_name(name: &str) -> bool {
-        !name.contains('.')
-            || [".localhost", ".test", ".invalid", ".example"]
-                .iter()
-                .any(|end| name.ends_with(end))
-    }
-
-    pub(crate) fn assert_local(url: &url::Url) {
-        let local = match url.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            Some(url::Host::Domain(name)) => is_local_name(name),
-            None => true,
-        };
-        if !local {
-            refuse(url.host_str().unwrap_or_default());
-        }
-    }
-
-    extern "C" {
-        fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
-        fn _exit(code: std::ffi::c_int) -> !;
-    }
-
-    extern "C" fn fail_the_run() {
-        unsafe { _exit(101) }
-    }
-
-    /// A caller can take the panic for a failed request and its test can still pass, so the run fails at its end too.
-    fn refuse(host: &str) -> ! {
-        static FAIL_THE_RUN: Once = Once::new();
-        FAIL_THE_RUN.call_once(|| assert_eq!(unsafe { atexit(fail_the_run) }, 0));
-        let message = format!("a test may only reach a loopback server: {host}");
-        let thread = std::thread::current();
-        // The harness does not capture this handle, so the line also shows for a test that passes.
-        let _ = writeln!(std::io::stderr(), "{message} ({})", thread.name().unwrap_or("unnamed"));
-        panic!("{message}");
-    }
-
-    struct Loopback;
-
-    impl Resolve for Loopback {
-        fn resolve(&self, name: Name) -> Resolving {
-            let host = name.as_str();
-            let answer: Result<Addrs, Box<dyn std::error::Error + Send + Sync>> =
-                if host == "localhost" || host.ends_with(".localhost") {
-                    Ok(Box::new(std::iter::once(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))))
-                } else if is_local_name(host) {
-                    Err(format!("a test may only reach a loopback server: {host}").into())
-                } else {
-                    refuse(host)
-                };
-            Box::pin(std::future::ready(answer))
-        }
-    }
-
-    /// Answers `localhost` only. A name that a test maps with `resolve` does not get here.
-    pub(crate) fn resolver() -> Arc<impl Resolve> {
-        Arc::new(Loopback)
     }
 }
 
@@ -315,34 +238,6 @@ mod tests {
             .unwrap_err();
         assert!(platform_store_refused(&error), "{error:?}");
         endpoint.server.join().unwrap();
-    }
-
-    #[test]
-    fn a_test_reaches_only_this_machine() {
-        const REFUSED: &str = "RISUNEST_TEST_REFUSED_HOST";
-        let runtime = runtime();
-        let client = client_builder().no_proxy().build().unwrap();
-        if std::env::var_os(REFUSED).is_some() {
-            let sent = std::panic::AssertUnwindSafe(|| {
-                runtime.block_on(client.get("http://outside.example.com/").send())
-            });
-            assert!(std::panic::catch_unwind(sent).is_err());
-            return;
-        }
-        let error = runtime
-            .block_on(client.get("http://storage.invalid/").send())
-            .unwrap_err();
-        assert!(format!("{error:?}").contains("a loopback server: storage.invalid"), "{error:?}");
-        // The caller above swallows the refusal, and its run still fails.
-        let run = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "platform_tls::tests::a_test_reaches_only_this_machine"])
-            .env(REFUSED, "1")
-            .output()
-            .unwrap();
-        let (passed, refused) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-        assert!(passed.contains("1 passed"), "{passed}{refused}");
-        assert!(refused.contains("a loopback server: outside.example.com"), "{refused}");
-        assert_eq!(run.status.code(), Some(101));
     }
 
     #[test]

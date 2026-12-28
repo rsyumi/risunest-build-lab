@@ -1,13 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { nativeAssetByteSender, type NativeByteInvoke } from './nativeAssetByteTransport'
 import { rendererDocument } from './rendererDocument'
-import { ImageFormatError, imageFormats } from '../media/imageFormats'
 
 import {
     defaultInlayEncodeOptions,
     normalizeInlayEncodeOptions,
     type BlobReadOptions,
-    type SelectedAssetSource,
     type InlayBlobMetadata,
     type InlayEncodeFormat,
 } from './blobStore'
@@ -147,32 +145,6 @@ export async function beginCasJob(
         await invokeCommand('asset_cas_job_begin', { kind, document: rendererDocument() }),
         'Native CAS job begin',
     )
-}
-
-export class SelectedAssetReadError extends Error {}
-
-async function prepareSelectedAsset(sessionId: string, source: SelectedAssetSource, invokeCommand: InvokeCommand) {
-    const result = await invokeCommand('asset_cas_job_prepare_selected', {
-        sessionId,
-        document: rendererDocument(),
-        path: source.path,
-        name: source.name,
-        bytes: source.bytes,
-        image: source.image,
-    }).catch(error => {
-        if (error === 'unsupported-image') throw new ImageFormatError('unsupported')
-        if (error === 'damaged-image') throw new ImageFormatError('damaged')
-        if (typeof error === 'string' && error.startsWith('selected-file-read:')) {
-            throw new SelectedAssetReadError(error.slice('selected-file-read:'.length).trim())
-        }
-        throw error
-    }) as { prepared: unknown; imageExt: string | null }
-    const prepared = preparedPayload(result.prepared, 'Native selected asset')
-    if (source.bytes !== undefined && source.bytes !== prepared.byteSize) throw new SelectedAssetReadError('Selected file size changed')
-    if (result.imageExt === null ? source.image : !imageFormats.some(format => format.ext === result.imageExt)) {
-        throw new TypeError('Invalid selected image format')
-    }
-    return { prepared, imageExt: result.imageExt }
 }
 
 export async function prepareCasObject(
@@ -418,33 +390,26 @@ export async function releaseCasJob(
 
 export function createNativeDurableAssetWriteSessionFactory(
     invokeCommand: InvokeCommand = invoke,
-    budget: NativeCasUploadBudget = documentUploadBudget,
 ): DurableAssetWriteSessionFactory {
     return createNativeDurableCasJobSessionFactory(
         'direct-asset-or-inlay-write',
         invokeCommand,
-        budget,
     )
 }
 
 export function createNativeDurableCasJobSessionFactory(
     kind: NativeCasJobKind,
     invokeCommand: InvokeCommand = invoke,
-    budget: NativeCasUploadBudget = documentUploadBudget,
 ): DurableAssetWriteSessionFactory {
     return {
         async begin() {
             const sessionId = await beginCasJob(kind, invokeCommand)
             return {
-                prepareSelected: kind === 'direct-asset-or-inlay-write'
-                    ? source => budget.run(source.bytes ?? MAX_CAS_UPLOAD_BYTES, () => prepareSelectedAsset(sessionId, source, invokeCommand))
-                    : undefined,
                 prepare: (data, role = 'direct-object') => prepareCasObject(
                     sessionId,
                     data,
                     role,
                     invokeCommand,
-                    budget,
                 ),
                 seal: () => sealCasJob(sessionId, invokeCommand),
                 release: (outcome) => releaseCasJob(sessionId, outcome, invokeCommand),
