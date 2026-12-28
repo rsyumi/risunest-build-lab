@@ -5,7 +5,7 @@ import { closeSync, createWriteStream, mkdirSync, openSync, readdirSync, readFil
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { freePort, until } from '../app.mjs'
+import { freePort, startHolds, until } from '../app.mjs'
 import { AppleApp } from '../apple/app.mjs'
 import { observePage } from '../apple/observe.mjs'
 import { installPageTools } from '../page.mjs'
@@ -38,7 +38,8 @@ export class LinuxApp extends AppleApp {
         this.launches += 1
         mkdirSync(this.output, { recursive: true })
         const script = join(this.output, 'page.js'), end = join(this.output, `exit-${this.launches}`), input = join(this.output, `input-${this.launches}`)
-        writeFileSync(script, `(${observePage})();(${installPageTools})()`)
+        writeFileSync(script, `${startHolds(this.atStart)}(${observePage})();(${installPageTools})()`)
+        this.atStart = undefined
         execFileSync('mkfifo', [input])
         this.port = await freePort()
         const driver = spawn('WebKitWebDriver', ['--host=127.0.0.1', `--port=${this.port}`], { cwd: dirname(this.binary), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
@@ -73,7 +74,11 @@ export class LinuxApp extends AppleApp {
         rmSync(input)
         const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
         assert.equal(roots.data, this.data, 'The app opened its own synthetic profile')
-        await this.call('POST', `${this.session}/window/rect`, { width: 1600, height: 1000 })
+        // A window that is not up yet keeps its first size.
+        await until(async () => {
+            await this.call('POST', `${this.session}/window/rect`, { width: 1600, height: 1000 })
+            return await this.evaluate('innerWidth') > 1024
+        }, 'a window that is wide enough')
         this.listen(driver)
     }
 

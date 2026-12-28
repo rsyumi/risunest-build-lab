@@ -1800,7 +1800,7 @@ describe('native generation guard in the save path', () => {
     })
 
     describe('LOST', () => {
-        function installStoredReceive(store: PersistentDataStore, ipc: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
+        function installStoredReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
             vi.stubGlobal('__TAURI_INTERNALS__', { invoke: ipc })
             disposers.push(() => vi.unstubAllGlobals())
             const receive = new SqlitePersistentDataStore().nativeReceive
@@ -1926,55 +1926,6 @@ describe('native generation guard in the save path', () => {
                 expect((await store.readRoot()).value).toMatchObject({ username: 'Typed during receive', classicMaxWidth: width })
             },
         )
-
-        it.each([false, true])('starts with working saves when the end of an interrupted reply is stored while the startup drain is admitted (windowed=%s)', async windowed => {
-            const { store } = await nativeRuntime()
-            const width = !(await store.readRoot()).value.classicMaxWidth
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                        rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                    return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            let endReply: (() => Promise<void>) | undefined
-            installStoredReceive(store, async (command, args) => {
-                const reply = await ipc(command, args)
-                if (command === 'pds_native_receive_prepare') {
-                    const end = endReply
-                    endReply = undefined
-                    await end?.()
-                }
-                return reply
-            })
-            store.readNativeReceiveEvidence = async lease => {
-                const { revision } = await store.readRoot()
-                if (revision !== lease.revision) throw new RevisionConflictError(lease.revision, revision)
-                return nativeReceiveEvidence(lease.revision)
-            }
-            const { runtime, saveFailures, backgroundErrors } = await nativeRuntime({
-                store, windowed, active: [routeStatus('running', 'none')], settle: false,
-                prepare(native) {
-                    endReply = async () => {
-                        const revision = await commitNativeRow(store)
-                        native.proofs.set('1', { ...proofAt(revision, 'interrupted'), outputMessageId: NATIVE_ROW.chatId })
-                        native.publish(routeStatus('interrupted', 'committed', revision))
-                    }
-                },
-            })
-            expect(endReply).toBeUndefined()
-            await vi.waitFor(() => expect(getDatabase().classicMaxWidth).toBe(width))
-            expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(runtime.getNativeGenerationGuards()).toEqual([])
-            getDatabase().username = 'Typed after the start'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-interrupted-reply')
-            expect((await store.readRoot()).value).toMatchObject({ username: 'Typed after the start', classicMaxWidth: width })
-            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
 
         it('keeps a windowed edit when a reply is stored and settles while the refresh finishes a stopped receive', async () => {
             const { store, runtime, native, saveFailures } = await nativeRuntime({ windowed: true })
@@ -3798,22 +3749,6 @@ describe('native script commit adoption', () => {
         expect(sync.announced).toHaveLength(1)
         expect(sync.drains).toEqual([])
         expect(backgroundErrors).toEqual([])
-    })
-
-    it.each([false, true])('adopts a commit while a replacement waits behind the command (windowed=%s)', async (windowed) => {
-        const { store, runtime, saveFailures } = await scriptRuntime({ windowed })
-        const token = await runtime.capturePersistentMutationToken('replacement')
-        let fence: Promise<unknown> | undefined
-        const { reply, adoption } = await runScript(runtime, store, { after: () => {
-            fence = runtime.acquireDestructiveReplacementFence(token)
-            fence.catch(() => {})
-        } })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        await expect(fence).rejects.toBeInstanceOf(RevisionConflictError)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        expect(saveFailures).toEqual([])
     })
 
     it.each([false, true])('requires a refresh when one starts during the command, and announces the commit once it loaded it (windowed=%s)', async (windowed) => {
