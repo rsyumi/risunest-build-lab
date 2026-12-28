@@ -39,19 +39,9 @@
         "suffixes": [".risum"]
       },
       {
-        "kind": "preset",
-        "prefix": "preset-",
-        "suffixes": [".json", ".risup", ".risutl"]
-      },
-      {
         "kind": "dataset-export",
         "prefix": "risu-dataset-",
         "suffixes": [".json"]
-      },
-      {
-        "kind": "all-chats-export",
-        "prefix": "risu-all-chats-",
-        "suffixes": [".json", ".txt"]
       },
       {
         "kind": "download",
