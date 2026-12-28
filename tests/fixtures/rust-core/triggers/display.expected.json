@@ -10,7 +10,7 @@
     "src/ts/selectedConversationLiveParserProjection.ts": "18602604d8e41686329bb45017a05fa0098a112c5fa1e6c20df56b643d3f494b",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/lib/ChatScreens/DefaultChatScreen.svelte": "d762d33e8c76c45dca7adc62102da8972cad0e693530111849ffd2f137dc031d",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "dfd699fc66a8697df5da0805cffb397cdbc0a8bd2f929553347396fc5d04bec1",
     "src/ts/chatScreenshotRange.ts": "07dcb240b93cfdc886dd6d16879bd41311a684d4007aa116587f77e341a54b7c",
     "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7"
   },

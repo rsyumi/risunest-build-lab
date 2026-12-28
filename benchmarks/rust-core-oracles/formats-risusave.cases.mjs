@@ -161,6 +161,15 @@ upstream('upstream-protected-existing', { protectedPresetValues: { seperateModel
 upstream('upstream-protected-flag-off', { protectedPresetValues: 'kept text', doNotChangeSeperateModels: false, seperateModels: 'x' })
 upstream('upstream-global-vars-index-keys', { globalChatVariables: { b: '1', 10: 'ten', 0: 'zero', a: '2', '01': 'not an index', 4294967295: 'not an index' } })
 upstream('upstream-protected-index-keys', { protectedPresetValues: { 10: 'ten', zeta: 'z', 0: 'zero' }, doNotChangeSeperateModels: true, seperateModels: { memory: 'm' } })
+// The selected appearance preset takes the display settings of the root, and a fresh ID drawn for it moves those after it.
+upstream('upstream-appearance', {
+    theme: 'waifu', customCSS: 'root{}', radiusScale: 3, colorSchemeName: 'custom', customColorScheme: { bgcolor: '#000000' }, textScreenColor: null,
+    customTextTheme: { FontColorBold: '#222222', other: 1 }, customQuotesData: ['a'], roundIcons: 'yes', modules: [{}],
+    appearancePresets: [{ id: 'a', name: 'A' }, { font: 'kept', customCSS: 'old{}', id: 'b', name: 'B', theme: '', zoomsize: 80 }], appearancePresetId: 'b',
+})
+upstream('upstream-appearance-odd-entries', { appearancePresets: ['text', null, [], { name: 'D' }], appearancePresetId: 2, id: 'root-id', theme: 'mobilechat', modules: [{}] })
+upstream('upstream-appearance-empty', { appearancePresets: [], appearancePresetId: 2, theme: 'waifu', modules: [{}] })
+upstream('upstream-appearance-object', { appearancePresets: {}, appearancePresetId: 2, theme: 'waifu', modules: [{}] })
 upstream('upstream-unicode', { personas: [{ name: '페르소나 🐿️ \ud800' }], selectedPersona: 0, username: '사용자', globalChatVariables: { 변수: '값' } })
 upstream('upstream-not-object', null, { decline: 'database' })
 upstream('upstream-array', [{}], { decline: 'database' })
@@ -186,6 +195,7 @@ route('route-full', full)
 route('route-compat', compat)
 route('route-groups-only', { characters: [{ type: 'group', chaId: 'g1' }, character('§temp')], characterOrder: [{ id: 'f', data: ['g1'] }, 'g1'], loadouts: [{ id: 'l', characterIds: ['g1'] }] })
 route('route-unicode', { characters: [character('캐릭터 🐿️')], username: '사용자', groupTemplate: '이름: ', personas: [{ name: '페르소나' }], selectedPersona: 0 })
+route('route-appearance', { characters: [], theme: 'waifu', appearancePresets: [{ name: 'A' }, { id: 'b', name: 'B', theme: 'mobilechat', customCSS: 'kept{}' }], appearancePresetId: 1 })
 route('route-characters-missing', {}, { decline: 'characters' })
 
 // The whole web import: the route, then the persistence preparation.
@@ -281,5 +291,9 @@ charOrder('char-order-characters-missing', { characterOrder: [] }, { decline: 'c
 charOrder('char-order-character-null', { characters: [null] }, { decline: 'characters' })
 charOrder('char-order-proto-key', { characters: [], extra: protoObject }, { decline: 'protoKey' })
 
+const { generator } = await import('./appearanceFuzz.mjs')
+const fuzz = generator(77)
+for (let index = 0; index < 700; index += 1) upstream(`fuzz-upstream-${index}`, fuzz())
+for (let index = 0; index < 150; index += 1) chain(`fuzz-chain-${index}`, { characters: [], ...fuzz() })
 writeFileSync(`${dir}risusave.cases.json`, `${JSON.stringify({ schema: 1, cases }, null, 2)}\n`)
 console.log(`wrote ${cases.length} cases`)

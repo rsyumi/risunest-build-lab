@@ -12,7 +12,7 @@
     "src/ts/plugins/plugins.svelte.ts": "cb5fbbd02a0079394cbc5e9705ab97bb71e8559eacabbd1a2601e0b490839a92",
     "src/ts/parser/chatML.ts": "8884951f29b61aff0e773804958b19f326ee9e69f39c46c195fad88fc187260d",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
     "benchmarks/rust-core-oracles/memory-supa.oracle.test.ts": "1893ab7141488361859ce47245452791b2b9f3344c5a01acbf936b1396096f27"
   },
   "node": "v24.12.0",

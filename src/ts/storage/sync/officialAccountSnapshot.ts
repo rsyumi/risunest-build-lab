@@ -39,6 +39,7 @@ import {
 import { noRestoreLosses, restoreLossWarnings, type RestoreLosses } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
 import { prepareExternalDatabaseImport } from '../upstreamImport'
+import { deriveEffectiveAppearanceMirrors, prepareImportedAppearanceState } from '../../gui/appearancePresets'
 import {
     streamRisuSaveFromLease,
     withPinnedRisuSaveExport,
@@ -340,8 +341,11 @@ export async function collectPinnedReferences(reader: ScopedRevisionReader, sign
     throwIfAborted(signal)
     const root = (await readRootSelection(reader, { fields: ['customBackground', 'userIcon', 'characterOrder', 'account'] })).fields
     const assets = new Set<string>()
-    addOfficialAssets(assets, listDatabaseRootResources({ customBackground: root.customBackground, userIcon: root.userIcon }))
-    for (const field of ['modules', 'personas'] as const) {
+    addOfficialAssets(assets, listDatabaseRootResources({
+        customBackground: root.customBackground,
+        userIcon: root.userIcon,
+    }))
+    for (const field of ['modules', 'personas', 'appearancePresets'] as const) {
         for await (const member of iterateRootMembers(reader, field)) {
             throwIfAborted(signal)
             addOfficialAssets(assets, listDatabaseRootResources({ [field]: [member] }))
@@ -784,6 +788,11 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
             const parsed = await decodeRisuSave(result.bytes, decodeOptions)
             validateCandidate(parsed)
             decoded = parsed
+        }
+        // Recover upstream edits before preparation fills absent settings with defaults.
+        if (decoded.appearancePresets?.length) {
+            prepareImportedAppearanceState(decoded)
+            deriveEffectiveAppearanceMirrors(decoded)
         }
         const candidate = await this.dependencies.prepareCandidate(prepareExternalDatabaseImport(decoded, losses))
         validateCandidate(candidate)
