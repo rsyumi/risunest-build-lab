@@ -567,6 +567,8 @@
                         <span class="text-green-500 justify-self-end">{language.loading}</span>
                     {:then tokens} 
                         <span class="text-green-500 justify-self-end">{tokens}</span>
+                    {:catch}
+                        <span class="text-green-500 justify-self-end">?</span>
                     {/await}
                 </div>
                 {/if}

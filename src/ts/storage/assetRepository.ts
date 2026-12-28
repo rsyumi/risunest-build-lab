@@ -6,8 +6,11 @@ import {
     type BlobMetadata,
     type BlobStore,
     type BlobWriteMetadata,
+    type DescribeSelectedAsset,
+    type SelectedAssetSource,
     type InlayEncodeOptions,
     type InlayBlobMetadata,
+    type NewInlayImageInput,
 } from './blobStore'
 import { validImageDimensions } from './imageGeometry'
 import {
@@ -264,6 +267,7 @@ export type DurableAssetWriteReleaseOutcome = 'committed' | 'aborted'
 export type DurableAssetWriteObjectRole = 'direct-object' | 'owner-manifest'
 
 export interface DurableAssetWriteSession {
+    prepareSelected?(source: SelectedAssetSource): Promise<{ prepared: PreparedImmutablePayload; imageExt: string | null }>
     prepare(
         data: Uint8Array,
         role?: DurableAssetWriteObjectRole,
@@ -302,6 +306,7 @@ export interface PreparedCompleteAssetWrite {
 
 export type CompleteAssetRepositoryBlobStore = BlobStore &
     Required<Pick<BlobStore, 'putNewInlayImage'>> & {
+        prepareSelectedAsset?: CompleteTypedAssetRepository['prepareSelectedAsset']
         prepareOwnedPut(
             key: string,
             ownedData: Uint8Array,
@@ -311,11 +316,12 @@ export type CompleteAssetRepositoryBlobStore = BlobStore &
         prepareOwnedNewInlayImage(
             key: string,
             ownedData: Uint8Array,
-            input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+            input: NewInlayImageInput,
         ): Promise<PreparedCompleteAssetWrite>
     }
 
 export interface CompleteTypedAssetRepository {
+    prepareSelectedAsset(source: SelectedAssetSource, describe: DescribeSelectedAsset): Promise<PreparedCompleteAssetWrite & { key: string }>
     resolveImageSource(identity: AssetAliasIdentity): Promise<import('./blobStore').BlobImageSource | null>
     prepareOwnedPut(
         identity: AssetAliasIdentity,
@@ -326,7 +332,7 @@ export interface CompleteTypedAssetRepository {
     prepareOwnedNewInlayImage(
         identity: AssetAliasIdentity,
         ownedData: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<PreparedCompleteAssetWrite>
     put(
         identity: AssetAliasIdentity,
@@ -336,7 +342,7 @@ export interface CompleteTypedAssetRepository {
     putNewInlayImage(
         identity: AssetAliasIdentity,
         data: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<InlayBlobMetadata>
     read(identity: AssetAliasIdentity, range?: BlobReadRange, options?: BlobReadOptions): Promise<Uint8Array | null>
     stat(identity: AssetAliasIdentity): Promise<BlobMetadata | null>
@@ -368,74 +374,10 @@ async function readValidatedAlias(
     return versioned
 }
 
-function isImageAlias(alias: AssetAlias): boolean {
-    return alias.kind === 'inlay' ? alias.inlayType === 'image' : inferBlobMime(alias.mime, alias.ext).startsWith('image/')
-}
-
-async function readAssetPage(
-    options: CompleteAssetRepositoryBlobStoreOptions,
-    kind: AssetAliasKind,
-    page: string[],
-    imagesOnly = false,
-) {
-    const records = (await options.store.readAssetAliasesByKeys!(kind, page)).value
-    const requested = new Set(page)
-    for (const alias of records) {
-        validateAssetAlias(alias)
-        if (alias.kind !== kind || !requested.delete(alias.key)) throw new Error('Asset batch identity mismatch')
-    }
-    const aliases = imagesOnly ? records.filter(isImageAlias) : records
-    const hashes = [...new Set(aliases.flatMap(alias => alias.objectHash ? [alias.objectHash] : []))]
-    const sizes = options.cas.statObjects
-        ? await options.cas.statObjects(hashes)
-        : await Promise.all(hashes.map(hash => options.cas.statObject(hash)))
-    if (sizes.length !== hashes.length) throw new Error('Asset batch size response mismatch')
-    const known = new Map(hashes.map((hash, index) => [hash, sizes[index]]))
-    if (options.remote) {
-        const remoteHashes = hashes.filter(hash => known.get(hash) === null)
-        const remoteSizes = options.remote.statObjects
-            ? await options.remote.statObjects(remoteHashes)
-            : await Promise.all(remoteHashes.map(hash => options.remote!.statObject(hash)))
-        if (remoteSizes.length !== remoteHashes.length) throw new Error('Remote asset batch size response mismatch')
-        remoteHashes.forEach((hash, index) => known.set(hash, remoteSizes[index]))
-    }
-    return new Map(aliases.map(alias => [alias.key, { alias, size: alias.objectHash ? known.get(alias.objectHash) : null }]))
-}
-
-// Resolve images appearing together in one viewport update without holding a
-// cache across writes. A failed batch must not hide unrelated images.
-function createImageLookup(options: CompleteAssetRepositoryBlobStoreOptions) {
-    async function single(identity: AssetAliasIdentity) {
-        const alias = (await readValidatedAlias(options.store, identity))?.value
-        if (!alias?.objectHash || !isImageAlias(alias)) return
-        const size = await options.cas.statObject(alias.objectHash) ?? await options.remote?.statObject(alias.objectHash) ?? null
-        return { alias, size }
-    }
-    let pending: { keys: Set<string>, result: ReturnType<typeof readAssetPage> } | undefined
-    return async (identity: AssetAliasIdentity) => {
-        if (identity.kind !== 'asset' || !options.store.readAssetAliasesByKeys) return single(identity)
-        if (!pending || pending.keys.size >= 64) {
-            const keys = new Set<string>()
-            const result = Promise.resolve().then(() => {
-                if (pending?.keys === keys) pending = undefined
-                return readAssetPage(options, 'asset', [...keys], true)
-            })
-            pending = { keys, result }
-        }
-        pending.keys.add(identity.key)
-        try {
-            return (await pending.result).get(identity.key)
-        } catch {
-            return single(identity)
-        }
-    }
-}
-
 export function createCompleteTypedAssetRepository(
     options: CompleteAssetRepositoryBlobStoreOptions,
 ): CompleteTypedAssetRepository {
     const pageSize = options.listPageSize ?? 512
-    const lookupImage = createImageLookup(options)
     if (!Number.isSafeInteger(pageSize) || pageSize <= 0) {
         throw new RangeError('Asset alias list page size must be a positive safe integer')
     }
@@ -450,6 +392,7 @@ export function createCompleteTypedAssetRepository(
         ownedData: Uint8Array,
         metadata: Parameters<BlobStore['put']>[2],
         verifyContent = false,
+        assertCurrent?: () => void,
     ): Promise<PreparedCompleteAssetWrite> => {
         validateAssetAliasIdentity(identity)
         if (metadata.kind !== identity.kind) {
@@ -462,9 +405,7 @@ export function createCompleteTypedAssetRepository(
             size: ownedData.byteLength,
         } as AssetAlias
         validateAssetAlias(pendingAlias)
-        const expectedLibrary = verifyContent ? await options.store.readLibraryIdentity?.() : undefined
-        const session = await options.writeSessions?.begin()
-        try {
+        return prepareAlias(identity.key, verifyContent, async session => {
             const prepared = session
                 ? await session.prepare(ownedData)
                 : await options.cas.prepare(ownedData)
@@ -474,8 +415,22 @@ export function createCompleteTypedAssetRepository(
             if (verifyContent && prepared.contentHash !== await hashPayloadBytes(ownedData)) {
                 throw new Error(`Prepared payload integrity mismatch for ${identity.key}`)
             }
-            const alias = { ...pendingAlias, objectHash: prepared.contentHash } as AssetAlias
+            return { ...pendingAlias, objectHash: prepared.contentHash } as AssetAlias
+        }, assertCurrent)
+    }
+
+    const prepareAlias = async (
+        label: string,
+        bindLibrary: boolean,
+        prepare: (session?: DurableAssetWriteSession) => Promise<AssetAlias>,
+        assertCurrent?: () => void,
+    ): Promise<PreparedCompleteAssetWrite & { key: string }> => {
+        const expectedLibrary = bindLibrary ? await options.store.readLibraryIdentity?.() : undefined
+        const session = await options.writeSessions?.begin()
+        try {
+            const alias = await prepare(session)
             validateAssetAlias(alias)
+            const identity = { kind: alias.kind, key: alias.key }
             const releaseSession = async (outcome: DurableAssetWriteReleaseOutcome) => {
                 try {
                     await session?.release(outcome)
@@ -485,6 +440,7 @@ export function createCompleteTypedAssetRepository(
             }
             let state: 'prepared' | 'activating' | 'activated' | 'aborted' | 'failed' = 'prepared'
             return {
+                key: identity.key,
                 async activate(expectedAlias?: AssetAlias) {
                     if (state !== 'prepared') {
                         throw new Error(`Prepared asset write is already ${state}`)
@@ -501,6 +457,7 @@ export function createCompleteTypedAssetRepository(
                                     throw new ConditionalAssetWriteConflictError()
                                 }
                             }
+                            assertCurrent?.()
                             try {
                                 if (expectedLibrary === undefined) await options.store.commitAssetAlias(alias, revision)
                                 else await options.store.commitAssetAlias(alias, revision, expectedLibrary)
@@ -547,7 +504,7 @@ export function createCompleteTypedAssetRepository(
                 } catch (releaseError) {
                     throw new AggregateError(
                         [error, releaseError],
-                        `Asset write and durable CAS session cleanup failed for ${identity.key}`,
+                        `Asset write and durable CAS session cleanup failed for ${label}`,
                     )
                 }
             }
@@ -567,7 +524,7 @@ export function createCompleteTypedAssetRepository(
     const prepareNewInlayImage = async (
         identity: AssetAliasIdentity,
         ownedData: Uint8Array,
-        input: { name: string, metadata?: Record<string, unknown> },
+        { assertCurrent, ...input }: NewInlayImageInput,
     ): Promise<PreparedCompleteAssetWrite> => {
         validateAssetAliasIdentity(identity)
         if (identity.kind !== 'inlay') {
@@ -585,7 +542,9 @@ export function createCompleteTypedAssetRepository(
             throw new TypeError('New Inlay image encoder must return Inlay metadata')
         }
         const { preservationReason, ...metadata } = encoded.metadata
-        const prepared = await preparePublish(identity, encoded.data, { ...metadata, ...(input.metadata === undefined ? {} : { metadata: input.metadata }) })
+        const prepared = await preparePublish(identity, encoded.data, {
+            ...metadata, ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+        }, false, assertCurrent)
         return {
             ...prepared,
             async activate(expectedAlias?: AssetAlias) {
@@ -596,6 +555,17 @@ export function createCompleteTypedAssetRepository(
     }
 
     return {
+        prepareSelectedAsset(source, describe) {
+            return prepareAlias(source.name, true, async session => {
+                if (!session?.prepareSelected) throw new Error('Native selected file preparation is unavailable')
+                const { prepared, imageExt } = await session.prepareSelected(source)
+                return {
+                    ...describe(prepared.contentHash, imageExt),
+                    size: prepared.byteSize,
+                    objectHash: prepared.contentHash,
+                }
+            })
+        },
         prepareOwnedPut: preparePublish,
         prepareOwnedNewInlayImage: prepareNewInlayImage,
         put: publish,
@@ -656,11 +626,13 @@ export function createCompleteTypedAssetRepository(
         },
         async resolveImageSource(identity) {
             validateAssetAliasIdentity(identity)
-            const result = await lookupImage(identity)
-            const alias = result?.alias
+            const versioned = await readValidatedAlias(options.store, identity)
+            const alias = versioned?.value
             if (!alias?.objectHash) return null
-            const size = result?.size
-            if (size == null) return null
+            const isImage = alias.kind === 'inlay' ? alias.inlayType === 'image' : inferBlobMime(alias.mime, alias.ext).startsWith('image/')
+            if (!isImage) return null
+            const size = await options.cas.statObject(alias.objectHash) ?? await options.remote?.statObject(alias.objectHash) ?? null
+            if (size === null) return null
             if (size !== alias.size) throw new Error('Image asset size mismatch')
             const url = await options.objectUrls.resolveObjectUrl({ contentHash: alias.objectHash, mime: inferBlobMime(alias.mime, alias.ext), size })
             if (!url) return null
@@ -719,6 +691,7 @@ export function createCompleteAssetRepositoryBlobStore(
 ): CompleteAssetRepositoryBlobStore {
     const repository = createCompleteTypedAssetRepository(options)
     return {
+        prepareSelectedAsset: options.writeSessions ? repository.prepareSelectedAsset : undefined,
         imageGeometry: options.imageGeometry,
         resolveImageSource: (key) => repository.resolveImageSource(requireNamespacedBlobIdentity(key)),
         prepareOwnedPut(key, ownedData, metadata, verifyContent) {
@@ -772,7 +745,28 @@ export function createCompleteAssetRepositoryBlobStore(
                 const selected = identities.filter(identity => identity.kind === kind).map(identity => identity.key)
                 for (let start = 0; start < selected.length; start += 512) {
                     const page = selected.slice(start, start + 512)
-                    for (const { alias, size } of (await readAssetPage(options, kind, page)).values()) {
+                    const aliases = (await options.store.readAssetAliasesByKeys(kind, page)).value
+                    const requested = new Set(page)
+                    for (const alias of aliases) {
+                        validateAssetAlias(alias)
+                        if (alias.kind !== kind || !requested.has(alias.key)) throw new Error('Asset batch identity mismatch')
+                    }
+                    const hashes = [...new Set(aliases.flatMap(alias => alias.objectHash ? [alias.objectHash] : []))]
+                    const sizes = options.cas.statObjects
+                        ? await options.cas.statObjects(hashes)
+                        : await Promise.all(hashes.map(hash => options.cas.statObject(hash)))
+                    if (sizes.length !== hashes.length) throw new Error('Asset batch size response mismatch')
+                    const known = new Map(hashes.map((hash, index) => [hash, sizes[index]]))
+                    if (options.remote) {
+                        const remoteHashes = hashes.filter(hash => known.get(hash) === null)
+                        const remoteSizes = options.remote.statObjects
+                            ? await options.remote.statObjects(remoteHashes)
+                            : await Promise.all(remoteHashes.map(hash => options.remote!.statObject(hash)))
+                        if (remoteSizes.length !== remoteHashes.length) throw new Error('Remote asset batch size response mismatch')
+                        remoteHashes.forEach((hash, index) => known.set(hash, remoteSizes[index]))
+                    }
+                    for (const alias of aliases) {
+                        const size = alias.objectHash ? known.get(alias.objectHash) : null
                         if (size == null) continue
                         if (size !== alias.size) throw new AssetAliasSizeMismatchError(alias.key)
                         found.set(alias.key, aliasBlobMetadata(alias))

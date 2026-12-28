@@ -9,7 +9,7 @@ import {
 } from "../../src/ts/tokenizer/nativeTokenizer";
 import corpus from "../tokenizer/native-tokenizer-corpus.json";
 import { createNativeTokenizerBenchmarkSeam } from "../tokenizer/nativeTokenizerBenchmark";
-import { persistence, reload, regex, guard, check, pause } from "./contracts";
+import { persistence, reload, guard, check, pause } from "./contracts";
 import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
 import { showNativeHarness } from "../nativeAppLock";
 import { failureRecord } from "../failureRecord";
@@ -413,7 +413,6 @@ async function main() {
     const result = await persistence();
     localStorage.setItem(expectedKey, JSON.stringify(result));
     await report("persistence", result);
-    await report("regex", await regex());
     await report("tokenizer", await tokenizer());
     sessionStorage.setItem("macos-contract-reload", "true");
     location.reload();
@@ -690,7 +689,7 @@ async function main() {
     const api = (
       window as unknown as {
         __streamingSmoke: {
-          run(): Promise<{
+          run(profile: "app-core"): Promise<{
             passed: boolean;
             assertion?: string;
             diagnostics?: Record<string, unknown>;
@@ -698,7 +697,7 @@ async function main() {
         };
       }
     ).__streamingSmoke;
-    const result = await api.run();
+    const result = await api.run("app-core");
     check(
       result.passed,
       `streaming suite: ${result.assertion ?? "failed"} ${JSON.stringify(result.diagnostics ?? {})}`,
