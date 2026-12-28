@@ -1,9 +1,0 @@
-{
-    "avatar": { "kind": "luaAvatar", "avatar": "character", "characterId": "character", "preparing": true },
-    "image": { "kind": "image", "prompt": "sky", "negative": "clouds", "v2": true, "character": { "chaId": "character" }, "preparing": true },
-    "drawn": { "kind": "storeInlay", "key": "drawn", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "preparing": true },
-    "input": { "kind": "dialog", "type": "input", "msg": "Where?" },
-    "question": { "kind": "dialog", "type": "input", "msg": "Where?", "deferred": true },
-    "initialize": { "kind": "mcp", "entry": "plugin:synthetic", "action": "initialize" },
-    "list": { "kind": "mcp", "entry": "plugin:synthetic", "action": "list" }
-}

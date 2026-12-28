@@ -1,4 +1,4 @@
-use crate::{Capture, CaptureGuard, Side, Source};
+use crate::{Capture, CaptureGuard, Side};
 use ::reqwest::{Body, Client, Request, RequestBuilder, Response};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use std::{
@@ -7,14 +7,13 @@ use std::{
 };
 
 pub trait RequestBuilderExt {
-    fn send_logged<'a>(
+    fn send_logged(
         self,
-        source: impl Into<Source<'a>> + Send,
+        source: &'static str,
     ) -> impl std::future::Future<Output = Result<Response, ::reqwest::Error>> + Send;
 }
 impl RequestBuilderExt for RequestBuilder {
-    async fn send_logged<'a>(self, source: impl Into<Source<'a>> + Send) -> Result<Response, ::reqwest::Error> {
-        let source = source.into();
+    async fn send_logged(self, source: &'static str) -> Result<Response, ::reqwest::Error> {
         if !crate::enabled() {
             return self.send().await;
         }
@@ -22,34 +21,10 @@ impl RequestBuilderExt for RequestBuilder {
         execute(&client, request?, source).await
     }
 }
-/// Record only the supplied display URL, method and status when the exchange can echo credentials.
-pub async fn execute_metadata<'a>(
-    client: &Client,
-    request: Request,
-    source: impl Into<Source<'a>>,
-    display_url: &str,
-) -> Result<Response, ::reqwest::Error> {
-    if !crate::enabled() {
-        return client.execute(request).await;
-    }
-    let empty = http::HeaderMap::new();
-    let capture = crate::begin(source, request.method().as_str(), display_url, &empty);
-    match client.execute(request).await {
-        Ok(response) => {
-            capture.response(response.status().as_u16(), display_url, &empty);
-            Ok(observe_response(response, capture, false))
-        }
-        Err(error) => {
-            capture.finish("error");
-            Err(error)
-        }
-    }
-}
-
-pub async fn execute<'a>(
+pub async fn execute(
     client: &Client,
     mut request: Request,
-    source: impl Into<Source<'a>>,
+    source: &str,
 ) -> Result<Response, ::reqwest::Error> {
     if !crate::enabled() {
         return client.execute(request).await;
@@ -77,7 +52,7 @@ pub async fn execute<'a>(
                 response.url().as_str(),
                 response.headers(),
             );
-            Ok(observe_response(response, capture, true))
+            Ok(observe_response(response, capture))
         }
         Err(error) => {
             capture.finish("error");
@@ -85,7 +60,7 @@ pub async fn execute<'a>(
         }
     }
 }
-fn observe_response(response: Response, capture: CaptureGuard, capture_body: bool) -> Response {
+fn observe_response(response: Response, capture: CaptureGuard) -> Response {
     use ::reqwest::ResponseBuilderExt;
     let url = response.url().clone();
     let response: http::Response<Body> = response.into();
@@ -95,18 +70,14 @@ fn observe_response(response: Response, capture: CaptureGuard, capture_body: boo
     parts
         .extensions
         .extend(url_holder.into_parts().0.extensions);
-    let mut observed = ObservedBody::response(body, capture);
-    if !capture_body {
-        observed.side = None;
-    }
-    http::Response::from_parts(parts, Body::wrap(observed)).into()
+    http::Response::from_parts(parts, Body::wrap(ObservedBody::response(body, capture))).into()
 }
 
 pub struct ObservedBody<B: HttpBody + Unpin> {
     inner: B,
     capture: Capture,
     guard: Option<CaptureGuard>,
-    side: Option<Side>,
+    side: Side,
 }
 impl<B: HttpBody + Unpin> ObservedBody<B> {
     pub fn request(inner: B, capture: Capture) -> Self {
@@ -114,7 +85,7 @@ impl<B: HttpBody + Unpin> ObservedBody<B> {
             inner,
             capture,
             guard: None,
-            side: Some(Side::Request),
+            side: Side::Request,
         }
     }
     pub fn response(inner: B, guard: CaptureGuard) -> Self {
@@ -122,7 +93,7 @@ impl<B: HttpBody + Unpin> ObservedBody<B> {
             inner,
             capture: guard.0.clone(),
             guard: Some(guard),
-            side: Some(Side::Response),
+            side: Side::Response,
         }
     }
 }
@@ -136,8 +107,8 @@ impl<B: HttpBody<Data = bytes::Bytes> + Unpin> HttpBody for ObservedBody<B> {
         let result = Pin::new(&mut self.inner).poll_frame(cx);
         match &result {
             Poll::Ready(Some(Ok(frame))) => {
-                if let (Some(side), Some(bytes)) = (self.side, frame.data_ref()) {
-                    self.capture.append(side, bytes);
+                if let Some(bytes) = frame.data_ref() {
+                    self.capture.append(self.side, bytes);
                 }
             }
             Poll::Ready(Some(Err(_))) => self.capture.finish("error"),
