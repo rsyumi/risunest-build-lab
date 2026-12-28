@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "buffered", "reply": "chat" },
+    { "id": "buffered-unchanged", "reply": "chat", "chain": ["falsy", "throw"] },
+    { "id": "streaming-on", "reply": "chat", "streaming": true }
+  ]
+}

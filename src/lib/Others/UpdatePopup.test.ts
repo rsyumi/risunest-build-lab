@@ -6,9 +6,11 @@ import { languageEnglish } from 'src/lang/en'
 import UpdatePopup from './UpdatePopup.svelte'
 
 const native = vi.hoisted(() => ({ close: vi.fn() }))
+const notes = vi.hoisted(() => ({ render: async (_markdown: string): Promise<string> => '' }))
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => native }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => ({ language: 'en' }) }))
 vi.mock('src/ts/globalApi.svelte', () => ({ openURL: vi.fn() }))
+vi.mock('src/ts/text/textService', () => ({ renderReleaseNotes: (markdown: string) => notes.render(markdown) }))
 vi.mock('src/ts/update/controller', () => ({
     applyAppUpdate: vi.fn(), cancelAppUpdateDownload: vi.fn(),
     dismissAppUpdate: vi.fn(), skipAppUpdate: vi.fn(),
@@ -33,6 +35,43 @@ it('shows the current-version result without an error or install action', async 
     expect(target.textContent).not.toContain(languageEnglish.risuNest.update.checkFailed)
     expect(target.querySelector('[role=alert]')).toBeNull()
     expect([...target.querySelectorAll('button')].map(button => button.textContent?.trim())).toEqual([languageEnglish.risuNest.update.close])
+})
+
+it('keeps the notes it shows until newer ones are ready and shows them as written when they fail', async () => {
+    const pending: Record<string, { resolve(html: string): void, reject(error: Error): void }> = {}
+    notes.render = (markdown) => new Promise((resolve, reject) => { pending[markdown] = { resolve, reject } })
+    const offer = (markdown: string) => appUpdateState.set({
+        ...initialAppUpdateState, phase: 'available', popupVisible: true,
+        update: { handleId: 'synthetic', version: '1.0.0', pubDate: '2026-01-01', notes: markdown, localizedNotes: {},
+            releasePage: '', installStrategy: 'self-install', downloadUrl: '', downloadSize: 1, format: 'nsis' },
+    })
+    const settle = async () => {
+        await new Promise((resolve) => setTimeout(resolve))
+        await tick()
+    }
+    offer('# First')
+    target = document.createElement('div')
+    document.body.append(target)
+    component = mount(UpdatePopup, { target })
+    await settle()
+    pending['# First'].resolve('<h1>First</h1>\n')
+    await settle()
+    expect(target.querySelector('h3')?.textContent).toBe('First')
+
+    offer('# Second')
+    await settle()
+    expect(target.querySelector('h3')?.textContent).toBe('First')
+    pending['# Second'].resolve('<h1>Second</h1>\n')
+    await settle()
+    expect(target.querySelector('h3')?.textContent).toBe('Second')
+
+    offer('# Third')
+    await settle()
+    pending['# Third'].reject(new Error('synthetic failure'))
+    await settle()
+    expect(target.querySelector('h3')).toBeNull()
+    expect(target.textContent).toContain('# Third')
+    notes.render = async () => ''
 })
 
 describe('staged Linux update exit', () => {

@@ -67,7 +67,7 @@ impl NativeHttpTransport {
     #[cfg(test)]
     pub fn for_loopback_tests() -> Self {
         Self {
-            client: reqwest::Client::builder().no_proxy()
+            client: reqwest::Client::builder().no_proxy().dns_resolver(crate::platform_tls::loopback::resolver())
                 .no_gzip().no_brotli().no_deflate()
                 .redirect(reqwest::redirect::Policy::none()).build().unwrap(),
             user_http_origin: None,
