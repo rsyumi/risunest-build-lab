@@ -26,7 +26,6 @@ import { defaultHotkeys } from '../../src/ts/defaulthotkeys'
 import { createHypaV3Preset } from '../../src/ts/process/memory/hypav3'
 import { defaultInlayEncodeOptions, MAX_INLAY_ANIMATION_FPS, MAX_INLAY_DIMENSION } from '../../src/ts/storage/blobStore'
 import { DEFAULT_CHAT_LOAD_ADDITIONAL_PAGES, DEFAULT_CHAT_LOAD_INITIAL_PAGES } from '../../src/ts/chatLoadPages'
-import { createAppearancePreset } from '../../src/ts/gui/appearancePresets'
 import { alertStore } from '../../src/ts/alertQueue'
 
 // The dialogs are the UI boundary, answered where the app shows them: a confirmation takes the case's next answer
@@ -51,7 +50,7 @@ const settle = {
     tsSources: [
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/databasePreparation.ts', 'src/ts/translator/presets.ts',
         'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/storage/characterOrderMutation.ts', 'src/ts/characters.ts',
-        'src/ts/storage/effectiveIdentityState.ts', 'src/ts/gui/appearancePresets.ts',
+        'src/ts/storage/effectiveIdentityState.ts',
     ],
 }
 const set = readOracleCases<PrepareCase>('formats', 'prepare')
@@ -63,7 +62,6 @@ async function constants() {
     const { characters: [character] } = await checkNewFormat({ characters: [{}], formatversion: 5 } as unknown as Database)
     return {
         database: normalizeDatabaseDefaults({} as Database),
-        appearancePreset: { ...createAppearancePreset(), id: undefined, name: undefined },
         naiSettings: prebuiltNAIpresets,
         hotkeys: defaultHotkeys,
         hypaV3Settings: createHypaV3Preset().settings,
@@ -125,7 +123,7 @@ it('prepares the database cases', async () => {
     expect(outcomes.filter(result => typeof result.ok === 'string').length).toBeGreaterThan(50)
     // TS raises no error on purpose in these steps, so every case the port does not decline produced a database.
     set.cases.forEach((entry, index) => {
-        if (!entry.decline && !entry.id.startsWith('fuzz-')) expect(outcomes[index], entry.id).toHaveProperty('ok')
+        if (!entry.decline) expect(outcomes[index], entry.id).toHaveProperty('ok')
     })
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
 })

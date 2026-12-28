@@ -32,12 +32,12 @@ impl Ids for Counter {
 
 fn budget() -> Budget {
     let limits = Limits {
-        max_owned_bytes: 1 << 33,
-        max_json_bytes: 1 << 28,
-        max_text_units: 1 << 28,
-        max_values: 1 << 26,
+        max_owned_bytes: 1 << 30,
+        max_json_bytes: 1 << 24,
+        max_text_units: 1 << 24,
+        max_values: 1 << 22,
         max_depth: 128,
-        max_work: 1 << 36,
+        max_work: 1 << 30,
     };
     Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits")
 }
@@ -128,7 +128,6 @@ fn replay() {
     let mut failures = Vec::new();
     let mut matched = std::collections::BTreeMap::<String, usize>::new();
     let mut declined = 0;
-    let mut tally = std::collections::BTreeMap::<String, usize>::new();
     for (case, record) in cases.iter().zip(recorded) {
         let id = string(member(case, "id", &budget).unwrap());
         assert_eq!(id, string(member(record, "id", &budget).unwrap()));
@@ -137,14 +136,6 @@ fn replay() {
         // Each case gets its own budget, so a long case cannot use up the next one's work.
         let budget = self::budget();
         let outcome = run(&kind, case, &budget);
-        if id.starts_with("fuzz-") {
-            match (member(result, "ok", &budget), &outcome) {
-                (None, Err(error)) => { *tally.entry(format!("both refuse: {error:?} / {:?}", member(result, "error", &budget).map(string))).or_default() += 1; continue; }
-                (Some(_), Err(error)) => { *tally.entry(format!("ONLY RUST REFUSES: {error:?} {id}")).or_default() += 1; continue; }
-                (None, Ok(_)) => { *tally.entry(format!("ONLY TS REFUSES: {:?} {id}", member(result, "error", &budget).map(string))).or_default() += 1; continue; }
-                _ => {}
-            }
-        }
         if let Some(name) = member(case, "decline", &budget).map(string) {
             match &outcome {
                 Err(StageError::Unsupported(found)) if *found == name => declined += 1,
@@ -169,9 +160,7 @@ fn replay() {
         };
         if let Some(failure) = failure { failures.push(format!("{id}: {failure}")); }
     }
-    for (what, count) in &tally { println!("TALLY {count} {what}"); }
-    println!("MATCHED {matched:?}");
-    assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), cases.len(), failures.iter().map(|f| f.chars().take(20000).collect::<String>()).take(6).collect::<Vec<_>>().join("\n"));
+    assert!(failures.is_empty(), "{} of {} cases differ:\n{}", failures.len(), cases.len(), failures.join("\n"));
     for kind in ["defaults-constants", "defaults", "new-format", "persistence"] {
         assert!(matched.get(kind).copied().unwrap_or(0) > 0, "no {kind} case matched");
     }

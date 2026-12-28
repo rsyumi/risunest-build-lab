@@ -34,7 +34,6 @@ const settle = {
         'src/ts/storage/upstreamImport.ts', 'src/ts/storage/importedIdentity.ts', 'src/ts/storage/effectiveIdentityState.ts',
         'src/ts/storage/databasePreparation.ts', 'src/ts/storage/characterOrderMutation.ts', 'src/ts/storage/risuSaveFileRoute.ts', 'src/ts/storage/risuSave.ts',
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/saveCoordinatorHelpers.ts', 'src/ts/process/coldPayloadExpansion.ts',
-        'src/ts/gui/appearancePresets.ts',
     ],
 }
 const set = readOracleCases<RisuSaveCase>('formats', 'risusave')
@@ -104,7 +103,7 @@ it('maps the RisuSave import cases', async () => {
     expect(outcomes.filter(result => typeof result.ok === 'string').length).toBeGreaterThan(50)
     // TS raises no error on purpose in these steps, so every case the port does not decline produced a database.
     set.cases.forEach((entry, index) => {
-        if (!entry.decline && !entry.id.startsWith('fuzz-')) expect(outcomes[index], entry.id).toHaveProperty('ok')
+        if (!entry.decline) expect(outcomes[index], entry.id).toHaveProperty('ok')
     })
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
 })
