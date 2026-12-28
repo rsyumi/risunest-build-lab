@@ -899,7 +899,6 @@ fn asset_gc_dry_run_keeps_detached_export_roots_until_reader_release() {
 #[test]
 fn gallery_file_lease_reads_only_the_selected_alias_and_keeps_its_bytes_until_release() {
     use super::asset_object_catalog::AssetObjectRegistration;
-    use crate::persistent_store::PreparedRisuSaveExport;
 
     for (kind, explicit_release) in [("asset", true), ("inlay", false)] {
         let directory = tempfile::tempdir().unwrap();
@@ -938,14 +937,14 @@ fn gallery_file_lease_reads_only_the_selected_alias_and_keeps_its_bytes_until_re
         ], 0).unwrap();
 
         let scans = snapshot::ASSET_ROOT_SCANS.with(|count| count.get());
-        let mut prepared = store.prepare_gallery_file_export(None, kind, &alias.key).unwrap();
+        let mut prepared = store.prepare_gallery_file_export(revision, kind, &alias.key).unwrap();
         assert_eq!(snapshot::ASSET_ROOT_SCANS.with(|count| count.get()), scans,
             "one gallery file must not scan unrelated library bodies");
-        assert_eq!(prepared.revision, revision);
         assert_eq!(store.active_readers.active_count(), 1);
-        assert!(store.prepare_gallery_file_export(None, "invalid", &alias.key).is_err());
+        assert!(matches!(store.prepare_gallery_file_export(revision + 1, kind, &alias.key),
+            Err(StoreError::RevisionConflict { .. })));
+        assert!(store.prepare_gallery_file_export(revision, "invalid", &alias.key).is_err());
         assert_eq!(store.active_readers.active_count(), 1);
-        let page = store.acquire_revision(revision).unwrap();
 
         let rewritten = AssetAlias {
             object_hash: Some(replacement.content_hash.clone()),
@@ -960,20 +959,10 @@ fn gallery_file_lease_reads_only_the_selected_alias_and_keeps_its_bytes_until_re
         }, revision).unwrap().revision;
         store.delete_asset_alias(kind, &alias.key, revision).unwrap();
         assert!(store.read_asset_alias(kind, &alias.key, None).unwrap().is_none());
-        let read_alias = |prepared: &PreparedRisuSaveExport| {
-            let reader = prepared.reader().unwrap();
-            super::super::gallery::pinned_gallery_alias(&reader.connection, &reader.target, kind, &alias.key).unwrap()
-        };
-        let moved = store.prepare_gallery_file_export(None, kind, &alias.key).unwrap();
-        assert!(moved.revision > page.revision && read_alias(&moved).is_none());
-        drop(moved);
-        let scans = snapshot::ASSET_ROOT_SCANS.with(|count| count.get());
-        let handed_over = store.prepare_gallery_file_export(Some(&page.lease), kind, &alias.key).unwrap();
-        assert_eq!(snapshot::ASSET_ROOT_SCANS.with(|count| count.get()), scans);
-        assert_eq!(handed_over.revision, page.revision);
-        assert_eq!(read_alias(&handed_over).unwrap().object_hash.as_deref(), Some(selected.content_hash.as_str()));
-        drop(handed_over);
-        let pinned_alias = read_alias(&prepared).unwrap();
+        let pinned = prepared.reader().unwrap();
+        let pinned_alias = super::super::gallery::pinned_gallery_alias(
+            &pinned.connection, &pinned.target, kind, &alias.key,
+        ).unwrap().unwrap();
         assert_eq!(pinned_alias.object_hash.as_deref(), Some(selected.content_hash.as_str()));
         assert_eq!(pinned_alias.ext, "png");
 
@@ -1171,39 +1160,6 @@ fn attached_export_can_leave_the_store_lock_and_restore_the_same_lease() {
         .cleanup_risu_save_export(Path::new(&exported.path))
         .unwrap();
     store.release_revision(&lease.lease).unwrap();
-}
-
-#[test]
-fn a_record_export_pins_the_moved_store_or_takes_over_the_page_lease() {
-    use crate::persistent_store::{query, PreparedRisuSaveExport, RootMutation};
-    let (_directory, mut store, _) = open_fixture();
-    let page = store.acquire_revision(1).expect("pin the page's reads");
-    store
-        .commit(&WorkingSetCommit {
-            expected_revision: 1,
-            root_mutations: Some(vec![RootMutation::Set { key: "username".into(), value: json!("Moved on") }]),
-            ..Default::default()
-        })
-        .expect("move the store on");
-    let username = |prepared: &PreparedRisuSaveExport| {
-        let reader = prepared.reader().unwrap();
-        query::read_root_fields(&reader.connection, &reader.target.generation, &["username"]).unwrap()["username"].clone()
-    };
-
-    // Other exports still name the revision they read.
-    assert!(matches!(
-        store.prepare_risu_save_export(1),
-        Err(StoreError::RevisionConflict { expected: 1, actual: 2 })
-    ));
-    let current = store.prepare_record_export(None).expect("pin the current revision");
-    assert_eq!((current.revision, username(&current)), (2, json!("Moved on")));
-
-    let handed_over = store.prepare_record_export(Some(&page.lease)).expect("take over the page's pin");
-    assert_eq!(handed_over.revision, 1);
-    // The page releases the pin when its export ends, which leaves the job its reader.
-    store.release_revision(&page.lease).unwrap();
-    assert_ne!(username(&handed_over), json!("Moved on"));
-    assert!(matches!(store.prepare_record_export(Some(&page.lease)), Err(StoreError::SnapshotReleased)));
 }
 
 #[test]

@@ -65,7 +65,6 @@
     import { pluginIdleScreen } from './ts/plugins/pluginReloadActivity'
     import PersistentLocalSaveFailure from './lib/Others/PersistentLocalSaveFailure.svelte';
     import SyncStoppedNotice from './lib/Others/SyncStoppedNotice.svelte';
-    import LeftFollowUpsNotice from './lib/Others/LeftFollowUpsNotice.svelte';
     import SyncStatusPanel from './lib/Others/SyncStatusPanel.svelte';
     import PersistentWorkingSetRecovery from './lib/Others/PersistentWorkingSetRecovery.svelte';
     import { persistentWorkingSetInputBlocked } from './ts/storage/persistentDataRuntime.svelte';
@@ -517,7 +516,6 @@
     {#if didFirstSetup && !$onboardingHold}
         <PluginStartupNotice />
         <SyncStoppedNotice />
-        <LeftFollowUpsNotice />
     {/if}
 </div>
 <div class="contents" inert={appLockVisible || showPluginScreen}><SyncStatusPanel /></div>
