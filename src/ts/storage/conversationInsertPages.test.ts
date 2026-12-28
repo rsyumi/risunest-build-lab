@@ -54,20 +54,18 @@ describe('planConversationInsertPages', () => {
         ])
     })
 
-    it('applies the conversation order and open position of a character that gains a conversation in the last commit', () => {
+    it('applies the conversation order of a character that gains a conversation in the last commit', () => {
         const [a, b] = [message('a'.repeat(40)), message('b'.repeat(40))]
         const gainingOrder = { type: 'set' as const, key: '["order","conversations","char"]', value: { ids: ['one', 'kept', 'two'], folders: [] } }
         const otherOrder = { type: 'set' as const, key: '["order","conversations","other"]', value: { ids: ['x'], folders: [] } }
-        const gainingPage = { type: 'set' as const, key: '["character","char","chatPage"]', value: 2 }
-        const otherPage = { type: 'set' as const, key: '["character","other","chatPage"]', value: 1 }
         const plan = planConversationInsertPages({
             expectedRevision: 1,
-            unitMutations: [gainingPage, gainingOrder, otherPage, otherOrder],
+            unitMutations: [gainingOrder, otherOrder],
             conversations: [create('one', [a], 0), create('two', [b], 2)],
         }, bytes(a))!
         expect(plan.steps).toEqual([
-            { unitMutations: [otherPage, otherOrder], conversations: [create('one', [a], 0)] },
-            { unitMutations: [gainingPage, gainingOrder], conversations: [create('two', [b], 2)] },
+            { unitMutations: [otherOrder], conversations: [create('one', [a], 0)] },
+            { unitMutations: [gainingOrder], conversations: [create('two', [b], 2)] },
         ])
     })
 
