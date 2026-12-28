@@ -1,11 +1,11 @@
 //! Script flag parsing.
 
-use crate::script::{equals, find, starts_with, trim, CustomScript, PlanEntry};
+use crate::script::{equals, find, starts_with, trim, CustomScript, PlanRule};
 use risunest_ir::budget::Budget;
 use risunest_ir::stage::StageError;
 
 /// `parseEntry` (`src/ts/process/regexExecutionPlan.ts`): `<...>` metadata, the replacement rewrite and the flags.
-pub(crate) fn parse_entry(script: &CustomScript, source_index: usize, budget: &Budget) -> Result<PlanEntry, StageError> {
+pub(crate) fn parse_rule(script: &CustomScript, budget: &Budget) -> Result<PlanRule, StageError> {
     let mut flag: Vec<u16> = script.flag.units().collect();
     let mut order = 0.0;
     let mut actions = Vec::new();
@@ -23,14 +23,17 @@ pub(crate) fn parse_entry(script: &CustomScript, source_index: usize, budget: &B
     if replacement.last() == Some(&62) && !actions.iter().any(|action| equals(action, "no_end_nl")) { replacement.push(10); }
     let flags = normalize_flags(script.able_flag, &flag, &actions, &replacement, budget)?;
     let dynamic_pattern = actions.iter().any(|action| equals(action, "cbs"));
-    Ok(PlanEntry { source_index, pattern: script.pattern.units().collect(), replacement, out, flags, order, actions, dynamic_pattern })
+    // A replacement can hold whole images, so only the rule that reads the stored form keeps it too.
+    let out = if starts_with(&replacement, "@@emo ") { out } else { Vec::new() };
+    Ok(PlanRule { pattern: script.pattern.units().collect(), replacement, out, flags, order, actions, dynamic_pattern })
 }
 
 fn ascii_units(value: &str) -> Vec<u16> { value.encode_utf16().collect() }
 
 /// `value.replaceAll(search, replacement)` for a nonempty literal search and a `$`-free replacement.
 fn replace_all(value: &[u16], search: &[u16], replacement: &[u16]) -> Vec<u16> {
-    let mut output = Vec::with_capacity(value.len());
+    // The newline that `parseEntry` adds fits too.
+    let mut output = Vec::with_capacity(value.len() + 1);
     let mut start = 0;
     while let Some(index) = find(value, search, start) {
         output.extend_from_slice(&value[start..index]);

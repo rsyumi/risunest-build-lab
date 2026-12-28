@@ -32,11 +32,6 @@ async function both(isResummarize: boolean, signal?: () => AbortSignal) {
         const sent = [...app.request.mock.calls, ...app.webllm.mock.calls].map((args) => args.map((arg) => arg instanceof AbortSignal ? 'signal' : arg))
         results.push(structuredClone({ result, sent }))
     }
-    // Only the app has a switch for the MCP tools of a request.
-    for (const [request] of results[1].sent) if (request.nativeAux) {
-        expect(request.toolUse).toBe('memory')
-        delete request.toolUse
-    }
     expect(results[1]).toEqual(results[0])
     return results[1]
 }

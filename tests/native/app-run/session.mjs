@@ -7,36 +7,11 @@ import { startProvider } from './provider.mjs'
 const stopButton = 'button[aria-labelledby="cancel"]'
 const composer = 'textarea.text-input-area'
 
-/** Runs in the page: one sound file of noise, sent to the store in parts as the app does. */
-async function putSound(sessionId, size, seed) {
-    const { invoke } = globalThis.__TAURI_INTERNALS__, uploadId = crypto.randomUUID(), part = 64 * 1024
-    const header = new DataView(new ArrayBuffer(44))
-    for (const [at, text] of [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']]) for (let index = 0; index < text.length; index++) header.setUint8(at + index, text.charCodeAt(index))
-    for (const [at, value] of [[4, size - 8], [16, 16], [24, 44_100], [28, 176_400], [40, size - 44]]) header.setUint32(at, value, true)
-    for (const [at, value] of [[20, 1], [22, 2], [32, 4], [34, 16]]) header.setUint16(at, value, true)
-    const noise = crypto.getRandomValues(new Uint8Array(part))
-    await invoke('asset_cas_job_upload_open', { uploadId, sessionId, role: 'direct-object', totalBytes: size, binary: false, document: null, probe: 'app-run' })
-    for (let offset = 0; offset < size; offset += part) {
-        const data = Array.from(noise.subarray(0, Math.min(part, size - offset)))
-        data.splice(60, 2, seed, (offset / part) & 255)
-        if (!offset) data.splice(0, 44, ...new Uint8Array(header.buffer))
-        await invoke('asset_cas_job_upload_chunk', { uploadId, offset, data, probe: 'app-run' })
-    }
-    return invoke('asset_cas_job_upload_finish', { uploadId, probe: 'app-run' })
-}
-
-/** Puts pictures and sounds into the store with a library that names them by their keys. */
-async function putFiles(app, stagingId, files) {
+/** Puts pictures into the store with a library that names them by their keys. */
+async function putPictures(app, stagingId, pictures) {
     const sessionId = await app.invoke('asset_cas_job_begin', { kind: 'direct-asset-or-inlay-write' })
     const aliases = []
-    for (const [index, file] of files.entries()) {
-        const { key, data, sound } = file
-        if (sound) {
-            const { contentHash, byteSize } = await app.evaluate(putSound, sessionId, sound, index)
-            file.hash = contentHash
-            aliases.push({ key, objectHash: contentHash, kind: 'inlay', inlayType: 'audio', size: byteSize, mime: 'audio/wav', name: `${key}.wav`, ext: 'wav' })
-            continue
-        }
+    for (const { key, data } of pictures) {
         const { contentHash, byteSize } = await app.invoke('asset_cas_job_prepare', { sessionId, role: 'direct-object', data: [...Buffer.from(data, 'base64')] })
         aliases.push({ key, objectHash: contentHash, kind: 'asset', size: byteSize, mime: 'image/png', name: key.split('/').at(-1), ext: 'png' })
     }
@@ -70,9 +45,9 @@ export class Session {
         await app.invoke('pds_replace_put_root', { stagingId, root })
         await app.invoke('pds_replace_put_presets', { stagingId, presets })
         for (const character of characters) await app.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
-        const files = stored.length && await putFiles(app, stagingId, stored)
+        const pictures = stored.length && await putPictures(app, stagingId, stored)
         await app.invoke('pds_replace_commit', { stagingId, expectedRevision: null })
-        if (files) await app.invoke('asset_cas_job_release', { sessionId: files, outcome: 'committed' })
+        if (pictures) await app.invoke('asset_cas_job_release', { sessionId: pictures, outcome: 'committed' })
         const setting = async (key, value) => {
             await app.invoke('pds_set_device_setting', { key, value })
             assert.equal(await app.invoke('pds_get_device_setting', { key }), value)

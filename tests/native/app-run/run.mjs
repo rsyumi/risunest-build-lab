@@ -8,17 +8,15 @@ import { androidGroups } from './androidChecks.mjs'
 import { App } from './app.mjs'
 import { MacApp, SimulatorApp } from './apple/app.mjs'
 import { phone, PhoneSession } from './apple/phone.mjs'
-import { groups as chatGroups, stillSaves } from './checks.mjs'
-import { featureGroups } from './featureChecks.mjs'
+import { groups, stillSaves } from './checks.mjs'
 import { hookConsent } from './fixture.mjs'
 import { LinuxApp } from './linux/app.mjs'
 import { Session } from './session.mjs'
-import { SyncSession, syncGroups } from './syncChecks.mjs'
 
 const { values } = parseArgs({ options: {
     binary: { type: 'string' }, output: { type: 'string' }, groups: { type: 'string' }, bridge: { type: 'string' }, device: { type: 'string' },
     routes: { type: 'string', default: 'typescript,native' }, checks: { type: 'string' },
-    apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' }, 'sync-server': { type: 'string' },
+    apk: { type: 'string' }, serial: { type: 'string' }, avd: { type: 'string' }, 'adb-port': { type: 'string', default: '5037' },
 } })
 const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
 assert.ok(values.apk || DesktopApp, 'The checks drive WebView2, WKWebView or WebKitGTK, or an Android emulator with --apk')
@@ -27,12 +25,10 @@ assert.ok(values.apk || process.platform === 'win32' || values.bridge, '--bridge
 // On a simulator the binary is the identifier of the installed app.
 const binary = values.device ? values.binary : resolve(values.apk ?? values.binary)
 const target = values.apk && androidTarget(values)
-const groups = [...chatGroups, ...featureGroups, ...(values['sync-server'] && !target ? syncGroups : [])]
-const available = values.device ? [phone, ...featureGroups] : target ? androidGroups(groups) : groups
+const available = values.device ? [phone] : target ? androidGroups(groups) : groups
 const output = resolve(values.output)
 mkdirSync(output, { recursive: true })
 const wanted = values.groups?.split(',')
-assert.ok(!wanted?.includes('sync') || values['sync-server'], '--sync-server=<build of server/sync> for the group sync')
 const results = []
 
 function record(route, group, id, status, detail) {
@@ -62,10 +58,6 @@ async function runGroup(route, group) {
     if (!values.device) assert.ok(!app.profileExists(), `the synthetic profile ${profile} is new`)
     const session = new (values.device ? PhoneSession : group.session ?? Session)(app, route)
     if (target) session.narrow = group.display === 'phone'
-    if (group.session === SyncSession) {
-        session.syncServer = resolve(values['sync-server'])
-        session.peerApp = Object.assign(new DesktopApp({ ...options, profile: `agent-app-run-${group.id}-peer`, output: join(directory, 'peer') }), { left: 700 })
-    }
     session.spans = []
     try {
         await session.start(origin => group.options?.(origin) ?? {})

@@ -212,52 +212,26 @@ async fn a_send_whose_page_serves_no_tools_fails_before_its_first_request() {
 }
 
 #[tokio::test]
-async fn an_image_prompt_request_offers_the_tools_of_the_selected_module_only_with_its_switch_on() {
-    for offered in [false, true] { image_prompt(offered).await; }
-}
-
-async fn image_prompt(offered: bool) {
-    let chat = |message: Value| Reply::Respond { status: "200 OK", body: json!({"choices":[{"message":message}]}).to_string().into_bytes() };
-    let mut replies = vec![ollama_reply(r#""The moon rose.""#, None)];
-    if offered {
-        replies.push(chat(json!({"role":"assistant","content":"","tool_calls":[
-            {"id":"call_1","type":"function","function":{"name":"rollDice","arguments":"{\"notation\":\"1d1\"}"}}]})));
-    }
-    replies.push(chat(json!({"role":"assistant","content":"[moonlight]"})));
-    let server = serve(replies).await;
+async fn an_image_prompt_request_offers_no_tools_of_the_selected_module() {
+    let answer = json!({"choices":[{"message":{"role":"assistant","content":"[moonlight]"}}]});
+    let server = serve(vec![
+        ollama_reply(r#""The moon rose.""#, None),
+        Reply::Respond { status: "200 OK", body: answer.to_string().into_bytes() },
+    ]).await;
     let mut harness = setup(&server.origin, json!({
         "igpPrompt":"<|im_start|>user\nReply: {{lastmessage}}<|im_end|>", "subModel":"xcustom:::aux",
         "customModels":[{"id":"xcustom:::aux","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
             "url":format!("{}/v1/chat/completions", server.origin),"key":"synthetic","params":""}],
-        "modules":[{"id":"dice","mcp":{"url":"internal:dice"}}],"enabledModules":["dice"],"risunestMcpEmotion":offered,
+        "modules":[{"id":"dice","mcp":{"url":"internal:dice"}}],"enabledModules":["dice"],
     }), None);
-    let mut capture = output_host(false);
-    capture.page_calls = true;
-    harness.intent.host = Some(capture);
     let mut ready = harness.ready().await;
     ready.attach_tools(crate::native_mcp::McpOwner::default());
-    let port = Arc::new(HostPort::for_page(Default::default()).with_mcp());
-    ready.attach_host_port(|| Some(port.clone()));
-    // The page takes over the reply before the image prompt is asked for.
-    let page = async {
-        let consumer = uuid::Uuid::new_v4();
-        let HostExchange::Call { id, .. } = port.exchange(consumer, true, None, None, WAIT).await.unwrap() else { panic!("no reply for the page") };
-        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
-        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
-    };
-    let (execution, ()) = tokio::join!(finish(harness.execute(ready)), page);
+    let execution = finish(harness.execute(ready)).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let requests = server.requests();
-    let paths = ["/api/chat", "/v1/chat/completions", "/v1/chat/completions"];
-    assert_eq!(requests.iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), paths[..if offered { 3 } else { 2 }]);
+    assert_eq!(requests.iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), ["/api/chat", "/v1/chat/completions"]);
     let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(body["messages"], json!([{"role":"user","content":"Reply: The moon rose."}]));
-    assert_eq!(body["tools"][0]["function"]["name"], if offered { json!("rollDice") } else { Value::Null }, "{body}");
-    if offered {
-        let body: Value = serde_json::from_slice(&requests[2].body).unwrap();
-        assert_eq!(body["messages"][2]["content"], "Rolled 1d1: 1 (Details: 1d1: [1] = 1)");
-    }
-    // The empty text of the tool round stands before the answer.
-    let prompt = if offered { "\n\n\n\n[moonlight]" } else { "[moonlight]" };
-    assert_eq!(harness.messages().last().unwrap()["data"], format!("The moon rose.{prompt}"));
+    assert!(body.get("tools").is_none(), "{body}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "The moon rose.[moonlight]");
 }
