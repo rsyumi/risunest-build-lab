@@ -104,7 +104,6 @@ export function loadSettingDefinitions() {
             languageSettings.languageSettingsItems,
             risuNest.risuNestUiSettingsItems,
             risuNest.risuNestStreamingSettingsItems,
-            risuNest.risuNestMcpSettingsItems,
         ],
         resolver: { label: utils.getLabel, text: utils.resolveLanguagePath },
     }))

@@ -7,9 +7,6 @@ import {
 } from './androidSafBridge'
 import { runSharedNativeFileOperation, type NativeFileOperationPresentation } from './nativeFileJobManager'
 import type { NativeFileJobOptions } from './nativeFileJobs'
-import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from './nativePersistentExport'
-import type { PersistentRevisionLease } from './persistentDataStore'
-import { withPersistentRevisionLease } from './persistentRecordIterator'
 
 export interface NativeContentExportRuntime {
     readonly revision: number
@@ -102,20 +99,6 @@ export function withNativeContentExportDestination<T>(
     run: () => Promise<T>,
 ): Promise<T> {
     return withAndroidSafDestination(destination.type === 'androidSaf' ? destination.reservation : undefined, run)
-}
-
-/**
- * Pins the current revision for what the page itself reads for an export. The native job takes over the pin `run`
- * names in its request, so that the file comes from one revision.
- */
-export async function withNativeContentExportPin<T>(
-    acquireCurrentRevision: () => Promise<PersistentRevisionLease>,
-    run: (reader: PersistentRevisionLease, lease: string) => Promise<T>,
-): Promise<T> {
-    return withPersistentRevisionLease(await acquireCurrentRevision(), async reader => {
-        if (!hasNativePersistentRevisionLease(reader)) throw new Error('Native content export requires a native revision lease')
-        return run(reader, reader[nativePersistentRevisionLease])
-    })
 }
 
 /**
