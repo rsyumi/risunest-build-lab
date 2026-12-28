@@ -342,9 +342,9 @@ fn effect_error(error: GenerationError) -> StoreError {
 }
 
 // The chat variables, author note, summaries, record writes and message edits share a write that compares the values the
-// stage read. A note or record another writer changed after that read keeps the live value, a lorebook takes the new entries, a
-// variable keeps the value written last, and the other writes still land. The effect's fence holds the messages unchanged until the write, `count`
-// of them without a stored reply. `root` is the current root, which a persona write reads.
+// stage read. A note or record another writer changed after that read keeps the live value, a lorebook and the memory graph take
+// the new entries, a variable keeps the value written last, and the other writes still land. The effect's fence holds the messages
+// unchanged until the write, `count` of them without a stored reply. `root` is the current root, which a persona write reads.
 fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys,
     record: &Record, count: i64) -> StoreResult<EffectPlan> {
     if plan.is_empty() { return Ok(EffectPlan::Settled); }
@@ -362,10 +362,15 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
             let assigned: BTreeMap<_, _> = plan.assignments.iter().map(|(name, value)| (name, value)).collect();
             let mut changed_at = None;
             let mut kept = BTreeSet::new();
+            let mut graph = None;
             for (name, value) in assigned {
                 let key = format!("${name}");
                 let original = plan.original.get(&key).and_then(Option::as_ref);
                 if before.get(&key) == original { continue; }
+                if key == "$graphmem_graph" && !plan.removed.contains(name) {
+                    graph = merge::merged_graph(original, value, before.get(&key));
+                    if graph.is_some() { continue; }
+                }
                 // Another writer changed it. Only a value the send set later replaces that one.
                 let set = (!plan.removed.contains(name)).then_some(value) != original;
                 if set && match plan.written_at.get(name) {
@@ -380,6 +385,7 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
             for (name, value) in &plan.assignments {
                 if !kept.contains(name) { current.insert(format!("${name}"), value.clone()); }
             }
+            if let Some(graph) = graph { current.insert("$graphmem_graph".into(), graph); }
             // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
             for name in &plan.removed {
                 if !kept.contains(name) { current.shift_remove(&format!("${name}")); }

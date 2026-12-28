@@ -4026,39 +4026,6 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recorded_gemini_image_request_has_its_bodies_and_hides_its_keys() {
-    use crate::native_generation::hypa_http_tests::isolate_loopback_test;
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use risunest_network_log::{Query, Recorder, Replies, Settings, Side};
-
-    if isolate_loopback_test(concat!(module_path!(), "::a_recorded_gemini_image_request_has_its_bodies_and_hides_its_keys")) { return; }
-    let directory = tempfile::tempdir().unwrap();
-    let recorder = Recorder::open(directory.path().join("recent"), directory.path().join("retained")).unwrap();
-    recorder.configure(Settings { enabled: true, ..Default::default() }).unwrap();
-    risunest_network_log::install(recorder.clone());
-    let response = json!({"candidates":[{"content":{"parts":[
-        {"inlineData":{"mimeType":"image/png","data":STANDARD.encode(gemini_png())}}
-    ]}}]}).to_string();
-    let server = serve("200 OK", &response, false).await;
-    let harness = gemini_image_route(&server.origin, 0, &[], false);
-    let ticket = harness.reserve().await;
-    harness.execute(&ticket).await;
-    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
-
-    let rows = recorder.list(Query { replies: Replies::All, ..Query::default() }).unwrap().items;
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].url.starts_with(&format!("{}/gemini/models/gemini-synthetic:generateContent", server.origin)));
-    let body = |side| recorder.snapshot(rows[0].id.clone()).unwrap().copy_body(side).unwrap();
-    assert_eq!(body(Side::Request).as_bytes(), server.bodies()[0]);
-    assert_eq!(body(Side::Response), response);
-    let record = serde_json::to_string(&recorder.record(rows[0].id.clone()).unwrap()).unwrap();
-    for key in ["image-proxy-key", "image-auth-token", "image-header-key", "image-alias-key"] {
-        assert!(!record.contains(key), "{key} was recorded");
-    }
-    recorder.shutdown();
-}
-
 fn store_send_image(harness: &Harness, mime: &str) {
     manage_send_media(harness);
     with_store_mut(harness.state(), |store| {

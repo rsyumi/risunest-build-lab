@@ -155,8 +155,7 @@ it('observes raw Hypa embedding calls and genuine native/plain fetch inputs', as
             boundary.handler = (async (kind, url, init) => {
                 checked(() => {
                     expect(active).toBe(true)
-                    // `plain` turns the direct requests of the web build on, which the app ignores.
-                    expect(kind).toBe('native')
+                    expect(kind).toBe(input.transport)
                     expect(consumed).toBe(false)
                     expect(raw).toHaveLength(1)
                     expect(String(url)).toBe(new URL(text(raw[0].constructedUrl)).href)

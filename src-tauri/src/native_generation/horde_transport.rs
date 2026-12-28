@@ -37,7 +37,7 @@ impl Loopback {
 
 fn detached_delete(spec: HttpRequestSpec, limits: TransportLimits, context: &TransportContext) {
     // The owner may finish before this best-effort request gets a response.
-    let Ok(detached) = context.detached(Cancellation::new()) else { return };
+    let Ok(detached) = TransportContext::new(*context.budget.limits(), Cancellation::new()) else { return };
     tokio::spawn(async move { let _ = http::exchange(spec, limits, &detached, SOURCE).await; });
 }
 

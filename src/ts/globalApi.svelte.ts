@@ -1,5 +1,6 @@
 import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { attachFetchLogToResponse } from './fetchLogPipe'
+import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
     writeFile,
@@ -112,7 +113,6 @@ interface fetchLog {
     status?: number
 }
 
-// Only the web build fills this log. The app records its requests in the network log.
 let fetchLog: fetchLog[] = []
 const FETCH_LOG_ENTRIES = 20
 const FETCH_LOG_CHARACTERS = 8_000_000
@@ -635,7 +635,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
         const urlHost = new URL(url).hostname
         const useLocalNetworkRoute = isLocalNetworkUrl(url)
             && (arg.networkRoute === 'local_network' || !isTauri)
-        const forcePlainFetch = ((!isTauri && (knownHostes.includes(urlHost) || db.usePlainFetch)) || arg.plainFetchForce) && !arg.plainFetchDeforce && !useLocalNetworkRoute
+        const forcePlainFetch = ((knownHostes.includes(urlHost) && !isTauri) || db.usePlainFetch || arg.plainFetchForce) && !arg.plainFetchDeforce && !useLocalNetworkRoute
 
         if(arg.interceptor){
             for (const interceptor of bodyIntercepterStore) {
@@ -692,7 +692,6 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
  * @param {GlobalFetchArgs} arg - The arguments for the fetch request.
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
-    if (isTauri) return
     try {
         rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
@@ -1368,11 +1367,11 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
     if (textBody !== undefined && route !== 'tauri') realBody = new TextEncoder().encode(textBody)
     const timeoutSignal = route === 'tauri' ? null : buildTimeoutSignal(arg.signal, arg.requestTimeoutMs)
     const requestSignal = timeoutSignal?.signal ?? arg.signal
-    const shouldLogFetch = !isTauri && (arg.logFetch ?? true)
+    const shouldLogFetch = arg.logFetch ?? true
     let fetchLogEntry: fetchLog | null = null
     if (shouldLogFetch) {
         const fetchLogIndex = addFetchLog({
-            body: textBody ?? new TextDecoder().decode(realBody),
+            body: route === 'tauri' ? previewFetchRequest(textBody, realBody) : (textBody ?? new TextDecoder().decode(realBody)),
             headers: arg.headers,
             response: 'Streamed Fetch',
             success: true,
@@ -1393,7 +1392,8 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
             return attachFetchLogToResponse(fetchLogEntry, r)
         }
         else if (route === 'tauri') {
-            return await fetchTauriHttpStream({
+            const preview = fetchLogEntry ? new FetchBodyPreview() : null
+            const r = await fetchTauriHttpStream({
                 url,
                 method: arg.method,
                 headers,
@@ -1402,7 +1402,16 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
                 // The native route enforces the budget as an inactivity window, so a
                 // long running generation keeps going while a silent one is released.
                 idleTimeoutMs: arg.requestTimeoutMs,
+                onChunk: preview ? chunk => preview.append(chunk) : undefined,
+                onFinish: preview ? () => {
+                    fetchLogEntry.response = preview.finish()
+                } : undefined,
             })
+            if (fetchLogEntry) {
+                fetchLogEntry.status = r.status
+                fetchLogEntry.success = r.ok
+            }
+            return r
         }
     else if (route === 'proxy') {
         const r = await fetch(getProxy2Url(), {

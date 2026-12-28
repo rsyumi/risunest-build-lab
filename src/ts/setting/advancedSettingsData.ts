@@ -86,7 +86,7 @@ export const advancedSettingsItems: SettingItem[] = [
     // Request Location (Web)
     {
         id: 'adv.reqLoc', type: 'segmented', labelKey: 'requestLocation', bindKey: 'requestLocation',
-        available: () => !isTauri,
+        condition: () => !isTauri,
         options: {
             segmentOptions: [
                 { value: '', label: 'Default' },
@@ -239,11 +239,11 @@ export const advancedSettingsItems: SettingItem[] = [
     // Tauri Specific
     {
         id: 'adv.promptInfo', type: 'check', labelKey: 'promptInfoInsideChat', bindKey: 'promptInfoInsideChat',
-        available: () => isTauri, helpKey: 'promptInfoInsideChatDesc', classes: 'mt-4'
+        condition: () => isTauri, helpKey: 'promptInfoInsideChatDesc', classes: 'mt-4'
     },
     {
         id: 'adv.promptTextInfo', type: 'check', labelKey: 'promptTextInfoInsideChat', bindKey: 'promptTextInfoInsideChat',
-        available: () => isTauri, condition: (ctx) => ctx.db.promptInfoInsideChat, classes: 'mt-4'
+        condition: (ctx) => isTauri && ctx.db.promptInfoInsideChat, classes: 'mt-4'
     },
     {
         id: 'adv.remoteSave', type: 'check', labelKey: 'enableRemoteSaving', bindKey: 'enableRemoteSaving',
@@ -290,7 +290,7 @@ export const advancedSettingsItems: SettingItem[] = [
     // Unrecommended Extra (Condition: showUnrecommended)
     {
         id: 'adv.plainFetch', type: 'check', labelKey: 'forcePlainFetch', bindKey: 'usePlainFetch',
-        available: () => !isTauri, condition: (ctx) => ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
+        condition: (ctx) => ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
     },
     {
         id: 'adv.depTrig', type: 'check', labelKey: 'showDeprecatedTriggerV1', bindKey: 'showDeprecatedTriggerV1',
