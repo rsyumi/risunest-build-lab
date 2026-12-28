@@ -1054,3 +1054,60 @@ fn review_measure_large_messages() {
         }
     });
 }
+
+/// The rows of a chat that opens start at the same time, as the page starts them. Their scripts then run one after another.
+#[test]
+#[ignore]
+fn review_measure_rows_that_start_together() {
+    on_stack(|| {
+        let image = |kilobytes: usize| format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(kilobytes * 1024 / 12));
+        let status = |name: &str| std::fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines()
+            .find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<usize>().ok())).unwrap_or(0) >> 10;
+        let data = json!("\"Good evening,\" she says.");
+        for (count, together) in [(8usize, false), (8, true), (50, false), (50, true), (120, false), (120, true)] {
+            let messages: Vec<Value> = (0..8).map(|index| json!({"role":"char", "chatId":format!("m{index}"), "data":data})).collect();
+            let rules: Vec<Value> = (0..count).map(|index| rule(&if index == 0 { "\"Good".to_owned() } else { format!("missing{index}") }, &format!("$&{}", image(1024)))).collect();
+            let page = Page::open(&json!({"stored":Value::Null, "messages":messages, "character":{"customscript":rules}, "lua":[]}));
+            drop(rules);
+            unsafe { libc::malloc_trim(0) };
+            let _ = std::fs::write("/proc/self/clear_refs", "5");
+            let before = status("VmRSS:");
+            let begin = |index: i64| {
+                let request = page.request(index, &data);
+                let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
+                start["session"].as_u64().unwrap_or_else(|| panic!("{start}")) as u32
+            };
+            let started = Instant::now();
+            let sessions: Vec<u32> = if together {
+                let barrier = std::sync::Barrier::new(4);
+                std::thread::scope(|scope| {
+                    let rows: Vec<_> = (0..4).map(|index| {
+                        let (barrier, begin) = (&barrier, &begin);
+                        std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || { barrier.wait(); begin(index) }).unwrap()
+                    }).collect();
+                    rows.into_iter().map(|row| row.join().unwrap()).collect()
+                })
+            } else { (0..4).map(begin).collect() };
+            let lists = {
+                let sessions_ = page.sessions.lock();
+                let mut lists: Vec<usize> = sessions.iter().map(|id| sessions_.waiting.get(id).map_or(0, |entry| match &entry.scripts {
+                    Scripts::Stored { records, .. } => records.history.as_ref().map_or(0, |history| Arc::as_ptr(&history.stored().rules()[0]) as *const () as usize),
+                    _ => 0,
+                })).collect();
+                lists.sort(); lists.dedup(); lists.len()
+            };
+            let waiting = status("VmRSS:");
+            let begun = started.elapsed().as_millis();
+            let mut times = Vec::new();
+            for session in sessions {
+                let one = Instant::now();
+                let ran = page.resume(session, page.run_scripts());
+                let step = &ran["step"]["value"];
+                assert!(step["skipped"].is_null() && step["text"].as_str().is_some_and(|text| text.contains("<img")), "{}", ran.to_string().chars().take(200).collect::<String>());
+                times.push(one.elapsed().as_millis());
+            }
+            println!("ROW {count} rules of 1 MB, four rows {}: {lists} sets of rules; starts {begun} ms, scripts {times:?} ms; resident {before} -> {waiting} MB waiting, peak {} MB",
+                if together { "at once" } else { "one by one" }, status("VmHWM:"));
+        }
+    });
+}
