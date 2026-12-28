@@ -4,10 +4,10 @@
   "fixtureSha256": "374a9e5f0b624b83e6abe45fa98366283df8fbfe4a829b6cba1190f14de3bb91",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "10eeb9d53e66363bb7c662738d34af91bc50cecef88a063c846928bec27ed5d6",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/globalApi.svelte.ts": "a1b098769e26ff2d7ce9f458f17a602a256d4e3d06781695b346bda80830ff8d",
     "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
     "src/ts/stores.svelte.ts": "5b4394fa059d9e8622af4d52311b249442b859829c2be75ad5f43fad535aff6b",
-    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
+    "src/ts/network/tauriHttpStream.ts": "6b866c19210b5f4200260029aa70f9559add3cc131a82611412d16bb149b33ef",
     "src/ts/kei/kei.ts": "b9fd8ef6b5ce42de9ce1ead85cfed6c64c558133a1c2a972aad327bc6461d867",
     "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45"
   },
@@ -1813,7 +1813,7 @@
         },
         "requests": [
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "POST",
             "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
             "headers": [
@@ -1829,7 +1829,7 @@
             "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
           },
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "GET",
             "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
             "headers": [
@@ -1845,7 +1845,7 @@
             "body": null
           },
           {
-            "transport": "webview",
+            "transport": "native",
             "method": "GET",
             "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
             "headers": [

@@ -6,7 +6,8 @@
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { getRequestLog } from "src/ts/globalApi.svelte";
-    import { alertMd } from "src/ts/alert";
+    import { alertMd, alertRequestLogs } from "src/ts/alert";
+    import { isTauri } from "src/ts/platform";
     import Accordion from "../UI/Accordion.svelte";
     import { getCharToken, getChatToken } from "src/ts/tokenizer";
     import { tokenizePreset } from "src/ts/process/prompt";
@@ -354,7 +355,8 @@
 }}>{language.editorText.module}</Button>
 
 <Button className="mt-2" onclick={() => {
-    alertMd(getRequestLog())
+    if (isTauri) alertRequestLogs()
+    else alertMd(getRequestLog())
 }}>{language.editorText.log}</Button>
 {:else}
 <span class="text-textcolor2 p-2">

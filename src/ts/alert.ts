@@ -88,8 +88,8 @@ export function alertError(msg: string | Error) {
 
     //check if it's a known error
     if(msg.includes('Failed to fetch') || msg.includes("NetworkError when attempting to fetch resource.") || msg.includes('Load failed')){
-        submsg =    db.usePlainFetch ? language.errors.networkFetchPlain :
-                    !isTauri ? language.errors.networkFetchWeb : language.errors.networkFetch
+        submsg =    isTauri ? language.errors.networkFetch :
+                    db.usePlainFetch ? language.errors.networkFetchPlain : language.errors.networkFetchWeb
     }
 
     alertStoreImported.set({

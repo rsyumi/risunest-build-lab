@@ -24,7 +24,6 @@ use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_B
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
-use crate::render_display_regex::run_limits;
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
@@ -34,7 +33,7 @@ use risunest_ir::{json::parse_json, writes::Writes, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector};
 use risunest_records::modules::SelectedModules;
-use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig, Untold}, script::CustomScript};
+use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
 use risunest_tokenizer::tiktoken::Encoding;
 use risunest_triggers::input::MessageIds;
 use risunest_triggers::runner::{admit, reaches_loop, reaches_sends, reaches_tokenize, reaches_wait, Dependencies, TriggerRun};
@@ -42,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use tauri::{AppHandle, Manager};
 
 /// The replies a replay can still find.
@@ -171,27 +170,27 @@ fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_own
 pub(crate) fn failed(name: impl Into<String>) -> InputReply { InputReply::Failed { name: name.into(), message: None, lua: InputLua::default() } }
 
 /// What the stage commits.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Prepared {
     /// The rows a history window gives an ID, by absolute index.
     pub edits: BTreeMap<i64, Value>,
     /// The appended row.
     pub row: Option<Value>,
     pub emotions: Vec<(String, String)>,
-    /// The stops of the scripts and the trigger that the reply of the commit tells of.
-    pub untold: Untold,
+    pub regex_timeout: bool,
     pub trigger: Triggered,
 }
 
 /// What the `input` trigger leaves for the commit: its edit of the rows, its chat variables in the order of their first
 /// write with the last value of each, and its author note.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Triggered {
     pub splice: Option<Splice>,
     pub variables: Vec<(String, ScriptVariable)>,
     pub note: Option<Value>,
     pub records: Vec<PreparedRecord>,
-    pub untold: Untold,
+    /// A limit stopped a pattern.
+    pub regex_timeout: bool,
 }
 
 /// The records the stage reads, with the history rows the CBS sees.
@@ -322,8 +321,8 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
-    let untold = Untold::default();
-    let patterns = Patterns::new(None).with_untold(&untold);
+    let patterns = Patterns::new(None);
+    let stopped = patterns.stopped();
     let mut run = TriggerRun::new(input, text, SkippedCounts, patterns, rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_request(), budget)?;
     let mut effects = Writes::default();
@@ -360,7 +359,8 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             _ => return Err(StageError::Invalid(Cow::Borrowed("lua-edit-reply"))),
         }
     }
-    if effects.is_empty() { return Ok(Triggered { untold, ..Triggered::default() }); }
+    let regex_timeout = stopped.load(Ordering::Relaxed);
+    if effects.is_empty() { return Ok(Triggered { regex_timeout, ..Triggered::default() }); }
     let (plan, converted) = preparation_variables(&records.snapshot, &effects);
     converted.map_err(effect_error)?;
     // A trigger writes no summary field.
@@ -383,7 +383,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             }
         }
     }
-    let mut triggered = Triggered { records: plan.records, untold, ..Triggered::default() };
+    let mut triggered = Triggered { records: plan.records, regex_timeout, ..Triggered::default() };
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
@@ -436,10 +436,10 @@ fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, T
 fn lossy(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
 
 /// The remaining `processScript(char, text, 'editinput')` pass after Lua and plugin hooks:
-/// the processed text, the `@@emo` matches and the stops of its rules. A run that meets something it cannot
+/// the processed text, the `@@emo` matches and whether a limit stopped a rule. A run that meets something it cannot
 /// reproduce fails with its name.
 pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text: &str, rng: R,
-    clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<(String, Vec<(String, String)>, Untold), StageError> {
+    clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<(String, Vec<(String, String)>, bool), StageError> {
     let modules = modules(input, budget)?;
     let mut config = ScriptRunnerConfig::new(scripts(input, &modules, host.regex_excluded, budget)?);
     config.emotions = emotion_images(&input.character, budget)?;
@@ -448,7 +448,6 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
     config.skip_limited = true;
     let processor = Processor::with_clock(snapshot(input, host, budget)?, rng, clock);
     let mut runner = Runner::new(config, processor, ResultLimits::NORMAL);
-    runner.set_output_limits(run_limits(None));
     let request = ScriptRequest { mode: ScriptMode::EditInput, input: Text::from_str(text, budget)?, chat_index: -1,
         conditions: CbsConditions::default() };
     let output = match runner.run(request, budget)? {
@@ -458,7 +457,8 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
     };
     let emotions = runner.report().emotions.iter()
         .filter_map(|event| event.image.as_ref().map(|image| (lossy(&event.name), lossy(image)))).collect();
-    Ok((lossy(&output.text), emotions, runner.report().untold.clone()))
+    let stopped = runner.report().skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_)));
+    Ok((lossy(&output.text), emotions, stopped))
 }
 
 /// Assign IDs to window rows, then run only the steps of this phase.
@@ -483,20 +483,19 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
         };
         let after_user = records.snapshot.history.messages.last().and_then(|row| row.get("role")).is_some_and(|role| role == "user");
         let row = (say_nothing && !after_user).then(|| json!({ "role": "user", "data": SAYS_NOTHING, "name": null, "chatId": new_id() }));
-        return Ok(Prepared { edits, row, emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() });
+        return Ok(Prepared { edits, row, emotions: Vec::new(), regex_timeout: false, trigger: Triggered::default() });
     }
     let rng = SharedRng(Arc::new(Mutex::new(rng)));
     let trigger = if request.runs_trigger() {
         run_trigger(records, request, rng.clone(), Arc::clone(&clock), new_id, listeners, lua, budget)?
     } else { Triggered::default() };
     if request.phase == InputPhase::Trigger {
-        return Ok(Prepared { edits, row: None, emotions: Vec::new(), untold: trigger.untold.clone(), trigger });
+        return Ok(Prepared { edits, row: None, emotions: Vec::new(), regex_timeout: trigger.regex_timeout, trigger });
     }
-    let (data, emotions, untold) = process(&records.input, &request.host, lua.text.as_deref().unwrap_or(&request.text), rng, Arc::clone(&clock), budget)?;
+    let (data, emotions, regex_timeout) = process(&records.input, &request.host, lua.text.as_deref().unwrap_or(&request.text), rng, Arc::clone(&clock), budget)?;
     let time = clock.now_ms();
     let row = json!({ "role": "user", "data": data, "time": time as i64, "name": null, "chatId": new_id() });
-    untold.append(&trigger.untold);
-    Ok(Prepared { edits, row: Some(row), emotions, untold, trigger })
+    Ok(Prepared { edits, row: Some(row), emotions, regex_timeout: regex_timeout || trigger.regex_timeout, trigger })
 }
 
 fn ir(value: &Value, budget: &Budget) -> Result<Ir, StageError> {
@@ -631,7 +630,7 @@ struct Pending {
     attempt: FrozenAttempt,
     affected_unit_keys: Vec<String>,
     emotions: Vec<(String, String)>,
-    untold: Untold,
+    regex_timeout: bool,
     lua: InputLua,
 }
 
@@ -721,7 +720,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     }
     let before_reserve = || budget.check().map_err(|_| crate::persistent_store::script_access::error("cancelled"));
     let pending = Box::new(Pending { attempt, affected_unit_keys, emotions: prepared.emotions,
-        untold: prepared.untold, lua: std::mem::take(lua) });
+        regex_timeout: prepared.regex_timeout, lua: std::mem::take(lua) });
     resolve(running, pending, |attempt| store.script_issue_unprotected(attempt, &target, before_reserve))
 }
 
@@ -732,7 +731,7 @@ fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&Fro
     let reply = match issue(&pending.attempt) {
         Ok(Resolution::Committed(revision)) => InputReply::Committed { revision,
             affected_unit_keys: std::mem::take(&mut pending.affected_unit_keys), emotions: std::mem::take(&mut pending.emotions),
-            regex_timeout_notice: pending.untold.tell(), lua: InputLua::default() },
+            regex_timeout_notice: pending.regex_timeout, lua: InputLua::default() },
         Ok(Resolution::NotCommitted) => stale("revision"),
         Ok(Resolution::Unresolved(_)) => return Err(crate::persistent_store::script_access::error("unresolved-commit")),
         Err(error) => reply_for(error)?,
