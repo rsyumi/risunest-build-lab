@@ -114,7 +114,7 @@ impl PersistentStore {
             crate::asset_repository::coordinator::lock_repository_mutation()?;
         let (_, reader) = super::snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         let inventory = self.active_readers.defer_asset_inventory();
