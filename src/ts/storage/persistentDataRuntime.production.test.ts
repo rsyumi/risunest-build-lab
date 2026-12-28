@@ -1658,6 +1658,191 @@ describe('received changes around the selected character or conversation', () =>
         expect(saveFailures).toEqual([])
     })
 
+    // REVIEW throwaway scenarios of the re-check
+    const reviewSleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    const reviewName = (error: unknown) => (error as Error)?.name ?? String(error)
+    /** Asks for a replacement in the turn that removed the open chat, with a token that is still right, so it gets its turn. */
+    async function reviewReplacementAtRemoval(windowed: boolean) {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { store, runtime, atProjection } = fixture
+        const { mutationGeneration } = await runtime.capturePersistentMutationToken('replacement')
+        let revision = 0
+        const commit = store.commit.bind(store)
+        store.commit = async input => { const committed = await commit(input); revision = committed.revision; return committed }
+        const asked: { fence?: ReturnType<typeof runtime.acquireDestructiveReplacementFence> } = {}
+        atProjection.push = (...values) => {
+            if (!asked.fence) {
+                asked.fence = runtime.acquireDestructiveReplacementFence({ revision, mutationGeneration })
+                asked.fence.catch(() => {})
+            }
+            return Array.prototype.push.apply(atProjection, values)
+        }
+        await fixture.receive(['["exists","conversation","char-b","b-chat-1"]'])
+        return { ...fixture, held: await asked.fence!.then(value => value, reviewName) }
+    }
+    const reviewOpened = (runtime: PersistentDataRuntime) => {
+        const database = getDatabase()
+        const owner = database.characters[get(selectedCharID)]
+        const open = owner?.chats[owner.chatPage ?? 0]
+        return { target: runtime.captureSelectedConversationTarget()?.conversationId ?? null, mode: runtime.getSelectedConversationMode(), owner: owner?.chaId, page: open?.id,
+            rows: runtime.getSelectedConversationMode() === 'windowed' ? runtime.getActiveConversationViewportSource()?.snapshot().totalMessages : open?.message?.map(value => value.data) }
+    }
+
+    it.each((['gives up', 'stores a change', 'ends with a reload due', 'is left behind by the person'] as const).flatMap(end => [true, false].map(windowed => [end, windowed] as const)))(
+        'REVIEW the next chat after a replacement that %s (windowed=%s)', async (end, windowed) => {
+        const { store, runtime, saveFailures, held } = await reviewReplacementAtRemoval(windowed)
+        if (typeof held === 'string') { console.log('REVIEW_NEXT', JSON.stringify({ end, windowed, held })); throw new Error('The replacement had no turn') }
+        const whileHeld = reviewOpened(runtime)
+        let elsewhere: unknown
+        if (end === 'stores a change') {
+            const { revision } = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'theme', value: 'replaced' }] })
+            await held.refreshCommittedWorkingSet(revision, { forceScalableProjection: false })
+        }
+        if (end === 'ends with a reload due') runtime.markCommittedWorkingSetRefreshRequired(runtime.revision, new Error('Synthetic projection failure'))
+        held.release()
+        if (end === 'is left behind by the person') elsewhere = await runtime.activateCharacter('char-a').catch(reviewName)
+        if (end === 'ends with a reload due') {
+            await reviewSleep(20)
+            elsewhere = [reviewOpened(runtime).target, (await runtime.retryCommittedWorkingSetRefresh())?.projection]
+        }
+        await reviewSleep(60)
+        const generation = runtime.getNavigationGeneration()
+        await reviewSleep(60)
+        const after = reviewOpened(runtime)
+        getDatabase().username = 'Typed afterwards'
+        runtime.markPersistentDataDirty(1)
+        const saved = await runtime.flushPendingDataLocally('review').then(() => 'yes', reviewName)
+        console.log('REVIEW_NEXT', JSON.stringify({ end, windowed, whileHeld, elsewhere, after, quiet: generation === runtime.getNavigationGeneration(), saved,
+            stored: (await store.readRoot()).value.username, paused: runtime.pendingWorkingSetRefreshRevision, saveFailures: saveFailures.map(String) }))
+        expect(after.target).toBe(end === 'is left behind by the person' ? 'a-chat' : 'b-chat-2')
+        expect(saved).toBe('yes')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('REVIEW the next chat behind one replacement after another (windowed=%s)', async windowed => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { runtime, saveFailures } = fixture
+        const token = await runtime.capturePersistentMutationToken('first')
+        const outcomes: string[] = []
+        let chain: Promise<void> | undefined
+        const acquire = fixture.store.acquireRevision.bind(fixture.store)
+        fixture.store.acquireRevision = async revision => {
+            chain ??= (async () => {
+                for (let round = 0, current = token; round < 4; round++) {
+                    try {
+                        const held = await runtime.acquireDestructiveReplacementFence(current)
+                        await reviewSleep(10)
+                        held.release()
+                        outcomes.push('held')
+                    } catch (error) { outcomes.push(reviewName(error)) }
+                    current = await runtime.capturePersistentMutationToken('again').catch(() => current)
+                }
+            })()
+            return acquire(revision)
+        }
+        await fixture.receive(['["exists","conversation","char-b","b-chat-1"]'])
+        await chain
+        await reviewSleep(100)
+        const after = reviewOpened(runtime)
+        console.log('REVIEW_CHAIN', JSON.stringify({ windowed, outcomes, after, paused: runtime.pendingWorkingSetRefreshRevision, saveFailures: saveFailures.map(String) }))
+        expect(after.target).toBe('b-chat-2')
+        expect(saveFailures).toEqual([])
+    })
+
+    const reviewWrites = {
+        preset: (runtime: PersistentDataRuntime) => runtime.mutatePersistentPresets('add-preset', state => { state.presets = [...state.presets, { id: 'added', name: 'Added' } as Database['botPresets'][number]] }),
+        module: (runtime: PersistentDataRuntime) => runtime.appendPersistentRootModule('add-module', { module: { id: 'new-module', name: 'New module', description: '' }, assetAliases: [], ownerHead: { present: false, manifestHash: null, entryCount: 0 } } as Parameters<PersistentDataRuntime['appendPersistentRootModule']>[1]),
+        'open character': (runtime: PersistentDataRuntime) => runtime.mutatePersistentCharacterDetail('char-b', 'edit', ({ character }) => { character.name = 'Renamed' }),
+        'other character': (runtime: PersistentDataRuntime) => runtime.mutatePersistentCharacterDetail('char-a', 'edit', ({ character }) => { character.name = 'Renamed' }),
+    }
+    const reviewShown = () => ({ preset: getDatabase().botPresets.some(value => value.id === 'added'), module: getDatabase().modules.some(value => value.id === 'new-module'),
+        'open character': getDatabase().characters[1].name === 'Renamed', 'other character': getDatabase().characters[0].name === 'Renamed' })
+    it.each(Object.keys(reviewWrites).flatMap(kind => (['stored', 'being shown'] as const).flatMap(when => [true, false].map(windowed => [kind as keyof typeof reviewWrites, when, windowed] as const))))(
+        'REVIEW a write without sync: %s, a replacement asked for while it is %s (windowed=%s)', async (kind, when, windowed) => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { store, runtime, saveFailures } = fixture
+        const replacement = await replacementBesideCommit(fixture, when)
+        const outcome = await Promise.resolve(reviewWrites[kind](runtime)).then(() => 'done', reviewName)
+        const refused = await Promise.resolve(replacement.refused()).then(() => 'conflict', () => 'other')
+        const paused = runtime.pendingWorkingSetRefreshRevision
+        const shown = reviewShown()[kind]
+        getDatabase().username = 'Typed afterwards'
+        let saved: unknown
+        try { runtime.markPersistentDataDirty(1); saved = await runtime.flushPendingDataLocally('review').then(() => 'yes', reviewName) } catch (error) { saved = reviewName(error) }
+        const revision = runtime.revision
+        await runtime.flushPendingDataLocally('review-twice').catch(() => {})
+        console.log('REVIEW_WRITE', JSON.stringify({ kind, when, windowed, outcome, refused, paused, shown, saved, again: runtime.revision - revision, stored: (await store.readRoot()).value.username, saveFailures: saveFailures.map(String) }))
+        expect({ outcome, paused, shown, saved, again: runtime.revision - revision }).toEqual({ outcome: 'done', paused: null, shown: true, saved: 'yes', again: 0 })
+    })
+
+    it.each((['held', 'reload due', 'authority changed'] as const).flatMap(state => (['a local write', 'a page'] as const).flatMap(work => [true, false].map(windowed => [state, work, windowed] as const))))(
+        'REVIEW what still has to be refused: %s beside %s (windowed=%s)', async (state, work, windowed) => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { store, runtime } = fixture
+        const width = !getDatabase().classicMaxWidth
+        const change: PersistentUnitMutation = { key: '["root","classicMaxWidth"]', type: 'set', value: width }
+        const write = () => work === 'a page' ? fixture.receive([change]) : runtime.commitPersistentUnitIntent('plugin-write', [change])
+        let release = () => {}
+        const before = (await store.readRoot()).revision
+        if (state === 'held') {
+            const held = await runtime.acquireDestructiveReplacementFence(await runtime.capturePersistentMutationToken('replacement'))
+            release = () => held.release()
+        } else {
+            const acquire = store.acquireRevision.bind(store)
+            let done = false
+            store.acquireRevision = async revision => {
+                const lease = await acquire(revision)
+                if (!done && revision > before) { done = true; runtime.markCommittedWorkingSetRefreshRequired(revision + (state === 'authority changed' ? 1 : 0), new Error('Synthetic')) }
+                return lease
+            }
+        }
+        const outcome = await Promise.resolve().then(write).then(() => 'done', reviewName)
+        const shown = getDatabase().classicMaxWidth === width
+        const stored = (await store.readRoot()).revision - before
+        release()
+        console.log('REVIEW_REFUSE', JSON.stringify({ state, work, windowed, outcome, shown, stored, paused: runtime.pendingWorkingSetRefreshRevision }))
+        expect(shown).toBe(false)
+    })
+
+    it.each(([0, 1, 3, 4, 9] as const).flatMap(pages => (['another chat', 'an earlier row', 'a later row'] as const).flatMap(changed => [true, false].map(windowed => [pages, changed, windowed] as const))))(
+        'REVIEW a branch beside %s pages that change %s (windowed=%s)', async (pages, changed, windowed) => {
+        const rows = ['zero', 'one', 'two'].map(data => ({ role: 'char', data, chatId: `row-${data}` }))
+        const { store, runtime, receive } = await receiveRuntime(windowed, 1, 0, undefined, { message: rows })
+        const context = {
+            captureCurrent: () => {
+                const character = getDatabase().characters[get(selectedCharID)]
+                return { character, conversation: character.chats[character.chatPage ?? 0] }
+            },
+            getCurrentSession: () => runtime.getActiveConversationSession(),
+        }
+        const editor = await runtime.acquireCompleteConversation('branch', runtime.captureSelectedConversationTarget()!)
+        const target = captureChatMessageTarget({ ...context, absoluteIndex: 1 })!
+        let page = 0
+        let ids = 0
+        const branches = vi.fn()
+        const commit = store.commit.bind(store)
+        store.commit = async input => { if (input.conversations?.some(value => 'conversationId' in value && value.conversationId.startsWith('new-'))) branches(); return commit(input) }
+        const outcome = await createCapturedConversationBranch({ target, context, runtime: {
+            store, capturePersistentMutationToken: runtime.capturePersistentMutationToken.bind(runtime),
+            acquireDestructiveReplacementFence: async token => {
+                if (page < pages) {
+                    page++
+                    const [conversationId, index] = changed === 'another chat' ? ['b-chat-2', 0] : ['b-chat-1', changed === 'an earlier row' ? 0 : 2]
+                    await receive([], [{ type: 'replace-range', characterId: 'char-b', conversationId, start: index, deleteCount: 1, messages: [{ ...rows[index], data: `page ${page}` }] }] as ConversationMutation[])
+                }
+                return runtime.acquireDestructiveReplacementFence(token)
+            },
+        }, createFolderOnBranch: true, createId: () => `new-${ids++}`, createBranchName: name => name, navigateToBranch: async () => true }).then(String, reviewName)
+        editor.release()
+        const owner = (await store.materializeDatabase()).characters[1]
+        const chats = owner.chats.map(value => [value.id.startsWith('new-') ? 'branch' : value.id, value.message.map(row => row.data.slice(0, 12))])
+        console.log('REVIEW_BRANCHES', JSON.stringify({ pages, changed, windowed, page, outcome, branches: branches.mock.calls.length, folders: owner.chatFolders?.length ?? 0, chats, paused: runtime.pendingWorkingSetRefreshRevision }))
+        const made = chats.filter(([id]) => id === 'branch')
+        expect(made).toHaveLength(outcome === 'true' ? 1 : 0)
+        expect(owner.chatFolders?.length ?? 0).toBe(outcome === 'true' ? 1 : 0)
+        if (made.length) expect((made[0][1] as string[]).slice(0, 2)).toEqual([changed === 'an earlier row' && page ? `page ${page}` : 'zero', 'one'])
+    }, 20_000)
+
     it.each(['receive', 'write'] as const)('keeps a saved streaming flag off the open conversation after a %s', async route => {
         const saved = route === 'receive'
         const { store, runtime, receive, saveFailures } = await receiveRuntime(true, 0, 0, undefined, { isStreaming: saved })
