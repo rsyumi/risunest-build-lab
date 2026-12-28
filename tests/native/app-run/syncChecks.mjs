@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { connect as open, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
+import { syntheticPluginSyncServer } from '../../../benchmarks/device-backup/plugin-sync-driver.mjs'
+import { until } from './app.mjs'
+import { editMessage, exchange, imagesOf, last, leaveSettings, openSettings, stillSaves, words } from './checks.mjs'
+import { pixel } from './fixture.mjs'
+import { Session } from './session.mjs'
+
+/** A way to the server that can be closed, or stay open and bring nothing. */
+async function startWay(port) {
+    const pairs = new Set()
+    let state = 'open'
+    const server = createServer(client => {
+        if (state === 'closed') { client.destroy(); return }
+        const upstream = open(port, '127.0.0.1'), pair = [client, upstream]
+        pairs.add(pair)
+        for (const [from, to] of [pair, pair.toReversed()]) {
+            from.on('error', () => {})
+            from.on('data', bytes => { if (state === 'open') to.write(bytes) })
+            from.on('close', () => {
+                if (state === 'silent') return
+                to.destroy()
+                pairs.delete(pair)
+            })
+        }
+    })
+    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
+    const drop = () => { for (const pair of pairs) for (const socket of pair) socket.destroy(); pairs.clear() }
+    return {
+        endpoint: `http://127.0.0.1:${server.address().port}`,
+        /** `open`, `closed` or `silent`. What was lost on the way does not come later. */
+        set(next) {
+            const before = state
+            state = next
+            if (before === 'silent' || next === 'closed') drop()
+        },
+        close() { drop(); server.close() },
+    }
+}
+
+/** The app under test and a second one that syncs with it over a server of its own. */
+export class SyncSession extends Session {
+    get others() { return [this.peerApp] }
+
+    async start(options) {
+        await super.start(options)
+        this.peer = new Session(this.peerApp, this.route)
+        try {
+            this.directory = mkdtempSync(join(tmpdir(), 'app-run-sync-'))
+            this.server = await syntheticPluginSyncServer(this.syncServer, join(this.directory, 'server'))
+            this.way = await startWay(this.server.port)
+            await this.peer.start(options)
+        } catch (error) {
+            await this.peerApp.screenshot('start').catch(() => {})
+            await this.peer.provider?.close()
+            await this.end()
+            throw error
+        }
+        // The library of the first app names this provider, and the second one receives it.
+        await this.peer.provider.close()
+        this.peer.provider = this.provider
+        this.peer.plans = this.plans
+    }
+
+    async close() {
+        try {
+            // An app that cannot send what it holds asks before it closes, so the server is the last to go.
+            const exit = await this.app.close()
+            if (this.peerApp.child) await this.peerApp.close()
+            assert.ok(this.peerApp.exits.every(({ code }) => code === 0), `the second app ended with ${JSON.stringify(this.peerApp.exits)}`)
+            return exit
+        } finally {
+            await this.end()
+            await this.provider?.close()
+        }
+    }
+
+    /** Ends what this session runs beside the app under test. */
+    async end() {
+        for (const app of [this.app, ...this.others]) hide(app)
+        this.peerApp.kill()
+        this.way?.close()
+        await this.server?.stop()
+        if (this.directory) rmSync(this.directory, { recursive: true, force: true, maxRetries: 5 })
+    }
+}
+/** The registration stays out of what a run writes down. */
+function hide(app) {
+    for (const call of app.ipc) if (JSON.stringify(call.args ?? null).includes('token')) call.args = { hidden: true }
+}
+
+const connected = s => s.app.evaluate(() => __appRun.all('#risunest-server-sync [data-tone="connected"]').length === 1)
+const syncPage = async s => {
+    await openSettings(s, 'RisuNest')
+    await until(() => s.do('click', '[data-risunest-tab="sync"]').then(() => true), 'the page for sync')
+}
+async function register(s, config, replaces) {
+    const done = s.expect()
+    await syncPage(s)
+    await until(() => s.app.evaluate(() => __appRun.all('#server-registration').length === 1), 'the field for the code')
+    const { endpoint, libraryId, deviceId, token } = config
+    try {
+        await s.do('fill', '#server-registration', `risunestlocal://sync-server/register#${Buffer.from(JSON.stringify({ endpoint, libraryId, deviceId, token })).toString('base64url')}`)
+        await until(() => s.do('clickText', 'Read code').then(() => true), 'the button that reads the code')
+        await until(() => s.do('clickText', 'Connect and sync').then(() => true), 'the button that connects')
+    } catch (error) {
+        await s.do('fill', '#server-registration', '').catch(() => {})
+        throw error
+    }
+    if (replaces) {
+        await s.dialog('Replace the data on this device?', () => s.app.evaluate(() => { __appRun.modals()[0].querySelector('input[type="checkbox"]').closest('label').click() }))
+        await until(() => s.choose('Replace').then(() => true), 'the confirmation')
+    }
+    await until(() => connected(s), 'the connection', 180_000)
+    hide(s.app)
+    await leaveSettings(s)
+    await s.ready()
+    await done()
+}
+
+/** Every chat of the library as this app has stored it. */
+async function chatsOf(s, { characters }) {
+    const found = {}
+    for (const { chaId, chats } of characters) for (const { id } of chats) found[id] = (await s.conversation(chaId, id)).message
+    return found
+}
+/** How many messages both sides have, and the first fields that are not the same. */
+function difference(mine, others) {
+    const fields = mine.flatMap((messages, index) => messages.flatMap((message, at) => [...new Set([...Object.keys(message), ...Object.keys(others[index][at] ?? {})])]
+        .filter(key => !isDeepStrictEqual(message[key], others[index][at]?.[key])).map(key => [index, at, key, message[key], others[index][at]?.[key]])))
+    return { lengths: [mine, others].map(found => found.map(({ length }) => length)), fields: fields.slice(0, 3) }
+}
+/** Waits until both apps have the same chats. */
+async function same(s) {
+    let mine, others
+    await until(async () => {
+        const used = [['second', 'second-c'], ['long', 'long-b']]
+        mine = []
+        others = []
+        for (const place of used) { mine.push((await s.conversation(...place)).message); others.push((await s.peer.conversation(...place)).message) }
+        return isDeepStrictEqual(mine, others)
+    }, 'the same chats in both apps', 120_000).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(difference(mine, others))}`) })
+    assert.deepEqual(await chatsOf(s, s.library), await chatsOf(s.peer, s.library))
+}
+/** Waits until an app has nothing to send or to receive any more. */
+const quiet = s => until(() => Date.now() - (s.app.ipc.findLast(({ command }) => /^(?:server_sync_lww_|pds_native_receive_)/.test(command))?.at ?? 0) > 5_000, 'an app that syncs nothing', 120_000)
+
+let shade = 0
+/** A reply with a new picture in the second app, which sends both to the server. */
+async function pictureReply(s, label) {
+    await s.at('second', 'second-c')
+    const { message: before } = await s.conversation('second', 'second-c')
+    s.plans.push({ parts: [`${label} `], images: [pixel(10, 200, shade += 20)] })
+    await s.submit('What does it look like there?')
+    await s.shown(label)
+    await s.idle()
+    await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.includes('{{inlayeddata::'), 'the reply with a picture')
+}
+/** Sends, edits and changes a setting right away, and says how long each took. */
+async function works(s, name) {
+    const times = {}
+    const timed = async (what, run) => { const from = Date.now(); await run(); times[what] = Date.now() - from }
+    await timed('send', () => exchange(s, { character: 'long', chat: 'long-b', question: `Still there, ${name}?`, label: `${name}ANSWER`, plan: { parts: words(`${name}ANSWER`, 6) } }))
+    const { message } = await s.conversation('long', 'long-b')
+    await timed('edit', () => editMessage(s, message.length - 2, `${name}EDITED while the server is away.`, 'long', 'long-b'))
+    await timed('setting', () => stillSaves(s))
+    return times
+}
+const quick = times => assert.ok(Object.values(times).every(ms => ms < 12_000), `everything works at once: ${JSON.stringify(times)}`)
+const syncNow = async s => {
+    await syncPage(s)
+    await until(() => s.do('clickText', 'Sync now').then(() => true), 'the button Sync now')
+    await until(() => connected(s), 'the connection', 60_000)
+    await leaveSettings(s)
+}
+
+/** The way to the server breaks while the app stores a page of the other one with a new picture. */
+async function broken(s, state, name) {
+    await s.at('long', 'long-b')
+    await quiet(s)
+    const done = s.expect()
+    const hold = await s.app.holdAt('pds_native_receive_advance')
+    try {
+        await pictureReply(s.peer, `${name}PICTURE`)
+        await hold.held()
+        s.way.set(state)
+        const got = async () => (await s.conversation('second', 'second-c')).message.some(({ data }) => data.includes(`${name}PICTURE`))
+        assert.equal(await got(), false, 'the page was not stored yet')
+        const from = Date.now()
+        await hold.release()
+        const times = await works(s, name)
+        quick(times)
+        await until(got, 'the rest of the page without the server', 20_000)
+        const awayMs = Date.now() - from
+        await s.noDialog()
+        s.way.set('open')
+        const at = Date.now()
+        await syncNow(s)
+        await same(s)
+        const equalMs = Date.now() - at
+        await s.at('second', 'second-c')
+        await imagesOf(s, `${name}PICTURE`, 1)
+        return { times, awayMs, equalMs }
+    } catch (error) {
+        await hold.release().catch(() => {})
+        throw error
+    } finally {
+        s.way.set('open')
+        await done()
+    }
+}
+
+const receives = [
+    ['19.1 two apps get the same library over a server', async s => {
+        const [own, other] = s.server.configs
+        await register(s, { ...own, endpoint: s.way.endpoint }, false)
+        await quiet(s)
+        await register(s.peer, other, true)
+        const done = s.expect()
+        await same(s)
+        await done()
+        const visible = [await s.app.evaluate('document.visibilityState'), await s.peer.app.evaluate('document.visibilityState')]
+        return { visible, chats: Object.fromEntries(Object.entries(await chatsOf(s, s.library)).map(([id, { length }]) => [id, length])) }
+    }],
+    ['19.2 a send, an edit and a setting work at once when the server goes silent inside a page', s => broken(s, 'silent', 'SILENT')],
+    ['19.3 the same when the server is gone inside a page', s => broken(s, 'closed', 'GONE')],
+    ['19.4 the app ends inside a page and starts beside a silent server', async s => {
+        await s.at('long', 'long-b')
+        await quiet(s)
+        const done = s.expect()
+        try {
+            const { reached } = await s.app.endAt('pds_native_receive_advance', true)
+            await Promise.all([reached, pictureReply(s.peer, 'ENDEDPICTURE')])
+            s.way.set('silent')
+            const mark = s.mark(), from = Date.now()
+            await s.app.launch()
+            await s.ready([['The sync server is unavailable.', 'OK']])
+            const startMs = Date.now() - from
+            const calls = s.app.ipc.slice(mark), found = calls.find(({ command }) => command === 'pds_native_receive_recover')?.result
+            assert.ok(found?.some(({ state }) => ['admitting', 'producing', 'finalizing'].includes(state.phase)), `the page was open: ${JSON.stringify(found)}`)
+            // The start asks the server once, for up to 30 s. What it does with the page comes before that and needs no server.
+            const asked = calls.findIndex(({ command }) => command === 'server_sync_lww_activate'), ended = calls.findLast(({ command }, index) => index < asked && command === 'pds_native_receive_retire')
+            assert.ok(ended, 'the page ends before the start asks the server')
+            const pageMs = ended.at - calls[0].at
+            assert.ok(pageMs < 10_000 && startMs < 45_000, `the page took ${pageMs} ms and the start ${startMs} ms`)
+            const times = await works(s, 'ENDED')
+            quick(times)
+            s.way.set('open')
+            await syncNow(s)
+            await same(s)
+            await s.at('second', 'second-c')
+            await imagesOf(s, 'ENDEDPICTURE', 1)
+            return { pageMs, startMs, times }
+        } finally {
+            s.way.set('open')
+            await done()
+        }
+    }],
+]
+
+/** Only with a server to run. */
+export const syncGroups = [
+    { id: 'sync', session: SyncSession, options: origin => ({ root: { useStreaming: false }, preset: { customAPIFormat: 5, forceReplaceUrl: `${origin}/gemini`,
+        // A model that takes pictures. For any other the page describes them with a model that it fetches first.
+        customProxyRequestModel: 'gemini-app-run', outputImageModal: true, enableCustomFlags: true, customFlags: [0, 8] } }), checks: receives },
+]

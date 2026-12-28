@@ -12,7 +12,7 @@
 
 mod support;
 
-use risunest_ir::json::{parse_json, stringify};
+use risunest_ir::json::parse_json;
 use risunest_ir::stage::{StageError, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
@@ -133,13 +133,9 @@ fn replays_the_typescript_display_trigger_oracle() {
             }
             other => panic!("{id}: variant {other:?}"),
         };
-        // TS passes the messages of a request as JSON.
-        let display = text_field(case, "display", &budget).map(|text| match mode {
-            TriggerMode::Request => parse_json(&text, &budget).unwrap(),
-            _ => Value::Text(Text::from_str(&text, &budget).unwrap()),
-        });
+        let display = text_field(case, "display", &budget);
         let request = TriggerRequest {
-            mode, display, manual_name: None,
+            mode, display: display.as_deref().map(|text| Text::from_str(text, &budget).unwrap()), manual_name: None,
             display_mode: true, temp_vars: field(case, "tempVars", &budget).map(|value| copy(value, &budget)), trigger_id: None,
             cbs_variables: TriggerCbsVariables::Conversation,
         };
@@ -177,10 +173,7 @@ fn replays_the_typescript_display_trigger_oracle() {
             (Ok(output), None) => {
                 // A result carries `displayData` by the display rule; `undefined` (an early return) and `null` (no
                 // triggers) carry nothing, so the caller keeps its data.
-                let carried = output.display.as_ref().map(|display| match display {
-                    Value::Text(text) => string(text),
-                    rows => string(&stringify(rows, &budget).unwrap().unwrap()),
-                });
+                let carried = output.display.as_ref().map(string);
                 let wanted = match (result.returned.as_str(), shown(&result.shown)) {
                     ("result", Shown::Text(text)) => Some(text),
                     ("result", Shown::NotText) => { not_text += 1; None }

@@ -18,7 +18,7 @@ import { hasCbsSyntax } from './cbsSyntax'
 import { assetLookupFor, assetRegex, getFileSrcCached, imageCBS, nativeInlaySources, parseAdditionalAssets, parseInlayAssets } from './displayAssets.svelte'
 import { displayContextFor, displayPluginModel } from './displayContext'
 import { encodeStyle, type PreparedDisplayStyles, type TrimMarkdownRenderContext } from './displaySink'
-import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest,
+import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest,
     type NativeDisplayResult, type NativeDisplayStyles } from './nativeDisplayRender'
 import { routesDisplayNatively } from './nativeDisplayRouting'
 import type { HiddenImageColors } from './hideImages'
@@ -230,8 +230,8 @@ function nativeDisplayHost(
 
 /** What the display of a text asks of the engine of its build. */
 export interface DisplayEngine {
-    /** Markdown with highlighted code. The HTML is not sanitized. `context` is the row of a conversation the text is shown in. */
-    renderMarkdown(data: string, settings?: MarkdownRenderSettings, context?: NativeDisplayContext): Promise<string>
+    /** Markdown with highlighted code. The HTML is not sanitized. */
+    renderMarkdown(data: string, settings?: MarkdownRenderSettings): Promise<string>
     trimNativeMarkdown(data: string, context: TrimMarkdownRenderContext, reads?: DisplayReadRecord, signal?: AbortSignal,
         styles?: NativeDisplayStyles): Promise<string>
     /** Scopes styles in the page. Without it the app core scopes the styles of every text. */
@@ -337,19 +337,17 @@ async function parseMarkdownForDisplay(
             : await engine.trimNativeMarkdown(data, context, renderContext.variableReads, renderContext.signal, styles)
         if (mode === 'pretranslate' && renderContext.onUntranslated) {
             const settings = renderContext.markdownSettings
-            renderContext.onUntranslated(() => engine.renderMarkdown(data, settings, shownIn), captureStyles)
+            renderContext.onUntranslated(() => engine.renderMarkdown(data, settings), captureStyles)
         }
         return trimmed
     }
 
     // A message the app core declines renders here, from the script result once the scripts have run.
     let native: NativeDisplayResult | null = null
-    let shownIn: NativeDisplayContext | undefined
     if (routesDisplayNatively(data)) {
         const mediaFindings = readsMediaFindings(data, char, renderContext)
         const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, cbsConditions)
-        shownIn = request.context
-        nativeHistory ||= !!shownIn
+        nativeHistory ||= !!request.context
         if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
             const { context } = request
             const host = nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, mediaFindings)
@@ -409,7 +407,7 @@ async function parseMarkdownForDisplay(
 
     data = encodeStyle(data)
     if(mode === 'normal' || mode === 'notrim'){
-        data = await engine.renderMarkdown(data, renderContext.markdownSettings, shownIn)
+        data = await engine.renderMarkdown(data, renderContext.markdownSettings)
         renderContext.signal?.throwIfAborted()
 
         if(mode === 'notrim'){

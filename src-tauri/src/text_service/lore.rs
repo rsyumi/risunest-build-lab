@@ -10,16 +10,16 @@ use crate::native_script::lore_start;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
-use crate::render_display_regex::run_limits;
 use crate::script_records;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{HostReply, InjectOperation, LoreOutput, LoreSelector, StageError, Step, TokenCounter, TokenInput};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::runner::Untold;
+use risunest_regex::runner::OutputLimits;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,9 +136,10 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let draws = Draws::new(rng, values);
     let options = CbsOptions { consistent_char: false, tokenize_accurate: false };
     let cbs = TextCbs::new(records, &request.host, options, draws.clone(), budget)?;
-    let untold = Untold::default();
-    let patterns = KeyPatterns::new(run_limits(None)).with_untold(&untold);
-    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, patterns,
+    let skipped = Arc::new(AtomicBool::new(false));
+    let seen = skipped.clone();
+    let limits = OutputLimits::new(Some(Arc::new(move || seen.store(true, Ordering::Relaxed))));
+    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::new(Arc::new(limits)),
         draws.clone(), LorePolicy::Owned);
     let step = selection.select(budget);
     let (_, counts, ..) = selection.into_parts();
@@ -149,10 +150,10 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
         None if !counts.texts.is_empty() => return Ok(TextLoreReply::Count { revision, count: counts.texts, draws: draws.values() }),
         _ => {}
     }
-    reply(revision, &output, &untold, budget).map_err(Into::into)
+    reply(revision, &output, skipped.load(Ordering::Relaxed), budget).map_err(Into::into)
 }
 
-fn reply(revision: i64, output: &LoreOutput, untold: &Untold, budget: &Budget) -> Result<TextLoreReply, StageError> {
+fn reply(revision: i64, output: &LoreOutput, skipped: bool, budget: &Budget) -> Result<TextLoreReply, StageError> {
     let actives = output.fragments.iter().map(|active| ActiveLore {
         depth: active.depth, pos: WireText::of(&active.position), prompt: WireText::of(&active.prompt),
         role: active.role.name(),
@@ -168,5 +169,5 @@ fn reply(revision: i64, output: &LoreOutput, untold: &Untold, budget: &Budget) -
         source: WireText::of(&found.source), activated: WireText::of(&found.activated) }).collect();
     let writes = writes(&output.effects, budget)?;
     budget.check()?;
-    Ok(TextLoreReply::Lore { revision, actives, match_log, writes, skipped: untold.tell() })
+    Ok(TextLoreReply::Lore { revision, actives, match_log, writes, skipped })
 }

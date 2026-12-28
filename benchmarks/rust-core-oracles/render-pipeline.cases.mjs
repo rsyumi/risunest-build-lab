@@ -18,8 +18,6 @@
 // - `lowercase-ascii`: every code point whose lowercase in the root, Turkish, Azeri or Lithuanian locale is ASCII
 //   while it is not, or differs from its ASCII lowercase while it is ASCII.
 // - `cbs-syntax`: `hasCbsSyntax(text)` for each of `texts`.
-// `@run0@` to `@run4@` stand for the long Base64 strings in `runs` of the case file, and `@run0-hex@` for the hex of one.
-// The recorder and the replay put them in before they read a case, and the recorder takes them out of what it writes.
 // `database` sets database fields for the case. `decline` names the `Unsupported` the Rust side must answer.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -143,33 +141,6 @@ c('display-style-history-none', 'display', { source: 'a <risu-styles>00</risu-st
 c('display-style-history-underscore', 'display', { source: 'a <risu-style_x> b', mode: 'back', styleHistory: true })
 c('display-style-history-back', 'display', { source: '<style>.h2 { color: red; }</style>', mode: 'back', styleHistory: true })
 
-// --- a long Base64 run, such as the data of an image, in every place ---
-const png = (run) => `data:image/png;base64,@run${run}@`
-const runs = (id, source, fields = {}) => c(`runs-${id}`, 'display', { source, mode: 'notrim', ...fields })
-runs('attributes', `**a** <img src="${png(0)}==" alt='@run1@'> "said" <img src=${png(1)} title=@run0@>\n\n<div data-a="@run2@">\n\n*b*\n\n</div>`)
-runs('images', `![*a* @run1@](${png(0)}== "t @run1@") ![b](<${png(1)}>) ![c](data:image/svg+xml;base64,@run0@)`)
-runs('links', `[a @run0@](https://a.test/@run1@?b=@run0@#@run1@) [b](@run0@ '@run1@') [c](https://@run3@.test/x) [d](javascript:@run0@) [e](https://a.test/%@run0@%4)`)
-runs('autolinks', `<https://a.test/@run0@> <${png(1)}> <@run3@@a.test> <a@@run3@.test> <@run3@:x> <a+@run3@:x> https://a.test/@run0@ <http://[@run2@]/x>`)
-runs('references', `[@run1@]: ${png(0)} "t @run0@"\n[b]: <@run1@>\n\n[@run1@] [x][@run1@] ![y][b] [@run0@] [z][@run0@]`)
-runs('code', `\`@run0@\` \`\`a \` @run1@\`\`\n\n    ${png(0)}\n\n\`\`\`js\nconst a = "${png(1)}"\n\`\`\`\n\n~~~@run1@\n@run0@\n~~~\n\n\`\`\`risuerror\n@run0@\n\`\`\``)
-runs('emphasis', '**@run0@** *@run1@*x _@run2@_x __@run3@__ a_@run0@_b ~~@run1@~~ a*@run4@*b **@run4@**@run4@ *a@run0@ **b@run1@***')
-runs('quotes', '"@run0@" \'@run1@\' a"@run2@"b @run3@\'s "@run0@ \'@run1@\'" "@run4@"-@run4@ -- @run4@--@run0@...@run1@', { settings: { blockquoteStyling: true } })
-runs('blocks', '# @run0@ #\n\n@run1@\n===\n\n> @run2@\n\n- @run3@\n+ @run4@\n\n@run2@. a\n\n1. @run2@\n\n| @run0@ | b |\n|:-|-:|\n| @run1@ | @run0@ | c |\n\n@run0@  \n@run1@\\\n@run2@')
-runs('html', '<@run1@> <@run0@> <a @run3@=1 @run1@> <b/@run1@> </@run3@> <!-- @run0@ --> <?@run1@?> <!A@run1@>\n\n<@run3@>\nx\n\n<a href="@run0@"@run1@>')
-runs('entities', '&@run1@; &#@run2@; &#x@run2@; &amp@run1@; \\@run0@ \\@run4@ :@run3@:')
-runs('style', `<style>.a { background: url(${png(0)}) } .@run3@ { x: @run2@ }</style> **b** <risu-style>@run2@</risu-style>`)
-runs('thoughts', '<Thoughts>plan @run0@\n\n@run1@</Thoughts>**a** <tool_call>tsearch@run0@{}</tool_call>', { thoughtMode: 'collapsed' })
-runs('thoughts-recent', '**a**\n<Thoughts>plan @run0@\none\ntwo @run1@ tail', { thoughtMode: 'recent' })
-runs('thoughts-recent-end', '<Thoughts>one\n@run0@', { thoughtMode: 'recent' })
-runs('math', 'a $$\\text{@run0@}$$ b $$\\text{@run1@}$$')
-runs('inlays', '{{inlay::i1}} @run0@ {{inlayed::@run1@}} {{inlay::@run0@}}', { inlays: [image('i1')] })
-runs('back', `x {{bg::wall}} <img src="${png(0)}">`, { mode: 'back', character: character() })
-runs('scripts', 'SWAP **a** {{img::wall}} "said"', {
-    character: character({ scripts: [{ in: 'SWAP', out: `<img src="${png(0)}==">\n\n{{img::Smile}} @run1@` }] }),
-})
-runs('assets', '{{img::@run0@}} {{raw::wall}}@run1@ {{img::Smile@run0@}}', { character: character({ assets: [...assets, ['@run0@', 'assets/long.png', 'png']] }) })
-runs('normal', `<img src="${png(0)}"> **a** {{inlay::i1}}\n\n\`\`\`py\n@run1@\n\`\`\``, { mode: 'normal', inlays: [image('i1')], character: character() })
-
 // --- postTranslationParse ---
 c('post-translation-lines', 'post-translation', { source: '  <div>a</div>  \n\t<p>b\n  not a tag  \n<\n 　<span>c</span>　\r\n' })
 c('post-translation-markdown', 'post-translation', { source: ' <b>x</b>\n"quote" and $$y$$\n\n```js\nz()\n```', settings: {} })
@@ -216,18 +187,7 @@ c('cbs-syntax', 'cbs-syntax', {
     ],
 })
 
-// `@runN@`: Base64 as an image has it, letters alone, digits alone, hex digits and `+`, few characters with `/`.
-const alphabets = ['ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', '0123456789',
-    'abcdef0123456789+', 'ABCxyz789/']
-const longRuns = alphabets.map((alphabet, seed) => {
-    let state = seed + 1
-    return Array.from({ length: 4500 }, () => {
-        state = state * 48271 % 2147483647
-        return alphabet[Math.floor(state / 2147483647 * alphabet.length)]
-    }).join('')
-})
-
 // The language strings the Rust pipeline takes as inputs; the oracle checks them against the language file.
 const labels = { cot: 'Chain of Thoughts', toolCalled: "Tool '{{tool}}' Called", error: 'Error' }
-writeFileSync(join(dir, 'pipeline.cases.json'), `{"schema": 1, "labels": ${JSON.stringify(labels)}, "runs": ${JSON.stringify(longRuns)}, "cases": [\n${cases.map(entry => JSON.stringify(entry)).join(',\n')}\n]}\n`)
+writeFileSync(join(dir, 'pipeline.cases.json'), `{"schema": 1, "labels": ${JSON.stringify(labels)}, "cases": [\n${cases.map(entry => JSON.stringify(entry)).join(',\n')}\n]}\n`)
 console.log('pipeline', cases.length)
