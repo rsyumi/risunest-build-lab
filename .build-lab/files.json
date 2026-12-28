@@ -35775,8 +35775,8 @@
     {
       "path": "tests/native/app-run/run.mjs",
       "mode": "100644",
-      "bytes": 13509,
-      "sha256": "971799c46bd99ceb9b7afae9c7fe58adc45ef8e6266fb133a0948d2829df35c0"
+      "bytes": 13548,
+      "sha256": "9eaf4b67a1ad822a7bb1ecbbf1beb66667cefd0e55456640db2a13e0347c6607"
     },
     {
       "path": "tests/native/app-run/saveDialog.ps1",
@@ -35793,8 +35793,8 @@
     {
       "path": "tests/native/app-run/syncChecks.mjs",
       "mode": "100644",
-      "bytes": 30882,
-      "sha256": "0cc5aa384de913c63212527496b6681db9b641cd7cad4b18e1c360b414dcc2ed"
+      "bytes": 31063,
+      "sha256": "49cfc2a6e121e132f84c8eeade317fd049651885385e0acb839cf26414db6580"
     },
     {
       "path": "tests/native/appLockFrames.ps1",

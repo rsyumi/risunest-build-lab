@@ -44,7 +44,7 @@ function record(route, group, id, status, detail) {
 /** Names of checks that end the page. What it could not save would end with it, unseen. */
 const endsPage = /\b(reload|restart|ends|ended|lost|closes|closed|Back)\b/
 const lostSave = /could not be saved|too large to save/
-const describe = error => String(error?.stack ?? error).split('\n').slice(0, 4).join(' | ').slice(0, 1_200)
+const describe = error => String(error?.stack ?? error).split('\n').slice(0, error?.code === 'ERR_ASSERTION' ? 20 : 4).join(' | ').slice(0, 1_200)
 function* logFiles(directory) {
     if (!existsSync(directory)) return
     for (const entry of readdirSync(directory, { withFileTypes: true, recursive: true })) {

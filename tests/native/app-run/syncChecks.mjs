@@ -144,11 +144,11 @@ function difference(mine, others) {
         .filter(key => !isDeepStrictEqual(message[key], others[index][at]?.[key])).map(key => [index, at, key, message[key], others[index][at]?.[key]])))
     return { lengths: [mine, others].map(found => found.map(({ length }) => length)), fields: fields.slice(0, 3) }
 }
-/** Waits until both apps have the same chats. */
-async function same(s) {
+/** Waits until both apps have the same chats, also those of the given places. */
+async function same(s, ...more) {
     let mine, others
     await until(async () => {
-        const used = [['second', 'second-c'], ['long', 'long-b']]
+        const used = [['second', 'second-c'], ['long', 'long-b'], ...more]
         mine = []
         others = []
         for (const place of used) { mine.push((await s.conversation(...place)).message); others.push((await s.peer.conversation(...place)).message) }
@@ -448,11 +448,11 @@ async function openedMeanwhile(s, { replying, beside, label, note, open, meanwhi
     const read = 'pds_read_conversation', look = 'pds_read_native_receive_evidence', mark = s.mark(), hold = await s.app.holdAt([read, look])
     try {
         await open({ name: (await s.peer.conversation(...replying)).name }, replying)
-        // The app first reads the whole chat that it leaves.
-        const opens = () => s.app.ipc.slice(mark).findLast(({ command }) => command === read)?.args.conversationId === replying[1]
-        for (;;) {
+        // The app first reads the whole chat that it leaves. The record of a call can come after the call is held.
+        for (let count = 0; ; count++) {
             await hold.held(read)
-            if (opens()) break
+            const call = await until(() => s.app.ipc.slice(mark).filter(({ command }) => command === read)[count], 'the record of the held read')
+            if (call.args.conversationId === replying[1]) break
             await hold.pass(read)
         }
         await notes(s.peer, theirs, note)
@@ -587,7 +587,7 @@ const pages = [
         const { message } = await s.conversation(...place)
         assert.deepEqual(message.map(({ data }) => data), ['A message above all others.', ...before.map(({ data }, row) => row === index ? text : data)])
         await storedOnScreen(s, place, message[0].data, text)
-        await same(s)
+        await same(s, place)
         return { from: index, at }
     }],
 ]
