@@ -131,7 +131,7 @@ impl PersistentStore {
         }
     }
     fn gallery_reader(&mut self) -> StoreResult<snapshot::RevisionReadLease> {
-        let (_, reader) = snapshot::acquire_revision(&self.database_path, self.revision()?, Arc::clone(&self.active_readers))?;
+        let (_, reader) = snapshot::acquire_revision(&self.database_path, None, Arc::clone(&self.active_readers))?;
         self.gallery_generation(&reader.target.generation);
         Ok(reader)
     }

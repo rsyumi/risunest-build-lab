@@ -36,8 +36,8 @@ function open(...characters: ReturnType<typeof character>[]) {
     DBState.db = { characters, autoSuggestPrompt: '', subModel: 'synthetic', translator: 'google', autoTranslate: true } as never
     selectedCharID.set(0)
     mounted = mount(Suggestion, { target: document.body, props: {
-        send: () => {}, messageInput: () => {}, writeSuggestions, getNavigationGeneration: () => 1,
-        readLatestMessages: async () => [{ role: 'user', data: 'Tide?' }],
+        send: () => {}, messageInput: () => {}, getNavigationGeneration: () => 1,
+        readSuggestionRequest: async () => ({ messages: [{ role: 'user', data: 'Tide?' }], writeSuggestions }),
     } })
     flushSync()
 }
@@ -95,6 +95,6 @@ test('asks again only when the reply that finished belongs to the open chat', as
     expect(loading()).toBe(false)
     await finish('first')
     expect(loading()).toBe(true)
-    await vi.waitFor(() => expect(writeSuggestions).toHaveBeenCalledExactlyOnceWith(['new']))
+    await vi.waitFor(() => expect(writeSuggestions).toHaveBeenCalledExactlyOnceWith(['new'], expect.any(Function)))
     expect(mocks.requestChatData).toHaveBeenCalledOnce()
 })

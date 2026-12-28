@@ -143,7 +143,6 @@ export const interfaceText = {
         title: "聊天附件图片",
         format: "保存格式",
         formatWebp: "WebP（推荐）",
-        formatJpeg: "JPEG（快速转换）",
         formatPng: "PNG（无损）",
         formatOriginal: "保留原图",
         quality: "图片质量",
