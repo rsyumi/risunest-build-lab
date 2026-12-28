@@ -27,6 +27,8 @@ use std::sync::{atomic::AtomicBool, Arc};
 /// The CBS engine recurses with the nesting of the text.
 const STACK_BYTES: usize = 8 << 20;
 const OWNED_BYTES: usize = 64 << 20;
+/// Markdown holds up to 27 bytes for a character of an image in a text, unless its data is one long run of Base64.
+const MARKDOWN_BYTES: usize = 384 << 20;
 /// Evaluations that run at once. The others wait, so that a burst of previews holds at most two sets of records.
 static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 /// How often an evaluation of the latest revision starts again after the store ended the revision it read.
@@ -36,7 +38,8 @@ fn limits() -> Limits {
     Limits {
         max_owned_bytes: OWNED_BYTES,
         max_json_bytes: OWNED_BYTES,
-        max_text_units: 16 << 20,
+        // An image in a style is written as hex, two characters for each of its own.
+        max_text_units: 32 << 20,
         max_values: 1 << 20,
         max_depth: 128,
         max_work: 1 << 31,
@@ -181,11 +184,16 @@ pub async fn text_chat_template(request: Box<chat_template::TextChatTemplateRequ
     }).await)
 }
 
+fn markdown_of(request: &markdown::TextMarkdownRequest) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> {
+    let limits = Limits { max_owned_bytes: MARKDOWN_BYTES, max_json_bytes: MARKDOWN_BYTES, ..limits() };
+    let rendered = Budget::new(limits, Arc::new(AtomicBool::new(false))).map_err(StageError::from)
+        .and_then(|budget| markdown::render(request, &budget));
+    Ok(rendered.map_err(DisplayReadError::from)?)
+}
+
 #[tauri::command]
 pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> {
-    logged_without_detail("text_markdown", on_text_thread(move || {
-        attempt(true, |budget| Ok(markdown::render(&request, budget)?))
-    }).await)
+    logged_without_detail("text_markdown", on_text_thread(move || markdown_of(&request)).await)
 }
 
 #[cfg(test)]

@@ -189,7 +189,7 @@ export class MacApp extends AppleApp {
     }
 
     checkRoots(roots) { assert.equal(roots.data, this.data, 'The app opened its own synthetic profile') }
-    async placed() { this.display = await this.act('frame', { left: this.left ?? 0, width: 1400, height: 1000 }) }
+    async placed() { this.display = await this.act('frame', { width: 1400, height: 1000 }) }
     askToClose() { this.act('quit').catch(() => {}) }
     /** Accepts the panel that asks for a file. Another process draws it and takes only real keys, once its content is there. */
     async saveDialog() {

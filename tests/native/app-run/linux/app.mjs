@@ -73,11 +73,7 @@ export class LinuxApp extends AppleApp {
         rmSync(input)
         const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
         assert.equal(roots.data, this.data, 'The app opened its own synthetic profile')
-        // A window that is not up yet keeps its first size.
-        await until(async () => {
-            await this.call('POST', `${this.session}/window/rect`, { width: 1600, height: 1000 })
-            return await this.evaluate('innerWidth') > 1024
-        }, 'a window that is wide enough')
+        await this.call('POST', `${this.session}/window/rect`, { width: 1600, height: 1000 })
         this.listen(driver)
     }
 
