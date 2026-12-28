@@ -639,6 +639,36 @@ async fn a_runaway_drawing_loop_ends_at_the_preparation_work_limit() {
     }
 }
 
+// The JSON that an `editRequest` listener reads has a smaller limit than the request, and a name that says so.
+#[tokio::test]
+async fn a_request_too_large_for_its_lua_listener_is_refused_by_the_name_of_that_limit() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let text = "Rewrite this paragraph. ".repeat(8 << 10).trim_end().to_owned();
+    let listener = "listenEdit('editRequest', function(id, value) value[1].content = 'Edited' return value end)";
+    for (code, rows, sent) in [("function onStart(id) end", 3, true), (listener, 1, true), (listener, 3, false)] {
+        let messages: Vec<_> = (0..rows).map(|row| json!({"role":"user","data":text,"chatId":format!("row-{row}")})).collect();
+        let snapshot = snapshot(&json!({"root":{"maxContext":64_000_000},"preset":{"maxContext":64_000_000},"messages":messages,
+            "character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}}));
+        let operation = Operation::new_with_liveness(Arc::new(Semaphore::new(1)), risunest_ir::Limits {
+            max_json_bytes: 2 * text.len(), max_text_units: 2 * text.len(), ..prepare::PREPARATION_LIMITS
+        }, Arc::new(())).unwrap();
+        let completion = prepare(snapshot, Resources::no_memory(operation, OwnerLimits::production().transport).unwrap()).await;
+        let CompletionValue::Prepared { attempt, .. } = &completion.value else { panic!("{code}: {rows}") };
+        match &attempt.result {
+            Ok(PreparedSend::Turn(turn)) => {
+                assert!(sent, "{code}: {rows}");
+                assert_eq!(turn.messages.iter().filter(|message| message.content == text).count(), rows, "{code}");
+                assert_eq!(turn.messages[0].content == "Edited", code == listener);
+            }
+            Err(error) => {
+                assert!(!sent, "{code}: {rows}: {error:?}");
+                assert_eq!(error, &PreparationError::Unsupported("lua-request-limit".into()));
+            }
+            Ok(PreparedSend::Stopped) => panic!("{code}: {rows}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_output_drop() {
     let (operation, slots, weak) = operation_fixture();
