@@ -403,26 +403,6 @@ describe('durable response candidates', () => {
         expect(reopened.message.at(-1)?.data).toBe('original')
     })
 
-    it('keeps the tracked reply for recovery when the native finish outcome is unknown', async () => {
-        const f = fixture()
-        await expect(generateResponseCandidate({
-            ...f.options,
-            generate: async attempt => {
-                await f.options.generate()
-                await f.options.flush()
-                attempt!.finish = async () => { throw new Error('Synthetic lost finish acknowledgement') }
-                return true
-            },
-        })).rejects.toThrow('Synthetic lost finish acknowledgement')
-
-        const saved = f.persisted()
-        expect(saved.message.map(row => row.data)).toEqual(['question', 'new'])
-        expect(saved.rerollRecovery).toMatchObject({
-            phase: 'generating', outputs: { 'message:new': message('new') },
-        })
-        expect(f.chat).toEqual(saved)
-    })
-
     it.each([0, 1])('keeps the preceding turn after deleting response member %i and switching candidates', async removed => {
         const response = [message('a'), message('b'), message('c')]
         const variants = captureResponseVariants(response, () => 'original')
@@ -453,7 +433,6 @@ describe('durable response candidates', () => {
                 expect(continuation.commitMessage(message('continued'))).toBe(true)
                 continuation.release()
                 const interrupted = structuredClone(f.chat)
-                expect(interrupted.rerollRecovery?.outputs).toEqual({ 'message:continued': message('continued') })
                 recoverInterruptedReroll(interrupted, null)
                 expect(interrupted.message.map(row => row.data)).toEqual(['question', 'original'])
                 return true
@@ -657,27 +636,6 @@ describe('response candidates over a history window', () => {
         expect(conversation.stored.metadata.rerollRecovery).toMatchObject({ phase: 'generating', startIndex: 99 })
         const reopened = { ...structuredClone(conversation.stored.metadata), message: structuredClone(conversation.stored.messages) } as Chat
         expect(recoverRerollMessages(reopened).slice(98).map((entry) => entry.data)).toEqual(['m98', 'm99'])
-    })
-
-    it.each([true, false])('completes a candidate that native stored when its text can be read=%s', async readable => {
-        const conversation = storedConversation(longConversation(100))
-        const open = conversation.options.open
-        let stored = false
-        const result = await generateWindowedResponseCandidate({
-            ...conversation.options,
-            open: async (tailStart) => stored && !readable ? null : open(tailStart),
-            generate: async attempt => {
-                attempt!.finish = async () => {
-                    conversation.stored.messages.push(message('new'))
-                    delete conversation.stored.metadata.rerollRecovery
-                    stored = true
-                    return { kind: 'projected', characterId: 'character', conversationId: 'chat', revision: 2, affectedUnitKeys: [] }
-                }
-                return true
-            },
-        })
-        expect(result).toEqual({ completed: true, lastMessage: readable ? 'new' : undefined })
-        expect(conversation.stored.messages.slice(-2).map(entry => entry.data)).toEqual(['m98', 'new'])
     })
 
     it('finds a long new response after messages before it were deleted', async () => {

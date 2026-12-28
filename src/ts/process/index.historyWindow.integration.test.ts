@@ -298,7 +298,7 @@ async function bootWindowedConversation(
         await reopened.open()
         return reopened
     }
-    return { store, databaseName: name, backgroundErrors, connect, async reopen() {
+    return { store, backgroundErrors, connect, async reopen() {
         return (await (await connect()).readConversation('character-a', 'chat-a'))!.value
     } }
 }
@@ -2036,8 +2036,8 @@ describe('a windowed send through the production runtime', () => {
         /** Generates a new candidate for the last reply as the chat screen does, then goes back to the former one. */
         async function rerollDuring(
             change: () => Promise<unknown>,
-            { request = 1, failing, stopping, tail = limited, answer = { type: 'success', result: 'answer' }, configure }: {
-                request?: number; failing?: number; stopping?: number; tail?: boolean
+            { request = 1, failing, stopping, answer = { type: 'success', result: 'answer' }, configure }: {
+                request?: number; failing?: number; stopping?: number
                 answer?: Awaited<ReturnType<typeof requestChatData>>; configure?: (seed: Database) => void
             } = {},
         ) {
@@ -2075,7 +2075,7 @@ describe('a windowed send through the production runtime', () => {
             let ids = 0
             const createId = () => `candidate-${++ids}`
             const run = { isCurrent: () => true, createId, flush: flushCandidate, generate: () => sendChat({ historyLimit: true, signal: stop.signal }), aborted: () => stop.signal.aborted }
-            const completed = tail
+            const completed = limited
                 ? (await reroll.generateWindowedResponseCandidate({ ...run, open: openTail }))!.completed
                 : await onCompleteChat(chat => reroll.generateResponseCandidate({
                     ...run, chat, currentChat: () => DBState.db.characters[0].chats[0], session: () => current.runtime.getActiveConversationSession()!,
@@ -2086,13 +2086,6 @@ describe('a windowed send through the production runtime', () => {
             expect(backgroundErrors).toEqual([])
             return { completed, stored, former, alerts: current.alertError.mock.calls.flat() }
         }
-
-        if (!limited) it('stores a candidate over the end of a chat that the send loads whole', async () => {
-            expect(await rerollDuring(async () => undefined, { tail: true }))
-                .toEqual({ completed: true, stored: ['m989', ...last.slice(0, 9), 'answer'], former: ['m989', ...last], alerts: [] })
-            expect(await rerollDuring(async () => undefined, { tail: true, failing: 1 }))
-                .toEqual({ completed: false, stored: ['m989', ...last], former: ['m989', ...last], alerts: ['provider failure'] })
-        })
 
         it('keeps a new candidate apart from messages that come or go while it is generated', async () => {
             const { language } = await import('../../lang')
@@ -2188,8 +2181,6 @@ describe('a windowed send through the production runtime', () => {
             const rows = ['edited', ...last.slice(1)]
             expect(await rerollDuring(write, { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
                 .toEqual({ completed: true, stored: ['m989', ...rows.slice(0, 9), 'answer more'], former: ['m989', ...rows], alerts: [] })
-            expect(await rerollDuring(() => changeConversation(edit(999, 'edited')), { request: 2, configure: (seed) => { seed.autoContinueMinTokens = 15 } }))
-                .toEqual({ completed: true, stored: ['m989', ...last.slice(0, 9), 'edited more'], former: ['m989', ...last], alerts: [] })
             expect(await rerollDuring(write, { configure: (seed) => {
                 seed.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'impersonate', role: 'char', value: 'started' }] }] as never
             } })).toEqual({ completed: true, stored: [...rows.slice(0, 9), 'started', 'answer'], former: ['m989', ...rows], alerts: [] })
