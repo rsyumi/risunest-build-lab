@@ -3,8 +3,7 @@
 //! scopes the CSS, and the scoped CSS is escaped before it becomes the `<style>` text.
 
 use crate::css::scope_css;
-use crate::error::{RenderError, Result};
-use crate::held::Held;
+use crate::error::Result;
 use crate::meter::Meter;
 use crate::utils::{find_unit, is_ascii_alnum, is_js_space, s, starts_with_ignore_case, units_of, Units};
 use risunest_ir::{Budget, Text};
@@ -22,9 +21,9 @@ pub enum StyleOutcome {
 
 /// One distinct `<risu-style>` payload of a render.
 #[derive(Debug)]
-pub struct StyleEntry<'a> {
+pub struct StyleEntry {
     /// The element's text, the hex the sink reads back from the element.
-    pub payload: &'a Text,
+    pub payload: Text,
     /// The CSS the payload decodes to, before CBS.
     pub decoded: Text,
     /// What replaces the element, or `None` when `decoded` holds CBS syntax ([`has_cbs_syntax`]): its outcome is
@@ -36,19 +35,6 @@ pub struct StyleEntry<'a> {
 /// fallback for the error the parser or the selector parser throws. The scoping container is the `.chattext ` prefix
 /// `decodeStyleRule` writes (`src/ts/parser/parser.svelte.ts`).
 pub fn scope_style(text: &Text, return_css_error: bool, budget: &Budget) -> Result<StyleOutcome> {
-    if let Some((short, held)) = Held::new(text, budget)? {
-        // An error names a column of the whole text, and a selector leaves out some of its characters.
-        if let StyleOutcome::Style(css) = scope_whole(&short, false, budget)? {
-            match held.restore(css, text, budget) {
-                Err(RenderError::Unsupported(_)) => {}
-                css => return Ok(StyleOutcome::Style(css?)),
-            }
-        }
-    }
-    scope_whole(text, return_css_error, budget)
-}
-
-fn scope_whole(text: &Text, return_css_error: bool, budget: &Budget) -> Result<StyleOutcome> {
     let meter = Meter::new(budget);
     let src: Units = units_of(text);
     let outcome = match scope_css(&src, &meter)? {
@@ -70,27 +56,19 @@ fn scope_whole(text: &Text, return_css_error: bool, budget: &Budget) -> Result<S
 
 /// The outcome of every distinct payload among `payloads`, in the order each first appears: the table the WebView
 /// looks a surviving `<risu-style>` element up in by its text. A payload whose CSS holds CBS syntax gets no outcome.
-pub fn style_table<'a>(payloads: &'a [Text], return_css_error: bool, budget: &Budget) -> Result<Vec<StyleEntry<'a>>> {
+pub fn style_table(payloads: &[Text], return_css_error: bool, budget: &Budget) -> Result<Vec<StyleEntry>> {
     let meter = Meter::new(budget);
-    // A payload with a lone surrogate equals none without one.
-    let (mut seen, mut seen_units): (HashSet<&str>, HashSet<Units>) = (HashSet::new(), HashSet::new());
+    let mut seen: HashSet<Units> = HashSet::new();
     let mut table = Vec::new();
     for payload in payloads {
-        meter.work(payload.len_units())?;
-        let new = match payload.as_unicode() {
-            Some(payload) => {
-                meter.alloc(64)?;
-                seen.insert(payload)
-            }
-            None => {
-                meter.alloc(2 * payload.len_units() + 64)?;
-                seen_units.insert(units_of(payload))
-            }
-        };
-        if !new { continue; }
+        let key: Units = units_of(payload);
+        meter.work(key.len())?;
+        if seen.contains(&key) { continue; }
+        meter.alloc(2 * key.len() + 64)?;
+        seen.insert(key);
         let decoded = decode_style_hex(payload, budget)?;
         let outcome = if has_cbs_syntax(&decoded) { None } else { Some(scope_style(&decoded, return_css_error, budget)?) };
-        table.push(StyleEntry { payload, decoded, outcome });
+        table.push(StyleEntry { payload: payload.copy(budget)?, decoded, outcome });
     }
     meter.finish()?;
     Ok(table)
@@ -123,14 +101,6 @@ fn parse_hex_pair(pair: &[u16]) -> Option<i32> {
 /// with `parseInt(pair, 16)` and stops at the first NaN, so `'1g'` is the byte 1; `utf8Slice` writes U+FFFD for each
 /// byte that starts no valid sequence and moves on by one byte.
 pub fn decode_style_hex(hex: &Text, budget: &Budget) -> Result<Text> {
-    // What `encode_style` writes needs none of that, and no copy as units.
-    if let Some(digits) = hex.as_unicode() {
-        budget.work(digits.len())?;
-        let _charge = budget.reserve_owned(digits.len() / 2)?;
-        let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
-        let bytes: Option<Vec<u8>> = digits.as_bytes().chunks_exact(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect();
-        if let Some(text) = bytes.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()) { return Ok(Text::from_str(text, budget)?); }
-    }
     let meter = Meter::new(budget);
     let src: Units = units_of(&hex);
     meter.alloc(3 * src.len())?;
@@ -225,7 +195,7 @@ pub fn has_risu_style(text: &Text) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::held::cases;
+    use crate::error::RenderError;
     use risunest_ir::budget::Limits;
     use std::sync::{atomic::AtomicBool, Arc};
 
@@ -254,7 +224,7 @@ mod tests {
         let payloads: Vec<Text> = css.iter().map(|css| hex(css, &budget)).collect();
         let table = style_table(&payloads, true, &budget).expect("within the budget");
         let entries: Vec<(String, String, Option<(&str, String)>)> =
-            table.iter().map(|entry| (string(entry.payload), string(&entry.decoded), entry.outcome.as_ref().map(shown))).collect();
+            table.iter().map(|entry| (string(&entry.payload), string(&entry.decoded), entry.outcome.as_ref().map(shown))).collect();
         assert_eq!(entries, [
             (string(&payloads[0]), css[0].to_string(), Some(("style", ".chattext a{x:1;}".to_string()))),
             (string(&payloads[1]), css[1].to_string(), Some(("style", ".chattext b{y:2;}".to_string()))),
@@ -267,32 +237,6 @@ mod tests {
         let css = text(&format!("b{{x:{}}}", "a".repeat(10_000)), &budget(1 << 30));
         let outcome = scope_style(&css, true, &budget(1000));
         assert!(matches!(outcome, Err(RenderError::Budget(risunest_ir::Error::Limit("work")))), "{outcome:?}");
-    }
-
-    /// The recorded style sheets with a long run in each of their places, and the column an error names after one.
-    #[test]
-    fn a_long_run_in_a_sheet_changes_nothing_but_itself() {
-        let sheets = cases::recorded(include_bytes!("../../../../tests/fixtures/rust-core/render/post-sanitize.cases.json"), "css");
-        let mut sources: Vec<String> = sheets.iter().enumerate().flat_map(|(seed, sheet)| cases::with_runs(sheet, seed)).collect();
-        sources.push(format!(".a{{background:url(data:image/png;base64,{}==)}}.b{{bad}}", cases::run(0, 1, 5000)));
-        cases::check_all(&sources, |_, source| {
-            let budget = budget(1 << 40);
-            let sheet = text(source, &budget);
-            let (held, whole) = (scope_style(&sheet, true, &budget), scope_whole(&sheet, true, &budget));
-            let described = |outcome: Result<StyleOutcome>| outcome.map(|outcome| shown(&outcome)).map_or_else(|error| format!("{error:?}"), |shown| format!("{shown:?}"));
-            cases::same(&described(held), &described(whole))
-        });
-    }
-
-    /// An image in a sheet, as the hex that the page reads back from its element, all at an eighth of its size.
-    #[test]
-    fn a_sheet_with_a_large_image_is_scoped_within_the_memory_of_a_session() {
-        let budget = cases::budget(8 << 20);
-        let data = cases::run(0, 7, 3 << 19);
-        let payload = hex(&format!(".a {{ background: url(data:image/png;base64,{data}) }}"), &budget);
-        let table = style_table(std::slice::from_ref(&payload), true, &budget).expect("within the budget");
-        let scoped = table[0].outcome.as_ref().map(shown).expect("an outcome").1;
-        cases::same(&scoped, &format!(".chattext .x-risu-a{{background:url(data:image/png;base64,{data});}}")).unwrap_or_else(|error| panic!("{error}"));
     }
 
     /// The library reads a token past the end of these selectors, and JavaScript throws a `TypeError` whose text
@@ -311,16 +255,4 @@ mod tests {
             assert_eq!(shown(&outcome), ("fallback", format!("CSS ERROR: Error: {error}")), "{css}");
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn review_compare(source: &str) -> crate::held::cases::Compared {
-    let budget = crate::held::cases::budget(1 << 30);
-    let sheet = Text::from_str(source, &budget).unwrap();
-    let described = |outcome: Result<StyleOutcome>| match outcome {
-        Ok(StyleOutcome::Style(css)) => format!("style {}", css.as_unicode().unwrap_or("?")),
-        Ok(StyleOutcome::Fallback(css)) => format!("fallback {}", css.as_unicode().unwrap_or("?")),
-        Err(error) => format!("{error:?}"),
-    };
-    crate::held::cases::same(&described(scope_style(&sheet, true, &budget)), &described(scope_whole(&sheet, true, &budget)))
 }
