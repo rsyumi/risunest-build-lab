@@ -1,6 +1,6 @@
 use super::{
     gemini_images::ImageBody,
-    host_port::{HostAnswer, HostCall, REQUEST_LIMIT},
+    host_port::{HostAnswer, HostCall},
     memory_http::{plugin_client_with_redirects, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
@@ -189,27 +189,25 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
         _ => reqwest::redirect::Policy::limited(10),
     };
     let client = plugin_client_with_redirects(idle, redirects).map_err(|_| network_failure(Stage::Request))?;
+    let logged = context.log_source(source);
     let execute = async {
         let response = async {
             if source == VERTEX_TOKEN_SOURCE {
                 // Both bodies carry credentials, regardless of the capture's header masking setting.
-                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://oauth2.googleapis.com/token").await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, "https://oauth2.googleapis.com/token").await
             } else if source == VERTEX_SOURCE {
                 // A minted bearer stays in memory even when the recorder allows raw headers and response bodies.
                 let origin = wire.url().origin().ascii_serialization();
-                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &origin).await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &origin).await
             } else if source == OPENROUTER_CATALOG {
                 let url = wire.url().to_string();
-                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &url).await
             } else if source == BEDROCK_SOURCE {
                 // Region is part of the packed key, and a provider error can echo the signed headers.
                 let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());
-                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
-            } else if source == GEMINI_IMAGE_SOURCE {
-                // Neither inline image data nor a custom endpoint's credentials belong in the log.
-                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://gemini.redacted/").await
+                risunest_network_log::reqwest::execute_metadata(&client, wire, logged, &url).await
             } else {
-                risunest_network_log::reqwest::execute(&client, wire, source).await
+                risunest_network_log::reqwest::execute(&client, wire, logged).await
             }
         };
         if let Some(idle) = idle {
@@ -341,8 +339,6 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
     let Some(port) = &context.interceptors else { return Ok(None) };
     let budget = &context.budget;
     let at = |error| transport::at(Stage::Request, error);
-    let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
-    if request_body.len() > port.page_bytes() { return Err(plugin(REQUEST_LIMIT, None)); }
     let source = std::str::from_utf8(request_body).map_err(|_| Failure::Type { stage: Stage::Request, operation: "request-body" })?;
     let body = match form {
         BodyForm::Object => json::parse_json(source, budget).map_err(at)?,
@@ -352,6 +348,7 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
     let call = if retain_body { HostCall::ToolRoundIntercepter { label, body } } else { HostCall::BodyIntercepter { label, body } };
     let answer = port.call(call, &context.cancel, budget).await;
     budget.check().map_err(at)?;
+    let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
     let result = || plugin("result", None);
     let mut retained = None;
     let replaced = match (answer, form) {
@@ -373,7 +370,6 @@ async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyFo
         (HostAnswer::Failed { message }, _) => return Err(plugin("thrown", Some(message.units().take(MAX_DIAGNOSTIC_UNITS).collect()))),
         (HostAnswer::Lost, _) => return Err(plugin("lost", Some("Plugin sandbox terminated".encode_utf16().collect()))),
         (HostAnswer::Limit, _) => return Err(plugin("limit", None)),
-        (HostAnswer::RequestLimit, _) => return Err(plugin(REQUEST_LIMIT, None)),
         (HostAnswer::Cancelled, _) => return Err(Failure::Cancelled),
         (HostAnswer::Invalid | HostAnswer::Fallback { .. }, _) => return Err(result()),
     };

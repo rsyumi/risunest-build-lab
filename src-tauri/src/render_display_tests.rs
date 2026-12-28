@@ -42,6 +42,15 @@ fn style_batch_returns_scoped_css_deferred_cbs_and_error_text_in_payload_order()
     assert_eq!(serde_json::to_value(sessions.styles(&payloads[3..], false)).unwrap(), json!([{"fallback": ""}]));
 }
 
+/// The page sends the hex of the sheet, twice as long as the image in it.
+#[test]
+fn a_style_with_a_large_image_is_scoped() {
+    let data = "xY/0+Zk".repeat((12 << 20) / 7);
+    let payload = format!(".box{{background:url(data:image/png;base64,{data})}}").bytes().map(|byte| format!("{byte:02x}")).collect();
+    let styles = serde_json::to_value(RenderDisplaySessions::default().styles(&[WireText::Text(payload)], true)).unwrap();
+    assert!(styles[0]["css"] == json!(format!(".chattext .x-risu-box{{background:url(data:image/png;base64,{data});}}")));
+}
+
 fn stored_request(sessions: &RenderDisplaySessions, case: &Value, mut context: Value) -> RenderDisplayRequest {
     let index = &case["index"];
     let mut request = request_with_character(case["text"].clone(), "notrim", json!({

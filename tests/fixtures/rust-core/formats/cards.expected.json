@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/characterCards.ts": "b9332d29b82862aabf7efacd75dd1d1c423012cdc5700b5aa5fba93a367d5b45",
     "src/ts/onboarding.ts": "53dc52e6d0fabed9660d0696c89c9ca1b17fdb9bed01035128fa2857f4ee7fc2",
-    "src/ts/storage/database.svelte.ts": "140d7b6a1540a9aff87fbd407b767815dcf6a9ce28c8645dadcf62a1bfd929d7",
+    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
     "src/ts/storage/nativePngCardAdapter.ts": "6dd099daa117c7540fc44718edaf8891553b643329660153e767dcab3f603f7d"
   },
   "node": "v24.12.0",

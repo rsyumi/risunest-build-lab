@@ -143,8 +143,8 @@ pub(super) fn replacer_diagnostic(stage: &str, detail: &str, message: Option<Vec
     Diagnostic { failure, message, prefix: None }
 }
 
-fn hook_messages(messages: &[PromptMessage], previous: Option<&ir::Value>, budget: &Budget) -> Result<ir::Value, CompatError> {
-    if let Some(previous) = previous { return ir::chat::copy_value(previous, 0, budget); }
+fn hook_messages(messages: &[PromptMessage], previous: Option<&Text>, budget: &Budget) -> Result<ir::Value, CompatError> {
+    if let Some(previous) = previous { return ir::json::parse_json_text(previous, budget); }
     let mut payload = ir::OwnedVec::new(budget)?;
     for message in messages {
         payload.push(message.to_value(budget)?)?;
@@ -168,7 +168,6 @@ pub(in crate::native_generation) fn replacer_result(reply: HostAnswer) -> Result
             message: Some("Plugin sandbox terminated".encode_utf16().collect()) }),
         HostAnswer::Cancelled => Err(ReplacerFailure::Cancelled),
         HostAnswer::Limit => Err(ReplacerFailure::Failed { detail: "limit", message: None }),
-        HostAnswer::RequestLimit => Err(ReplacerFailure::Failed { detail: REQUEST_LIMIT, message: None }),
         HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ReplacerFailure::Failed { detail: "result", message: None }),
     }
 }
@@ -228,23 +227,23 @@ pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMess
     messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
 }
 
-// A model owns its original prompt and the messages of the preceding attempt as its JSON holds them. The caller
+// A model owns its original prompt and the exact JSON of the preceding attempt. The caller
 // refreshes the selected conversation after the plugin returns and before running the rules.
 pub(in crate::native_generation) struct RequestEdit<'a> {
     messages: &'a mut Vec<PromptMessage>,
-    previous: &'a mut Option<ir::Value>,
+    previous: &'a mut Option<Text>,
     context: &'a TransportContext,
     raw: Option<ir::Value>,
 }
 
-pub(in crate::native_generation) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>,
+pub(in crate::native_generation) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>,
     port: Option<&HostPort>, context: &'a TransportContext, first: bool, mode: &str, before_request: bool)
     -> Result<RequestEdit<'a>, ReplacerFailure> {
     RequestEdit::new(messages, previous, context, first, before_request)?.replace(port, mode).await
 }
 
 impl<'a> RequestEdit<'a> {
-    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>, context: &'a TransportContext,
+    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<Text>, context: &'a TransportContext,
         first: bool, before_request: bool) -> Result<Self, CompatError> {
         let budget = &context.budget;
         if first { unescape_messages(messages, budget)?; }
@@ -278,7 +277,7 @@ impl<'a> RequestEdit<'a> {
             return Ok(finish_hook_attempt(replaced, previous, budget, retry_available)?);
         }
         if let Some(previous) = previous {
-            return Ok(read_replacer_messages(ir::chat::copy_value(previous, 0, budget)?, budget)?);
+            return Ok(read_replacer_messages(ir::json::parse_json_text(previous, budget)?, budget)?);
         }
         Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
@@ -299,15 +298,15 @@ impl<'a> RequestEdit<'a> {
     }
 }
 
-fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<ir::Value>, budget: &Budget, retry_available: bool)
+fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<Text>, budget: &Budget, retry_available: bool)
     -> Result<Vec<PromptMessage>, CompatError> {
     // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
-    if retry_available { *previous = ir::json::reparsed(&raw, budget)?; }
+    if retry_available { *previous = ir::json::stringify(&raw, budget)?; }
     read_replacer_messages(raw, budget)
 }
 
 impl CheckpointSink {
-    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<ir::Value>,
+    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>,
         context: &TransportContext, first: bool, retry_available: bool, request_triggers: bool,
         schema: Option<(&mut RequestSchema, &mut serde_json::Value)>)
         -> Result<Vec<PromptMessage>, BeforeFailure> {
@@ -410,7 +409,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     // A preview can already contain a Start image through a Lua editOutput listener.
     let prepared_inlays = host_port.as_deref().map(HostPort::take_prepared_inlays)
         .filter(|ids| !ids.is_empty()).map(Arc::<[String]>::from);
-    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id));
+    execution.error_info = Some(ErrorInfo::new(&info, data.fallbacks.base_label.clone(), ready.status.message_id.clone()));
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let (streaming, batch) = (data.config.is_streaming(), data.config.is_batch());
     let live_output = streaming.then(|| lifecycle.start_stream(info.clone(), batch || data.fallbacks.has_next(), prepared_inlays.clone()));
@@ -435,6 +434,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
     };
     if body_intercepters { context.interceptors = host_port.clone(); }
+    context.reply_id = Some(ready.status.message_id.into());
     let dispatched = Instant::now();
     let (card_request, continued_message_id) = match claim {
         Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {

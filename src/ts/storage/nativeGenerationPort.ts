@@ -14,12 +14,17 @@ import type {
 // The native generation commands the storage runtime calls. The command facade
 // implements this port; the runtime never names a command itself.
 
+/** A send that no longer runs and could not be settled yet. `stalled-reply` also keeps a reply that still has to be stored. */
+export type StalledNativeSend = 'stalled' | 'stalled-reply'
+
 /** The `RouteStatus` fields storage reads; the command DTO is assignable to it. */
 export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus {
     readonly characterId: string
     readonly conversationId: string
     readonly streaming: boolean
     readonly recovering?: true
+    /** A reply of the recovering send is kept, and native stores it in a later process at the latest. */
+    readonly replyKept?: true
     readonly rerollPending?: true
     readonly rerollDetached?: true
     readonly banCharacterset?: readonly string[]

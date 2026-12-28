@@ -92,7 +92,7 @@ fn parse(url: &[u16]) -> Url {
             }
         }
         if out.hostname.len() > 255 { out.hostname.clear(); }
-        if ipv6 { out.hostname = out.hostname[1..out.hostname.len() - 1].to_vec(); }
+        if ipv6 && !out.hostname.is_empty() { out.hostname = out.hostname[1..out.hostname.len() - 1].to_vec(); }
     }
     if let Some(hash) = find_unit(&rest, 0x23, 0) {
         out.hash = rest.split_off(hash);

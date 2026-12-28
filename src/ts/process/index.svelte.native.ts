@@ -55,13 +55,15 @@ import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import { DBState, selectedCharID } from '../stores.svelte'
+import { MobileGUI } from '../gui/mobileGui'
 import { getPersonaPrompt } from '../util'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
-import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
+import { noteGenerationMessage, noteGenerationStarted, reportsGenerationEnd } from './generationEnd'
 import { applyGenerationErrorResponse, generationErrorResponseRows } from './generationErrorResponse'
 import { getGenerationOutputPhase } from './generationOutputPhase'
 import {
     allowNativeGenerationNavigation,
+    isSwitchWaitingForGeneration,
     joinGenerationSignal,
     reserveGeneration,
     type GenerationReservation,
@@ -83,6 +85,7 @@ import { attachHistoryWindow, getHistoryWindowStart, registerActiveHistoryWindow
 import { readHistoryWindowTail, type HistoryWindowReader, type HistoryWindowSelection } from './historyWindowSelection'
 import type { OpenAIChat, sendChat as SendChat } from './index.svelte'
 import { settleInterruptedReroll } from './interruptedReroll'
+import { heldFollowUps, reportLeftFollowUps, type LeftFollowUp } from './leftFollowUps'
 import { getCurrentHypaV3Preset } from './memory/hypav3'
 import { getModuleLorebooks, getModuleRegexScripts, getModuleTriggers } from './modules'
 import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
@@ -90,6 +93,7 @@ import { captureNativeImageSettings } from './nativeImage'
 import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
 import { generateAIImage } from './stableDiff'
 import { sayTTS } from './tts'
+import { spokenText } from './ttsShared'
 
 export { doingChat } from './generationState'
 
@@ -596,6 +600,13 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
+/** Whether the chat stays on the screen. The person can have left it and come back. */
+function isChatShown(target: { characterId: string; conversationId: string } | undefined) {
+    const character = DBState.db.characters[get(selectedCharID)]
+    return !isSwitchWaitingForGeneration() && character?.chaId === target?.characterId
+        && character?.chats[character.chatPage]?.id === target?.conversationId
+}
+
 /** Every send of the app is native, so the chat screen can always use its bounded input append. */
 export async function getNativeOllamaSendRoute(_arg: SendChatArgs, _chat: Chat): Promise<'native'> { return 'native' }
 
@@ -614,6 +625,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
     const conversationId = initialConversation?.id
+    // A character that is no longer open does not hold the names of its chats.
+    const sendName = [initialCharacter?.name, initialConversation?.name].filter(Boolean).join(' · ')
     const navigationGeneration = getPersistentNavigationGeneration()
     const isAuthorityCurrent = () => {
         try {
@@ -678,6 +691,25 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     const documentHidden = () => { documentCurrent = false; imageController?.abort() }
     const canFollowUp = arg.followUpIsCurrent
         ?? (() => documentCurrent && reservation.isCurrent() && isTargetCurrent())
+    const leftOut = arg.leftOut ?? new Set<LeftFollowUp>()
+    // Only leaving the chat ends what follows the reply without a word. Stop and errors show themselves.
+    const hasLeft = () => documentCurrent && reservation.isCurrent() && isAuthorityCurrent()
+        && !generationSignal?.signal?.aborted && !isChatCurrent()
+    // The chat screen asks for suggestions when it opens, unless the chat still has those of an earlier reply. The home
+    // screen and the mobile layout close it. A change from chat to chat leaves it open and asks for none.
+    const earlierSuggestions = !!initialConversation?.suggestMessages?.length
+    const asksOnReturn = () => !earlierSuggestions && !isChatShown(lifecycle.generationTarget)
+        && (get(MobileGUI) || !DBState.db.characters[get(selectedCharID)])
+    const leaveSuggestions = () => {
+        if (DBState.db.useAutoSuggestions && reportsGenerationEnd(lifecycle.generationTarget) && !asksOnReturn()) {
+            leftOut.add('suggestions')
+        }
+    }
+    // Suggestions follow the last round.
+    const leaveRound = (round: 'continue' | 'resend') => {
+        leftOut.add(round)
+        leaveSuggestions()
+    }
     let nativeRouteSelected = false
     let pendingEmotion: FinishNativeEmotion | undefined
     let imageView = false
@@ -693,6 +725,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
     }
     let imageSettings: ReturnType<typeof captureImageView> | undefined
+    let ownsViewReply: (() => Promise<boolean>) | undefined
+    // No picture comes without a provider, nor for a reply that something else has replaced.
+    const leaveImage = async () => {
+        if (DBState.db.sdProvider && hasLeft() && await ownsViewReply?.().catch(() => false)) leftOut.add('image')
+    }
     const finishEmotion = async (run: boolean, expected?: Message | null) => {
         const finish = pendingEmotion
         pendingEmotion = undefined
@@ -704,6 +741,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const target = lifecycle.generationTarget
         if (!run || !expected || !target || !canFollowUp() || !imageSettings) {
+            await leaveImage()
             await finish(false)
             return
         }
@@ -730,6 +768,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             const output = await getPersistentDataRuntime().store.readConversationWindow({ ...target, limit: 1 })
             return !joined.signal?.aborted && current() && sameViewReply(output?.value.messages[0], expected)
         }
+        let ended = false
         try {
             const result = await finish(current(), joined.signal)
             if (result === undefined || !await ownsReply() || !current()) return
@@ -739,9 +778,13 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 await generateAIImage(result.prompt, { chaId: target.characterId, image }, result.negative, '', undefined, joined.signal,
                     { ownsReply, onAccountRestored })
             }
+            ended = current()
         } catch (error) {
-            if (!controller.signal.aborted) throw error
+            if (controller.signal.aborted) return
+            ended = true
+            throw error
         } finally {
+            if (!ended) await leaveImage()
             unwatch()
             joined.release()
             imageController = undefined
@@ -756,6 +799,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     const background = reservation.background
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
     let settled = false
+    let threw = false
     let stopReroll: (() => void) | undefined
     const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : isTargetCurrent()
     try {
@@ -836,15 +880,19 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string,
                     signal = generationSignal?.signal, current = canPresent) => {
                     const skipSpeech = () => !DBState.db.ttsAutoSpeech || signal?.aborted || !current() || !isChatCurrent()
+                    const speaker = () => DBState.db.characters.find(value => value.chaId === outputTarget.characterId) ?? initialCharacter
                     for (const item of speech ?? []) {
                         if (item.streamed !== streamed) continue
-                        if (skipSpeech()) return
-                        if (streamed) {
-                            if (!messageId) return
-                            if (!await stillOwnsOutput(messageId) || skipSpeech()) return
+                        if (streamed && (!messageId || (!skipSpeech() && !await stillOwnsOutput(messageId)))) return
+                        if (skipSpeech()) {
+                            // The catalog entry of a character that is no longer open has no speech settings.
+                            const { ttsMode } = initialCharacter
+                            if (DBState.db.ttsAutoSpeech && current() && hasLeft() && ttsMode && ttsMode !== 'none'
+                                && spokenText(initialCharacter, item.text) && (!streamed || await stillOwnsOutput(messageId))) leftOut.add('speech')
+                            return
                         }
                         try {
-                            await sayTTS(DBState.db.characters.find(value => value.chaId === outputTarget.characterId) ?? initialCharacter, item.text)
+                            await sayTTS(speaker(), item.text)
                         } catch (error) {
                             if (!lifecycle.reroll) throw error
                             if (current()) alertError(error)
@@ -1011,16 +1059,39 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     await presentOutput(result.messageId, result.speech, result.chatOutputSampled)
                     lifecycle.onProgress?.(3)
                     const followUp = result.followUp
+                    const { autoContinueMinTokens, autoContinueChat } = DBState.db
+                    const continues = !!followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
+                        || (autoContinueChat && followUp.unfinished))
+                    const lostOutput = async () => result.ownsEmptyChoices
+                        ? !await result.ownsEmptyChoices()
+                        : !result.messageId || !await stillOwnsOutput(result.messageId, result.message)
+                    // A listener or deferred receive can replace the adopted row before the view starts.
+                    const expected = result.viewRow
+                    ownsViewReply = async () => {
+                        if (expected === undefined) return false
+                        if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
+                        if (expected?.chatId == null) return false
+                        const row = (await readOutputRow(expected.chatId))?.value.messages[0]
+                        return sameViewReply(row, expected)
+                    }
                     if ((followUp || result.resendChat) && (generationSignal.signal?.aborted || !canFollowUp())) {
+                        if (hasLeft()) {
+                            if (continues) {
+                                if (followUp.messageId) leaveRound('continue')
+                            } else if (!result.resendChat) leaveSuggestions()
+                            else if (!await lostOutput()) leaveRound('resend')
+                        }
                         lifecycle.responseCompleted = false
                         return false
                     }
-                    const { autoContinueMinTokens, autoContinueChat } = DBState.db
-                    if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
-                        || (autoContinueChat && followUp.unfinished))) {
+                    if (continues) {
                         lifecycle.responseCompleted = false
                         if (!followUp.messageId) return false
                         if (pendingEmotion) await finishEmotion(false)
+                        if (hasLeft()) {
+                            leaveRound('continue')
+                            return false
+                        }
                         lifecycle.responseCompleted = await sendChat({
                             chatAdditonalTokens: arg.chatAdditonalTokens,
                             continue: true,
@@ -1029,6 +1100,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             nativeIntent: 'ordinary',
                             nativeReroll,
                             followUpIsCurrent: canFollowUp,
+                            leftOut,
                             historyLimit: arg.historyLimit,
                             autoContinueTarget: {
                                 messageId: followUp.messageId, data: followUp.data,
@@ -1040,31 +1112,24 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.resendChat) {
                         lifecycle.responseCompleted = false
                         if (pendingEmotion) await finishEmotion(false)
-                        const lostOutput = result.ownsEmptyChoices
-                            ? !await result.ownsEmptyChoices()
-                            : !result.messageId || !await stillOwnsOutput(result.messageId, result.message)
-                        if (lostOutput || generationSignal.signal?.aborted || !canFollowUp()) return false
+                        const lost = await lostOutput()
+                        if (lost || generationSignal.signal?.aborted || !canFollowUp()) {
+                            if (!lost && hasLeft()) leaveRound('resend')
+                            return false
+                        }
                         lifecycle.responseCompleted = await sendChat({
                             signal: generationSignal.signal,
                             nativeIntent: 'ordinary',
                             nativeReroll,
                             followUpIsCurrent: canFollowUp,
+                            leftOut,
                             historyLimit: arg.historyLimit,
                         }, reservation)
                         return lifecycle.responseCompleted
                     }
                     if (pendingEmotion && nativeReroll?.page?.departure.aborted) await finishEmotion(false)
                     if (pendingEmotion) {
-                        // A listener or deferred receive can replace the adopted row before the view starts.
-                        const expected = result.viewRow
-                        const ownsReply = async () => {
-                            if (expected === undefined) return false
-                            if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
-                            if (expected?.chatId == null) return false
-                            const row = (await readOutputRow(expected.chatId))?.value.messages[0]
-                            return sameViewReply(row, expected)
-                        }
-                        if (!await ownsReply()) {
+                        if (!await ownsViewReply()) {
                             lifecycle.diagnosticOutcome = 'stale'
                             lifecycle.responseCompleted = false
                             return false
@@ -1101,10 +1166,22 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             if (nativeReroll?.finish) lifecycle.responseCompleted = false
             return lifecycle.responseCompleted
         }
+        threw = true
         throw error
     } finally {
         if (stopReroll) generationSignal?.signal?.removeEventListener('abort', stopReroll)
         if (pendingEmotion) await finishEmotion(false)
+        if (!threw && hasLeft()) {
+            // The next round of a send can end before its request.
+            if (arg.leftOut && lifecycle.diagnosticOutcome === undefined) leaveRound(arg.continue ? 'continue' : 'resend')
+            if (!arg.leftOut && enteredGeneration) {
+                if (lifecycle.responseCompleted && !isChatShown(lifecycle.generationTarget)) leaveSuggestions()
+                for (const item of heldFollowUps()) leftOut.add(item)
+            }
+        }
+        if (!arg.leftOut && lifecycle.generationTarget) {
+            reportLeftFollowUps({ ...lifecycle.generationTarget, name: sendName }, leftOut)
+        }
         window.removeEventListener('pagehide', documentHidden)
         let settledSavePath: GenerationSavePath = 'unknown'
         try {

@@ -457,8 +457,7 @@ impl Generation {
         }
         body.push(u16::from(b'}'));
         budget.work(url.len() + body.len() + 1)?;
-        let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
-        match global_fetch(&url, &[("Content-Type", utf16("application/json"))], &body, plain_fetch, budget)? {
+        match global_fetch(&url, &[("Content-Type", utf16("application/json"))], &body, budget)? {
             Request::Need(need) => {
                 self.waiting = Waiting::Comfy(Box::new(state));
                 Ok(Flow::Need(need))

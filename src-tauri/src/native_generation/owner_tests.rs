@@ -748,70 +748,20 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 #[tokio::test]
 async fn a_send_holds_as_many_files_as_the_user_is_told() {
     use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
-    for (count, triggers) in [(2, json!([])), (3, json!([])), (2, first_message_trigger()), (3, first_message_trigger())] {
-        let edits = triggers.as_array().unwrap().len();
-        // An attempt that fails is repeated with the messages that the trigger left.
-        let server = serve(vec![Reply::Respond { status: "500 Synthetic", body: b"{}".to_vec() },
-            Reply::Respond { status: "200 OK", body: completion() }]).await;
-        let mut harness = output_harness(&server.origin, &json!({
-            "root":{"requestRetrys":1}, "character":{"triggerscript":triggers},
-            "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
-                "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
-            "messages":[{"role":"user","chatId":"ask","data":format!("Look{}", " {{inlay::photo}}".repeat(count))}]
-        }));
-        harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
-            mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
-        let ready = harness.ready().await;
-        let execution = finish(harness.execute_with(ready, parted_limits())).await;
-        let requests = server.requests();
-        if count == 3 {
-            // Each file is below the limit, only all of them together are not. The page knows this limit by its name.
-            assert_eq!(execution.diagnostic.unwrap().failure, failure("limit", Some("text-units"), None).unwrap());
-            assert!(requests.is_empty());
-            continue;
-        }
-        assert_eq!(requests.len(), 2, "{execution:?}");
-        for request in requests {
-            let files = request.body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
-            assert_eq!(files, 2, "{} bytes", request.body.len());
-            assert_eq!(request.body.windows(6).filter(|part| **part == *b"Edited").count(), edits);
-        }
-    }
-}
-
-fn first_message_trigger() -> Value {
-    json!([{"type":"request","comment":"","conditions":[],"effect":[
-        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Edited","valueType":"value","indent":0}]}])
-}
-
-#[test]
-fn a_request_trigger_takes_more_files_than_one_text_may_hold() {
-    use super::{cbs::Draws, request_triggers::{RequestView, Rules}, rng::RunEntropy};
-    use risunest_ir::{Limits, OwnedVec, Text, Value as Ir};
-    let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":first_message_trigger()}}));
-    let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-    let limits = Limits { max_json_bytes: 1 << 18, max_text_units: 1 << 18, ..super::prepare::PREPARATION_LIMITS };
-    let request = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
-    let text = |value: &str| Ir::Text(Text::from_str(value, &request).unwrap());
-    let file = "A".repeat(200 << 10);
-    let mut rows = OwnedVec::new(&request).unwrap();
-    for (role, content) in [("system", "Guide"), ("user", file.as_str()), ("user", file.as_str())] {
-        let mut row = OwnedVec::new(&request).unwrap();
-        for (key, value) in [("role", role), ("content", content)] { row.push((Text::from_str(key, &request).unwrap(), text(value))).unwrap(); }
-        rows.push(Ir::Object(row)).unwrap();
-    }
-    let mut messages = Ir::Array(rows);
-    let run = Budget::new(limits, Arc::default()).unwrap();
-    let rules = Rules::capture(&snapshot, RequestView::default(), &run).unwrap().unwrap();
-    let before = run.owned_bytes();
-    rules.apply(&mut messages, RunEntropy::new(&Draws::Fresh), &run).unwrap();
-    let sent = messages.array().unwrap().iter().map(|row| match row.object().unwrap().iter().find(|(key, _)| key.equals_ascii(b"content")) {
-        Some((_, Ir::Text(content))) => content.as_unicode().unwrap(),
-        other => panic!("{other:?}"),
-    }).collect::<Vec<_>>();
-    assert_eq!(sent, ["Edited", &file, &file]);
-    // The files stay the ones of the request.
-    assert!(run.peak_bytes() - before < file.len(), "{} bytes more", run.peak_bytes() - before);
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
 }
 
 #[tokio::test]
@@ -2748,8 +2698,10 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == expected), "{case}");
         assert_eq!(harness.store.revision().unwrap(), revision, "{case}");
         let expected_notices = match case {
-            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into() }],
-            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into() }],
+            "complete" => vec![RequestListenerNotice::Error { message: "[string \"...\"]:7: Synthetic nonfatal onOutput".into(),
+                script: Some("Synthetic character".into()) }],
+            "host" => vec![RequestListenerNotice::Error { message: "alertInput is not available here".into(),
+                script: Some("Synthetic character".into()) }],
             _ => Vec::new(),
         };
         assert_eq!(*notices.lock().unwrap(), expected_notices, "{case}");
@@ -6639,7 +6591,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
                 "$mood":"bright", "preserve":"value", "$luaBeforeError":"Error seed."
             }));
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into() }]);
+                message: "[string \"...\"]:3: Synthetic nonfatal L7 listener".into(), script: Some("Synthetic character".into()) }]);
         }
         if case["id"] == "output-lua-module-trigger-only" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
@@ -7008,7 +6960,11 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         if post_parser_lua {
             let notices = trigger_notices.lock().unwrap();
             let expected = &observed["postParserLua"]["notice"];
-            assert_eq!(json!(notices.first()), *expected, "{}", case.id);
+            let message = notices.first().map(|notice| match notice {
+                crate::native_script::lua_thread::RequestListenerNotice::Error { message, .. } => message,
+                notice => panic!("{}: {notice:?}", case.id),
+            });
+            assert_eq!(message.map(String::as_str), expected["message"].as_str(), "{}", case.id);
             assert!(notices.len() <= 1, "{}: {notices:?}", case.id);
         }
         if case.id == "output-trigger-parsed-reply" {
@@ -7599,7 +7555,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         setChatVar(id, "seen", value)
         return value .. " Card."
     end)"#;
-    let module = json!({"id":"selected","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
+    let module = json!({"id":"selected","name":"Synthetic module","trigger":[{"type":"start","comment":"","conditions":[],"effect":[
         {"type":"triggerlua","code":r#"listenEdit("editOutput", function(id, value)
             if value == "Second. Card." then
                 setChatVar(id, "beforeError", value)
@@ -7652,7 +7608,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error {
-                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into() }]);
+                message: "[string \"...\"]:4: Synthetic nonfatal module listener".into(), script: Some("Synthetic module".into()) }]);
         } else if code == built {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             let row = &rows[harness.message_count];

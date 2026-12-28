@@ -19,8 +19,18 @@ export interface PersistentConversationMetadata {
 
 export type PersistentRoot = Omit<
     Database,
-    'characters' | 'botPresets' | 'pluginCustomStorage' | 'pluginStorageMeta' | 'botPresetsId' | 'selectedPersona'
-> & { botPresetsId: string | number; selectedPersona: string | number }
+    | 'characters'
+    | 'botPresets'
+    | 'pluginCustomStorage'
+    | 'pluginStorageMeta'
+    | 'botPresetsId'
+    | 'selectedPersona'
+    | 'appearancePresetId'
+> & {
+    botPresetsId: string | number
+    selectedPersona: string | number
+    appearancePresetId: string | number
+}
 
 /** Root fields whose members a read can name: a collection by each member's identity, a map by key. */
 export const ROOT_MEMBER_IDENTITIES = {
@@ -29,6 +39,7 @@ export const ROOT_MEMBER_IDENTITIES = {
     loadouts: 'id',
     customModels: 'id',
     personas: 'id',
+    appearancePresets: 'id',
     explicitGlobalChatVariables: null,
     protectedPresetValues: null,
 } as const satisfies Partial<Record<keyof PersistentRoot, string | null>>
@@ -699,7 +710,8 @@ export interface NativeReceiveRecovery {
     damaged?: boolean
 }
 export interface NativeReceiveStore {
-    stageStored(request: LwwReceiveHeader): Promise<void>
+    /** Brings what storing the page needs. With `offline` it asks no server and fails when something is missing. */
+    stageStored(request: LwwReceiveHeader, offline?: boolean): Promise<void>
     recover(): Promise<NativeReceiveRecovery[]>
     /** `null` for a drain that would find nothing, neither rows that wait nor a change since the baseline. */
     prepare(source: NativeReceiveSource, nativeBaseline?: NativeReceiveEvidence): Promise<NativeReceiveCapability | null>
