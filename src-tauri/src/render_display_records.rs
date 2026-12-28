@@ -4,7 +4,6 @@
 use super::{record, DisplayReadError, DisplayTarget};
 use crate::native_generation::root_defaults;
 use crate::persistent_store::{named_fields::FieldRecord, PersistentStore};
-use crate::rule_lists::{character_lists, settings_lists};
 use risunest_ir::Budget;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::preset::{Preset, MIRRORS};
@@ -87,8 +86,8 @@ impl StoredFields {
     }
 
     /// Leaves out what no display reads and each row would parse: the modules the conversation does not select, the other
-    /// fields of a module, the prompt cards that hold no author's note, the greetings the conversation does not show
-    /// unless a script names the function that reads them, and the regex rules that change no display.
+    /// fields of a module, the prompt cards that hold no author's note, and the greetings the conversation does not show
+    /// unless a script names the function that reads them.
     pub(super) fn keep_display_fields(&mut self) -> Result<(), DisplayReadError> {
         for settings in [Some(&mut self.root), self.preset.as_mut()].into_iter().flatten() {
             if let Some(cards) = settings.get_mut("promptTemplate").and_then(Value::as_array_mut) { cards.retain(|card| card["type"] == "authornote"); }
@@ -104,18 +103,7 @@ impl StoredFields {
         for module in self.root["modules"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
             module.retain(|name, _| MODULE_FIELDS.contains(&name.as_str()));
         }
-        for rules in self.rule_lists().into_iter().filter_map(Value::as_array_mut) {
-            rules.retain(|rule| !rule.is_object() || rule["type"] == "editdisplay");
-        }
         Ok(())
-    }
-
-    /// The places that can hold regex rules.
-    pub(super) fn rule_lists(&mut self) -> Vec<&mut Value> {
-        let mut lists = settings_lists(&mut self.root);
-        lists.extend(self.preset.as_mut().and_then(|preset| preset.get_mut("regex")));
-        lists.extend(character_lists(&mut self.character));
-        lists
     }
 
     /// Whether a script of the character or of a module kept here can read a greeting the conversation does not show.
@@ -128,6 +116,7 @@ impl StoredFields {
     }
 
     fn keep_selected_modules(&mut self) -> Result<(), DisplayReadError> {
+        let Some(modules) = self.root["modules"].as_array() else { return Ok(()) };
         let budget = Budget::new(risunest_ir::Limits {
             max_owned_bytes: 64 << 20, max_json_bytes: 64 << 20, max_text_units: 16 << 20, max_values: 1 << 20, max_depth: 128, max_work: 1 << 31,
         }, Arc::default())?;
@@ -136,25 +125,16 @@ impl StoredFields {
             names.iter().filter_map(|name| Some(((*name).to_owned(), record.get(name)?.clone()))).collect::<serde_json::Map<_, _>>().into()
         };
         let mut root = names(&self.root, &["enabledModules", "moduleIntergration"]);
-        for (list, kept) in [("modules", &["id", "namespace"][..]), ("personas", &["id"])] {
-            root[list] = self.root[list].as_array().into_iter().flatten()
-                .map(|record| if record.is_object() { names(record, kept) } else if record.is_null() { Value::Null } else { false.into() }).collect();
-        }
+        root["modules"] = modules.iter().map(|module| if module.is_object() { names(module, &["id", "namespace"]) } else { Value::Null }).collect();
         let root = record(&root, &budget)?;
         let preset = self.preset.as_ref().map(|preset| record(&names(preset, &["moduleIntergration"]), &budget)).transpose()?;
         let settings = Settings::derive(Root::new(&root)?, preset.as_ref().map(Preset::new).transpose()?, &budget)?;
-        let (character, conversation) = (record(&names(&self.character, &["modules"]), &budget)?, record(&names(&self.conversation, &["modules", "bindedPersona"]), &budget)?);
+        let (character, conversation) = (record(&names(&self.character, &["modules"]), &budget)?, record(&names(&self.conversation, &["modules"]), &budget)?);
         let sources = ModuleSources::for_conversation(&root, &character, &conversation, &budget)?;
         let selected = select_conversation_modules_with_integration(&sources, settings.get("moduleIntergration", &budget)?, &budget)?;
         let stored = root.get(b"modules", &budget)?.map(risunest_ir::Value::stored_list).unwrap_or_default();
         let mut keep = stored.iter().map(|module| selected.iter().any(|selected| std::ptr::eq(*selected, module)));
-        if let Some(modules) = self.root.get_mut("modules").and_then(Value::as_array_mut) { modules.retain(|_| keep.next().unwrap_or(true)); }
-        let stored = root.get(b"personas", &budget)?.map(risunest_ir::Value::stored_list).unwrap_or_default();
-        for (persona, stored) in self.root.get_mut("personas").and_then(Value::as_array_mut).into_iter().flatten().zip(stored) {
-            // Only the module of the persona that the conversation is bound to joins the selected ones.
-            if sources.bound_persona.is_some_and(|bound| std::ptr::eq(bound, stored)) { continue; }
-            if let Some(rules) = persona.get_mut("embeddedModule").and_then(|module| module.get_mut("regex")) { *rules = Value::Array(Vec::new()); }
-        }
+        if let Some(modules) = self.root["modules"].as_array_mut() { modules.retain(|_| keep.next().unwrap_or(true)); }
         Ok(())
     }
 }

@@ -154,12 +154,6 @@ type PipelineCase = OracleCase & {
 }
 
 const set = readOracleCases<PipelineCase>('render', 'pipeline')
-// The long strings a case names as `@runN@`, with their hex, which a `<risu-style>` holds. No character of them or of the names is escaped in JSON.
-const runs = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { runs: string[] }).runs
-    .flatMap((run, index): [string, string][] => [[`@run${index}@`, run], [`@run${index}-hex@`, PolyfillBuffer.from(run).toString('hex')]])
-const mapJson = <T>(value: T, change: (json: string) => string): T => JSON.parse(change(JSON.stringify(value))) as T
-const withRuns = <T>(value: T) => mapJson(value, json => runs.reduce((text, [name, run]) => text.replaceAll(name, run), json))
-const withoutRuns = <T>(value: T) => mapJson(value, json => runs.reduce((text, [name, run]) => text.replaceAll(run, name), json))
 const settle = {
     generator: import.meta.url,
     tsSources: ['src/ts/parser/parser.svelte.ts', 'src/ts/parser/displayMarkdown.svelte.ts', 'src/ts/parser/displayAssets.svelte.ts',
@@ -404,8 +398,7 @@ it('records the display pipeline, its host answers and the string stages around 
     expect(PolyfillBuffer).not.toBe((await import('node:buffer')).Buffer)
     expect(globalThis.Buffer).toBe(PolyfillBuffer)
     const results: unknown[] = []
-    for (const recorded of set.cases) {
-        const entry = withRuns(recorded)
+    for (const entry of set.cases) {
         prepare(entry)
         vi.spyOn(console, 'log').mockImplementation(() => undefined)
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -442,5 +435,5 @@ it('records the display pipeline, its host answers and the string stages around 
         expect(errors.mock.calls.filter(call => call[0] !== 'KaTeX render error:').map(call => String(call[0])), entry.id).toEqual([])
         vi.restoreAllMocks()
     }
-    expect(settleOracle(set, results.map(withoutRuns), settle)).toMatch(/written|matched/)
+    expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
 }, 600_000)
