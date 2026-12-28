@@ -95,7 +95,7 @@ pub(crate) async fn chain(port: &HostPort, cancel: &Cancellation, text: String) 
         HostAnswer::Value(_) => failed("invalid.plugin-hook-result"),
         HostAnswer::Failed { message } => InputReply::Failed { name: "plugin".into(), message: Some(lossy(&message)), lua: Default::default() },
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result"),
-        HostAnswer::Limit => failed("plugin-limit"),
+        HostAnswer::Limit | HostAnswer::RequestLimit => failed("plugin-limit"),
         HostAnswer::Lost => InputReply::Failed { name: "plugin-lost".into(), message: Some(PLUGIN_LOST.into()), lua: Default::default() },
         HostAnswer::Cancelled => InputReply::Cancelled { emotions: Vec::new() },
     }

@@ -587,9 +587,20 @@ fn replays_the_pipeline_oracle() {
     std::thread::Builder::new().stack_size(8 << 20).spawn(replay).unwrap().join().unwrap();
 }
 
+/// A recorded file with the long strings it names as `@runN@`, and as `@runN-hex@` for their hex.
+fn with_runs(file: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct Runs { runs: Vec<String> }
+    let Runs { runs } = serde_json::from_slice(CASES).expect("runs");
+    runs.iter().enumerate().fold(String::from_utf8(file.to_vec()).expect("UTF-8"), |text, (index, run)| {
+        let hex: String = run.bytes().map(|byte| format!("{byte:02x}")).collect();
+        text.replace(&format!("@run{index}@"), run).replace(&format!("@run{index}-hex@"), &hex)
+    })
+}
+
 fn replay() {
-    let cases: CaseFile = serde_json::from_slice(CASES).expect("cases");
-    let expected: ExpectedFile = serde_json::from_slice(EXPECTED).expect("expected");
+    let cases: CaseFile = serde_json::from_str(&with_runs(CASES)).expect("cases");
+    let expected: ExpectedFile = serde_json::from_str(&with_runs(EXPECTED)).expect("expected");
     assert_eq!(expected.schema, cases.schema);
     let digest: String = Sha256::digest(CASES).iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(expected.fixture_sha256, digest, "regenerate the expected file");

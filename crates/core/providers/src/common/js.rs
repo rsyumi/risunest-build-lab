@@ -171,6 +171,20 @@ pub(crate) fn units(value: &Text) -> Vec<u16> { value.units().collect() }
 
 pub(crate) fn from_units(value: &[u16], budget: &Budget) -> Result<Text, Error> { Text::from_units(value, budget) }
 
+/// `value.split(separator)[index]` for an ASCII separator. The data of a file is not copied out of its data URL.
+pub(crate) fn split(value: &Text, separator: u8, index: usize, budget: &Budget) -> Result<Option<Text>, Error> {
+    let Some(plain) = value.as_unicode() else {
+        return units(value).split(|unit| *unit == u16::from(separator)).nth(index).map(|part| from_units(part, budget)).transpose();
+    };
+    let next = |from: usize| plain[from..].find(char::from(separator)).map(|at| from + at);
+    let mut start = 0;
+    for _ in 0..index {
+        let Some(end) = next(start) else { return Ok(None) };
+        start = end + 1;
+    }
+    value.part(start..next(start).unwrap_or(plain.len()), budget).map(Some)
+}
+
 /// Index of the first occurrence of `needle` at or after `from`, in UTF-16 units.
 pub(crate) fn find_units(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.is_empty() { return (from <= haystack.len()).then_some(from); }
