@@ -30135,8 +30135,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 408089,
-      "sha256": "826aa257324c042d3b07fb7737f6e259ef12f97de8cc91adb36dc6ca14a0096a"
+      "bytes": 408407,
+      "sha256": "9ac25022dc6a42e456c28e1106291d553a2bc1dd0492aea07377dda27a06908d"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -31275,8 +31275,8 @@
     {
       "path": "src/ts/storage/sync/serverSyncRuntime.test.ts",
       "mode": "100644",
-      "bytes": 24399,
-      "sha256": "bc6e6884b61cbf757d676ad33e19db669211b59704b580134daebda5638cba46"
+      "bytes": 24335,
+      "sha256": "29001df0094baacffb03d0d669e2a477ffd74b94430827a1d80ccf61b1001f95"
     },
     {
       "path": "src/ts/storage/sync/serverSyncScheduler.test.ts",

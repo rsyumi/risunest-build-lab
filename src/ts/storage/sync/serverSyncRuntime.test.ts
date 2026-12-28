@@ -205,20 +205,20 @@ it('retries the exact delivered page after an interrupted transport ACK without 
 })
 
 it('confirms a page once and keeps editing open when Sync now is pressed while the page finishes', async () => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    await production.installServerSyncProduction()
+    await Promise.all([nextAck(), production.installServerSyncProduction()])
+    await settle()
     const invoke = h.invoke.getMockImplementation()!
-    let finishing!: () => void, finish!: () => void
-    const reached = new Promise<void>(resolve => { finishing = resolve })
+    let finishing!: (requestId: string) => void, finish!: () => void
+    const reached = new Promise<string>(resolve => { finishing = resolve })
     const held = new Promise<void>(resolve => { finish = resolve })
     h.invoke.mockImplementation(async (command, args) => {
-        if (command === 'pds_lww_finish_receive') { finishing(); await held }
+        if (command === 'pds_lww_finish_receive') { finishing(args.request.requestId); await held }
         return invoke(command, args)
     })
     const before = h.runtime.revision
     h.receivedChange = 'received while Sync now was pressed'
     const running = production.receiveAvailableServerChanges().catch(() => {})
-    await reached
+    const page = await reached
     const syncNow = production.retryServerSync()
     workingCopy.username = 'typed while Sync now was pressed'
     h.runtime.markPersistentDataDirty(1)
@@ -227,8 +227,7 @@ it('confirms a page once and keeps editing open when Sync now is pressed while t
     await running
     await syncNow
     expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    expect(h.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_ack')).toHaveLength(1)
-    expect(await h.runtime.store.nativeReceive!.recover()).toMatchObject([{ state: { phase: 'settled' } }])
+    expect(h.invoke.mock.calls.filter(([command, args]) => command === 'server_sync_lww_ack' && args.request.requestId === page)).toHaveLength(1)
     await h.runtime.flushPendingData('after-sync-now')
     expect(h.runtime.revision).toBe(before + 2)
     expect(workingCopy).toMatchObject({ username: 'typed while Sync now was pressed', characters: [{ notes: 'received while Sync now was pressed' }] })

@@ -2293,12 +2293,16 @@ describe('received changes around the selected character or conversation', () =>
                 return { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: () => {
+                // The replacement saves this first, so it is still waiting when the receive is done.
+                getDatabase().username = 'Typed before the replacement'
+                runtime.markPersistentDataDirty(1)
                 fence = runtime.acquireDestructiveReplacementFence(token)
                 fence.catch(() => {})
             },
         }))
         await runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [key] })
         await expect(fence).rejects.toBeInstanceOf(RevisionConflictError)
+        expect((await store.readRoot()).value.username).toBe('Typed before the replacement')
         await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' }))
         expect(backgroundErrors).toEqual([])
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
