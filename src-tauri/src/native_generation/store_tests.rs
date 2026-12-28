@@ -6107,6 +6107,74 @@ fn a_restart_keeps_the_graph_entries_of_the_reply_and_what_another_writer_change
     run_in_restarted_process(TEST, directory.path());
 }
 
+// Another writer stored an entry before Stop, and a write that was in flight ends after it.
+#[test]
+fn review_stop_keeps_the_entry_of_another_writer_when_a_late_write_extends_the_graph() {
+    let mut found = Vec::new();
+    for preview in [true, false] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+        let (owner, _) = issued(&mut store, &intents[0]);
+        variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
+        let closing = graph_stream_closing(preview, true, false);
+        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+        let first = graph_names(&effects_conversation(&store));
+        let late = graph_stream_closing(false, true, true);
+        store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
+            closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
+        found.push((preview, first, graph_names(&effects_conversation(&store))));
+    }
+    println!("REVIEW stop: {found:?}");
+    for (preview, first, last) in found {
+        assert_eq!(first, ["S", "A"], "at Stop, preview={preview}");
+        assert_eq!(last, ["S", "A", "B"], "after the late write, preview={preview}");
+    }
+}
+
+// The same late write settled again, as after a lost answer.
+#[test]
+fn review_a_repeated_settle_adds_no_entry_twice() {
+    for preview in [true, false] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+        let (owner, _) = issued(&mut store, &intents[0]);
+        variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
+        let closing = graph_stream_closing(preview, true, false);
+        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+        println!("REVIEW at stop: {:?}", graph_names(&effects_conversation(&store)));
+        for _ in 0..2 {
+            let _ = store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
+                closing.output.as_ref(), closing.records(), closing.variables.as_deref());
+        }
+        assert_eq!(graph_names(&effects_conversation(&store)), ["S", "A"], "preview={preview}");
+    }
+}
+
+// The process ends while the reply streams, after another writer stored an entry of its own.
+#[test]
+fn review_a_restart_keeps_the_entries_of_the_reply_and_of_another_writer() {
+    const TEST: &str = "review_a_restart_keeps_the_entries_of_the_reply_and_of_another_writer";
+    if let Some(root) = restart_root(TEST) {
+        let mut store = PersistentStore::open(&root).unwrap();
+        let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+        for sequence in journal.records.into_keys() {
+            let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
+            for _ in 0..2 { store.generation_recover(&ticket).unwrap(); }
+        }
+        let chat = effects_conversation(&store);
+        assert_eq!(graph_names(&chat), ["S", "A", "B"]);
+        assert_eq!(chat["message"].as_array().unwrap().last().unwrap()["data"], "Saved before restart.");
+        return;
+    }
+    let (directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+    let (owner, lifecycle) = issued(&mut store, &intents[0]);
+    let first = graph_stream_closing(true, true, false);
+    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, first.output.as_ref().unwrap(), first.variables.as_deref()).unwrap());
+    variable_map(&mut store, json!({"$graphmem_graph":SCRIPT_GRAPH}));
+    let second = graph_stream_closing(true, true, true);
+    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, second.output.as_ref().unwrap(), second.variables.as_deref()).unwrap());
+    drop(store);
+    run_in_restarted_process(TEST, directory.path());
+}
+
 fn review_graph(names: &str) -> Value {
     json!(format!("[{}]", names.chars().map(|name| {
         let summary = match name { 'A' => "first", 'B' => "second", _ => "script" };

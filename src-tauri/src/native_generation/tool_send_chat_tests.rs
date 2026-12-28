@@ -601,6 +601,93 @@ async fn graphmem_keeps_what_another_writer_changed_while_the_reply_ran() {
     }
 }
 
+// Another writer, such as a button's model call, adds an entry while the reply that wrote its own waits for its next round.
+#[tokio::test]
+async fn review_a_stopped_send_keeps_the_entry_of_another_writer() {
+    use crate::persistent_store::{lww::UnitMutation, WorkingSetCommit};
+    let mut found = Vec::new();
+    for (streaming, other, stored_stop) in [(true, true, true), (true, true, false), (false, true, true), (true, false, true)] {
+        let first = if streaming { graphmem_stream() } else { graphmem_calls(false) };
+        let server = serve(vec![first, Reply::HoldHeaders]).await;
+        let mut db = graphmem_database(&server.origin);
+        db["useStreaming"] = json!(streaming);
+        db["characters"][0]["chats"][0]["scriptstate"]["$graphmem_graph"] = json!("[]");
+        let mut harness = setup_database(db);
+        let ready = prepare(&mut harness, &server.origin).await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        follow_up_sent(&server).await;
+        if other {
+            let mut variables = harness.conversation()["scriptstate"].clone();
+            variables["$graphmem_graph"] = json!(r#"[{"name":"script","summary":"s","connections":[]}]"#);
+            let key = serde_json::from_value(json!(r#"["conversation","character","conversation","scriptstate"]"#)).unwrap();
+            harness.store.commit(&WorkingSetCommit { expected_revision: harness.store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: variables }]), ..Default::default() }).unwrap();
+        }
+        if stored_stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+        else { assert!(matches!(owner::signal(&owner::scope(&harness.store).unwrap(), &ticket, CancelReason::User), owner::Presence::Live)); }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+        let graph: Value = serde_json::from_str(harness.conversation()["scriptstate"]["$graphmem_graph"].as_str().unwrap()).unwrap();
+        let names: Vec<String> = graph.as_array().unwrap().iter().map(|entry| entry["name"].to_string()).collect();
+        found.push((streaming, other, stored_stop, names));
+    }
+    println!("REVIEW send: {found:?}");
+    for (streaming, other, stored_stop, names) in found {
+        assert_eq!(names.iter().any(|name| name.contains("script")), other, "streaming={streaming} stored_stop={stored_stop}: {names:?}");
+    }
+}
+
+// The graph changes between the calls of the reply and its end, for every way a send ends.
+#[tokio::test]
+async fn review_a_send_ends_after_the_graph_changed() {
+    use crate::persistent_store::{lww::UnitMutation, WorkingSetCommit};
+    let mut found = Vec::new();
+    for streaming in [true, false] {
+        for end in ["stop", "stop twice", "complete"] {
+            for change in ["added", "cleared", "removed", "other variable"] {
+                let release = std::sync::Arc::new(tokio::sync::Notify::new());
+                let first = if streaming { graphmem_stream() } else { graphmem_calls(false) };
+                let done = if streaming { stream("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Updated.\"}}]}\n\ndata: [DONE]\n\n") } else { graphmem_done() };
+                let server = serve(vec![first, if end == "complete" { gated(&release, done) } else { Reply::HoldHeaders }]).await;
+                let mut db = graphmem_database(&server.origin);
+                db["useStreaming"] = json!(streaming);
+                db["characters"][0]["chats"][0]["scriptstate"]["$graphmem_graph"] = json!(r#"[{"name":"one"},{"name":"two"}]"#);
+                let mut harness = setup_database(db);
+                let ready = prepare(&mut harness, &server.origin).await;
+                let ticket = ready.ticket().clone();
+                let task = harness.execute(ready);
+                follow_up_sent(&server).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                let mut variables = harness.conversation()["scriptstate"].clone();
+                match change {
+                    "added" => variables["$graphmem_graph"] = json!(r#"[{"name":"one"},{"name":"two"},{"name":"script"}]"#),
+                    "cleared" => variables["$graphmem_graph"] = json!("[]"),
+                    "removed" => variables["$graphmem_graph"] = json!(r#"[{"name":"two"}]"#),
+                    _ => variables["$other"] = json!("changed"),
+                }
+                let key = serde_json::from_value(json!(r#"["conversation","character","conversation","scriptstate"]"#)).unwrap();
+                harness.commit(WorkingSetCommit { unit_mutations: Some(vec![UnitMutation::Set { key, value: variables }]), ..Default::default() });
+                match end {
+                    "complete" => release.notify_one(),
+                    _ => for _ in 0..if end == "stop" { 1 } else { 2 } { service::cancel_generation(&mut harness.store, &ticket).unwrap(); },
+                }
+                let execution = finish(task).await;
+                assert_eq!(phase(&execution), if end == "complete" { Phase::Completed } else { Phase::Cancelled }, "{execution:?}");
+                let chat = harness.conversation();
+                let graph: Value = serde_json::from_str(chat["scriptstate"]["$graphmem_graph"].as_str().unwrap()).unwrap();
+                let names = graph.as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>().join(" ");
+                found.push((streaming, end, change, names, chat["scriptstate"]["$other"].as_str() == Some("changed")));
+            }
+        }
+    }
+    for row in &found { println!("REVIEW ends: {row:?}"); }
+    for (streaming, end, change, names, other) in found {
+        let wanted = match change { "added" => "one two script A B", "cleared" => "", "removed" => "two", _ => "one two A B" };
+        assert_eq!((names.as_str(), other), (wanted, change == "other variable"), "streaming={streaming} end={end} change={change}");
+    }
+}
+
 // A server that answers by method. `answer` gets the method (`chat` for the model) and how often it was asked.
 async fn review_server(answer: impl Fn(&str, usize) -> Option<Reply> + Send + Sync + 'static) -> Server {
     use std::{collections::HashMap, sync::{Arc, Mutex}};
