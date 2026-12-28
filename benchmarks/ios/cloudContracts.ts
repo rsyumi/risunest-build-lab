@@ -32,7 +32,6 @@ export async function cloudContract(cancelExpected: boolean) {
   let maxGapMs = 0;
   let previous = started;
   let finished = false;
-  let transport: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let transportFinished = false;
   let outcome = "failed";
   let stage = "opening";
@@ -51,25 +50,12 @@ export async function cloudContract(cancelExpected: boolean) {
           headers: Object.fromEntries(new Headers(init.headers).entries()),
           body: new TextEncoder().encode(String(init.body)),
           signal: init.signal ?? undefined,
+          onFinish: () => {
+            transportFinished = true;
+          },
         });
         check(response.ok, "Cloud HTTP request rejected");
-        const reader = response.body!.getReader();
-        transport = reader;
-        const body = new ReadableStream<Uint8Array>(
-          {
-            async pull(stream) {
-              const { done, value } = await reader.read();
-              if (done) stream.close();
-              else stream.enqueue(value);
-            },
-            cancel: (reason) => reader.cancel(reason),
-          },
-          { highWaterMark: 0 },
-        );
-        return new Response(body, {
-          status: response.status,
-          headers: response.headers,
-        });
+        return response;
       },
     ),
   });
@@ -154,15 +140,6 @@ export async function cloudContract(cancelExpected: boolean) {
     requestScope.dispose();
     await lease.dispose(finished);
     client.abort();
-    // An aborted request ends its body, also for a reader the SDK left behind.
-    if (transport)
-      transportFinished = await Promise.race([
-        transport.read().then(
-          ({ done }) => done,
-          () => true,
-        ),
-        new Promise<boolean>((resolve) => setTimeout(resolve, 5_000, false)),
-      ]);
   }
   const state = await getIOSNativeState();
   const saved = await marker.read();

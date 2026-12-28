@@ -240,7 +240,7 @@
 
       const uniqueChatMemos = [...new Set(mergedChatMemos)];
 
-      const resummary = await summarize(oaiMessages, true, undefined, true);
+      const resummary = await summarize(oaiMessages, true);
 
       bulkResummaryState = {
         isProcessing: false,
@@ -305,7 +305,7 @@
         content: text
       }));
       
-      const resummary = await summarize(oaiMessages, true, undefined, true);
+      const resummary = await summarize(oaiMessages, true);
       
       bulkResummaryState = {
         ...bulkResummaryState,
