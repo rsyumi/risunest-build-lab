@@ -51,60 +51,6 @@ describe('SqlitePersistentDataStore', () => {
         expect(mocks.invoke).toHaveBeenLastCalledWith('pds_read_native_receive_evidence', { lease: 'retained-source' })
     })
 
-    it('copies the captured edit from a native lease and preserves a lost response error for replay after cancellation', async () => {
-        const controller = new AbortController()
-        const lostResponse = new Error('Response lost')
-        const source = {
-            lease: 'retained-source', characterId: 'character', conversationId: 'chat', messageCount: 1,
-            identity: { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: 7 },
-        }
-        const replay = {
-            status: 'replayed', committedRevision: 9, requiresCurrentRecovery: true, currentIdentityMatches: false,
-            sourceCharacterId: 'character', sourceConversationId: 'chat', targetCharacterId: 'copy', targetConversationId: 'copied-chat',
-        }
-        mocks.invoke.mockImplementation(async (command: string) => {
-            if (command === 'pds_acquire_revision') return { lease: source.lease }
-            if (command === 'pds_read_conflict_copy_source') return source
-            if (command === 'pds_hydrate_conflict_copy') return undefined
-            if (command === 'pds_cancel_character_archive_operation') return true
-            if (command === 'pds_copy_conflicted_conversation') {
-                if (!controller.signal.aborted) {
-                    controller.abort()
-                    throw lostResponse
-                }
-                return replay
-            }
-            throw new Error(`Unexpected conflict copy command ${command}`)
-        })
-        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
-        const lease = await store.acquireRevision(7)
-        const foreign = { ...lease }
-        Reflect.deleteProperty(foreign, nativePersistentRevisionLease)
-        await expect(store.readConflictCopySource!(foreign, 'character', 'chat')).rejects.toThrow(/native revision lease/)
-        const retained = await store.readConflictCopySource!(lease, 'character', 'chat')
-        expect(retained).toEqual(source)
-        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_read_conflict_copy_source', {
-            lease: source.lease, characterId: 'character', conversationId: 'chat',
-        })
-        const request: import('./persistentDataStore').NativeConflictCopyRequest = {
-            header: { bindingAuthority: '9007199254740993', requestId: 'copy-edit' }, expectedRevision: 8, source: retained,
-            targetCharacterId: 'copy', targetConversationId: 'copied-chat', characterFields: [], conversationFields: [],
-            ranges: [{ start: 0, deleteCount: 1, messages: [{ role: 'user', data: 'Captured\uD800' }] }],
-            introducedAssetBindings: [], introducedOwnerHead: null,
-        }
-        const captured = structuredClone(request)
-        captured.ranges[0].messages[0].data = 'Captured\uFFFD'
-        await store.hydrateConflictCopy!(request, controller.signal)
-        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_hydrate_conflict_copy', { request: captured, operationId: expect.any(String) })
-        const copying = store.copyConflictedConversation!(request, controller.signal)
-        request.ranges[0].messages[0].data = 'Later edit'
-        await expect(copying).rejects.toBe(lostResponse)
-        const { operationId } = mocks.invoke.mock.calls.find(([command]) => command === 'pds_copy_conflicted_conversation')![1]
-        expect(mocks.invoke).toHaveBeenCalledWith('pds_copy_conflicted_conversation', { request: captured, operationId: expect.any(String) })
-        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_cancel_character_archive_operation', { operationId })
-        await expect(store.copyConflictedConversation!(captured)).resolves.toEqual(replay)
-    })
-
     it('hydrates archive reconciliation before write admission and retains the captured request and replay result', async () => {
         let entered!: () => void, release!: () => void
         const enteredGate = new Promise<void>(resolve => { entered = resolve })

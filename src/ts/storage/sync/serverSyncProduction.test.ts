@@ -1104,6 +1104,17 @@ describe('production server LWW composition', () => {
         complete(); await received
         expect(f.invoke).toHaveBeenCalledWith('server_sync_lww_ack', { request: { bindingAuthority: '0', requestId: 'received-page' }, capability: delivery.capability })
     })
+    it.each([
+        ['journal-changed', { paused: false, error: 'local-revision-changed' }],
+        ['overlapping-history', { paused: true, error: 'local-validation' }],
+    ])('goes on after a page that %s kept from the screen only when a later try can show it', async (reason, expected) => {
+        f.apply.mockImplementation(async () => {
+            const { ConversationJournalConflictError } = await import('../conversationJournalRebase')
+            throw new ConversationJournalConflictError(reason)
+        })
+        await startServer(); visible(true)
+        await vi.waitFor(() => expect(production.getServerSyncController().snapshot()).toMatchObject(expected))
+    })
     it('leaves a superseded page unacknowledged and retries the offered page with its new capability', async () => {
         production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
         await f.transport!.resumeBinding(bindingContext())

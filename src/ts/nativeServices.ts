@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
+import { read, wire, type WireText } from './wireText'
 
-/** A string as the app core takes and returns it: UTF-16 units when it holds an isolated surrogate. */
-export type WireText = string | { u: number[] }
+export { read, wire, type WireText }
 
 export type WireFetchNeed = {
     kind: 'fetch', url: string, method: string, headers: [string, string][], body: { text: string } | { base64: string } | null,
@@ -17,22 +17,6 @@ export type WireReply =
 
 /** What a services command answers: the result, a need the page answers before it resumes the session, or why it stopped. */
 export type ServiceResponse<T> = { done: T } | { session: number, need: WireNeed } | { declined: string } | { failed: string }
-
-const isolatedSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-
-export function wire(value: string): WireText {
-    if (!isolatedSurrogate.test(value)) return value
-    const u = new Array<number>(value.length)
-    for (let index = 0; index < value.length; index++) u[index] = value.charCodeAt(index)
-    return { u }
-}
-
-export function read(value: WireText): string {
-    if (typeof value === 'string') return value
-    let text = ''
-    for (let index = 0; index < value.u.length; index += 8192) text += String.fromCharCode(...value.u.slice(index, index + 8192))
-    return text
-}
 
 function base64(bytes: Uint8Array): string {
     let binary = ''

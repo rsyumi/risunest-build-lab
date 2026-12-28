@@ -2,7 +2,8 @@ use super::{lww, receive_evidence::{self, DevicePluginFence, NativeReceiveEviden
 use risunest_sync_wire::{stamp::DecimalU64, unit::{UnitKey, MAX_UNIT_KEY_BYTES}};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak}, time::{Duration, Instant}};
 
 pub(crate) const SETTING_PREFIX: &str = "__risunest_receive_v1__:";
 const COORDINATOR_KEY: &str = "__risunest_receive_v1__:coordinator";
@@ -17,6 +18,81 @@ fn invalid(message: &'static str) -> StoreError {
 }
 fn digest(value: &impl Serialize) -> StoreResult<String> {
     Ok(risunest_sync_wire::hash(&serde_json::to_vec(value)?))
+}
+
+/// How long a receive waits for a commit that asked first and has not come back for its turn.
+const COMMIT_TURN: Duration = Duration::from_millis(500);
+
+/// Orders the start of a receive, which refuses every other commit until its last step, and the commits of the native
+/// sends. A commit that finds no receive keeps its turn until it is stored, so no receive starts in between. Whoever
+/// asked first goes first, so neither many commits nor many receives keep the other waiting for good.
+#[derive(Default)]
+pub(crate) struct ReceiveStart(Mutex<StartOrder>);
+#[derive(Default)]
+struct StartOrder { next: u64, commits: BTreeSet<u64>, receives: BTreeSet<u64>, storing: usize, starting: bool }
+
+/// A place in the order. It is given up when its owner ends, whatever the reason.
+pub(crate) struct StartPlace { start: Arc<ReceiveStart>, number: u64, receive: bool }
+impl Drop for StartPlace {
+    fn drop(&mut self) {
+        let mut order = self.start.order();
+        if self.receive { order.receives.remove(&self.number); } else { order.commits.remove(&self.number); }
+    }
+}
+/// Held while a commit is stored or a receive starts.
+pub(crate) struct StartTurn { start: Arc<ReceiveStart>, receive: bool }
+impl Drop for StartTurn {
+    fn drop(&mut self) {
+        let mut order = self.start.order();
+        if self.receive { order.starting = false; } else { order.storing -= 1; }
+    }
+}
+
+impl ReceiveStart {
+    /// Every connection to one library shares its order.
+    fn of(root: &Path) -> Arc<Self> {
+        static LIBRARIES: Mutex<BTreeMap<PathBuf, Weak<ReceiveStart>>> = Mutex::new(BTreeMap::new());
+        let mut libraries = LIBRARIES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(start) = libraries.get(root).and_then(Weak::upgrade) { return start; }
+        libraries.retain(|_, start| start.strong_count() != 0);
+        let start = Arc::new(Self::default());
+        libraries.insert(root.to_owned(), Arc::downgrade(&start));
+        start
+    }
+    fn order(&self) -> MutexGuard<'_, StartOrder> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+    fn ask(self: &Arc<Self>, receive: bool) -> StartPlace {
+        let mut order = self.order();
+        let number = order.next;
+        order.next += 1;
+        if receive { order.receives.insert(number); } else { order.commits.insert(number); }
+        StartPlace { start: Arc::clone(self), number, receive }
+    }
+    /// The place of a commit that waits.
+    pub(crate) fn wait(self: &Arc<Self>) -> StartPlace { self.ask(false) }
+    /// Nothing while a receive starts, or waits and asked before this commit. `now` is for a commit that no longer waits.
+    pub(crate) fn commit_turn(self: &Arc<Self>, place: Option<&StartPlace>, now: bool) -> Option<StartTurn> {
+        let mut order = self.order();
+        let number = place.map_or(order.next, |place| place.number);
+        if !now && (order.starting || order.receives.first().is_some_and(|receive| *receive < number)) { return None; }
+        order.storing += 1;
+        Some(StartTurn { start: Arc::clone(self), receive: false })
+    }
+    fn receive_turn(self: &Arc<Self>, wait: Option<lww::AdmissionWait>) -> StoreResult<StartTurn> {
+        let started = Instant::now();
+        let mut backoff = wait.map(lww::AdmissionWait::start);
+        let place = self.ask(true);
+        loop {
+            {
+                let mut order = self.order();
+                let first = order.commits.first().is_none_or(|commit| *commit > place.number);
+                if order.storing == 0 && !order.starting && (first || started.elapsed() >= COMMIT_TURN) {
+                    order.starting = true;
+                    return Ok(StartTurn { start: Arc::clone(self), receive: true });
+                }
+            }
+            if !backoff.as_mut().is_some_and(lww::AdmissionBackoff::pause) { return Err(StoreError::CommitBusy); }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2020,6 +2096,7 @@ impl PersistentStore {
         else { self.resume_native_receive_admission_holding(admission, cap, log) }
     }
 
+    pub(crate) fn receive_start(&self) -> Arc<ReceiveStart> { ReceiveStart::of(self.repository_root()) }
     pub(crate) fn begin_local_native_receive(&mut self, request: &BeginRequest) -> StoreResult<BeginResult> {
         if request.source.mode() == Mode::Stored { return Err(invalid("native-receive-source-mode")); }
         self.begin_native_receive(request, None)
@@ -2031,6 +2108,8 @@ impl PersistentStore {
     }
     fn begin_native_receive(&mut self, request: &BeginRequest, log: Option<&Connection>) -> StoreResult<BeginResult> {
         if request.candidate.mode != request.source.mode() { return Err(invalid("native-receive-source-mode")); }
+        let start = self.receive_start();
+        let _turn = start.receive_turn(self.waiting_admission)?;
         let admission = self.acquire_intent_admission()?;
         // Exact retry is resolved before recovery or source staging can create fresh effects.
         let previous = {
@@ -2810,10 +2889,18 @@ fn transport_history(device: &Connection, header: &lww::Header) -> StoreResult<O
     }
     Ok(Some((coordinator, cap, origin)))
 }
-fn require_projection_identity(device: &Connection, library: &Connection, projection: &NativeReceiveEvidence) -> StoreResult<()> {
-    let gap = baseline_gap(device, library, Some(projection))?;
-    if gap.scope { return Err(invalid("native-receive-projection-identity-changed")); }
-    if gap.library || gap.device || gap.plugins { return Err(invalid("native-receive-projection-changed")); }
+/// The projection has to hold what the seal closed. A later commit reaches the page on its own way.
+fn require_projection(device: &Connection, library: &Connection, lm: &Manifest, dm: &Manifest, projection: &NativeReceiveEvidence) -> StoreResult<()> {
+    if baseline_gap(device, library, Some(projection))?.scope { return Err(invalid("native-receive-projection-identity-changed")); }
+    let current = current_observation(device, library)?;
+    // A seal of a library that was replaced can lie above the revisions of this one.
+    let holds = |sealed: u64, shown: u64, head: u64| (sealed.min(head)..=head).contains(&shown);
+    let (sealed, shown) = (&dm.observation, &projection.device_plugins);
+    if !holds(lm.observation.library_revision as u64, projection.identity.revision as u64, current.library_revision as u64) ||
+        !projection.device_revision.is_some_and(|shown| holds(sealed.device_revision as u64, shown.0, current.device_revision as u64)) ||
+        shown.instance_id != current.plugins.instance_id || !holds(sealed.plugins.revision.0, shown.revision.0, current.plugins.revision.0) {
+        return Err(invalid("native-receive-projection-changed"));
+    }
     Ok(())
 }
 /// Same-identity retirement needs proof that the source finished here: this binary's witness, the
@@ -3533,8 +3620,8 @@ impl PersistentStore {
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
         let roots = operation_state(&device, &library, &coordinator, cap)?.roots.ok_or_else(|| invalid("native-receive-seal-required"))?;
         if roots != request.roots { return Err(invalid("native-receive-delivery-changed")); }
-        require_projection_identity(&device, &library, &request.projection)?;
         let (mut lm, mut dm) = settlement_manifests(&library, &device, cap)?;
+        require_projection(&device, &library, &lm, &dm, &request.projection)?;
         let settled = cap.mode == Mode::Drain || (cap.mode == Mode::Staged && dm.local_finish_witness);
         settle_manifests(&library, &device, &mut lm, &mut dm, &roots, if settled { Phase::Settled } else { Phase::Delivered })?;
         let state = operation_state(&device, &library, &coordinator, cap)?;
@@ -4872,6 +4959,59 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_and_the_start_of_a_receive_take_turns_in_the_order_they_ask() {
+        let start = Arc::new(ReceiveStart::default());
+        let wait = |deadline| Some(lww::AdmissionWait { deadline, ..lww::AdmissionWait::DEFAULT });
+        let receive = |start: &Arc<ReceiveStart>| {
+            let (taken, taking) = std::sync::mpsc::channel();
+            let (next, before) = (Arc::clone(start), start.order().next);
+            let thread = std::thread::spawn(move || {
+                let turn = next.receive_turn(wait(Duration::from_secs(30))).unwrap();
+                taken.send(()).unwrap();
+                drop(turn);
+            });
+            while start.order().next == before { std::thread::yield_now(); }
+            (taking, thread)
+        };
+        let pause = Duration::from_millis(100);
+        // The commit asked during the receive before.
+        let waited = start.wait();
+        let (taking, thread) = receive(&start);
+        assert!(taking.recv_timeout(pause).is_err());
+        let turn = start.commit_turn(Some(&waited), false).unwrap();
+        drop(waited);
+        assert!(taking.recv_timeout(pause).is_err());
+        // Commits that follow without a gap ask after the receive, except for one that may not wait any longer.
+        assert!(start.commit_turn(None, false).is_none());
+        let later = start.wait();
+        assert!(start.commit_turn(Some(&later), false).is_none());
+        let last = start.commit_turn(Some(&later), true).unwrap();
+        drop(turn);
+        assert!(taking.recv_timeout(pause).is_err());
+        drop(last);
+        taking.recv_timeout(Duration::from_secs(30)).unwrap();
+        thread.join().unwrap();
+        assert!(start.commit_turn(Some(&later), false).is_some());
+    }
+
+    #[test]
+    fn a_send_that_ends_gives_its_turn_and_its_place_back() {
+        let start = Arc::new(ReceiveStart::default());
+        let wait = Some(lww::AdmissionWait { deadline: COMMIT_TURN * 20, ..lww::AdmissionWait::DEFAULT });
+        let ended = Arc::clone(&start);
+        assert!(std::thread::spawn(move || {
+            let _place = ended.wait();
+            let _turn = ended.commit_turn(None, false).unwrap();
+            panic!("synthetic end of a send");
+        }).join().is_err());
+        assert!(start.receive_turn(None).is_ok());
+        // One that holds its place without coming back only delays a receive.
+        let _place = start.wait();
+        assert!(matches!(start.receive_turn(None), Err(StoreError::CommitBusy)));
+        assert!(start.receive_turn(wait).is_ok());
+    }
+
+    #[test]
     fn exact_delivery_settles_drain_and_cleanup_resumes_every_boundary_without_reviving_the_capability() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
@@ -4879,6 +5019,12 @@ mod tests {
         store.lww_stage_receive(&lww::StageReceive { header: lww::Header { binding_authority: authority, request_id: "synthetic-cleanup".into() },
             changes: (0..6).map(input_change).collect(), progress: lww::Progress { kind: "server".into(), cursor: 0.into(), writer_id: None },
             admitted_time_upper_ms: 7.into() }).unwrap();
+        let advance = |store: &PersistentStore| {
+            store.connection.execute("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='currentRevision'", []).unwrap();
+            store.device_store().unwrap().connection().execute_batch("UPDATE device_meta SET revision=revision+1 WHERE singleton=1;
+                UPDATE plugin_gc_state SET revision=revision+1 WHERE singleton=1;").unwrap();
+        };
+        advance(&store);
         let source = Source::Drain { binding_authority: authority };
         let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source: source.clone(),
             native_baseline: Some(settle_evidence(&mut store)) };
@@ -4893,17 +5039,24 @@ mod tests {
         refused(store.retire_native_receive(None, &retire), "native-receive-delivery-required");
         let epoch: String = store.connection.query_row("SELECT selection_epoch FROM library_sync_selection WHERE singleton=1", [], |row| row.get(0)).unwrap();
         let mut delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection: settle_evidence(&mut store) };
-        for witness in ["library", "device", "plugins", "missing-device"] {
-            match witness {
-                "library" => { store.connection.execute("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='currentRevision'", []).unwrap(); }
-                "device" => { store.device_store().unwrap().connection().execute("UPDATE device_meta SET revision=revision+1 WHERE singleton=1", []).unwrap(); }
-                "plugins" => { store.device_store().unwrap().connection().execute("UPDATE plugin_gc_state SET revision=revision+1 WHERE singleton=1", []).unwrap(); }
-                _ => delivery.projection.device_revision = None,
+        // Neither a projection from before the seal nor one of a revision that does not exist shows the sealed rows.
+        for step in [-1, 1] {
+            let moved = |value: DecimalU64| DecimalU64(value.0.checked_add_signed(step).unwrap());
+            for witness in ["library", "device", "plugins", "missing-device"] {
+                let shown = delivery.projection.clone();
+                match witness {
+                    "library" => delivery.projection.identity.revision += step,
+                    "device" => delivery.projection.device_revision = shown.device_revision.map(moved),
+                    "plugins" => delivery.projection.device_plugins.revision = moved(shown.device_plugins.revision),
+                    _ => delivery.projection.device_revision = None,
+                }
+                refused(store.acknowledge_native_receive_delivery(&delivery), "native-receive-projection-changed");
+                assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Sealed));
+                delivery.projection = shown;
             }
-            refused(store.acknowledge_native_receive_delivery(&delivery), "native-receive-projection-changed");
-            assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Sealed));
-            delivery.projection = settle_evidence(&mut store);
         }
+        // What is stored beside the projection takes nothing away from it.
+        advance(&store);
         let swapped = DeliveryRequest { capability: cap.clone(), roots: Roots { library: roots.device.clone(), device: roots.library.clone() },
             projection: delivery.projection.clone() };
         refused(store.acknowledge_native_receive_delivery(&swapped), "native-receive-delivery-changed");
