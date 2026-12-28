@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/render-pipeline.oracle.test.ts",
-  "fixtureSha256": "fde8ac242972ba3ecbce73f4866d1bf6c414ef1fbc13367e106963c83780718c",
+  "fixtureSha256": "3adbc230ba0385d61372c99377f84a2e7a569a23f809d208446a5c21a9a08775",
   "tsSourceSha256": {
     "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
     "src/ts/parser/displayMarkdown.svelte.ts": "b2ac5fed6d66a13e439edb9fb340f1823f6cdf593d86f94de90f65fa06bd93ad",
@@ -3758,6 +3758,823 @@
         "firstSlot": 0,
         "registrations": [],
         "styleHistory": true
+      }
+    },
+    {
+      "id": "runs-attributes",
+      "result": {
+        "output": "<p><strong>a</strong> <img src=\"data:image/png;base64,@run0@==\" alt='@run1@'> <mark risu-mark=\"quote2\">“said”</mark> <img src=data:image/png;base64,@run1@ title=@run0@></p>\n<div data-a=\"@run2@\">\n<p><em>b</em></p>\n</div>",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-images",
+      "result": {
+        "output": "<p><img src=\"data:image/png;base64,@run0@==\" alt=\"a @run1@\" title=\"t @run1@\"> <img src=\"data:image/png;base64,@run1@\" alt=\"b\"> ![c](data:image/svg+xml;base64,@run0@)</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-links",
+      "result": {
+        "output": "<p><a href=\"https://a.test/@run1@?b=@run0@#@run1@\">a @run0@</a> <a href=\"@run0@\" title=\"@run1@\">b</a> <a href=\"https://@run3@.test/x\">c</a> [d](javascript:@run0@) <a href=\"https://a.test/%@run0@%254\">e</a></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-autolinks",
+      "result": {
+        "output": "<p><a href=\"https://a.test/@run0@\">https://a.test/@run0@</a> <a href=\"data:image/png;base64,@run1@\">data:image/png;base64,@run1@</a> <a href=\"mailto:@run3@@a.test\">@run3@@a.test</a> &lt;a@@run3@.test&gt; &lt;@run3@:x&gt; &lt;a+@run3@:x&gt; https://a.test/@run0@</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-references",
+      "result": {
+        "output": "<p><a href=\"data:image/png;base64,@run0@\" title=\"t @run0@\">@run1@</a> <a href=\"data:image/png;base64,@run0@\" title=\"t @run0@\">x</a> <img src=\"@run1@\" alt=\"y\"> [@run0@] [z][@run0@]</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-code",
+      "result": {
+        "output": "<p><code>@run0@</code> <code>a ` @run1@</code></p>\n<p>data:image/png;base64,@run0@</p>\n<pre class=\"hljs\" x-hl-lang=\"js\"><code><span class=\"hljs-keyword\">const</span> a = <span class=\"hljs-string\">&quot;data:image/png;base64,@run1@&quot;</span>\n</code></pre>\n<pre><code>@run0@\n</code></pre>\n<div class=\"risu-error\"><h1>Error</h1>@run0@\n</div>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [
+          [
+            "const a = \"data:image/png;base64,@run1@\"\n",
+            "javascript",
+            "<span class=\"hljs-keyword\">const</span> a = <span class=\"hljs-string\">&quot;data:image/png;base64,@run1@&quot;</span>\n"
+          ]
+        ],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-emphasis",
+      "result": {
+        "output": "<p><strong>@run0@</strong> <em>@run1@</em>x _@run2@_x <strong>@run3@</strong> a_@run0@_b <s>@run1@</s> a<em>@run4@</em>b <strong>@run4@</strong>@run4@ <em>a@run0@ <strong>b@run1@</strong></em></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-quotes",
+      "result": {
+        "output": "<p><br><br><mark risu-mark=\"blockquote2\">“@run0@”</mark><br><br> <br><br><mark risu-mark=\"blockquote1\">‘@run1@’</mark><br><br> a&quot;@run2@&quot;b @run3@’s <br><br><mark risu-mark=\"blockquote2\">“@run0@ <mark risu-mark=\"quote1\">‘@run1@’</mark>”</mark><br><br> <br><br><mark risu-mark=\"blockquote2\">“@run4@”</mark><br><br>-@run4@ – @run4@–@run0@…@run1@</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": null,
+            "customQuotesData": null,
+            "unformatQuotes": null,
+            "blockquoteStyling": true
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-blocks",
+      "result": {
+        "output": "<h1>@run0@</h1>\n<h1>@run1@</h1>\n<blockquote>\n<p>@run2@</p>\n</blockquote>\n<ul>\n<li>@run3@</li>\n</ul>\n<ul>\n<li>@run4@</li>\n</ul>\n<p>@run2@. a</p>\n<ol>\n<li>@run2@</li>\n</ol>\n<table>\n<thead>\n<tr>\n<th style=\"text-align:left\">@run0@</th>\n<th style=\"text-align:right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td style=\"text-align:left\">@run1@</td>\n<td style=\"text-align:right\">@run0@</td>\n</tr>\n</tbody>\n</table>\n<p>@run0@<br>\n@run1@<br>\n@run2@</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-html",
+      "result": {
+        "output": "<p><@run1@> &lt;@run0@&gt; &lt;a @run3@=1 @run1@&gt; &lt;b/@run1@&gt; &lt;/@run3@&gt; <!-- @run0@ --> <?@run1@?> <!A@run1@></p>\n<p>&lt;@run3@&gt;<br>\nx</p>\n<p>&lt;a href=&quot;@run0@&quot;@run1@&gt;</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-entities",
+      "result": {
+        "output": "<p>&amp;@run1@; &amp;#@run2@; &amp;#x@run2@; &amp;amp@run1@; \\@run0@ \\@run4@ :@run3@:</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-style",
+      "result": {
+        "output": "<p><risu-style>2e61207b206261636b67726f756e643a2075726c28646174613a696d6167652f706e673b6261736536342c@run0-hex@29207d202e@run3-hex@207b20783a20@run2-hex@207d</risu-style> <strong>b</strong> <risu-style>@run2@</risu-style></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-thoughts",
+      "result": {
+        "output": "<details data-risu-thought data-risu-streaming-thought><summary>Chain of Thoughts</summary>plan @run0@\n<p>@run1@</details><strong>a</strong> <div class=\"x-risu-tool-call\">🛠️ Tool <mark risu-mark=\"quote1\">‘unknown’</mark> Called</div></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-thoughts-recent",
+      "result": {
+        "output": "<p><strong>a</strong></p>\n<div class=\"x-risu-streaming-thought-preview\" role=\"note\" data-streaming-thought-preview><div class=\"x-risu-streaming-thought-label\">Chain of Thoughts</div><div class=\"x-risu-streaming-thought-window\" data-truncated=\"true\"><div class=\"x-risu-streaming-thought-text\">LdsLorsYzuMpLultrxPrasYwXODhMgeMWPucmubTtuZycKNjiDuFHmqbvCKZRCqseyeBAhdcfzJHvnEvqFvNDmHVyQFjZUdTxdbnViXqqseFmvWyMVWMCCcOcRFJKGbbBUkGpAIczSRsSXQXYNkgohLLmMTTdwjdViihmwCHzmRlcGNrrXJMxroaJxZAsGnCoHdctYnMsBqZzadjelMbDJOFoEcEpHgWLjKXFoVPLvoLXpVbSUXYfpTikfFdfswsELGCzBPFvenKpuUeIDretrrgCKsdSCPVUoeORhRLpFwZBxgMhMzdSSRxpoDdjGdYrgyRJfxOPbblJdjAspkiDFmUPbrmBNUeSRkrfiNbZPmGYZFuacjjuvOKKJpDnrQeXgCbdEITBrqWARKDfEkWKhApcmecWghCfKbenbYIcipRcMQnnStBivIkvxZSFnWfnwdyJLMiqolerMfXNHckKuyrIEGbavYbVKYGqXAmqBrOXcSPZpjjQJxLTdTBOMYQmXRrvtqrfpjeKbMZRIAzKWgslHdxDxJxobvdIgcNyHExqnHERrqCjDLbylLGQWjakuRlVyeQOLTYaPwADHSpZhxTjVDXzhhmPMYxhvNUEyFWiFTFOBScYAHfdRqCZwEzrDFcOZyCyMAFIPOAYafLfNZSKtgBjARdcQNnybVQxYDvCALHlGWqzTXkrhQpyjRILiZAyOcqRVrykhQASInOJsiielVQgifsRxbCcqWESVtfqqaJbfBgQvPyzLBXqlgkPsvTXZJGKEXBDLKgwzpyjcSUNJ tail</div></div></div>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-thoughts-recent-end",
+      "result": {
+        "output": "<div class=\"x-risu-streaming-thought-preview\" role=\"note\" data-streaming-thought-preview><div class=\"x-risu-streaming-thought-label\">Chain of Thoughts</div><div class=\"x-risu-streaming-thought-window\" data-truncated=\"true\"><div class=\"x-risu-streaming-thought-text\">EO9gFnx7HYa7O/8n5G8276ep6Q7OduoB0nTSHtpcRXcwsbcvfxmo11icjkXawdBmvKha7S+ygg0Rxzflkc4i9aDcIhXEN+qjWvsxs+Sw4s1O657Sj3dteHttHBBRoRqjmGjRRAM2EZAlxfrq7ruqOvI2TY0HnXnrrSeVyt11U3eBE/3KXxEIaaumHe64wF+PgbEYh4ExR8vYnbhaP/wR2zWHwiFoDYiRDZkTtmVGuj4NpG94HuZtQrMOPzZs1Wzjyzbe7Cnjh/hpDdzYG5csylCay8b60hGbSrhpNM5SoK0KmZDdvA+zH0n/yLrr+5YiR1kyv6zfqlz+opQR3FS1A7Z21ijXspQ6XAoMSrKWaTVIRPp3EuPD8QxV1c9oGGl5iY7Kyu0hRyjFsA6ZtgLmCziWOmUA5RXyRu00BzmwSYxOFxV5qRnqY4L8BV8l2d+PLj4tzYdxflHH1642T6HTuokxWm8fblCkxw9PwtmvDaOgX5A6IuRrpv51VqFenMxrAInOKXOKa97aaz51SmwnvrlA/mO072Ex+CeleYQ9yFURI/kC+64kiq6ah1BHRfXHDqt1w28qWNeSqpHMvQp9ghELZv0erWNiO/UUXJHOeUdIMDejt1jMDoALxOgEzSr6BvdCfaiDRIveBfnAjlpogPQTnTIPrm8zgVgqSRKI4/QMKePC9BAHkWjN6fMOWb0K5e1qFn1PgepR6Kt6f2UKgrl4IF711S3NKz1zbq+wBRatirt8z65QGQTA0qdp/fnAu63U2p7dLuvlEGiuAhnm0+f5/WRrMIF</div></div></div>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-math",
+      "result": {
+        "output": "<p>a <span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mtext>@run0@</mtext></mrow><annotation encoding=\"application/x-tex\">\\text{@run0@}</annotation></semantics></math></span> b <span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mtext>@run1@</mtext></mrow><annotation encoding=\"application/x-tex\">\\text{@run1@}</annotation></semantics></math></span></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [],
+        "math": [
+          [
+            "\\text{@run0@}",
+            "<span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mtext>@run0@</mtext></mrow><annotation encoding=\"application/x-tex\">\\text{@run0@}</annotation></semantics></math></span>"
+          ],
+          [
+            "\\text{@run1@}",
+            "<span class=\"katex\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mtext>@run1@</mtext></mrow><annotation encoding=\"application/x-tex\">\\text{@run1@}</annotation></semantics></math></span>"
+          ]
+        ],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-inlays",
+      "result": {
+        "output": "<p><img data-risu-inlay-id=\"i1\" data-risu-inlay-slot=\"0\" width=\"640\" height=\"480\" loading=\"lazy\"/> @run0@ {{inlayed::@run1@}} {{inlay::@run0@}}</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [],
+        "inlayCalls": [
+          "i1",
+          "@run1@",
+          "@run0@"
+        ],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": [
+          [
+            0,
+            "i1"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "runs-back",
+      "result": {
+        "output": "x <div style=\"width:100%;height:100%;background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8)),url(risu://assets/wall.webp); background-size: cover;\"></div> <img src=\"data:image/png;base64,@run0@\">",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [
+          [
+            0,
+            "additional",
+            "wall",
+            {
+              "srcPaths": [
+                "assets/wall.webp"
+              ],
+              "ext": "webp"
+            }
+          ]
+        ],
+        "files": [
+          [
+            0,
+            "assets/wall.webp",
+            "risu://assets/wall.webp"
+          ]
+        ],
+        "images": [],
+        "scripts": [
+          [
+            "x <div style=\"width:100%;height:100%;background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8)),url(risu://assets/wall.webp); background-size: cover;\"></div> <img src=\"data:image/png;base64,@run0@\">",
+            "x <div style=\"width:100%;height:100%;background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8)),url(risu://assets/wall.webp); background-size: cover;\"></div> <img src=\"data:image/png;base64,@run0@\">"
+          ]
+        ],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-scripts",
+      "result": {
+        "output": "<img src=\"data:image/png;base64,@run0@==\">\n<p><img src=\"risu://assets/smile-2.png\" alt=\"risu://assets/smile-2.png\" style=\" \"/> @run1@ <strong>a</strong> <img src=\"risu://assets/wall.webp\" alt=\"risu://assets/wall.webp\" style=\" \"/> <mark risu-mark=\"quote2\">“said”</mark></p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [
+          [
+            0,
+            "additional",
+            "wall",
+            {
+              "srcPaths": [
+                "assets/wall.webp"
+              ],
+              "ext": "webp"
+            }
+          ],
+          [
+            1,
+            "additional",
+            "smile",
+            {
+              "srcPaths": [
+                "assets/smile.png",
+                "assets/smile-2.png"
+              ],
+              "ext": "png"
+            }
+          ]
+        ],
+        "files": [
+          [
+            0,
+            "assets/wall.webp",
+            "risu://assets/wall.webp"
+          ],
+          [
+            1,
+            "assets/smile-2.png",
+            "risu://assets/smile-2.png"
+          ]
+        ],
+        "images": [],
+        "scripts": [
+          [
+            "SWAP **a** <img src=\"risu://assets/wall.webp\" alt=\"risu://assets/wall.webp\" style=\" \"/> \"said\"",
+            "<img src=\"data:image/png;base64,@run0@==\">\n\n{{img::Smile}} @run1@ **a** <img src=\"risu://assets/wall.webp\" alt=\"risu://assets/wall.webp\" style=\" \"/> \"said\""
+          ]
+        ],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-assets",
+      "result": {
+        "output": "<p><img src=\"risu://assets/long.png\" alt=\"risu://assets/long.png\" style=\" \"/> risu://assets/wall.webp@run1@</p>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [
+          [
+            0,
+            "additional",
+            "afm59mgzqvfjlzlg4/u9tb5p59k26s7atgzysilfnbm2fxemoxflnlvuca6/kksvdeilccgdlrfe1ymk9/h3nrnljqzl5rmrzgpoijf8icjvfdaonkhmkspqclxwz0kwsu1ixjly86yykajgwsmj2g6ty+e9ocnt6dpzb+nd1pjg8ilh1vcut+nvx9cd4k+dezh+to0a3n+wm6qch1v5vluklvqzqdyliqxn0mbjvq6ztjpetqq/ts62eegmtapcfybitpod1s8nll9zujztne9xla9+qpzpv8am65hvwtericjaznnvbdyr9bbis8lylfurkyj56uvu0jvpdnvnjlkwlybimy8xntlpf0ey8hznxogojvqryzuabqh3xponxotl99lncdwnfkjja36gudbukgoibexbl+39xauy8zamcw1vro2whhjqj2rldl3oderbhwqbtfzmtp/2rrgpmeljpii8v7i6dhzulvwfosquv674az23ea6e8x2n5au5xlmfskcsr/r7e1n1mluqtotyvsrdw3xrzqbajcuqb8ptn8ygb7yxojxprzckeyk+u01uelvel1swhqybpz9wxyn8fhq9lm6vwiw5tmketzy0bs28sisttx+okkxho4bpz6y7ufkkdjvvu5uy2cjq61qw+ew77z55dmdtdadtsm4eatxk5d+r33ocpuj0gbinlk4klzbppfuo7ueicfgonpsfljknsidobbrss7nofhhs3f16jve9j14hzjkqo5oxm+ygic04tcedej2mgirqsmxt9hdthyfnzsgvjgnkw+095uqblxvtvecqvq3ov8kiwp2yrnu8j6ewjrrc/pusd9nrb3c2yx/dvgvazje2xc39aylimuoyq4c+lvzatda8szvwgpewwtohd+g3eppwabj9apdlkrxc039xvr0dwnbtgsmckiv2sqssokzayuiyngkmciiqudywsojx/re3axfi78ee/n94oecdtlwmk9rwfzmruwbrxgdxies+ngfsjpvbzltsellfe30krjum40cwkoo0jfkkqfjkijh1nrpcpsa0di+plfz8/lcefssqv49w8w4aypi5inuena307tzoymiedh8ylejtk7gu3vmopa7ljpp4mzc1c/marvvyvpkhrm/vxwswuoj/413bicek/dc++caagftm4hdggeme7mght3dei7sf3tusdt1a0inh7hzzsanbsp26hayych7vj4g9vlgrpmjx5ordgh89ik6ammilusdz8u8ref9jttb1bwlqp4cmm+rhrfpmnw+0rn5gxvcvbblp05ezpee0ncbcpmfz4a/spc3/pgzmipfwak1jdfvg8gwwx0x4ptbls2lp44bxg8tgkbaq0wgclk2gizhtx6yc9k/uhfwkp7ixuszjrjxkbrre0ga9a0dcvpajxnxvsk4uekdoro2nnrswbrfnfdl409htfckwm50d15incw0x/gv1zvnxx474gzg+2lqekxm7mn9auh7jdyqihc/g49adrloijpuxoe7qjmkybekjb6076mm1frywxy9sg4h5aih9rdhu8irvw+nvfcorkaknsv2aj2dw8zdow6lup3varzaoyegu3e2xwtu/gtzjhknw170d2edxtqznfequc9ldu8awglx/pvwy3jmnd7esgle+yezbe+82k3agkrcwiwl/xu3ualo3lad3rdzcnspwvxclkzv/zxqky77rkqfvbrod1nf6p9d3al9z87v+0arwiz/h98f1ww9nvg6nmcfqe7p0trvymyw+34uujjcdqla2jad2juoj6sgjijvqo0kbsh0m3tdahobt/raw2nsske+fv2oh7xlknozjruxo3syaeok76ing2qg1uzysccehvvdzldrapccgfkizaxqudqg9n+2xgqentf8vvusj8wq9wusufrwpnlpz6giyev+jf1/br7lmlxac8kclkaevzb0f6nq45/np8civnebj1q0a61zm1mo5w9xjbz+budnyp7fisg1iaybwaecju8i1bozbt+panrmhg4xudtuld/7h+fyvi0tg0fjd0bwd1qvbvd/wk1k/5xiwnkrhnausw13ckq6i9k3+r1ejhz0ybsp09ta+5tvihqf+t8e9rzpiuxsa4hq4vtkpxx1ykuov2+klmtmh8joyjpgqq2bfiaycfycxcpbsf7u0gp+7wtpyx/qimgwqljvkj3kduz4d6g7h0hrmxq6zqjv0gktyntnvua/rese8izgajj9hbg4xhdwm8qdvb2k68vckcdjk6jd4uk7hhslgw8hufnaue1davz3np4e6y6gsduptuilm/plij85vmleqby0xk4gdf1vs2ljyjzly18ulilccmxv8jfi+nxqd3dkyrcwm9lyjjjuo88ehbcbuprxvpzp8r/35qqpcud6vq4krz7nefuelpv9i70k6z4jrbkkpg2gmxchrw7rl9ktakzgot9yiy33gte070mxkvumbcdkohvrnmhpush8r1qp00widig62vdjfxvpoltf0byqqla0gbpi8diy3gk/lbp8rgxmjrityqphjmkccuameyv0kiw3crfti8rducx12locyurbmu5ynmnovhemwsxozkxo6ybcv4wbspqpj0wvrl6dw01xkbydhsx9qf5638fldwu7uk7eladvvbz2ovdgjwsauvda35ers0bwy8iptda7uwdyqzol/6ylobqhixviwdcfz4uwdcpwho6ocgk3afxytgge2oyq2348gqwoxbkewbv0l6zfkdyqym+svtmjehno4eznb0nmunlbresc8ebyulqvxwfb5zpv/ukyzcjdl/m8wl3cbxyyvkrd45gkkn8+q2hawqndd0kh0uqqfvascu+poa7tpwhr1cv5asmclmgpwvoqutkoolbw1t8xkkewiqz+p6flxbtnbjdb9n6a57tr7wwqgvbj53y7qtycmpvbdr6mqppvs9g7ckwqibkocupn08tneurb0vlqi3t417ypdillomzq/kxrh9iljh8sdvcb+dgariov++b0ost35j+6lzjsn2bzpcjj+vf2wx+p0xsrfcpl/okk43tn+sipuwyt36xijc3nueumlrkktsz/my9okdmy1o2q6nark+5uupvxddnknnhu/dqmpuy3i8uicfkjadbgxovnutb5y/r2wbyzomsdmmtekkrc19lgt77qwt1oyapgumsxmjlkrqmeyncnyh/g0wiao307dbxvvc/oakjrhfb1kid3td9udiir8jy42jtx76edyb24cdzsnikql9egcw+lxaalj+sqan97m9n8tt7jlbwxtjsmtg8e0tz+fvn8xi56yenfj3kf63mvzkcwdt1px65l238r/pr7aecmx3yax431hyikmzbqdbgyygwgdtywoplmffb3/74jh3cfcoutedcasxof3jn5hmzbuqspuvjvuxhouh1rj+n6l239mkw8swqbjlxoppposjhrogpvt35aktutmcz0clcll25z9pvx34xd+by03nkozyk7ibivdlyw4g3k6u/syqz7brstexkmza2cez8klj1bq4hyuhxry5q5yz0a56jsg3lhgjur6schssmayntr7h1w0tosvupctvngl2eqpnw0xy4obxldecuygazlqnunpymqg5gzupx9eyicvmk5bnhd85btrweo9gfnx7hya7o/8n5g8276ep6q7oduob0ntshtpcrxcwsbcvfxmo11icjkxawdbmvkha7s+ygg0rxzflkc4i9adcihxen+qjwvsxs+sw4s1o657sj3dtehtthbbrorqjmgjrram2ezalxfrq7ruqovi2ty0hnxnrrsevyt11u3ebe/3kxxeiaaumhe64wf+pgbeyh4exr8vynbhap/wr2zwhwifodyirdzkttmvguj4npg94huztqrmopzzs1wzjyzbe7cnjh/hpddzyg5csylcay8b60hgbsrhpnm5sok0kmzddva+zh0n/ylrr+5yir1kyv6zfqlz+opqr3fs1a7z21ijxspq6xaomsrkwatvirpp3eupd8qxv1c9oggl5iy7kyu0hryjfsa6ztglmcziwomua5rxyru00bzmwsyxofxv5qrnqy4l8bv8l2d+plj4tzydxflhh1642t6htuokxwm8fblckxw9pwtmvdaogx5a6iurrpv51vqfenmxrainokxoka97aaz51smwnvrla/mo072ex+celeyq9yfuri/kc+64kiq6ah1bhrfxhdqt1w28qwnesqphmvqp9ghelzv0erwnio/uuxjhoeudimdejt1jmdoalxogezsr6bvdcfaidrivebfnajlpogpqtntiprm8zgvgqsrki4/qmkepc9bahkwjn6fmowb0k5e1qfn1pgepr6kt6f2ukgrl4if711s3nkz1zbq+wbratirt8z65qgqta0qdp/fnau63u2p7dluvlegiuahnm0+f5/wrrmif",
+            {
+              "srcPaths": [
+                "assets/long.png"
+              ],
+              "ext": "png"
+            }
+          ],
+          [
+            0,
+            "additional",
+            "wall",
+            {
+              "srcPaths": [
+                "assets/wall.webp"
+              ],
+              "ext": "webp"
+            }
+          ],
+          [
+            0,
+            "additional",
+            "smileafm59mgzqvfjlzlg4/u9tb5p59k26s7atgzysilfnbm2fxemoxflnlvuca6/kksvdeilccgdlrfe1ymk9/h3nrnljqzl5rmrzgpoijf8icjvfdaonkhmkspqclxwz0kwsu1ixjly86yykajgwsmj2g6ty+e9ocnt6dpzb+nd1pjg8ilh1vcut+nvx9cd4k+dezh+to0a3n+wm6qch1v5vluklvqzqdyliqxn0mbjvq6ztjpetqq/ts62eegmtapcfybitpod1s8nll9zujztne9xla9+qpzpv8am65hvwtericjaznnvbdyr9bbis8lylfurkyj56uvu0jvpdnvnjlkwlybimy8xntlpf0ey8hznxogojvqryzuabqh3xponxotl99lncdwnfkjja36gudbukgoibexbl+39xauy8zamcw1vro2whhjqj2rldl3oderbhwqbtfzmtp/2rrgpmeljpii8v7i6dhzulvwfosquv674az23ea6e8x2n5au5xlmfskcsr/r7e1n1mluqtotyvsrdw3xrzqbajcuqb8ptn8ygb7yxojxprzckeyk+u01uelvel1swhqybpz9wxyn8fhq9lm6vwiw5tmketzy0bs28sisttx+okkxho4bpz6y7ufkkdjvvu5uy2cjq61qw+ew77z55dmdtdadtsm4eatxk5d+r33ocpuj0gbinlk4klzbppfuo7ueicfgonpsfljknsidobbrss7nofhhs3f16jve9j14hzjkqo5oxm+ygic04tcedej2mgirqsmxt9hdthyfnzsgvjgnkw+095uqblxvtvecqvq3ov8kiwp2yrnu8j6ewjrrc/pusd9nrb3c2yx/dvgvazje2xc39aylimuoyq4c+lvzatda8szvwgpewwtohd+g3eppwabj9apdlkrxc039xvr0dwnbtgsmckiv2sqssokzayuiyngkmciiqudywsojx/re3axfi78ee/n94oecdtlwmk9rwfzmruwbrxgdxies+ngfsjpvbzltsellfe30krjum40cwkoo0jfkkqfjkijh1nrpcpsa0di+plfz8/lcefssqv49w8w4aypi5inuena307tzoymiedh8ylejtk7gu3vmopa7ljpp4mzc1c/marvvyvpkhrm/vxwswuoj/413bicek/dc++caagftm4hdggeme7mght3dei7sf3tusdt1a0inh7hzzsanbsp26hayych7vj4g9vlgrpmjx5ordgh89ik6ammilusdz8u8ref9jttb1bwlqp4cmm+rhrfpmnw+0rn5gxvcvbblp05ezpee0ncbcpmfz4a/spc3/pgzmipfwak1jdfvg8gwwx0x4ptbls2lp44bxg8tgkbaq0wgclk2gizhtx6yc9k/uhfwkp7ixuszjrjxkbrre0ga9a0dcvpajxnxvsk4uekdoro2nnrswbrfnfdl409htfckwm50d15incw0x/gv1zvnxx474gzg+2lqekxm7mn9auh7jdyqihc/g49adrloijpuxoe7qjmkybekjb6076mm1frywxy9sg4h5aih9rdhu8irvw+nvfcorkaknsv2aj2dw8zdow6lup3varzaoyegu3e2xwtu/gtzjhknw170d2edxtqznfequc9ldu8awglx/pvwy3jmnd7esgle+yezbe+82k3agkrcwiwl/xu3ualo3lad3rdzcnspwvxclkzv/zxqky77rkqfvbrod1nf6p9d3al9z87v+0arwiz/h98f1ww9nvg6nmcfqe7p0trvymyw+34uujjcdqla2jad2juoj6sgjijvqo0kbsh0m3tdahobt/raw2nsske+fv2oh7xlknozjruxo3syaeok76ing2qg1uzysccehvvdzldrapccgfkizaxqudqg9n+2xgqentf8vvusj8wq9wusufrwpnlpz6giyev+jf1/br7lmlxac8kclkaevzb0f6nq45/np8civnebj1q0a61zm1mo5w9xjbz+budnyp7fisg1iaybwaecju8i1bozbt+panrmhg4xudtuld/7h+fyvi0tg0fjd0bwd1qvbvd/wk1k/5xiwnkrhnausw13ckq6i9k3+r1ejhz0ybsp09ta+5tvihqf+t8e9rzpiuxsa4hq4vtkpxx1ykuov2+klmtmh8joyjpgqq2bfiaycfycxcpbsf7u0gp+7wtpyx/qimgwqljvkj3kduz4d6g7h0hrmxq6zqjv0gktyntnvua/rese8izgajj9hbg4xhdwm8qdvb2k68vckcdjk6jd4uk7hhslgw8hufnaue1davz3np4e6y6gsduptuilm/plij85vmleqby0xk4gdf1vs2ljyjzly18ulilccmxv8jfi+nxqd3dkyrcwm9lyjjjuo88ehbcbuprxvpzp8r/35qqpcud6vq4krz7nefuelpv9i70k6z4jrbkkpg2gmxchrw7rl9ktakzgot9yiy33gte070mxkvumbcdkohvrnmhpush8r1qp00widig62vdjfxvpoltf0byqqla0gbpi8diy3gk/lbp8rgxmjrityqphjmkccuameyv0kiw3crfti8rducx12locyurbmu5ynmnovhemwsxozkxo6ybcv4wbspqpj0wvrl6dw01xkbydhsx9qf5638fldwu7uk7eladvvbz2ovdgjwsauvda35ers0bwy8iptda7uwdyqzol/6ylobqhixviwdcfz4uwdcpwho6ocgk3afxytgge2oyq2348gqwoxbkewbv0l6zfkdyqym+svtmjehno4eznb0nmunlbresc8ebyulqvxwfb5zpv/ukyzcjdl/m8wl3cbxyyvkrd45gkkn8+q2hawqndd0kh0uqqfvascu+poa7tpwhr1cv5asmclmgpwvoqutkoolbw1t8xkkewiqz+p6flxbtnbjdb9n6a57tr7wwqgvbj53y7qtycmpvbdr6mqppvs9g7ckwqibkocupn08tneurb0vlqi3t417ypdillomzq/kxrh9iljh8sdvcb+dgariov++b0ost35j+6lzjsn2bzpcjj+vf2wx+p0xsrfcpl/okk43tn+sipuwyt36xijc3nueumlrkktsz/my9okdmy1o2q6nark+5uupvxddnknnhu/dqmpuy3i8uicfkjadbgxovnutb5y/r2wbyzomsdmmtekkrc19lgt77qwt1oyapgumsxmjlkrqmeyncnyh/g0wiao307dbxvvc/oakjrhfb1kid3td9udiir8jy42jtx76edyb24cdzsnikql9egcw+lxaalj+sqan97m9n8tt7jlbwxtjsmtg8e0tz+fvn8xi56yenfj3kf63mvzkcwdt1px65l238r/pr7aecmx3yax431hyikmzbqdbgyygwgdtywoplmffb3/74jh3cfcoutedcasxof3jn5hmzbuqspuvjvuxhouh1rj+n6l239mkw8swqbjlxoppposjhrogpvt35aktutmcz0clcll25z9pvx34xd+by03nkozyk7ibivdlyw4g3k6u/syqz7brstexkmza2cez8klj1bq4hyuhxry5q5yz0a56jsg3lhgjur6schssmayntr7h1w0tosvupctvngl2eqpnw0xy4obxldecuygazlqnunpymqg5gzupx9eyicvmk5bnhd85btrweo9gfnx7hya7o/8n5g8276ep6q7oduob0ntshtpcrxcwsbcvfxmo11icjkxawdbmvkha7s+ygg0rxzflkc4i9adcihxen+qjwvsxs+sw4s1o657sj3dtehtthbbrorqjmgjrram2ezalxfrq7ruqovi2ty0hnxnrrsevyt11u3ebe/3kxxeiaaumhe64wf+pgbeyh4exr8vynbhap/wr2zwhwifodyirdzkttmvguj4npg94huztqrmopzzs1wzjyzbe7cnjh/hpddzyg5csylcay8b60hgbsrhpnm5sok0kmzddva+zh0n/ylrr+5yir1kyv6zfqlz+opqr3fs1a7z21ijxspq6xaomsrkwatvirpp3eupd8qxv1c9oggl5iy7kyu0hryjfsa6ztglmcziwomua5rxyru00bzmwsyxofxv5qrnqy4l8bv8l2d+plj4tzydxflhh1642t6htuokxwm8fblckxw9pwtmvdaogx5a6iurrpv51vqfenmxrainokxoka97aaz51smwnvrla/mo072ex+celeyq9yfuri/kc+64kiq6ah1bhrfxhdqt1w28qwnesqphmvqp9ghelzv0erwnio/uuxjhoeudimdejt1jmdoalxogezsr6bvdcfaidrivebfnajlpogpqtntiprm8zgvgqsrki4/qmkepc9bahkwjn6fmowb0k5e1qfn1pgepr6kt6f2ukgrl4if711s3nkz1zbq+wbratirt8z65qgqta0qdp/fnau63u2p7dluvlegiuahnm0+f5/wrrmif",
+            null
+          ]
+        ],
+        "files": [
+          [
+            0,
+            "assets/long.png",
+            "risu://assets/long.png"
+          ],
+          [
+            0,
+            "assets/wall.webp",
+            "risu://assets/wall.webp"
+          ]
+        ],
+        "images": [],
+        "scripts": [
+          [
+            "<img src=\"risu://assets/long.png\" alt=\"risu://assets/long.png\" style=\" \"/> risu://assets/wall.webp@run1@ ",
+            "<img src=\"risu://assets/long.png\" alt=\"risu://assets/long.png\" style=\" \"/> risu://assets/wall.webp@run1@ "
+          ]
+        ],
+        "inlayCalls": [],
+        "math": [],
+        "highlights": [],
+        "firstSlot": 0,
+        "registrations": []
+      }
+    },
+    {
+      "id": "runs-normal",
+      "result": {
+        "output": "<p><img src=\"data:image/png;base64,@run0@\"> <strong>a</strong> <img data-risu-inlay-id=\"i1\" data-risu-inlay-slot=\"0\" width=\"640\" height=\"480\" loading=\"lazy\"/></p>\n<pre class=\"hljs\" x-hl-lang=\"py\"><code>@run1@\n</code></pre>\n",
+        "host": {
+          "assetWidth": -1,
+          "hideAllImages": false,
+          "characterImage": "assets/db-char.png",
+          "userImage": "assets/db-user.png",
+          "quotes": {
+            "customQuotes": false,
+            "customQuotesData": [
+              "“",
+              "”",
+              "‘",
+              "’"
+            ],
+            "unformatQuotes": false,
+            "blockquoteStyling": null
+          }
+        },
+        "lookups": [],
+        "files": [],
+        "images": [],
+        "scripts": [
+          [
+            "<img src=\"data:image/png;base64,@run0@\"> **a** {{inlay::i1}}\n\n```py\n@run1@\n```",
+            "<img src=\"data:image/png;base64,@run0@\"> **a** {{inlay::i1}}\n\n```py\n@run1@\n```"
+          ]
+        ],
+        "inlayCalls": [
+          "i1"
+        ],
+        "math": [],
+        "highlights": [
+          [
+            "@run1@\n",
+            "python",
+            "@run1@\n"
+          ]
+        ],
+        "firstSlot": 0,
+        "registrations": [
+          [
+            0,
+            "i1"
+          ]
+        ]
       }
     },
     {

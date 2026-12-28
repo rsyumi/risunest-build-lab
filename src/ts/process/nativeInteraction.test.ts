@@ -347,6 +347,20 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toEqual({ 0: 2 })
     })
 
+    it.each(['another chat opened before the end', 'its last part waits for a refresh'])('shows a regex that ran too long when %s', async when => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const dialog = deferred<void>()
+        const left = when === 'another chat opened before the end'
+        const run = native([[{ wait: dialog.promise, ...(!left && { variables: { $a: '1' } }), end: { regexTimedOut: true } }]])
+        if (!left) vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue').mockRejectedValue(new Error('Synthetic refusal'))
+        const running = runChatInteraction(press, () => 0, operations())
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        if (left) await open('char-a')
+        dialog.resolve()
+        await running
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
+    })
+
     it('runs a button whose text is no valid Unicode as the store keeps it', async () => {
         const run = native([[{ end: {} }], [{ end: {} }]])
         await runChatInteraction({ ...press, name: 'press \ud800' }, () => 0, operations())
