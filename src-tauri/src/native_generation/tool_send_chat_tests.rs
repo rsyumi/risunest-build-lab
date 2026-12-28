@@ -889,33 +889,25 @@ async fn first_streamed_call(follow_up: Option<&str>) {
 // Such a server is given up only after minutes, and the chat is busy until its send has ended.
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_a_server_that_never_answers() {
-    // A page that loads again closes the clients, and the call connects the server once more.
-    for (id, lost) in [("remote", false), ("stream-remote", false), ("remote", true)] {
+    for id in ["remote", "stream-remote"] {
         let (first, remote) = case(id);
         let mut script = replies(&remote);
         let call = remote["events"].as_array().unwrap().iter().position(|event| event == "tools/call").unwrap();
         script.truncate(call);
-        let release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let reply = script.pop().unwrap();
-        script.extend([gated(&release, reply), Reply::HoldHeaders]);
+        script.push(Reply::HoldHeaders);
         let server = serve(script).await;
         let mut harness = setup_database(database(&first, &remote, &server.origin));
         let before = harness.conversation();
-        let mut ready = prepare(&mut harness, &server.origin).await;
-        let registry = crate::native_mcp::tests::standard();
-        ready.attach_tools_with(registry.as_ref().clone(), Box::new(Tape::new(vec![])));
+        let ready = prepare(&mut harness, &server.origin).await;
         let ticket = ready.ticket().clone();
         let task = harness.execute(ready);
-        while server.requests().len() < call { server.seen().await; }
-        if lost { registry.reset(); }
-        release.notify_one();
         while server.requests().len() <= call { server.seen().await; }
         service::cancel_generation(&mut harness.store, &ticket).unwrap();
         let execution = finish(task).await;
         assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
-        assert_eq!(server.requests().len(), call + 1, "{id}, lost={lost}");
+        assert_eq!(server.requests().len(), call + 1, "{id}");
         let chat = harness.conversation();
-        assert_eq!(chat["toolCalls"], before["toolCalls"], "{id}, lost={lost}");
+        assert_eq!(chat["toolCalls"], before["toolCalls"], "{id}");
         assert_eq!(chat["message"][harness.message_count]["data"], if id == "remote" { Value::Null } else { json!("Looking up.") }, "{id}");
     }
 }
@@ -1338,28 +1330,6 @@ mod stdio {
         assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
         assert_eq!(log.launches(), 0);
         assert!(server.requests().is_empty(), "a server of the message connected before the user decided");
-    }
-
-    // The server is gone when the round makes its call, and the user has to allow it again.
-    #[tokio::test]
-    async fn stdio_stop_of_a_call_while_the_user_decides_starts_no_server() {
-        use crate::native_generation::{ollama_decode::Cancellation, prepare::PREPARATION_LIMITS, tool_entries::{Entry, Kind}, tools::{StopWait, Tools, ToolsError}};
-        use risunest_ir::{json as ir_json, Budget, Error, Text};
-
-        let budget = Budget::new(PREPARATION_LIMITS, Default::default()).unwrap();
-        let (registry, log) = crate::native_mcp::tests::stdio(None, false, &json!({}));
-        let entries = vec![Entry { key: ENTRY.into(), kind: Kind::StdioCommand }];
-        let mut tools = Tools::new(registry.as_ref().clone(), vec![ENTRY.into()], vec![], entries, Box::new(Tape::new(vec![])), None, None).unwrap();
-        let stop = Cancellation::new();
-        tools.begin_calls(&Cancellation::new(), &StopWait::none(&stop));
-        let (name, arguments) = (Text::from_str("lookup", &budget).unwrap(), ir_json::parse_json("{}", &budget).unwrap());
-        let (answer, ()) = tokio::join!(tokio::time::timeout(std::time::Duration::from_secs(20), tools.call(&name, &arguments, &budget)), async {
-            while log.approvals().is_empty() { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
-            stop.cancel();
-        });
-        registry.reset();
-        assert!(matches!(answer.expect("the call waits for the user after a Stop"), Err(ToolsError::Budget(Error::Cancelled))));
-        assert_eq!(log.launches(), 0);
     }
 
     #[tokio::test]

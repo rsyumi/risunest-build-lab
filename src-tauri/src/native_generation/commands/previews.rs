@@ -99,7 +99,7 @@ fn preview_failure(diagnostic: owner::Diagnostic) -> RouteFailure {
 /// Prepares the send a reservation of the same inputs would make and returns its prompt or request body. It takes no
 /// ticket and commits no send effects. A static refusal answers `unsupported`, so the WebView previews instead.
 pub(crate) async fn preview<R: Runtime>(app: AppHandle<R>, request: PreviewRequest) -> StoreResult<Preview> {
-    preview_limited(app, request, crate::native_generation::host_port::MAX_PAGE_BYTES).await
+    preview_limited(app, request, owner::MAX_REQUEST_BYTES).await
 }
 
 pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: PreviewRequest, max_bytes: usize) -> StoreResult<Preview> {
@@ -145,7 +145,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error),
     };
-    let too_large = || Preview::Unsupported { unsupported: "preview-limit".into() };
+    let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let emotions = Arc::new(Mutex::new(Vec::new()));
     let host = host.with_inlays(app.clone()).with_lua_request(app.clone()).with_process_emotions({
         let emotions = emotions.clone();
@@ -192,14 +192,13 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     let process_emotions = std::mem::take(&mut *emotions.lock().unwrap_or_else(PoisonError::into_inner));
     let scripts = std::mem::take(&mut *scripts.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(match outcome {
-        Outcome::Prompt(prompt) if prompt.len() > max_bytes => too_large(),
-        Outcome::Body(body) if body.len() > max_bytes => too_large(),
         Outcome::Prompt(prompt) => {
+            over(prompt.len())?;
             Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))?, process_emotions, scripts }
         }
-        Outcome::Body(body) => Preview::Body { body, process_emotions, scripts },
+        Outcome::Body(body) => { over(body.len())?; Preview::Body { body, process_emotions, scripts } }
         Outcome::BodyHandled => Preview::BodyHandled { body_handled: true, scripts },
-        Outcome::Limit => too_large(),
+        Outcome::Limit => return Err(invalid("preview-limit")),
         Outcome::Stopped => Preview::Stopped { stopped: true, process_emotions, scripts },
         Outcome::Preparation(error) => Preview::Failure { process_emotions, scripts, failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
         Outcome::Request(diagnostic) => Preview::Failure { process_emotions, scripts, failure: preview_failure(diagnostic) },

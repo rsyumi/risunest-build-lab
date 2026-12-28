@@ -40,7 +40,7 @@ export function observePage() {
         try {
             const response = await original.call(globalThis, input, init)
             const answer = response.headers.get('Tauri-Response') ?? undefined
-            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/.test(call.command)
+            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/.test(call.command)
             const text = wanted ? await textOf(response) : undefined
             post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text })
             return response

@@ -97,11 +97,6 @@ static LIMITS: LazyLock<Mutex<Arc<OutputLimits>>> = LazyLock::new(Mutex::default
 
 pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 
-/// The text that a display trigger leaves.
-pub(crate) fn shown_text(display: Option<Value>) -> Option<Text> {
-    match display { Some(Value::Text(text)) => Some(text), _ => None }
-}
-
 fn timeout_memory() -> Arc<TimeoutMemory> { display_limits().memory() }
 
 /// The limits of one send, preview, button press or other run. They leave out the searches that ran out of time in an earlier
@@ -595,14 +590,14 @@ impl<R: Rng + Send + Clone> LiveText<R> {
     fn run_trigger(input: TriggerInput, cbs: &mut DisplayCbs<R>, data: &Text, untold: &Untold, budget: &Budget)
         -> Result<Option<Text>, StageError> {
         let request = TriggerRequest {
-            mode: TriggerMode::Display, display_mode: true, display: Some(Value::Text(data.copy(budget)?)), manual_name: None,
+            mode: TriggerMode::Display, display_mode: true, display: Some(data.copy(budget)?), manual_name: None,
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
         let rng = cbs.rng().clone();
         let patterns = Patterns::new(Some(display_limits())).with_untold(untold);
         let step = TriggerRun::new(input, cbs, DisplayTokens, patterns, rng, RandomIds(OsEntropy)).run(request, budget);
         match step {
-            Ok(Step::Done(output)) if output.effects.is_empty() => Ok(shown_text(output.display)),
+            Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
             Ok(Step::NeedsHost(_)) => Err(StageError::Invalid("display-host".into())),
             // processScriptFull continues with the post-Lua text if runTrigger throws.

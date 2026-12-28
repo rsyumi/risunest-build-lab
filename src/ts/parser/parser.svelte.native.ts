@@ -56,16 +56,12 @@ export const trimMarkdown: typeof engine.trimMarkdown = (data, options = {}) => 
 
 const displayEngine: DisplayEngine = {
     trimNativeMarkdown,
-    async renderMarkdown(data, settings, context) {
+    async renderMarkdown(data, settings) {
         try {
             return await renderHighlightedMarkdown(data, settings)
         } catch (error) {
             // The text still shows, without its formatting.
             console.error(error)
-            if (context) {
-                const { noticeDisplayMarkdownLeftOut } = await import('../process/scriptTimeoutNotice')
-                noticeDisplayMarkdownLeftOut(context.characterId, context.conversationId)
-            }
             return data
         }
     },
