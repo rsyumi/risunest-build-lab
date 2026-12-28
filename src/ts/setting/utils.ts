@@ -47,7 +47,7 @@ export function getSettingValue(item: SettingItem, ctx: SettingContext): any {
         return value;
     }
     if (item.bindKey) {
-        return (db as any)[item.bindKey] ?? item.defaultValue;
+        return (db as any)[item.bindKey];
     }
     return undefined;
 }
@@ -72,20 +72,14 @@ export function setSettingValue(item: SettingItem, newValue: any, ctx: SettingCo
     }
 }
 
-function isAvailable(item: SettingItem): boolean {
-    return item.available?.() ?? true;
-}
-
 /**
- * Check if item should be visible in this build and based on condition
+ * Check if item should be visible based on condition
  */
 export function checkCondition(item: SettingItem, ctx: SettingContext): boolean {
-    if (!isAvailable(item)) return false;
     if (!item.condition) return true;
     return item.condition(ctx);
 }
 
-/** Every setting this build has, which is what the custom sidebar can hold. */
 export function getFullSettingsData(searchTerm = '') {
     const full =  accessibilitySettingsItems.concat(
         advancedSettingsItems,
@@ -97,7 +91,7 @@ export function getFullSettingsData(searchTerm = '') {
         chatFormatSettingsItems,
         displaySettingsItems,
         risuNestSettingsItems,
-    ).filter(isAvailable);
+    );
 
     if(!searchTerm) return full;
 

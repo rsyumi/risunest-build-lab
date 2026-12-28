@@ -77,15 +77,6 @@ test('routes known full-history displays through the shared lease before sparse 
     expect(f.release).toHaveBeenCalledOnce()
 })
 
-test.each([[undefined, '{{history}}'], ['lua', 'plain']] as const)('never holds the conversation for a display that the app core reads (%s, %s)', async (dependency, source) => {
-    const f = fixture()
-    const projection = {} as NonNullable<Awaited<ReturnType<typeof f.acquire>>>
-    const acquire = createLiveDisplayParserLeaseAcquirer({ runtime: () => f.runtime as never,
-        classify: (source) => ({ source, nativeHistory: true, unsafeDependencies: dependency ? [dependency] : [] }), prepare: async () => projection })
-    expect(await acquire({ source, character: null, signal: new AbortController().signal })).toBe(projection)
-    expect(f.runtime.acquireCompleteConversation).not.toHaveBeenCalled()
-})
-
 test.each(['abort', 'navigate'])('releases a late history lease after %s', async (action) => {
     const f = fixture()
     let resolve!: () => void

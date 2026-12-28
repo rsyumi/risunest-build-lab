@@ -84,8 +84,7 @@ import { doingChat, sendChat } from '../process/index.svelte'
 import { createRisunestPrivateApi } from './apiV3/risunestPrivateApi'
 import { conversationPatchAccess } from './conversationPatchHost'
 import { normalizeConversationPatchInput } from './conversationPatch'
-import { activeRerollConversations, moveResponseCandidate } from '../durableReroll'
-import { precomputedResponseVariants, responseEditReplacement } from '../responseVariants'
+import { activeRerollConversations } from '../durableReroll'
 import { whileStreaming, finalText, liveMessage } from '../process/tests/streamingPluginWrites'
 import { getGenerationOutputPhase, getGenerationOutputScript } from '../process/generationOutputPhase'
 import { applyGenerationConversationRanges } from './generationConversationOwner'
@@ -718,7 +717,8 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
         }
     })
 
-    async function openPatchWindow(onMissingMessage?: (id: string) => Promise<void>) {
+    it('keeps patches outside the loaded history and on its tail without promoting the conversation', async () => {
+        if (!historyLimit) return
         fixture.replacers.clear()
         const initial = database()
         initial.maxContext = 64
@@ -735,11 +735,9 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
             const lease = await acquire(revision)
             const readWindow = lease.readConversationWindow.bind(lease)
             const readConversation = lease.readConversation.bind(lease)
-            lease.readConversationWindow = async (query: { startIndex?: number; limit?: number; anchorMessageId?: string }) => {
+            lease.readConversationWindow = (query: { startIndex?: number; limit?: number }) => {
                 windowReads.push(query)
-                const window = await readWindow(query)
-                if (!window && query.anchorMessageId) await onMissingMessage?.(query.anchorMessageId)
-                return window
+                return readWindow(query)
             }
             lease.readConversation = (...args: unknown[]) => {
                 leasedFullReads()
@@ -747,166 +745,6 @@ describe.each([false, true])('plugin conversation patch from a beforeRequest rep
             }
             return lease
         })
-        return { fullReads, leasedFullReads, windowReads, leases }
-    }
-
-    it.skipIf(!historyLimit)('keeps idle plugin patches on a dirty selected window atomic without loading full history', async () => {
-        const { fullReads, leasedFullReads, leases } = await openPatchWindow()
-        try {
-            const runtime = getPersistentDataRuntime()
-            const viewport = runtime.getActiveConversationViewportSource()!
-            const tail = (await liveMessage(runtime, 39))!
-            const editor = await runtime.captureWindowedMessageMutation(captureSelectedConversationTarget()!, 39, tail)
-            expect(editor).not.toBeNull()
-            try {
-                expect(editor!.applyRange(0, 1, [{ ...tail, data: 'local edit' }], 'edit')).toBe(true)
-            } finally {
-                editor!.release()
-            }
-            const input = {
-                ...target, mutationId: 'idle-window',
-                messages: [
-                    { index: 1, messageId: 'history-0', set: { data: 'plugin edit' } },
-                    { index: 39, messageId: 'history-39', set: { __tail: 'patched' } },
-                ],
-                chatVariables: [{ key: '$window', value: 'saved' }],
-            }
-            await expect(patches.patchConversation(input)).resolves.toMatchObject({ status: 'applied' })
-            expect(fullReads, 'idle patch avoids full history').not.toHaveBeenCalled()
-            expect(runtime.getActiveConversationViewportSource()).toBe(viewport)
-            expect(await liveMessage(runtime, 39)).toMatchObject({ data: 'local edit', __tail: 'patched' })
-            expect(getDatabase().characters[0].chats[0].scriptstate?.$window).toBe('saved')
-            const revision = runtime.revision
-            await expect(patches.patchConversation({
-                ...target, mutationId: 'idle-window-conflict',
-                messages: [
-                    { index: 0, messageId: 'history-0', set: { data: 'discard' } },
-                    { index: 39, messageId: 'absent', set: { __tail: 'discard' } },
-                ],
-                chatVariables: [{ key: '$window', value: 'discard' }],
-            })).resolves.toEqual({ status: 'conflict', revision, conflict: { target: 'message', reason: 'not-found', index: 39 } })
-            await flushPendingDataLocally('idle-window-test')
-            expect(runtime.getActiveConversationViewportSource()).toBe(viewport)
-            expect(leasedFullReads).not.toHaveBeenCalled()
-            const stored = await reloadedConversation()
-            expect(stored.message).toHaveLength(40)
-            expect(stored.message[0]).toMatchObject({ chatId: 'history-0', data: 'plugin edit' })
-            expect(stored.message[1].data).toBe('history 1')
-            expect(stored.message[39]).toMatchObject({ data: 'local edit', __tail: 'patched' })
-            expect(stored.scriptstate?.$window).toBe('saved')
-        } finally {
-            fullReads.mockRestore()
-            leases.mockRestore()
-        }
-    })
-
-    it.skipIf(!historyLimit)('retains editor changes made while an idle window patch commits', async () => {
-        const initial = database()
-        initial.characters[0].chats[0].message = [
-            { role: 'user', data: 'outside', chatId: '' },
-            { role: 'user', data: 'untouched', chatId: 'duplicate' },
-            { role: 'user', data: 'other', chatId: 'duplicate' },
-            { role: 'user', data: 'tail' },
-            precomputedResponseVariants({ role: 'char', chatId: 'response', data: 'text' }, ['text', 'alternative']),
-            precomputedResponseVariants({ role: 'char', chatId: 'group', data: 'A' }, ['A', 'B']),
-        ]
-        await resetDatabase(initial)
-        const runtime = getPersistentDataRuntime()
-        const viewport = runtime.getActiveConversationViewportSource()
-        const editor = async (index: number) => {
-            const row = (await liveMessage(runtime, index))!
-            const controller = await runtime.captureWindowedMessageMutation(captureSelectedConversationTarget()!, index, row)
-            expect(controller).not.toBeNull()
-            return { row, controller: controller! }
-        }
-        const tail = await editor(3)
-        const other = await editor(2)
-        const response = await editor(4)
-        const switched = await editor(5)
-        let release!: () => void
-        const blocked = new Promise<void>(resolve => { release = resolve })
-        let held = false
-        const commit = fixture.store.commit.bind(fixture.store)
-        const commits = vi.spyOn(fixture.store, 'commit').mockImplementation(async (input: unknown) => {
-            if (!held && JSON.stringify(input).includes('__tail')) {
-                held = true
-                await blocked
-            }
-            return commit(input)
-        })
-        try {
-            const pending = patches.patchConversation({
-                ...target, mutationId: 'idle-concurrent',
-                messages: [
-                    { index: 0, messageId: null, set: { __outside: 'patched' } },
-                    { index: 3, messageId: null, set: { __tail: 'patched' } },
-                    { index: 4, messageId: 'response', set: { __translation: 'translated' } },
-                    { index: 5, messageId: 'group', set: { __translation: 'A only' } },
-                ],
-                chatVariables: [{ key: '$window', value: 'saved' }],
-            })
-            await vi.waitFor(() => expect(held).toBe(true))
-            for (const { row, controller } of [tail, other, response]) {
-                const updated = responseEditReplacement([row], 0, { ...row, data: row.data + ' edited' })
-                expect(controller.applyRange(0, 1, updated, 'edit')).toBe(true)
-                controller.release()
-            }
-            expect(moveResponseCandidate(switched.controller.chat, switched.controller, 1, () => 'unused')).toBe(true)
-            switched.controller.release()
-            release()
-            await expect(pending).resolves.toMatchObject({ status: 'applied' })
-            await flushPendingDataLocally('idle-concurrent')
-            const stored = await reloadedConversation()
-            expect(stored.message[3], 'concurrent editor keeps plugin fields').toMatchObject({ data: 'tail edited', __tail: 'patched' })
-            expect(stored.message[2]).toMatchObject({ data: 'other edited', chatId: 'duplicate' })
-            expect(stored.message[1].data).toBe('untouched')
-            expect(stored.message[0]).toMatchObject({ chatId: '', __outside: 'patched' })
-            const edited = { data: 'text edited', __translation: 'translated' }
-            expect(stored.message[4]).toMatchObject(edited)
-            expect(stored.message[4].responseVariants?.candidates[0].messages[0]).toMatchObject(edited)
-            expect(stored.message[5].data).toBe('B')
-            expect(stored.message[5]).not.toHaveProperty('__translation')
-            expect(moveResponseCandidate(stored, null, -1, () => 'unused')).toBe(true)
-            expect(stored.message[5]).toMatchObject({ data: 'A', __translation: 'A only' })
-            expect(stored.scriptstate?.$window).toBe('saved')
-            expect(runtime.getActiveConversationViewportSource()).toBe(viewport)
-        } finally {
-            release()
-            commits.mockRestore()
-        }
-    })
-
-    it.skipIf(!historyLimit)('reports the applied idle patch when another writer restores a missing target during planning', async () => {
-        const remote = new IndexedDbPersistentDataStore(storeName, factory, IDBKeyRange)
-        await remote.open()
-        const { fullReads, leases } = await openPatchWindow(async (id) => {
-            if (id !== 'restored') return
-            const { revision } = await remote.readRoot()
-            await remote.commit({ expectedRevision: revision, conversations: [{
-                type: 'replace-range', ...target, start: 0, deleteCount: 0,
-                messages: [{ role: 'user', chatId: id, data: 'restored text' }],
-            }] })
-        })
-        try {
-            const input = {
-                ...target, mutationId: 'idle-retry',
-                messages: [{ index: 1, messageId: 'restored', set: { data: 'updated' } }],
-            }
-            const result = await patches.patchConversation(input)
-            const stored = await reloadedConversation()
-            expect(stored.message[0]).toMatchObject({ chatId: 'restored', data: 'updated' })
-            expect(stored.message[1].chatId).toBe('history-0')
-            expect(result, 'idle patch reports the successful retry').toEqual({ status: 'applied', revision: getPersistentDataRuntime().revision })
-            await expect(patches.patchConversation(input)).resolves.toEqual({ ...result, status: 'already-applied' })
-        } finally {
-            fullReads.mockRestore()
-            leases.mockRestore()
-        }
-    })
-
-    it('keeps patches outside the loaded history and on its tail without promoting the conversation', async () => {
-        if (!historyLimit) return
-        const { fullReads, leasedFullReads, windowReads, leases } = await openPatchWindow()
         fixture.replacers.add(async (formated) => {
             expect(getActiveConversationSession()).toBeNull()
             await expect(patches.patchConversation({

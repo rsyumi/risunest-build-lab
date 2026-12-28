@@ -27,11 +27,6 @@ export function diffFields(
     return mutations
 }
 
-/** Whether nothing in a character was edited since its baseline. Opening it only records the visit. */
-export function isUneditedCharacter(before: character, after: character): boolean {
-    return diffFields(['character', after.chaId], before, after, new Set(['chatPage', 'lastInteraction'])).length === 0
-}
-
 export function conversationPatch(before: { scriptstate?: unknown }, after: { id?: string; scriptstate?: unknown }): ConversationMetadataPatch | undefined {
     const patch: ConversationMetadataPatch = { set: [], delete: [] }
     for (const change of diffFields(['conversation', after.id ?? ''], before, after, new Set(['message', 'id', 'scriptstate']))) {
