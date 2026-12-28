@@ -21,9 +21,10 @@
 
 use crate::cache::{PatternCache, PatternLimits, ResultCache, ResultLimits};
 use crate::directives::{self, Directive, MoveMatch};
-use crate::engine::{regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
+use crate::engine::{ran_out_of_time, regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
 use crate::replacement::UnitMatch;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
+use crate::timeout_memory::TimeoutMemory;
 use risunest_ir::budget::Budget;
 use risunest_ir::profile::EngineClass;
 use risunest_ir::stage::{
@@ -33,7 +34,7 @@ use risunest_ir::stage::{
 use risunest_ir::{Text, Value};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -144,6 +145,8 @@ pub struct RunReport {
     pub declined: bool,
     /// A text kept its CBS because that went past a limit.
     pub cbs_limited: bool,
+    /// What the [`OutputLimits`] of the run left out, unless they give a notice.
+    pub untold: Untold,
 }
 
 struct Pending {
@@ -270,17 +273,46 @@ enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
 type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
 
+/// Whether the person was told of a stop.
+pub(crate) type Told = Arc<AtomicBool>;
+
+/// The stops a run met that nobody was told of, shared by its clones. A run that ends without a word of them leaves them
+/// to a later one.
+#[derive(Debug, Default, Clone)]
+pub struct Untold(Arc<Mutex<Vec<Told>>>);
+
+impl Untold {
+    fn stops(&self) -> MutexGuard<'_, Vec<Told>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    fn add(&self, told: Told) {
+        let mut stops = self.stops();
+        if !stops.iter().any(|known| Arc::ptr_eq(known, &told)) { stops.push(told); }
+    }
+
+    /// Adds what `other` met.
+    pub fn append(&self, other: &Self) {
+        let met = std::mem::take(&mut *other.stops());
+        self.stops().extend(met);
+    }
+
+    /// Whether the reply that goes out now has to tell of a stop. After that the person knows of all of these.
+    pub fn tell(&self) -> bool { self.stops().iter().fold(false, |tell, told| !told.swap(true, Ordering::Relaxed) || tell) }
+}
+
 /// The rules and trigger patterns a limit stopped, shared by the runs of one send or by every display: they stay out of
-/// the later rows, stream updates and searches.
+/// the later rows, stream updates and searches. A search that [`TimeoutMemory`] holds from before stays out as well. The
+/// person is told of each stop once, by the notice of these limits or by the reply of a run that has none.
 #[derive(Default)]
 pub struct OutputLimits {
-    skipped: OnceLock<Mutex<Vec<OutputRule>>>,
+    skipped: OnceLock<Mutex<Vec<(OutputRule, Told)>>>,
     told: AtomicBool,
     notice: Option<Arc<dyn Fn() + Send + Sync>>,
+    memory: Arc<TimeoutMemory>,
 }
 
 // The configured rule, as in regexRuleKey. A dynamic expansion and the rule's position can both change.
-struct OutputRule {
+#[derive(Clone, PartialEq)]
+pub(crate) struct OutputRule {
     /// `None` for a pattern that no script holds.
     mode: Option<ScriptMode>,
     pattern: Vec<u16>,
@@ -289,49 +321,83 @@ struct OutputRule {
     actions: Vec<Vec<u16>>,
 }
 
+impl OutputRule {
+    fn script(mode: ScriptMode, entry: &PlanEntry) -> Self {
+        Self { mode: Some(mode), pattern: entry.pattern.clone(), flags: entry.flags.clone(), replacement: entry.replacement.clone(),
+            actions: entry.actions.clone() }
+    }
+
+    pub(crate) fn pattern(pattern: &[u16], flags: &str) -> Self {
+        Self { mode: None, pattern: pattern.to_vec(), flags: flags.to_owned(), replacement: Vec::new(), actions: Vec::new() }
+    }
+
+    fn is_script(&self, mode: ScriptMode, entry: &PlanEntry) -> bool {
+        self.mode == Some(mode) && self.pattern == entry.pattern && self.flags == entry.flags && self.replacement == entry.replacement
+            && self.actions == entry.actions
+    }
+
+    pub(crate) fn is_pattern(&self, pattern: &[u16], flags: &str) -> bool { self.mode.is_none() && self.pattern == pattern && self.flags == flags }
+
+    pub(crate) fn units(&self) -> usize {
+        self.pattern.len() + self.flags.len() + self.replacement.len() + self.actions.iter().map(Vec::len).sum::<usize>()
+    }
+}
+
 /// The rules that [`OutputLimits`] keeps, as many as the page's `RegexTimeoutMemory`.
-const MAX_SKIPPED: usize = 128;
+pub(crate) const MAX_SKIPPED: usize = 128;
 
 impl OutputLimits {
     pub fn new(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self { Self { notice, ..Self::default() } }
 
-    fn holds(&self, find: impl FnMut(&OutputRule) -> bool) -> bool {
-        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(find))
+    /// Leaves out what `memory` holds and adds to it.
+    pub fn with_memory(self, memory: Arc<TimeoutMemory>) -> Self { Self { memory, ..self } }
+
+    pub fn memory(&self) -> Arc<TimeoutMemory> { self.memory.clone() }
+
+    fn find(&self, mut find: impl FnMut(&OutputRule) -> bool) -> Option<Told> {
+        self.skipped.get().and_then(|rules| rules.lock().unwrap().iter().find(|(rule, _)| find(rule)).map(|(_, told)| told.clone()))
     }
 
-    fn push(&self, rule: OutputRule) {
+    /// Leaves `rule` out from now on, in the later runs only on the text of the search that ran out of time.
+    fn stop(&self, rule: OutputRule, search: Option<(&[u16], bool)>, untold: &Untold) {
+        let told = search.map(|(text, later)| self.memory.remember(rule.clone(), text, later)).unwrap_or_default();
         let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
         if rules.len() == MAX_SKIPPED { rules.remove(0); }
-        rules.push(rule);
+        rules.push((rule, told.clone()));
         drop(rules);
-        self.tell();
+        self.hear(told, untold);
     }
 
-    fn skipped(&self, mode: ScriptMode, entry: &PlanEntry) -> bool {
-        self.holds(|rule| rule.mode == Some(mode) && rule.pattern == entry.pattern && rule.flags == entry.flags
-            && rule.replacement == entry.replacement && rule.actions == entry.actions)
+    /// Meets a stop. The notice of these limits is given once.
+    fn hear(&self, told: Told, untold: &Untold) {
+        let Some(notice) = &self.notice else { return untold.add(told) };
+        if !told.swap(true, Ordering::Relaxed) && !self.told.swap(true, Ordering::Relaxed) { notice(); }
     }
 
-    fn record(&self, mode: ScriptMode, entry: &PlanEntry) {
-        self.push(OutputRule { mode: Some(mode), pattern: entry.pattern.clone(), flags: entry.flags.clone(),
-            replacement: entry.replacement.clone(), actions: entry.actions.clone() });
+    /// Meets the stop of a rule that one of these runs left out before.
+    fn skipped(&self, mode: ScriptMode, entry: &PlanEntry, untold: &Untold) -> bool {
+        self.find(|rule| rule.is_script(mode, entry)).map(|told| self.hear(told, untold)).is_some()
     }
 
-    /// Whether [`Self::record_pattern`] was given this pattern.
-    pub fn skips_pattern(&self, pattern: &[u16], flags: &str) -> bool {
-        self.holds(|rule| rule.mode.is_none() && rule.pattern == pattern && rule.flags == flags)
+    fn record(&self, mode: ScriptMode, entry: &PlanEntry, untold: &Untold) {
+        if !self.skipped(mode, entry, untold) { self.stop(OutputRule::script(mode, entry), None, untold); }
     }
 
-    /// Leaves out a pattern that no script holds.
-    pub fn record_pattern(&self, pattern: &[u16], flags: &str) {
-        self.push(OutputRule { mode: None, pattern: pattern.to_vec(), flags: flags.to_owned(), replacement: Vec::new(), actions: Vec::new() });
+    /// Whether [`Self::record_pattern`] was given this pattern, or a search of `input` ran out of time before. `later` tells
+    /// a search from inside the text, as a replacement makes them after its first match: a text whose replacement ran out of
+    /// time there can still be tested.
+    pub fn skips_pattern(&self, pattern: &[u16], flags: &str, input: &[u16], later: bool, untold: &Untold) -> bool {
+        self.find(|rule| rule.is_pattern(pattern, flags)).or_else(|| self.memory.holds(|rule| rule.is_pattern(pattern, flags), input, later))
+            .map(|told| self.hear(told, untold)).is_some()
     }
 
-    /// Gives the notice, once for these limits.
-    pub fn tell(&self) {
-        if self.told.swap(true, Ordering::Relaxed) { return; }
-        if let Some(notice) = &self.notice { notice(); }
+    /// Leaves out a pattern that no script holds, after `error` stopped the search that `input` and `later` tell.
+    pub fn record_pattern(&self, pattern: &[u16], flags: &str, input: &[u16], later: bool, error: &StageError, untold: &Untold) {
+        self.stop(OutputRule::pattern(pattern, flags), ran_out_of_time(error).then_some((input, later)), untold);
     }
+
+    /// Tells of something else that a limit left out.
+    pub fn tell(&self, untold: &Untold) { self.hear(Told::default(), untold); }
 }
 
 pub struct Runner<P> {
@@ -532,7 +598,10 @@ impl<P: TextProcessor> Runner<P> {
                     *phase = Phase::Rules(rules);
                     return Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })));
                 }
-                Err(error) => run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?,
+                Err(error) => {
+                    if let Some(units) = &rules.data.units { run.remember(entry, &units.data, &error); }
+                    run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?;
+                }
             }
             index += 1;
         }
@@ -730,9 +799,30 @@ impl<P: TextProcessor> Run<'_, P> {
         let declined = self.config.skip_declined && matches!(error, StageError::Unsupported(_));
         if !declined && !skips_rule(&error) { return Err(error); }
         self.report.declined |= declined;
-        if let (Some(limits), StageError::Limit(_)) = (self.output_limits, &error) { limits.record(self.mode, entry); }
+        if let (Some(limits), StageError::Limit(_)) = (self.output_limits, &error) { limits.record(self.mode, entry, &self.report.untold); }
         self.report.skipped.push(SkippedRule { rule: entry.source_index, mode: self.mode, error });
         Ok(())
+    }
+
+    /// Keeps a search of `text` that ran out of time for the later sends.
+    fn remember(&mut self, entry: &PlanEntry, text: &[u16], error: &StageError) {
+        if let Some(limits) = self.output_limits.filter(|_| ran_out_of_time(error)) {
+            limits.stop(OutputRule::script(self.mode, entry), Some((text, false)), &self.report.untold);
+        }
+    }
+
+    /// Whether a limit stopped the rule before, on any text of this send or on this one in an earlier send.
+    fn left_out(&mut self, entry: &PlanEntry, data: &mut Data) -> Result<bool, StageError> {
+        let Some(limits) = self.output_limits else { return Ok(false) };
+        if limits.skipped(self.mode, entry, &self.report.untold) { return Ok(true); }
+        let holds = limits.memory.holds_rule(|rule| rule.is_script(self.mode, entry));
+        Ok(holds && self.ran_out_before(entry, data.units(self.budget)?))
+    }
+
+    /// Whether a search of `text` ran out of time in an earlier send.
+    fn ran_out_before(&mut self, entry: &PlanEntry, text: &[u16]) -> bool {
+        let Some(limits) = self.output_limits else { return false };
+        limits.memory.holds(|rule| rule.is_script(self.mode, entry), text, false).map(|told| limits.hear(told, &self.report.untold)).is_some()
     }
 
     /// `parseCbs(value)`, which returns CBS-free text unchanged.
@@ -877,7 +967,7 @@ impl<P: TextProcessor> Run<'_, P> {
     /// `executeScript` for one plan entry.
     fn execute(&mut self, entry: &PlanEntry, data: &mut Data, chat_index: i64) -> Result<Outcome, StageError> {
         if entry.pattern.is_empty() { return Ok(Outcome::Keep); }
-        if self.output_limits.is_some_and(|limits| limits.skipped(self.mode, entry)) { return Ok(Outcome::Keep); }
+        if self.left_out(entry, data)? { return Ok(Outcome::Keep); }
         let budget = self.budget;
         let pattern = if entry.dynamic_pattern {
             let mut pattern = self.parse_pattern(&entry.pattern)?;
@@ -970,7 +1060,8 @@ impl<P: TextProcessor> Run<'_, P> {
             Source::Failed(message) => return Err(StageError::Host(message)),
         };
         compiled.admit(&source.data)?;
-        let found = compiled.exec(&source.data, 0, self.config.match_limits, budget)?;
+        if self.ran_out_before(entry, &source.data) { return Ok(None); }
+        let found = compiled.exec(&source.data, 0, self.config.match_limits, budget).inspect_err(|error| self.remember(entry, &source.data, error))?;
         self.record(entry, regress_engine());
         let Some(groups) = found else { return Err(invalid("repeat-back-match")) };
         let matched = &source.data[groups[0].clone().expect("whole match")];
@@ -1006,6 +1097,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     const CASES: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/regex/scripts.cases.json");
     const EXPECTED: &[u8] = include_bytes!("../../../../tests/fixtures/rust-core/regex/scripts.expected.json");
@@ -1805,11 +1897,20 @@ mod tests {
         let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]);
         config.match_limits = MatchLimits { work_units: 1 << 26, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+        let memory = Arc::new(TimeoutMemory::default());
+        let limits = || Arc::new(OutputLimits::default().with_memory(memory.clone()));
+        runner.set_output_limits(limits());
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| { std::thread::sleep(std::time::Duration::from_millis(10)); cancel.store(true, std::sync::atomic::Ordering::Relaxed); });
             runner.run(request(ScriptMode::EditOutput, &catastrophic(), &budget), &budget)
         });
         assert_eq!(outcome.unwrap_err(), StageError::Cancelled);
+        // The next send searches the same text again.
+        let budget = budget_with(1 << 40, 1 << 26, Arc::default());
+        runner.config_mut().unwrap().match_limits.time = Duration::ZERO;
+        runner.set_output_limits(limits());
+        finish(runner.run(request(ScriptMode::EditOutput, &catastrophic(), &budget), &budget));
+        assert_eq!(skipped(&runner), [(0, StageError::Limit(Cow::Borrowed("regex-deadline")))]);
     }
 
     #[test]
@@ -1963,6 +2064,98 @@ mod tests {
         assert_eq!(lossy(&finish(runner.run(request(mode, &stuck, &budget), &budget)).text), stuck.replace('!', "?"));
         assert_eq!(lossy(&finish(runner.run(request(mode, "aaa!", &budget), &budget)).text), "aaa?");
         assert_eq!(lossy(&finish(runner.run(request(mode, "aaa", &budget), &budget)).text), "aaa");
+    }
+
+    /// One send with a memory that others share, over `text` with one rule: what the rule leaves, and whether it was stopped.
+    fn send(memory: &Arc<TimeoutMemory>, rule: CustomScript, text: &str, limits: MatchLimits, budget: &Budget) -> (String, bool) {
+        let told = Arc::new(AtomicBool::new(false));
+        let seen = told.clone();
+        let mode = rule.mode.unwrap();
+        let mut config = ScriptRunnerConfig::new(vec![rule]);
+        config.match_limits = limits;
+        let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+        runner.set_output_limits(Arc::new(OutputLimits::new(Some(Arc::new(move || seen.store(true, Ordering::Relaxed)))).with_memory(memory.clone())));
+        let text = lossy(&finish(runner.run(request(mode, text, budget), budget)).text);
+        (text, told.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn a_search_that_ran_out_of_time_stays_out_of_the_later_sends() {
+        let budget = budget();
+        let memory = Arc::new(TimeoutMemory::default());
+        let no_time = MatchLimits { time: Duration::ZERO, ..DEFAULT_MATCH_LIMITS };
+        let (output, process) = (ScriptMode::EditOutput, ScriptMode::EditProcess);
+        let kept = |text: &str| (text.to_string(), false);
+        let (pattern, flag) = ("(?=a)a", "");
+        for out in ["X", "@@move_top X"] {
+            let run = |pattern: &str, out: &str, mode, flag: &str, text: &str| {
+                send(&memory, plain(pattern, out, mode, flag, &budget), text, DEFAULT_MATCH_LIMITS, &budget)
+            };
+            assert_eq!(send(&memory, plain(pattern, out, output, flag, &budget), "ab", no_time, &budget), ("ab".into(), true), "{out}");
+            // The same rule is left out for the same text alone, and the person is not told again.
+            assert_eq!(run(pattern, out, output, flag, "ab"), kept("ab"), "{out}");
+            assert_ne!(run(pattern, out, output, flag, "cab"), kept("cab"), "{out}");
+            for (pattern, out, mode, flag) in [("(?=a)[a]", out, output, flag), (pattern, "Y", output, flag), (pattern, out, process, flag),
+                (pattern, out, output, "gi")] {
+                let changed = run(pattern, out, mode, flag, "ab");
+                assert!(changed.0 != "ab" && !changed.1, "{pattern} {out} {mode:?} {flag}: {changed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_that_nobody_was_told_of_is_told_by_the_next_run_that_can() {
+        let budget = budget();
+        let rule = || plain("(?=a)a", "X", ScriptMode::EditOutput, "", &budget);
+        let silent = |memory: &Arc<TimeoutMemory>, time: Duration| {
+            let mut config = ScriptRunnerConfig::new(vec![rule()]);
+            config.match_limits.time = time;
+            let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+            runner.set_output_limits(Arc::new(OutputLimits::default().with_memory(memory.clone())));
+            assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget)).text), "ab");
+            runner.report().untold.clone()
+        };
+        let later = DEFAULT_MATCH_LIMITS.time;
+        let told = |memory: &Arc<TimeoutMemory>| send(memory, rule(), "ab", DEFAULT_MATCH_LIMITS, &budget);
+        for with_notice in [true, false] {
+            let memory = Arc::new(TimeoutMemory::default());
+            // Two runs that say nothing leave it to the next.
+            for time in [Duration::ZERO, later] { drop(silent(&memory, time)); }
+            if with_notice { assert_eq!(told(&memory), ("ab".into(), true)); } else { assert!(silent(&memory, later).tell()); }
+            assert!(!silent(&memory, later).tell());
+            assert_eq!(told(&memory), ("ab".into(), false));
+        }
+    }
+
+    #[test]
+    fn only_a_search_that_ran_out_of_time_is_kept_for_the_later_sends() {
+        let budget = budget();
+        let memory = Arc::new(TimeoutMemory::default());
+        // Keeps an entry for every character.
+        let rule = || plain("(a|b)*[c-z]", "X", ScriptMode::EditOutput, "", &budget);
+        let text = "ab".repeat(2000);
+        let limits = MatchLimits { allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
+        for _ in 0..2 { assert_eq!(send(&memory, rule(), &text, limits, &budget), (text.clone(), true)); }
+    }
+
+    #[test]
+    fn a_repeat_back_source_that_ran_out_of_time_stays_out_of_the_later_sends() {
+        let budget = budget();
+        let memory = Arc::new(TimeoutMemory::default());
+        let run = |time: Duration, source: &str| {
+            let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "@@repeat_back end", ScriptMode::EditOutput, "", &budget)]);
+            config.match_limits.time = time;
+            let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+            runner.set_output_limits(Arc::new(OutputLimits::default().with_memory(memory.clone())));
+            let run = ScriptRequest { chat_index: 1, ..request(ScriptMode::EditOutput, "b", &budget) };
+            assert!(matches!(runner.run(run, &budget), Ok(Step::NeedsHost(_))));
+            let source = HostReply::Value(Value::Text(Text::from_str(source, &budget).unwrap()));
+            let text = lossy(&finish(runner.resume(source, &budget)).text);
+            (text, runner.report().skipped.len())
+        };
+        assert_eq!(run(Duration::from_millis(50), &catastrophic()), ("b".into(), 1));
+        assert_eq!(run(DEFAULT_MATCH_LIMITS.time, &catastrophic()), ("b".into(), 0));
+        assert_eq!(run(DEFAULT_MATCH_LIMITS.time, "caa"), ("baa".into(), 0));
     }
 
     #[test]

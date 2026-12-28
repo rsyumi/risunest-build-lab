@@ -695,7 +695,6 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
     }
     const rq = await requestChatData({
         nativeAux: true,
-        toolUse: 'translation',
         formated,
         bias: {},
         useStreaming: false,
