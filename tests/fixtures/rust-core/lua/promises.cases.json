@@ -1,0 +1,509 @@
+{
+ "schema": 1,
+ "cases": [
+  {
+   "id": "helper",
+   "code": "\nlocal function plain(value)\n    return (tostring(value):gsub('[^%g ]', function(char) return ('\\\\%02x'):format(char:byte()) end))\nend\nlocal function key_text(key)\n    local kind = type(key)\n    if kind == 'string' then return 's:' .. plain(key) end\n    if key ~= key then return 'nan' end\n    if math.type(key) == 'integer' then return 'i:' .. ('%d'):format(key) end\n    if kind == 'number' then return 'f:' .. ('%.17g'):format(key) end\n    return kind .. ':' .. (kind == 'boolean' and tostring(key) or '')\nend\nfunction show(value, met)\n    local kind = type(value)\n    if kind == 'string' then return \"'\" .. plain(value) .. \"'\" end\n    if kind == 'number' then return key_text(value) end\n    if kind == 'userdata' then\n        if value == null then return 'null' end\n        if value == Promise.resolve(value) then return 'promise' end\n        return 'error(' .. plain(value.message) .. ')'\n    end\n    if kind ~= 'table' then return kind == 'boolean' and tostring(value) or kind end\n    met = met or { count = 0 }\n    if met[value] then return '#' .. met[value] end\n    met.count = met.count + 1\n    met[value] = met.count\n    local keys, names = {}, {}\n    for key in next, value do\n        local name = key_text(key)\n        names[#names + 1] = name\n        keys[name] = key\n    end\n    table.sort(names)\n    for at, name in ipairs(names) do\n        names[at] = '[' .. name .. ']=' .. show(rawget(value, keys[name]), met)\n    end\n    return (getmetatable(value) and 'object' or '') .. '{' .. table.concat(names, ' ') .. '}'\nend\nlocal function try(route, run)\n    local ok, first, second = pcall(run)\n    seen(route .. ' ' .. (ok and show(first) or 'raised ' .. show(first)) .. (second ~= nil and ' and ' .. show(second) or ''))\nend\nfunction routes(make)\n    try('async', function() return async(make)():await() end)\n    try('create', function() return Promise.create(function(resolve) resolve(make()) end):await() end)\n    try('resolve', function() return Promise.resolve(make()):await() end)\n    try('next', function() return Promise.resolve(1):next(function() return make() end):await() end)\n    try('argument', function() return Promise.resolve(1):next(function() return make() end):next(function(value) return show(value) end):await() end)\n    try('all', function() return Promise.all({ async(make)(), 'other' }):await()[1] end)\nend\nfunction failures(make)\n    try('error', function() return async(function() error(make()) end)():await() end)\n    try('reject', function() return Promise.create(function(resolve, reject) reject(make()) end):await() end)\n    try('catch', function() return Promise.create(function(resolve, reject) reject(make()) end):catch(function(reason) return show(reason) end):await() end)\nend\n"
+  },
+  {
+   "id": "value-list",
+   "code": "onStart = async(function(id) routes(function() return { 'a', 'b', 'c' } end) end)"
+  },
+  {
+   "id": "value-map",
+   "code": "onStart = async(function(id) routes(function() return { a = 1, b = 'x', c = true, d = false } end) end)"
+  },
+  {
+   "id": "value-mixed",
+   "code": "onStart = async(function(id) routes(function() return { 1, 2, a = 3 } end) end)"
+  },
+  {
+   "id": "value-nested",
+   "code": "onStart = async(function(id) routes(function() return { a = { b = { 1, { c = 2 } } }, list = { { x = 1 }, { x = 2 } } } end) end)"
+  },
+  {
+   "id": "value-empty",
+   "code": "onStart = async(function(id) routes(function() return {} end) end)"
+  },
+  {
+   "id": "value-empty-inside",
+   "code": "onStart = async(function(id) routes(function() return { a = {}, list = { {}, {} } } end) end)"
+  },
+  {
+   "id": "value-text-keys",
+   "code": "onStart = async(function(id) routes(function() return { ['1'] = 'a' } end) end)"
+  },
+  {
+   "id": "value-both-keys",
+   "code": "onStart = async(function(id) routes(function() return { 'a', ['1'] = 'b' } end) end)"
+  },
+  {
+   "id": "value-backwards",
+   "code": "onStart = async(function(id) routes(function() local t = {} t[3] = 'c' t[2] = 'b' t[1] = 'a' return t end) end)"
+  },
+  {
+   "id": "value-backwards-long",
+   "code": "onStart = async(function(id) routes(function() local t = {} for i = 40, 1, -1 do t[i] = i end return t end) end)"
+  },
+  {
+   "id": "value-forwards-long",
+   "code": "onStart = async(function(id) routes(function() local t = {} for i = 1, 40 do t[i] = i end return t end) end)"
+  },
+  {
+   "id": "value-removed",
+   "code": "onStart = async(function(id) routes(function() local t = { 1, 2, 3, 4 } t[4] = nil t[2] = nil return t end) end)"
+  },
+  {
+   "id": "value-holes",
+   "code": "onStart = async(function(id) routes(function() return { 1, nil, 3 } end) end)"
+  },
+  {
+   "id": "value-leading-nil",
+   "code": "onStart = async(function(id) routes(function() return { nil, 2 } end) end)"
+  },
+  {
+   "id": "value-trailing-nil",
+   "code": "onStart = async(function(id) routes(function() return { 1, 2, nil } end) end)"
+  },
+  {
+   "id": "value-from-zero",
+   "code": "onStart = async(function(id) routes(function() return { [0] = 'a' } end) end)"
+  },
+  {
+   "id": "value-one-high-key",
+   "code": "onStart = async(function(id) routes(function() return { [3] = 'c' } end) end)"
+  },
+  {
+   "id": "value-other-keys",
+   "code": "onStart = async(function(id) routes(function() return { [1.5] = 'half', [true] = 'yes' } end) end)"
+  },
+  {
+   "id": "value-float-key",
+   "code": "onStart = async(function(id) routes(function() return { [1e300] = 'large', [0.1] = 'tenth', [-1] = 'below' } end) end)"
+  },
+  {
+   "id": "value-large-keys",
+   "code": "onStart = async(function(id) routes(function() return { [9007199254740993] = 'odd', [1e15] = 'round' } end) end)"
+  },
+  {
+   "id": "value-shared",
+   "code": "onStart = async(function(id) routes(function() local s = { n = 1 } return { a = s, b = s } end) end)"
+  },
+  {
+   "id": "value-cyclic",
+   "code": "onStart = async(function(id) routes(function() local s = { n = 1 } s.self = s return s end) end)"
+  },
+  {
+   "id": "value-cyclic-list",
+   "code": "onStart = async(function(id) routes(function() local s = {} s[1] = { s } return s end) end)"
+  },
+  {
+   "id": "value-metatable",
+   "code": "onStart = async(function(id) routes(function() return setmetatable({ hp = 5 }, { __index = { name = 'ada' }, __tostring = function() return 'hero' end }) end) end)"
+  },
+  {
+   "id": "value-key-metatable",
+   "code": "onStart = async(function(id) routes(function() return { [setmetatable({}, { __tostring = function() return 'named' end })] = 1 } end) end)"
+  },
+  {
+   "id": "value-functions",
+   "code": "onStart = async(function(id) routes(function() return { f = function() return 1 end, n = 1 } end) end)"
+  },
+  {
+   "id": "value-function",
+   "code": "onStart = async(function(id) routes(function() return function() return 1 end end) end)"
+  },
+  {
+   "id": "value-null",
+   "code": "onStart = async(function(id) routes(function() return null end) end)"
+  },
+  {
+   "id": "value-null-inside",
+   "code": "onStart = async(function(id) routes(function() return { a = null, list = { 1, null } } end) end)"
+  },
+  {
+   "id": "value-json-null",
+   "code": "onStart = async(function(id) routes(function() return json.decode('{\"a\":null,\"list\":[1,null,3],\"n\":1.0}') end) end)"
+  },
+  {
+   "id": "value-json-list",
+   "code": "onStart = async(function(id) routes(function() return json.decode('[1,2.5,\"x\",[],{}]') end) end)"
+  },
+  {
+   "id": "value-nil",
+   "code": "onStart = async(function(id) routes(function() return nil end) end)"
+  },
+  {
+   "id": "value-nothing",
+   "code": "onStart = async(function(id) routes(function() return end) end)"
+  },
+  {
+   "id": "value-several",
+   "code": "onStart = async(function(id) routes(function() return 1, 2, 3 end) end)"
+  },
+  {
+   "id": "value-integers",
+   "code": "onStart = async(function(id) routes(function() return { 1, 0, -1, 9007199254740992, 9007199254740993 } end) end)"
+  },
+  {
+   "id": "value-whole-floats",
+   "code": "onStart = async(function(id) routes(function() return { 1.0, 1e15, -0.0, 2.0 ^ 53 } end) end)"
+  },
+  {
+   "id": "value-floats",
+   "code": "onStart = async(function(id) routes(function() return { 2.5, 0.1, 1e-300, 1 / 3 } end) end)"
+  },
+  {
+   "id": "value-integer-ends",
+   "code": "onStart = async(function(id) routes(function() return { math.maxinteger - 1023, math.mininteger } end) end)"
+  },
+  {
+   "id": "value-integer-end",
+   "code": "onStart = async(function(id) routes(function() return math.maxinteger end) end)"
+  },
+  {
+   "id": "value-large-number",
+   "code": "onStart = async(function(id) routes(function() return 1e300 end) end)"
+  },
+  {
+   "id": "value-large-number-inside",
+   "code": "onStart = async(function(id) routes(function() return { damage = 1e19, less = -1e19 } end) end)"
+  },
+  {
+   "id": "value-not-finite",
+   "code": "onStart = async(function(id) routes(function() return { 1 / 0, -1 / 0 } end) end)"
+  },
+  {
+   "id": "value-not-a-number",
+   "code": "onStart = async(function(id) routes(function() return { 0 / 0 } end) end)"
+  },
+  {
+   "id": "value-text-with-zero",
+   "code": "onStart = async(function(id) routes(function() return { 'a\\0b', ['k\\0x'] = 1 } end) end)"
+  },
+  {
+   "id": "value-text-with-zero-alone",
+   "code": "onStart = async(function(id) routes(function() return 'a\\0b' end) end)"
+  },
+  {
+   "id": "value-broken-text",
+   "code": "onStart = async(function(id) routes(function() return { a = 'x\\xffyzab', b = '\\xc3(', c = '\\xed\\xa0\\x80!', d = '\\xf5\\x80\\x80\\x80!', e = 'x\\xc3' } end) end)"
+  },
+  {
+   "id": "value-text",
+   "code": "onStart = async(function(id) routes(function() return { name = '가나다', face = '😀', lines = 'a\\nb' } end) end)"
+  },
+  {
+   "id": "value-long-text",
+   "code": "onStart = async(function(id) routes(function() return (('가나다라마바사'):rep(8) .. 'end') end) end)"
+  },
+  {
+   "id": "value-long-cut-text",
+   "code": "onStart = async(function(id) routes(function() return ('가나다라마바사'):rep(8):sub(2, 100) end) end)"
+  },
+  {
+   "id": "value-coroutine",
+   "code": "onStart = async(function(id) routes(function() return coroutine.create(function() end) end) end)"
+  },
+  {
+   "id": "value-promise-inside",
+   "code": "onStart = async(function(id) routes(function() return { p = Promise.resolve(3) } end) end)"
+  },
+  {
+   "id": "value-error-inside",
+   "code": "onStart = async(function(id) routes(function() return { e = Error.create('inside') } end) end)"
+  },
+  {
+   "id": "value-error",
+   "code": "onStart = async(function(id) routes(function() return Error.create('alone') end) end)"
+  },
+  {
+   "id": "value-thenable",
+   "code": "onStart = async(function(id) routes(function() return { ['then'] = function(resolve) resolve('given') end } end) end)"
+  },
+  {
+   "id": "value-then-text",
+   "code": "onStart = async(function(id) routes(function() return { ['then'] = 'later' } end) end)"
+  },
+  {
+   "id": "failure-table",
+   "code": "onStart = async(function(id) failures(function() return { code = 7, list = { 1 } } end) end)"
+  },
+  {
+   "id": "failure-empty-table",
+   "code": "onStart = async(function(id) failures(function() return {} end) end)"
+  },
+  {
+   "id": "failure-text",
+   "code": "onStart = async(function(id) failures(function() return 'plain' end) end)"
+  },
+  {
+   "id": "failure-number",
+   "code": "onStart = async(function(id) failures(function() return 5 end) end)"
+  },
+  {
+   "id": "failure-zero",
+   "code": "onStart = async(function(id) failures(function() return 0 end) end)"
+  },
+  {
+   "id": "failure-nil",
+   "code": "onStart = async(function(id) failures(function() return nil end) end)"
+  },
+  {
+   "id": "failure-false",
+   "code": "onStart = async(function(id) failures(function() return false end) end)"
+  },
+  {
+   "id": "failure-true",
+   "code": "onStart = async(function(id) failures(function() return true end) end)"
+  },
+  {
+   "id": "failure-named",
+   "code": "onStart = async(function(id) failures(function() return setmetatable({ code = 7 }, { __tostring = function() return 'named' end }) end) end)"
+  },
+  {
+   "id": "failure-error",
+   "code": "onStart = async(function(id) failures(function() return Error.create('made') end) end)"
+  },
+  {
+   "id": "copy-is-separate",
+   "code": "\nonStart = async(function(id)\nlocal kept = { n = 1 } local got = Promise.resolve(kept):await() got.n = 2 seen(show(kept) .. show(got) .. tostring(kept == got))\nend)"
+  },
+  {
+   "id": "copy-is-taken-at-once",
+   "code": "\nonStart = async(function(id)\nlocal kept = { n = 1 } local p = Promise.create(function(resolve) resolve(kept) end) kept.n = 2 seen(show(p:await()))\nend)"
+  },
+  {
+   "id": "copy-twice",
+   "code": "\nonStart = async(function(id)\nlocal p = Promise.resolve({ n = 1 }) local a, b = p:await(), p:await() a.n = 2 seen(show(b) .. tostring(a == b))\nend)"
+  },
+  {
+   "id": "shared-in-all",
+   "code": "\nonStart = async(function(id)\nlocal s = { n = 1 } local r = Promise.all({ s, s, { s } }):await() seen(show(r))\nend)"
+  },
+  {
+   "id": "all-in-all",
+   "code": "\nonStart = async(function(id)\nlocal r = Promise.all({ Promise.all({ 1, { 2 } }), Promise.resolve({}) }):await() seen(show(r))\nend)"
+  },
+  {
+   "id": "all-with-names",
+   "code": "\nonStart = async(function(id)\nseen(show({ pcall(Promise.all, { a = 1 }) }))\nend)"
+  },
+  {
+   "id": "all-empty",
+   "code": "\nonStart = async(function(id)\nseen(show({ pcall(Promise.all, {}) }))\nend)"
+  },
+  {
+   "id": "all-rejects",
+   "code": "\nonStart = async(function(id)\nlocal ok, e = pcall(function() return Promise.all({ 1, async(function() error({ code = 3 }) end)() }):await() end) seen(tostring(ok) .. show(e))\nend)"
+  },
+  {
+   "id": "returns-of-await",
+   "code": "\nonStart = async(function(id)\nseen(tostring(select('#', async(function() return 1, 2, 3 end)():await())) .. tostring(select('#', async(function() end)():await())))\nend)"
+  },
+  {
+   "id": "methods-are-lost",
+   "code": "local Hero = {} Hero.__index = Hero function Hero:name() return 'ada' end\nlocal make = async(function() return setmetatable({ hp = 1 }, Hero) end)\nonStart = async(function(id)\nlocal h = make():await() seen(tostring(h.name) .. tostring(h.hp)) local ok, e = pcall(function() return h:name() end) seen(tostring(ok) .. show(e))\nend)"
+  },
+  {
+   "id": "method-inside",
+   "code": "local make = async(function() return { hp = 1, name = function(self) return { 'ada', self.hp } end } end)\nonStart = async(function(id)\nlocal h = make():await() local r = h.name(h) if type(r) == 'userdata' then r = r:await() end seen(show(r))\nend)"
+  },
+  {
+   "id": "function-result",
+   "code": "local make = async(function() return function(a, b) return a + b end end)\nonStart = async(function(id)\nlocal f = make():await() seen(show(f(1, 2)))\nend)"
+  },
+  {
+   "id": "function-result-awaited",
+   "code": "local make = async(function() return function(a, b) return a + b end end)\nonStart = async(function(id)\nlocal f = make():await() seen(show(f(1, 2):await()))\nend)"
+  },
+  {
+   "id": "function-arguments",
+   "code": "function wait(r) if type(r) == 'userdata' and r ~= null then return r:await() end return r end\nlocal make = async(function() return function(given, none, number) given.n = 2 seen(show(given) .. show(none) .. show(number)) end end)\nonStart = async(function(id)\nlocal f = make():await() local own = { n = 1 } wait(f(own, nil, 2.0)) seen(show(own))\nend)"
+  },
+  {
+   "id": "function-that-fails",
+   "code": "local make = async(function() return function() error('inside') end end)\nonStart = async(function(id)\nlocal f = make():await() local ok, e = pcall(function() local r = f() if type(r) == 'userdata' then r = r:await() end return r end) seen(tostring(ok) .. show(e))\nend)"
+  },
+  {
+   "id": "helper-in-helper",
+   "code": "local inner = async(function(n) return { value = n } end)\nlocal outer = async(function(n) local one = inner(n):await() local two = inner(one.value + 1):await() return { one, two, last = two.value } end)\nonStart = async(function(id)\nlocal r = outer(2):await() seen(show(r))\nend)"
+  },
+  {
+   "id": "helper-that-waits",
+   "code": "local inner = async(function(n) return { value = n } end)\nlocal outer = async(function(n) local word = answer('word'):await() return { word = word, one = inner(n):await() } end)\nonStart = async(function(id)\nlocal r = outer(2):await() seen(show(r))\nend)"
+  },
+  {
+   "id": "wrapped-coroutine",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nlocal step = coroutine.wrap(function() local r = inner(4):await() coroutine.yield(r) return 'end' end)\nlocal first = step() seen(type(first)) local second = step() seen(show(second)) seen(show(step()))\nend)"
+  },
+  {
+   "id": "yield-to-a-helper",
+   "code": "local outer = async(function() local a = coroutine.yield({ 1 }) local b = coroutine.yield() return { tostring(a), tostring(b) } end)\nonStart = async(function(id)\nlocal r = outer():await() seen(show(r))\nend)"
+  },
+  {
+   "id": "loop-of-helpers",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nlocal sum = 0 for i = 1, 20 do sum = sum + inner(i):await().value end seen(tostring(sum))\nend)"
+  },
+  {
+   "id": "await-in-protected-call",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nlocal ok, r = pcall(function() return inner(1):await() end) seen(tostring(ok) .. show(r))\nend)"
+  },
+  {
+   "id": "plain-await",
+   "code": "local inner = async(function(n) return { value = n } end)\nfunction onStart(id)\nlocal r = inner(3):await() seen(show(r))\nend"
+  },
+  {
+   "id": "plain-host-await",
+   "code": "\nfunction onStart(id)\nlocal r = answer('word'):await() seen(show(r)) seen('after')\nend"
+  },
+  {
+   "id": "plain-two-awaits",
+   "code": "\nfunction onStart(id)\nseen(answer('one'):await()) seen(answer('two'):await())\nend"
+  },
+  {
+   "id": "plain-await-fails",
+   "code": "local bad = async(function() error('inside') end)\nfunction onStart(id)\nseen('before') bad():await() seen('after')\nend"
+  },
+  {
+   "id": "plain-await-table-failure",
+   "code": "local bad = async(function() error({ code = 7 }) end)\nfunction onStart(id)\nlocal ok, e = pcall(function() return bad():await() end) seen(tostring(ok) .. show(e))\nend"
+  },
+  {
+   "id": "plain-returns-promise",
+   "code": "\nfunction onStart(id)\nreturn answer('word'):next(function(word) seen(word) return false end)\nend"
+  },
+  {
+   "id": "plain-returns-table",
+   "code": "\nfunction onStart(id)\nseen('ran') return { 1 }\nend"
+  },
+  {
+   "id": "plain-returns-false",
+   "code": "\nfunction onStart(id)\nseen('ran') return false\nend"
+  },
+  {
+   "id": "plain-await-in-coroutine",
+   "code": "local inner = async(function(n) return { value = n } end)\nfunction onStart(id)\nlocal r = coroutine.wrap(function() return inner(1):await() end)() seen(type(r))\nend"
+  },
+  {
+   "id": "plain-await-in-sort",
+   "code": "local less = async(function(a, b) return a < b end)\nfunction onStart(id)\nlocal t = { 3, 1, 2 } local ok, e = pcall(table.sort, t, function(a, b) return less(a, b):await() end) seen(tostring(ok) .. show(e))\nend"
+  },
+  {
+   "id": "plain-await-in-gsub",
+   "code": "local inner = async(function(n) return { value = n } end)\nfunction onStart(id)\nlocal ok, e = pcall(string.gsub, 'ab', '.', function(c) return inner(c):await().value .. '!' end) seen(tostring(ok) .. show(e))\nend"
+  },
+  {
+   "id": "plain-yield",
+   "code": "\nfunction onStart(id)\ncoroutine.yield() seen('resumed')\nend"
+  },
+  {
+   "id": "plain-create",
+   "code": "local inner = async(function(n) return { value = n } end)\nfunction onStart(id)\nlocal r = Promise.create(function(resolve) resolve(inner(1):await()) end):await() seen(show(r))\nend"
+  },
+  {
+   "id": "plain-create-late",
+   "code": "\nfunction onStart(id)\nlocal r = Promise.create(function(resolve) local word = answer('late'):await() resolve(word) end):await() seen(show(r))\nend"
+  },
+  {
+   "id": "next-awaits",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nseen(show(inner(1):next(function(v) return inner(v.value + 1):await() end):await()))\nend)"
+  },
+  {
+   "id": "next-host-awaits",
+   "code": "\nonStart = async(function(id)\nseen(show(answer('a'):next(function(v) return v .. answer('b'):await() end):await()))\nend)"
+  },
+  {
+   "id": "catch-awaits",
+   "code": "local bad = async(function() error('inside') end)\nonStart = async(function(id)\nseen(show(bad():catch(function() return answer('b'):await() end):await()))\nend)"
+  },
+  {
+   "id": "finally-awaits",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nlocal r = inner(5):finally(function() seen('start') answer('b'):await() seen('end') end):await() seen(show(r))\nend)"
+  },
+  {
+   "id": "create-awaits",
+   "code": "\nonStart = async(function(id)\nseen(show(Promise.create(function(resolve) resolve({ answer('c'):await() }) end):await()))\nend)"
+  },
+  {
+   "id": "create-fails",
+   "code": "\nonStart = async(function(id)\nlocal ok, e = pcall(function() return Promise.create(function() error('broken') end):await() end) seen(tostring(ok) .. show(e))\nend)"
+  },
+  {
+   "id": "resolver-is-kept",
+   "code": "\nonStart = async(function(id)\nlocal open local p = Promise.create(function(resolve) open = resolve end) open({ 1 }) seen(show(p:await()))\nend)"
+  },
+  {
+   "id": "forgotten-helper",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nonStart = async(function(id)\nouter(id) seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-helper-plain",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nfunction onStart(id)\nouter(id) seen('end')\nend"
+  },
+  {
+   "id": "forgotten-helper-then-await",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nonStart = async(function(id)\nouter(id) answer('x'):await() seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-next",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nonStart = async(function(id)\ninner():next(function() seen('late') end) seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-host",
+   "code": "\nonStart = async(function(id)\nanswer('x'):next(function(word) seen(word) end) seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-host-await",
+   "code": "\nonStart = async(function(id)\nasync(function() local word = answer('x'):await() seen(word) end)() seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-failure",
+   "code": "\nonStart = async(function(id)\nasync(function() error('unseen') end)() seen('end')\nend)"
+  },
+  {
+   "id": "forgotten-many",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nonStart = async(function(id)\nfor i = 1, 5 do outer(id) end seen('end')\nend)"
+  },
+  {
+   "id": "create-without-function",
+   "code": "\nonStart = async(function(id)\nlocal ok, e = pcall(Promise.create) seen(tostring(ok) .. type(e)) ok, e = pcall(Promise.create, 'x') seen(tostring(ok) .. type(e))\nend)"
+  },
+  {
+   "id": "resolve-without-value",
+   "code": "\nonStart = async(function(id)\nseen(show(Promise.resolve():await())) seen(show(Promise.resolve(nil):await()))\nend)"
+  },
+  {
+   "id": "next-without-function",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nseen(show(inner(1):next():await())) seen(show(inner(1):next('x'):await()))\nend)"
+  },
+  {
+   "id": "create-without-function-text",
+   "code": "\nonStart = async(function(id)\nlocal t = {} for _, given in ipairs({ 'x', 5, true, {}, { 1 } }) do local ok, e = pcall(Promise.create, given) t[#t + 1] = show(e) end\nlocal ok, e = pcall(Promise.create) t[#t + 1] = show(e) ok, e = pcall(Promise.create, nil) t[#t + 1] = show(e) seen(table.concat(t, '|'))\nend)"
+  },
+  {
+   "id": "await-of-a-value",
+   "code": "\nonStart = async(function(id)\nlocal ok, e = pcall(function() local v = 5 return v:await() end) seen(tostring(ok))\nend)"
+  },
+  {
+   "id": "await-called-with-a-table",
+   "code": "local inner = async(function(n) return { value = n } end)\nonStart = async(function(id)\nlocal await = inner(1).await local ok, e = pcall(await, {}) seen(tostring(ok) .. show(e))\nend)"
+  },
+  {
+   "id": "never-settles",
+   "code": "\nonStart = async(function(id)\nseen('before') Promise.create(function() end):await() seen('after')\nend)"
+  },
+  {
+   "id": "await-while-loading",
+   "code": "seen(show(answer('top'):await())) seen('loaded')\nonStart = async(function() seen('ran') end)"
+  },
+  {
+   "id": "helper-while-loading",
+   "code": "local inner = async(function(n) return { value = n } end)\nlocal kept = inner(9):await() seen(show(kept))\nonStart = async(function() seen(show(kept)) end)"
+  },
+  {
+   "id": "helper-forgotten-while-loading",
+   "code": "local inner = async(function() return 1 end)\nlocal outer = async(function(id) seen('early') inner():await() seen('late') end)\nouter() seen('loaded')\nonStart = async(function() seen('ran') end)"
+  }
+ ]
+}

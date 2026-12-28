@@ -1,0 +1,16 @@
+{"schema": 1, "cases": [
+{"id":"none","messages":["a","b"],"summaries":[],"preserve":true},
+{"id":"all-exist","messages":["a","b","c","d"],"summaries":[["a"],["b","c"]],"preserve":false},
+{"id":"last-memo-deleted","messages":["a","b","c","d"],"summaries":[["a"],["b","deleted"]],"preserve":true},
+{"id":"last-memo-deleted-cleaned","messages":["a","b","c","d"],"summaries":[["a"],["b","deleted"]],"preserve":false},
+{"id":"later-summaries-deleted","messages":["a","b","c","d"],"summaries":[["a"],["b","deleted"],["also deleted"]],"preserve":true},
+{"id":"later-summary-empty","messages":["a","b","c"],"summaries":[["a"],[]],"preserve":false},
+{"id":"every-summary-empty","messages":["a","b"],"summaries":[[],[]],"preserve":true},
+{"id":"every-memo-deleted","messages":["a","b"],"summaries":[["x"],["y","z"]],"preserve":true},
+{"id":"every-memo-deleted-cleaned","messages":["a","b"],"summaries":[["x"],["y","z"]],"preserve":false},
+{"id":"memos-out-of-order","messages":["a","b","c","d"],"summaries":[["c"],["b","a","deleted"]],"preserve":true},
+{"id":"disabled-row-does-not-count","messages":["a",["b",true],"c","d"],"summaries":[["a","b"]],"preserve":true},
+{"id":"marker","messages":["a",["mark","allBefore"],"b","c"],"summaries":[["a"],["b","deleted"]],"preserve":true},
+{"id":"marker-with-older-memos","messages":["a",["mark","allBefore"],"b","c"],"summaries":[["a"]],"preserve":true},
+{"id":"marker-with-older-memos-cleaned","messages":["a",["mark","allBefore"],"b","c"],"summaries":[["a"]],"preserve":false}
+]}

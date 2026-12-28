@@ -141,6 +141,12 @@ export interface SettingItem {
      * @param ctx - Contains db, modelInfo, and subModelInfo
      */
     condition?: (ctx: SettingContext) => boolean;
+
+    /**
+     * Whether this build has what the item sets. An item it does not have is neither shown nor offered for the custom sidebar.
+     * What depends on other settings belongs in `condition`.
+     */
+    available?: () => boolean;
     
     /** Type-specific options */
     options?: SettingOptions;
