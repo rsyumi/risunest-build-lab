@@ -46,11 +46,8 @@ import { configurePluginStartup, pluginStartupState } from '../../plugins/plugin
 import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setLLMCache, translate, translateHTML, type TranslateHTMLContext } from '../../translator/translator'
 import { AIAccessClient } from '../mcp/aiaccess'
 import { RisuAccessClient } from '../mcp/risuaccess'
-import { mcpToolSwitches, type McpToolUse } from '../mcp/toolUse'
 import { createHypaV3Preset, summarize } from '../memory/hypav3'
-import { summarize as summarizeInApp } from '../memory/hypav3.native'
 import { requestScriptChatData } from '../outputScriptConversation'
-import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
 import { requestChatData, requestPluginModel, type requestDataResponse } from './request'
 import * as nativeRequest from './request.native'
@@ -234,7 +231,10 @@ it('hands a caller that takes no stream the stream of a batch', async () => {
     await expect(readSingleReply(reply, () => {})).resolves.toMatchObject({ type: 'success', result: 'Low tide' })
 })
 
-it('sends a script call with its images', async () => {
+it('sends a script call with its images and without the tools of a selected MCP module', async () => {
+    const db = getDatabase()
+    db.modules = [{ id: 'dice', name: 'Dice', description: '', mcp: { url: 'internal:dice' } }]
+    db.enabledModules = ['dice']
     const image = { type: 'image' as const, base64: canvasPng, width: 1, height: 1 }
     const requests: Record<string, any>[] = []
     bridge(request => {
@@ -336,42 +336,6 @@ it('runs only the Risu Access tools for a request that offers them', async () =>
     await expect(request([{ entry: 'internal:fs', action: 'initialize' }])).resolves.toMatchObject({
         result: { type: 'fail', result: language.risuNest.nativeGeneration.interrupted.replace('{0}', 'Unexpected native MCP call') }, answers: [],
     })
-})
-
-it.each<[McpToolUse | undefined, boolean, () => Promise<unknown>]>([
-    ['script', true, () => requestScriptChatData({ formated: input().formated, bias: {} }, 'model')],
-    ['memory', false, () => {
-        getDatabase().hypaV3Presets = [createHypaV3Preset('Synthetic', { summarizationModel: 'subModel' })]
-        getDatabase().hypaV3PresetId = 0
-        return summarizeInApp([{ role: 'user', content: 'long' }], true)
-    }],
-    ['translation', false, () => {
-        Object.assign(getDatabase(), { translatorType: 'llm', translatorPresets: [{ name: 'plain', prompt: 'Translate to {{slot}}', maxResponse: 251 }], translatorPresetId: 0 })
-        return translateHTML('<p>tool tide</p>', false, '', 0, true)
-    }],
-    ['translation', false, () => requestChatData(buildImageTranslationRequest('manual', '{{slot}}', 'fr', canvasPng), 'translate')],
-    ['emotion', false, () => stableDiff({ chaId: 'character', newGenData: { instructions: 'Draw', prompt: '{{slot}}', negative: '' } } as character, 'sky')],
-    // The model call of the AI Access tool has no switch.
-    [undefined, true, () => new AIAccessClient().callTool('runLLM', { model: 'lite', messages: input().formated })],
-])('offers the module tools to a request with the %s switch only while it is on (default %s)', async (use, fallback, ask) => {
-    const sent: { mcpTools?: boolean }[] = []
-    const run = async (patch: Partial<Database>) => {
-        Object.assign(getDatabase(), { enabledModules: ['dice'], modules: [{ id: 'dice', name: 'Dice', description: '', mcp: { url: 'internal:dice' } }], ...patch })
-        bridge(request => {
-            sent.push(request.options)
-            return success
-        }, undefined, ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {}))
-        await ask()
-        return sent.splice(0).map(options => options.mcpTools ?? false)
-    }
-    // No other switch matters.
-    const others = Object.fromEntries(Object.entries(mcpToolSwitches).filter(([name]) => name !== use).map(([, [key]]) => [key, !fallback]))
-    expect(await run(others)).toEqual([fallback])
-    if (!use) return
-    const [key] = mcpToolSwitches[use]
-    expect(await run({ [key]: true })).toEqual([true])
-    expect(await run({ [key]: false })).toEqual([false])
-    expect(await run({ [key]: true, enabledModules: [] })).toEqual([false])
 })
 
 it('stores the image a model answers with before the reply names it', async () => {

@@ -158,13 +158,12 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let image_page = inline_image(&snapshot.history.character);
     let page_calls = page_calls || output.page || lua.page.is_some() || lua.dynamic && host_page || model_page || igp_page
         || summary_calls || image_page || tools.has_page() || graphmem_page;
-    let remote_mcp = tools.needs_mcp_page() || super::tool_entries::auxiliary_needs_mcp_page(snapshot, &db);
     let mut record_units = record_units(snapshot, records.into_iter().chain(super::lua_admission::record_writes(&snapshot.history.character,
         evaluation.lua(), evaluation.module_manual_targets.as_slice())));
     for unit in &output_record_units {
         if !record_units.contains(unit) { record_units.push(unit.clone()); }
     }
-    Ok(Admission { streaming, all_streaming, local_embedding, local_distil_bart, page_calls, remote_mcp,
+    Ok(Admission { streaming, all_streaming, local_embedding, local_distil_bart, page_calls, remote_mcp: tools.needs_mcp_page(),
         preparation_only_bans, ban_characterset, record_units, output_record_units })
 }
 

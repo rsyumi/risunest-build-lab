@@ -1,4 +1,4 @@
-use super::{check_cancel, StopWait, ToolsError};
+use super::{check_cancel, ToolsError};
 use super::super::{
     embedding_search,
     host_port::HostPort,
@@ -23,7 +23,6 @@ pub(in crate::native_generation) struct GraphMem {
     pub(in crate::native_generation) port: Option<Arc<HostPort>>,
     pub(in crate::native_generation) records: Arc<ToolCallRecords>,
     pub(in crate::native_generation) hard_cancel: Cancellation,
-    pub(in crate::native_generation) stop: StopWait,
 }
 
 impl GraphMem {
@@ -38,7 +37,6 @@ impl GraphMem {
     pub(in crate::native_generation) fn prepend(graph: &PreparedVariablePlan, effects: &mut PreparedVariablePlan) {
         effects.assignments.splice(..0, graph.assignments.iter().cloned());
         effects.original.extend(graph.original.clone());
-        for (name, at) in &graph.written_at { effects.written_at.entry(name.clone()).or_insert(*at); }
         effects.malformed_scriptstate.clone_from(&graph.malformed_scriptstate);
         effects.selected_preset_id.clone_from(&graph.selected_preset_id);
     }
@@ -82,7 +80,7 @@ impl GraphMem {
         }
     }
 
-    // The user's Stop lets a started search finish, unless its model stays silent. A hard cancellation ends it.
+    // The user's Stop lets a started search finish. Only hard cancellation ends it.
     async fn search(&self, db: &Stored, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Reply, ToolsError> {
         if memory::remote_embedding(db).is_none() && memory::local_model(db).is_none() {
             // A stored model that the app does not have asks nothing, and reading its missing answer throws.
@@ -95,16 +93,13 @@ impl GraphMem {
         let ranked = {
             let work = embedding_search::search(&settings, documents, query, &operation, cache, self.port.as_deref(), &mut requested);
             tokio::pin!(work);
-            let ranked = tokio::select! { biased;
-                _ = self.hard_cancel.cancelled() => None,
-                ranked = &mut work => Some(ranked),
-                () = self.stop.over() => None,
-            };
-            if ranked.is_none() {
-                operation.cancel().cancel();
-                let _ = work.await;
+            tokio::select! { biased;
+                _ = self.hard_cancel.cancelled() => {
+                    operation.cancel().cancel();
+                    (&mut work).await
+                }
+                ranked = &mut work => ranked,
             }
-            ranked.ok_or(Error::Cancelled)?
         };
         check_cancel(&self.hard_cancel)?;
         match ranked {
