@@ -7,7 +7,6 @@ use super::{
     host_port::HostPort,
     inputs::{budget_error, effective_settings, selected_persona, truth, PreparationError, PreparationSnapshot},
     memory_http::Operation, owner::OwnerLimits, preparation_effects::saved_text, prepare, profile::{self, Profile, TextModel},
-    tool_entries::{self, ToolUse},
 };
 use risunest_ir::{
     chat::{PromptMessage, Role},
@@ -37,7 +36,7 @@ fn expected_settings(snapshot: &PreparationSnapshot, renamed: Option<&Text>) -> 
         openai::OLLAMA_CLOUD_FIELDS, anthropic::OLLAMA_CLOUD_FIELDS, &risunest_services::image::DATABASE_KEYS,
         &["subModel", "customModels", "ollamaURL", "ollamaModel", "ollamaThinkingMode", "banCharacterset",
             "requestRetrys", "claudeRetrivalCaching", "jsonSchema", "cipherChat", "modelTools", "protectedPresetValues",
-            "moduleIntergration", "enabledModules", "risunestMcpEmotion", "ollamaRequestFormat", "ollamaApiKey", "ollamaCloudModel", "localStopStrings"]];
+            "moduleIntergration", "enabledModules", "ollamaRequestFormat", "ollamaApiKey", "ollamaCloudModel", "localStopStrings"]];
     // The text transports only use a persona's name. Pin the selected and bound names below.
     let text = [Profile::TextTemplate(TextModel::Horde), Profile::TextTemplate(TextModel::Kobold),
         Profile::TextTemplate(TextModel::Ooba), Profile::TextTemplate(TextModel::Page), Profile::NovelAi, Profile::LegacyInstruct, Profile::Echo, Profile::Cohere]
@@ -69,7 +68,7 @@ pub(super) struct Claim {
 
 impl Claim {
     pub(super) fn capture(snapshot: &PreparationSnapshot, user_agent: &str, renamed: Option<&Text>) -> Self {
-        let page_calls = snapshot.host.as_ref().is_some_and(HostCapture::needs_view_exchange) || tool_entries::offered(ToolUse::Emotion, snapshot);
+        let page_calls = snapshot.host.as_ref().is_some_and(HostCapture::needs_view_exchange);
         Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok(), page_calls }
     }
 

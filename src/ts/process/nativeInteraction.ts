@@ -18,8 +18,6 @@ import { holdScriptRun } from './generationBackground'
 import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { holdFollowUp } from './leftFollowUps'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { getModuleMcps } from './modules'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { unsupportedInteractionMessage } from './nativeRefusalMessage'
@@ -136,6 +134,12 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const authorityEpoch = runtime.getStorageAuthorityEpoch()
     const isCurrent = () => runtime.getStorageAuthorityEpoch() === authorityEpoch && isSelected(runtime, selection)
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
+    let regexTimedOut = false
+    const exchange = async (command: string, payload: Record<string, unknown>) => {
+        const reply = await ask(command, payload)
+        if ((reply.kind === 'done' || reply.kind === 'committed') && reply.end?.regexTimedOut) regexTimedOut = true
+        return reply
+    }
     const halt = (how: 'stop' | 'leave') => retryNativeEnd(() => invoke(STATUS, { operation, halt: how, waitMs: 0 })).catch(() => {})
     const store = async (step: () => object): Promise<NativeInteractionReply> => {
         // Beside a native send the step is stored on what the send stored last.
@@ -149,7 +153,7 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 const request = { operation, characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority, step: step() }
                 expectedRevision = call.expectedRevision
-                return ask(COMMAND, { request })
+                return exchange(COMMAND, { request })
             })
         } catch (error) {
             if (expectedRevision === null) throw error
@@ -169,7 +173,6 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     // The stored names and texts hold no lone surrogate either.
     const action = prepareNativePersistenceValue(interaction.kind === 'form'
         ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction, 'interaction')
-    if (getModuleMcps().length) serveNativeMcpPage()
     const page = startNativeInteractionHost(operation, {
         target: { characterId, conversationId },
         avatarTarget: { characterId, assertCurrent: requireCurrent },
@@ -205,12 +208,14 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 if (refused) await new Promise(resolve => setTimeout(resolve, refused * 50))
                 reply = await store(() => ({ kind: 'commit', segment }))
             } else if (reply.kind === 'pending' || reply.kind === 'committed') {
-                reply = await ask(STATUS, { operation, halt: null, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS })
+                reply = await exchange(STATUS, { operation, halt: null, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS })
                 requireCurrent()
             } else throw failure(reply)
         }
     } finally {
         signal?.removeEventListener('abort', stop)
+        // Native tells this once, so it is shown also when the chat was left meanwhile.
+        if (regexTimedOut) noticeRegexTimeout()
         if (open) await halt('leave')
         page.stop()
     }
@@ -222,7 +227,6 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Ended {
         applyScriptRedraws(end.redraw ?? [])
         showScriptErrors(language.risuNest.luaInputError, end.listenerNotice)
         if (end.timedOut) noticeScriptTimeout(false)
-        if (end.regexTimedOut) noticeRegexTimeout()
     }
     const failed = end.error !== undefined ? new Error(end.error) : end.failed !== undefined ? failure(end.failed) : undefined
     if (failed && !(end.sends?.length && isCurrent())) throw failed

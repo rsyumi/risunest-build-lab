@@ -483,6 +483,34 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
     });
 }
 
+/// Card makers put whole images into their rules.
+#[test]
+fn rules_past_the_memory_of_a_display_apply_to_every_text_of_the_chat() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat((1 << 20) / 12));
+        let rules = |pattern: &str, out: &str| json!([rule(&format!("no {pattern}"), &image), rule(&format!("no other {pattern}"), &image), rule(pattern, out)]);
+        file["base"]["preset"]["regex"] = rules("Hi", "Hey");
+        file["base"]["root"]["modules"][0]["regex"] = rules("Hey", "Hello");
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":rules("\\.", "!")}, "lua":[]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        for index in [1, -1] {
+            let shown = page.show(index, &case["text"]).value;
+            assert_eq!((&shown["text"], shown.get("skipped")), (&json!("Hello!"), None), "{index}");
+        }
+        let context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
+            "totalMessages":page.messages.len(), "index":1, "nativeHistory":{"edits":[]}});
+        let text = crate::text_service::tests::display_text(&page.sessions, &page.access, json!({"context":context, "host":display_host(&expected()),
+            "text":"Hi.", "live":true, "scripts":{"regexExcluded":false, "displayRecovery":false, "pluginEditDisplay":0}}));
+        assert_eq!(text["step"]["text"], "Hello!", "{text}");
+
+        // What a text shows still counts for it.
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule("Hi", &image.repeat(4))]}, "lua":[]});
+        let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi."), &json!(["regex"])));
+    });
+}
+
 /// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
 #[test]
 fn rows_of_one_revision_read_the_records_once() {
@@ -586,7 +614,7 @@ fn a_listener_reads_the_greetings_the_conversation_does_not_show() {
 #[test]
 fn a_lorebook_too_long_to_print_is_reported() {
     on_stack(|| {
-        let lorebook = json!([lore_entry("entry", &"x".repeat(3 << 20))]);
+        let lorebook = json!([lore_entry("entry", &"x".repeat(4 << 20))]);
         for (text, rules, skipped, limited) in [("Hi.", vec![rule("Hi", "{{lorebook}}")], json!(["regex"]), true),
             ("Hi. {{lorebook}}", vec![], json!(["regex", "cbs"]), false)] {
             let case = json!({"index":1, "text":text, "character":{"globalLore":lorebook, "customscript":rules}, "lua":[]});
@@ -928,4 +956,167 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
     });
+}
+
+/// The rows of a chat that opens start at the same time, as the page starts them. Their scripts then run one after another.
+#[test]
+#[ignore]
+fn review_measure_rows_that_start_together() {
+    on_stack(|| {
+        let image = |kilobytes: usize| format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat(kilobytes * 1024 / 12));
+        let status = |name: &str| std::fs::read_to_string("/proc/self/status").ok().and_then(|status| status.lines()
+            .find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<usize>().ok())).unwrap_or(0) >> 10;
+        let data = json!("\"Good evening,\" she says.");
+        for (count, together) in [(8usize, false), (8, true), (50, false), (50, true), (120, false), (120, true)] {
+            let messages: Vec<Value> = (0..8).map(|index| json!({"role":"char", "chatId":format!("m{index}"), "data":data})).collect();
+            let rules: Vec<Value> = (0..count).map(|index| rule(&if index == 0 { "\"Good".to_owned() } else { format!("missing{index}") }, &format!("$&{}", image(1024)))).collect();
+            let page = Page::open(&json!({"stored":Value::Null, "messages":messages, "character":{"customscript":rules}, "lua":[]}));
+            drop(rules);
+            unsafe { libc::malloc_trim(0) };
+            let _ = std::fs::write("/proc/self/clear_refs", "5");
+            let before = status("VmRSS:");
+            let begin = |index: i64| {
+                let request = page.request(index, &data);
+                let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
+                start["session"].as_u64().unwrap_or_else(|| panic!("{start}")) as u32
+            };
+            let started = Instant::now();
+            let sessions: Vec<u32> = if together {
+                let barrier = std::sync::Barrier::new(4);
+                std::thread::scope(|scope| {
+                    let rows: Vec<_> = (0..4).map(|index| {
+                        let (barrier, begin) = (&barrier, &begin);
+                        std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || { barrier.wait(); begin(index) }).unwrap()
+                    }).collect();
+                    rows.into_iter().map(|row| row.join().unwrap()).collect()
+                })
+            } else { (0..4).map(begin).collect() };
+            let lists = {
+                let sessions_ = page.sessions.lock();
+                let mut lists: Vec<usize> = sessions.iter().map(|id| sessions_.waiting.get(id).map_or(0, |entry| match &entry.scripts {
+                    Scripts::Stored { records, .. } => records.history.as_ref().map_or(0, |history| Arc::as_ptr(&history.stored().rules()[0]) as *const () as usize),
+                    _ => 0,
+                })).collect();
+                lists.sort(); lists.dedup(); lists.len()
+            };
+            let waiting = status("VmRSS:");
+            let begun = started.elapsed().as_millis();
+            let mut times = Vec::new();
+            for session in sessions {
+                let one = Instant::now();
+                let ran = page.resume(session, page.run_scripts());
+                let step = &ran["step"]["value"];
+                assert!(step["skipped"].is_null() && step["text"].as_str().is_some_and(|text| text.contains("<img")), "{}", ran.to_string().chars().take(200).collect::<String>());
+                times.push(one.elapsed().as_millis());
+            }
+            println!("ROW {count} rules of 1 MB, four rows {}: {lists} sets of rules; starts {begun} ms, scripts {times:?} ms; resident {before} -> {waiting} MB waiting, peak {} MB",
+                if together { "at once" } else { "one by one" }, status("VmHWM:"));
+        }
+    });
+}
+
+/// Large texts of other kinds in one message, up to the HTML and the styles that the page asks for after it.
+#[test]
+#[ignore]
+fn review_measure_other_large_messages() {
+    on_stack(|| {
+        const MB: usize = 1 << 20;
+        let data = |seed: u64, length: usize| -> String {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            (0..length).map(|_| { state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(state >> 40) as usize % 64] as char }).collect()
+        };
+        let image = |seed: u64, length: usize| format!("<img src=\"data:image/png;base64,{}\">", data(seed, length));
+        let style = |seed: u64, length: usize| format!("<style>.a{seed} {{ background: url(data:image/png;base64,{}) }}</style>", data(seed, length));
+        let wrapped = |length: usize| { let all = data(5, length); all.as_bytes().chunks(76).map(|line| std::str::from_utf8(line).unwrap()).collect::<Vec<_>>().join("\n") };
+        let svg = |length: usize| "M10.5,20.5L30.25,40.75Z ".repeat(length / 24);
+        let mut forms: Vec<(String, Vec<String>)> = Vec::new();
+        for size in [2, 3, 4, 8, 12] {
+            forms.push((format!("base64 in lines, {size} MB"), vec![format!("<img src=\"data:image/png;base64,{}\">", wrapped(size * MB))]));
+            forms.push((format!("percent-encoded svg, {size} MB"), vec![format!("<img src=\"data:image/svg+xml,{}\">", "%3Cpath%20d%3D%22M1%22%2F%3E".repeat(size * MB / 27))]));
+            forms.push((format!("svg element, {size} MB"), vec![format!("<svg><path d=\"{}\"/></svg>", svg(size * MB))]));
+            forms.push((format!("images of 3,000 characters, {size} MB"), vec![(0..size * MB / 3000).map(|index| image(index as u64, 3000)).collect()]));
+        }
+        for size in [8, 12, 13, 14, 15, 16, 18, 20] { forms.push((format!("one style, {size} MB"), vec![style(1, size * MB)])); }
+        for size in [4, 6, 7, 8] { forms.push((format!("two styles of {size} MB"), vec![style(1, size * MB), style(2, size * MB)])); }
+        for size in [4, 6, 7] { forms.push((format!("a style and an image of {size} MB"), vec![style(1, size * MB), image(2, size * MB)])); }
+        for size in [8, 12, 15] {
+            forms.push((format!("Markdown image, {size} MB"), vec![format!("![a](data:image/png;base64,{})", data(1, size * MB))]));
+            forms.push((format!("code, {size} MB"), vec![format!("\n\n```\n{}\n```\n\n", data(1, size * MB))]));
+        }
+        for (count, size) in [(14, 1), (15, 1), (3, 5), (2, 7), (1, 15), (1, 16), (1, 18)] { forms.push((format!("{count} images of {size} MB"), (0..count).map(|index| image(index, size as usize * MB)).collect())); }
+        forms.push(("the same image twice, 7 MB".into(), vec![image(1, 7 * MB), image(1, 7 * MB)]));
+        forms.push(("runs that differ in case, 5 MB".into(), vec![image(1, 5 * MB), format!("<b title=\"{}\">", data(1, 5 * MB).to_ascii_uppercase())]));
+        let text = json!(format!("\"Good evening,\" she **says**.\n\n{}", "The rain goes on and on. ".repeat(150)));
+        for (name, outputs) in forms {
+            let rules: Vec<Value> = outputs.iter().map(|output| rule("\"Good", &format!("$&{output}"))).collect();
+            let page = Page::open(&json!({"index":3, "text":text, "stored":Value::Null, "character":{"customscript":rules}, "lua":[]}));
+            drop(rules);
+            let started = Instant::now();
+            let start = wire(&page.sessions.start_with(page.request(3, &text), |context, budget| page.sessions.load(context, &page.access, budget)));
+            let Some(session) = start["session"].as_u64().map(|id| id as u32) else { println!("ROW {name}: no start {}", start.to_string().chars().take(120).collect::<String>()); continue };
+            let ran = page.resume(session, page.run_scripts());
+            let step = &ran["step"]["value"];
+            let left = step["skipped"].to_string();
+            let mut done = page.resume(session, json!({"kind":"scripts", "text":step["text"]}));
+            while done["step"]["kind"] == "highlights" {
+                let values: Vec<Value> = done["step"]["blocks"].as_array().unwrap().iter().map(|_| Value::Null).collect();
+                done = page.resume(session, json!({"kind":"highlights", "values":values}));
+            }
+            let html = done["step"]["html"].as_str().unwrap_or("");
+            let payloads: Vec<WireText> = html.split("<risu-style>").skip(1).map(|rest| WireText::Text(rest.split("</risu-style>").next().unwrap().to_owned())).collect();
+            let wanted: usize = payloads.iter().map(|payload| match payload { WireText::Text(text) => text.len(), WireText::Units { u } => u.len() }).sum();
+            let styles = if payloads.is_empty() { "none".to_owned() } else {
+                match page.sessions.session_styles(session, &payloads, false) {
+                    None => "REFUSED".to_owned(),
+                    Some(batch) => { let batch = serde_json::to_string(&batch).unwrap(); format!("{} KB of {} KB", batch.len() >> 10, wanted / 2 >> 10) }
+                }
+            };
+            println!("ROW {name}: rules left out {left}, HTML {} KB{}{}, styles {styles}, {} ms", html.len() >> 10,
+                if html.contains("<strong>") || html.contains("<b>") || html.contains("<p>") { " with formatting" } else { "" },
+                if html.is_empty() { format!(" FAILED {}", done.to_string().chars().take(90).collect::<String>()) } else { String::new() }, started.elapsed().as_millis());
+            page.sessions.cancel(session);
+        }
+    });
+}
+
+/// Rows of two chats that start, are cancelled and prepare on many threads while the page loads again and records are let go.
+#[test]
+#[ignore]
+fn review_rows_under_stress() {
+    let rules: Vec<Value> = (0..60).map(|index| rule(&format!("missing{index}"), &"x".repeat(4000))).chain([rule("Good", "$& day")]).collect();
+    let data = json!("Good evening");
+    let messages: Vec<Value> = (0..8).map(|index| json!({"role":"char", "chatId":format!("m{index}"), "data":data})).collect();
+    let page = Page::open(&json!({"stored":Value::Null, "messages":messages, "character":{"customscript":rules}, "lua":[]}));
+    let (shown, stopped, slowest) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), Mutex::new(0u128));
+    let until = Instant::now() + Duration::from_secs(20);
+    std::thread::scope(|scope| {
+        for thread in 0..4u64 {
+            let (page, data, shown, stopped, slowest) = (&page, &data, &shown, &stopped, &slowest);
+            std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(scope, move || {
+                let mut round = thread;
+                while Instant::now() < until {
+                    round += 4;
+                    let started = Instant::now();
+                    let start = wire(&page.sessions.start_with(page.request((round % 8) as i64, data), |context, budget| page.sessions.load(context, &page.access, budget)));
+                    let Some(session) = start["session"].as_u64() else { stopped.fetch_add(1, Ordering::Relaxed); continue };
+                    if round % 5 == 0 { page.sessions.cancel(session as u32); stopped.fetch_add(1, Ordering::Relaxed); continue; }
+                    let ran = page.resume(session as u32, page.run_scripts());
+                    match ran["step"]["value"]["text"].as_str() {
+                        Some(text) => { assert_eq!(text, "Good day evening"); shown.fetch_add(1, Ordering::Relaxed); }
+                        None => { stopped.fetch_add(1, Ordering::Relaxed); }
+                    }
+                    page.sessions.cancel(session as u32);
+                    let mut slowest = slowest.lock().unwrap();
+                    *slowest = (*slowest).max(started.elapsed().as_millis());
+                }
+            }).unwrap();
+        }
+        let page = &page;
+        scope.spawn(move || while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(3));
+            page.sessions.release_kept_records();
+        });
+    });
+    println!("PROBE stress: shown {}, stopped {}, slowest {} ms", shown.into_inner(), stopped.into_inner(), slowest.into_inner().unwrap());
 }

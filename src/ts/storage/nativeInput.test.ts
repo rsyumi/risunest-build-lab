@@ -171,10 +171,14 @@ describe('runNativeInput', () => {
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
     })
 
-    it('tells the user that a limit left an input rule out of the stored row', async () => {
+    it.each(['goes on', 'was stopped meanwhile'])('tells the user that a limit left an input rule out of the stored row when the send %s', async send => {
         const { store, runtime } = await inputRuntime()
-        native.invoke.mockImplementation(async (_command, { request }) => ({ ...await commitInput(store, request), regexTimeoutNotice: true }))
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
+        const stop = new AbortController()
+        native.invoke.mockImplementation(async (_command, { request }) => {
+            if (send === 'was stopped meanwhile') stop.abort()
+            return { ...await commitInput(store, request), regexTimeoutNotice: true }
+        })
+        await expect(runNativeInput(runtime, { ...SUBMIT, generation: generation(stop.signal) })).resolves.toEqual({ kind: 'stored' })
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
     })
 

@@ -9,7 +9,7 @@ import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoord
 import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, isUneditedCharacter, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isArchivedCharacter, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { isMemberRootField, rootDraft, type RootEntries } from './entryBaselines'
+import { rootDraft, type RootEntries } from './entryBaselines'
 import { fillShownBaseline, fillShownDetail, isUnusedFirstChat, restoreShownDefaults } from './shownDefaults'
 import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
@@ -80,15 +80,6 @@ export interface ReceiveProjectionScope {
     messages: Map<string, Set<string>>
 }
 
-/** The plain root fields that the store changed after a revision, or null when it cannot name them. */
-async function readStoredRootFieldChanges(reader: PersistentRevisionReader, afterRevision: number): Promise<Set<string> | null> {
-    try {
-        const changes = await reader.readWorkingSetRootChanges?.(afterRevision, CONTENT_CHANGE_PAGE_LIMIT)
-        if (!changes || changes.some(([kind]) => kind === 'root')) return null
-        return new Set(changes.flatMap(([, field]) => field ?? []))
-    } catch { return null }
-}
-
 /** Keys needed to merge the current stored state after a receive outlives its original revision. */
 export async function readLwwReceiveRebaseKeys(
     database: Database, baseline: LwwWorkingSetBaseline, reader: PersistentRevisionReader, afterRevision: number, forceCurrentState = false,
@@ -116,11 +107,8 @@ export async function readLwwReceiveRebaseKeys(
     }
     if (!changes || scope?.root || changes.some(key => key.kind === 'root' || key.kind === 'owner' && key.key1 !== 'character-additional-assets')) {
         const remote = (await reader.readRoot()).value
-        const mutations = diffFields(['root'], baseline.root, remote).map(({ key }) => ({ key, name: (JSON.parse(key) as string[])[1] }))
-        // The baseline also holds what the page put in place of a stored value, such as the selection after a deleted
-        // preset. That difference is no received change, and applying it would move the selection.
-        const stored = mutations.some(({ name }) => !isMemberRootField(name)) ? await readStoredRootFieldChanges(reader, afterRevision) : null
-        for (const { key, name } of mutations) {
+        for (const mutation of diffFields(['root'], baseline.root, remote)) {
+            const name = (JSON.parse(mutation.key) as string[])[1]
             const before = (baseline.root as unknown as Record<string, unknown>)[name]
             const after = (remote as unknown as Record<string, unknown>)[name]
             if (recordCollections.has(name)) {
@@ -139,7 +127,7 @@ export async function readLwwReceiveRebaseKeys(
                     const field = (JSON.parse(value.key) as string[])[0]
                     add(name === 'protectedPresetValues' ? 'preset-protected' : field.startsWith('toggle_') ? 'toggle' : 'variable', field)
                 }
-            } else if (!stored || stored.has(name)) keys.add(key)
+            } else keys.add(mutation.key)
         }
     }
     const liveCharacters = new Map(database.characters.map(value => [value.chaId, value]))
