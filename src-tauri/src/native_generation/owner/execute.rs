@@ -290,7 +290,7 @@ impl<'a> RequestEdit<'a> {
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
         let raw = self.take_raw().map_err(input_error)?;
-        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, &self.context.budget, &self.context.cancel)
+        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, self.context.cancel.clone())
             .await.map_err(EditFailure::Trigger)?;
         let budget = &self.context.budget;
         budget.check().map_err(input_error)?;
@@ -345,14 +345,15 @@ impl CheckpointSink {
 
         let mut raw = edit.take_raw().map_err(input_error)?;
         let cancel = self.cancel.clone();
-        let worker = super::request_triggers::worker_budget(budget, &cancel).map_err(input_error)?;
         let current = Box::new(current);
         let (transformed, conversation) = self.response_worker(move || {
             if cancel.is_cancelled() { return Err(Refusal::Cancelled); }
+            let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
+                .map_err(|error| owner_response::stage_error(error.into()))?;
             let runtime = super::rng::RunEntropy::new(&response.draws());
-            let rules = Rules::capture(&current, RequestView::default(), &worker).map_err(owner_response::stage_error)?;
+            let rules = Rules::capture(&current, RequestView::default(), &budget).map_err(owner_response::stage_error)?;
             if let Some(rules) = rules.map(|rules| rules.with_limits(Some(response.output_limits()))) {
-                rules.apply(&mut raw, runtime, &worker).map_err(owner_response::stage_error)?;
+                rules.apply(&mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
             }
             Ok((raw, current.history.conversation))
         }).await.map_err(BeforeFailure::Trigger)?;

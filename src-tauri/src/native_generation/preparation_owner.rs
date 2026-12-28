@@ -6,7 +6,7 @@ use super::{
     memory_retrieval::local_chat,
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
-    owner::{HypaProgress, HypaProgressSink, OwnerHost, OwnerLimits},
+    owner::{HypaProgress, HypaProgressSink, OwnerHost},
     lua_admission::{self, LuaRecords},
     lua_models::ModelHost,
     prepare::{self, AdmissionStage, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
@@ -14,7 +14,7 @@ use super::{
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Limits, OwnedVec, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, LuaMode, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, OwnedVec, Text, Value};
 use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
@@ -32,12 +32,6 @@ fn operation_slots() -> Arc<Semaphore> {
 
 pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
     Operation::new_with_liveness(operation_slots(), prepare::PREPARATION_LIMITS, live)
-}
-
-/// For the model request of a script, which may be as large as every other request.
-pub(super) fn admit_request() -> Result<Operation, Failure> {
-    let Limits { max_json_bytes, max_text_units, .. } = OwnerLimits::production().compat;
-    Operation::new(operation_slots(), Limits { max_json_bytes, max_text_units, ..prepare::PREPARATION_LIMITS })
 }
 
 pub(super) fn admit_tool(budget: &Budget) -> Result<Operation, Failure> {
