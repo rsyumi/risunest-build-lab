@@ -18,7 +18,7 @@ pub(crate) struct PreparedScan {
 impl PersistentStore {
     pub(crate) fn prepare_gallery_scan(&mut self, expected_revision: i64) -> StoreResult<(ScanStatus, PreparedScan)> {
         let inventory = self.active_readers.defer_asset_inventory();
-        let (_, reader) = snapshot::acquire_revision(&self.database_path, expected_revision, Arc::clone(&self.active_readers))?;
+        let (_, reader) = snapshot::acquire_revision(&self.database_path, Some(expected_revision), Arc::clone(&self.active_readers))?;
         self.gallery_generation(&reader.target.generation);
         if self.gallery.scan.lock().unwrap_or_else(|e| e.into_inner()).status.as_ref().is_some_and(|status| status.state == "running") { return Err(invalid("attachment usage scan is already running")); }
         let device = snapshot::collect_device_plugin_asset_roots(self).ok();

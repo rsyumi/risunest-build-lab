@@ -108,7 +108,7 @@ export const advancedSettingsItems: SettingItem[] = [
         options: {
             selectOptions: [
                 { value: 'webp', labelKey: 'risuNest.inlay.formatWebp' },
-                { value: 'jpeg', labelKey: 'risuNest.inlay.formatJpeg' },
+                { value: 'jpeg', label: 'JPEG' },
                 { value: 'png', labelKey: 'risuNest.inlay.formatPng' },
                 { value: 'original', labelKey: 'risuNest.inlay.formatOriginal' }
             ]
@@ -290,7 +290,7 @@ export const advancedSettingsItems: SettingItem[] = [
     // Unrecommended Extra (Condition: showUnrecommended)
     {
         id: 'adv.plainFetch', type: 'check', labelKey: 'forcePlainFetch', bindKey: 'usePlainFetch',
-        condition: (ctx) => ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
+        condition: (ctx) => !isTauri && ctx.db.showUnrecommended, helpKey: 'forcePlainFetch', helpUnrecommended: true, classes: 'mt-4'
     },
     {
         id: 'adv.depTrig', type: 'check', labelKey: 'showDeprecatedTriggerV1', bindKey: 'showDeprecatedTriggerV1',

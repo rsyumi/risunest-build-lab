@@ -17,12 +17,15 @@ export interface LogBody { observedBytes: number; capturedBytes: number; binary:
 export interface LogMessage { method: string | null; url: string; status: number | null; headers: LogHeader[]; body: LogBody }
 export interface NetworkLogRecord {
     operationId?: string | null
+    /** The generation ID of the chat reply the request was sent for. */
+    replyId?: string | null
     id: string; source: string; startedAt: number; elapsedMs: number; retained: boolean; headerMasking: boolean
     state: string; captureError: string | null; request: LogMessage; response: LogMessage
     streamKind: 'sse' | 'websocket' | null; eventBytes: number
 }
 export interface NetworkLogItem {
     operationId?: string | null
+    replyId?: string | null
     id: string; source: string; startedAt: number; elapsedMs: number; retained: boolean; method: string; url: string
     status: number | null; state: string; capturedBytes: number; incomplete: boolean; streamKind: string | null
 }
@@ -42,10 +45,12 @@ export interface LogBodyPage { text: string; offset: number; nextOffset: number;
 export interface LogObservation { elapsedMs: number; side: LogSide; offset: number; length: number; kind: string }
 /** `next` is the position the following SSE page passes back as `from`. */
 export interface LogArrivals { times: (number | null)[]; next: number }
+/** `any` lists every request, `all` those sent for chat replies, and `one` those of the reply with that generation ID. */
+export type LogReplies = 'any' | 'all' | { one: string }
 export type LogOperation =
     | { op: 'settings' }
     | { op: 'configure'; settings: NetworkLogSettings }
-    | { op: 'list'; query: { retained: boolean; search: string; status: string; offset: number } }
+    | { op: 'list'; query: { retained: boolean; search: string; status: string; offset: number; replies?: LogReplies } }
     | { op: 'detail' | 'retain' | 'delete'; id: string }
     | { op: 'body'; id: string; side: LogSide; offset: number; length?: number; hex?: boolean }
     | { op: 'events'; id: string; offset: number }
@@ -53,6 +58,27 @@ export type LogOperation =
     | { op: 'copy'; id: string; side: LogSide }
     | { op: 'export'; id: string; destination?: string }
 export function networkLog<T>(request: LogOperation): Promise<T> { return invoke<T>('network_log_command', { request }) }
+
+const PLUGIN_LOG_ENTRIES = 20
+const PLUGIN_LOG_BYTES = 8_000_000
+
+/** The newest recorded requests of chat replies, as `getFetchLogs` returns them to a plugin. Empty while recording is off. */
+export async function chatFetchLogs() {
+    const { enabled } = await networkLog<NetworkLogSettings>({ op: 'settings' })
+    if (!enabled) return []
+    const { items } = await networkLog<NetworkLogListing>({ op: 'list', query: { retained: false, search: '', status: 'all', offset: 0, replies: 'all' } })
+    // A body that is binary or too large to hand over whole is left empty.
+    const text = (id: string, side: LogSide) => networkLog<string>({ op: 'copy', id, side }).catch(() => '')
+    const logs: { url: string; body: string; status?: number; response: string; timestamp: number }[] = []
+    let bytes = 0
+    for (const { id, url, status, startedAt, capturedBytes } of items.slice(0, PLUGIN_LOG_ENTRIES)) {
+        bytes += capturedBytes
+        if (logs.length > 0 && bytes > PLUGIN_LOG_BYTES) break
+        const { origin, pathname } = new URL(url)
+        logs.push({ url: origin + pathname, body: await text(id, 'request'), status: status ?? undefined, response: await text(id, 'response'), timestamp: startedAt })
+    }
+    return logs
+}
 
 export function logSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`

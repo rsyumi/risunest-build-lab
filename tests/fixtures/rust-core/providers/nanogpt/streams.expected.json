@@ -1,0 +1,885 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
+  "fixtureSha256": "c355bfdb8101c1050b46473c1c7c489dc327d3691259c773279e480e5753bca3",
+  "tsSourceSha256": {
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
+    "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
+    "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
+    "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
+    "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "content",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Synthetic"
+            },
+            {
+              "0": "Synthetic answer."
+            },
+            {
+              "0": "Synthetic answer."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "subscription-provider",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/subscription/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Provider",
+                "stream-provider"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Subscribed."
+            },
+            {
+              "0": "Subscribed."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reasoning",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "<Thoughts>\nThinking.\n</Thoughts>\n"
+            },
+            {
+              "0": "<Thoughts>\nThinking.\n</Thoughts>\nAnswer."
+            },
+            {
+              "0": "<Thoughts>\nThinking.\n</Thoughts>\nAnswer."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-split",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Split."
+            },
+            {
+              "0": "Split."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unicode-byte-split",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "😀"
+            },
+            {
+              "0": "😀"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "empty",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "malformed-event-ignored",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Valid."
+            },
+            {
+              "0": "Valid."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "non-success-status",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "fail",
+          "result": "Synthetic rate limit."
+        }
+      }
+    },
+    {
+      "id": "wrong-content-type",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "fail",
+          "result": "{\"error\":\"Synthetic content type.\"}"
+        }
+      }
+    },
+    {
+      "id": "extract-json",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"format\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}}},\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Synthetic stream."
+            },
+            {
+              "0": "Synthetic stream."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "multigen-stays-single",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Only."
+            },
+            {
+              "0": "Only."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "tool-round",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/subscription/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Provider",
+                "tool-provider"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Synthetic lookup.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          },
+          {
+            "url": "https://nano-gpt.com/api/subscription/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "X-Provider",
+                "tool-provider"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"synthetic-call\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"query\\\":\\\"synthetic\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic stream tool.\",\"tool_call_id\":\"synthetic-call\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"Synthetic lookup.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}}]}"
+          }
+        ],
+        "toolCalls": [
+          {
+            "name": "lookup",
+            "args": {
+              "query": "synthetic"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": ""
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "Final."
+            },
+            {
+              "0": "Final."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-carriage-returns",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "One."
+            },
+            {
+              "0": "One. Two."
+            },
+            {
+              "0": "One. Two."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "event-unfinished-at-the-end",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "One."
+            },
+            {
+              "0": "One. Two."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finish-reason",
+      "result": {
+        "model": {
+          "id": "nanogpt",
+          "internalID": "nanogpt",
+          "format": 20,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasImageInput",
+            "hasStreaming",
+            "OAICompletionTokens"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 15,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://nano-gpt.com/api/v1/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Authorization",
+                "Bearer sk-synthetic-nano"
+              ],
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"model\":\"synthetic/model\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic system.\"},{\"role\":\"user\",\"content\":\"Synthetic question.\"}],\"stream\":true,\"max_completion_tokens\":300,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Cut"
+            },
+            {
+              "0": "Cut",
+              "__finish_reason": "length"
+            },
+            {
+              "0": "Cut",
+              "__finish_reason": "length"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
