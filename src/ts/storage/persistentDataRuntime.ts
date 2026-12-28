@@ -20,7 +20,7 @@ import {
 } from './nativeGenerationGuard'
 import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
+import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
@@ -157,8 +157,13 @@ export function capturePersistentRoot(database: Database): RootDatabase {
     if (isTauri) delete root.account
     const presetId = database.botPresets?.[database.botPresetsId]?.['id']
     const personaId = database.personas?.[database.selectedPersona]?.id
-    return { ...root, botPresetsId: typeof presetId === 'string' ? presetId : root.botPresetsId,
-        selectedPersona: typeof personaId === 'string' ? personaId : root.selectedPersona }
+    const appearancePresetId = database.appearancePresets?.[database.appearancePresetId]?.id
+    return {
+        ...root,
+        botPresetsId: typeof presetId === 'string' ? presetId : root.botPresetsId,
+        selectedPersona: typeof personaId === 'string' ? personaId : root.selectedPersona,
+        appearancePresetId: typeof appearancePresetId === 'string' ? appearancePresetId : root.appearancePresetId,
+    }
 }
 
 export function capturePersistentPluginStorage(
@@ -734,9 +739,7 @@ export interface PersistentDataRuntime {
     /** Waits until no native generation runs in the conversation. */
     waitForNativeGenerationTarget(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
     /** Resolves once native tried to settle a send that an ended process left in the conversation, and could not. */
-    waitForStalledNativeRecovery(target: NativeGenerationGuardTarget): Promise<StalledNativeSend>
-    /** What native last said about such a send in the conversation. */
-    getStalledNativeSend(target: NativeGenerationGuardTarget): StalledNativeSend | undefined
+    waitForStalledNativeRecovery(target: NativeGenerationGuardTarget): Promise<'stalled'>
     /** Adopts what a native generation in the conversation stored so far. Never call it inside the save queue. */
     adoptNativeTargetCommits(target: NativeGenerationGuardTarget): Promise<NativeGenerationHoldOutcome>
 }
@@ -900,7 +903,7 @@ export function createPersistentDataRuntime(
         unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
-        stalled?: { reached: Promise<StalledNativeSend>; report(outcome: StalledNativeSend): void; outcome?: StalledNativeSend; replaced?: boolean }
+        stalled?: { reached: Promise<'stalled'>; report(): void; replaced?: boolean }
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /** The reply that the last ticket of each conversation stored. */
@@ -1688,12 +1691,8 @@ export function createPersistentDataRuntime(
         const record = nativeTickets.get(id)!
         if (newlyFollowed) record.restored = 'following'
         if (newlyFollowed && initial.recovering) {
-            let resolve!: (outcome: StalledNativeSend) => void
-            const reached = new Promise<StalledNativeSend>(resolved => { resolve = resolved })
-            record.stalled = { reached, report(outcome) {
-                this.outcome = outcome
-                resolve(outcome)
-            } }
+            let report!: () => void
+            record.stalled = { reached: new Promise(resolve => { report = () => resolve('stalled') }), report }
         }
         const page = newlyFollowed && port ? dependencies.restoreGeneration?.(() => {
             void port.cancel(initial.ticket, 'user', { onScreen: dependencies.isNativeLiveReplyOnScreen?.(record.target) }).catch(error => dependencies.onBackgroundError?.(error))
@@ -1787,7 +1786,7 @@ export function createPersistentDataRuntime(
                     status = await requireNativePort().status(status.ticket, waitMs)
                     waitMs = NATIVE_GENERATION_STATUS_WAIT_MS
                     failures = 0
-                    if (status.recovering) record.stalled?.report(status.replyKept ? 'stalled-reply' : 'stalled')
+                    if (status.recovering) record.stalled?.report()
                 } catch (error) {
                     if (!(error instanceof NativeGenerationUnknownTicketError) && ++failures < nativeRetryAttempts) {
                         await waitForNativeRetry(failures - 1)
@@ -1811,9 +1810,6 @@ export function createPersistentDataRuntime(
         })
         return startup
     }
-    const stalledNativeSends = ({ characterId, conversationId }: NativeGenerationGuardTarget) => [...nativeTickets.values()]
-        .filter(({ target }) => target.characterId === characterId && target.conversationId === conversationId)
-        .flatMap(({ stalled }) => stalled ? [stalled] : [])
     const followStalledNativeGeneration = (status: NativeGenerationRouteStatus) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
         if (!record || !status.recovering) return
@@ -2639,6 +2635,7 @@ export function createPersistentDataRuntime(
         }))]
         const rootValue = (field: string) => captureEntryValue(field, (database as unknown as Record<string, unknown>)[field])
         let rootBefore: unknown[] = []
+        let derivedKeys: string[] = []
         const receivedPlugins = localIntent ? [] : [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, collection, name] = JSON.parse(key) as string[]
             return kind === 'record' && collection === 'plugins' ? [name] : []
@@ -2652,6 +2649,9 @@ export function createPersistentDataRuntime(
         let receivedPublication = false
         const notifyReceivedChanges = () => {
             const changedRootFields = new Set(rootFields.filter((field, index) => !sameEntryValue(rootValue(field), rootBefore[index])))
+            for (const key of derivedKeys) {
+                if (!rootFields.includes(key)) changedRootFields.add(key)
+            }
             if (changedRootFields.size > 0) {
                 try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
                 catch (error) { logBackgroundError(error) }
@@ -2848,7 +2848,8 @@ export function createPersistentDataRuntime(
                 dependencies.state.afterRemoteApply?.()
                 const afterDerive = captureLiveRootEntries()
                 // A field the derive changed holds a stored value, not an edit to save again.
-                for (const key of changedRootKeys(beforeDerive, afterDerive)) {
+                derivedKeys = changedRootKeys(beforeDerive, afterDerive)
+                for (const key of derivedKeys) {
                     const root = projectionBaseline.root as unknown as Record<string, unknown>
                     if (afterDerive.has(key)) root[key] = afterDerive.get(key)
                     else delete root[key]
@@ -3430,13 +3431,17 @@ export function createPersistentDataRuntime(
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
         const known = coordinator.capturePersistentBaselineEntries()
-        const names = ['botPresetsId', ...new Set(Object.values(protectedPresetGroups))] as (keyof PersistentRoot)[]
-        const { fields, orders } = await readRootSelection(reader, { fields: names, orders: ['personas'] })
-        const { botPresetsId, ...flags } = Object.fromEntries(names.filter((name) => !canonicalValuesEqual(fields[name], known.get(name))).map((name) => [name, fields[name]]))
+        const names = ['botPresetsId', 'appearancePresetId', ...new Set(Object.values(protectedPresetGroups))] as (keyof PersistentRoot)[]
+        const { fields, orders } = await readRootSelection(reader, { fields: names, orders: ['personas', 'appearancePresets'] })
+        const { botPresetsId, appearancePresetId, ...flags } = Object.fromEntries(names.filter((name) => !canonicalValuesEqual(fields[name], known.get(name))).map((name) => [name, fields[name]]))
         const personaIds = (known.get('personas') as Database['personas'] | undefined)?.map((persona) => persona.id)
+        const storedAppearanceIds = orders.appearancePresets ?? []
+        const knownAppearanceIds = (known.get('appearancePresets') as Database['appearancePresets'] | undefined)?.map((preset) => preset.id) ?? []
         return {
             presetId: typeof botPresetsId === 'string' ? botPresetsId : undefined,
             personaIds: canonicalValuesEqual(orders.personas, personaIds) ? undefined : orders.personas,
+            appearancePresetId: typeof appearancePresetId === 'string' ? appearancePresetId : undefined,
+            appearancePresetIds: canonicalValuesEqual(storedAppearanceIds, knownAppearanceIds) ? undefined : storedAppearanceIds,
             flags,
         }
     }
@@ -3621,15 +3626,23 @@ export function createPersistentDataRuntime(
                 // A field that belongs to the selected preset is stored there.
                 const read = [{ key: JSON.stringify(['root', field]), type: 'delete' as const }]
                 const [{ key }] = translatePersistentRootUnitIntents(read, elsewhere)
-                const moved = key !== translatePersistentRootUnitIntents(read)[0].key || field === 'selectedPersona' && elsewhere.personaIds
+                const moved = key !== translatePersistentRootUnitIntents(read)[0].key
+                    || (field === 'selectedPersona' && elsewhere.personaIds)
                 const [kind, id, name = field] = JSON.parse(key) as string[]
                 const [stored, before] = (kind === 'preset'
                     ? [(await reader.readPreset(id))?.value, coordinator.capturePresetRecordBaseline().find((preset) => preset['id'] === id)]
-                    : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
-                    : [root, known]) as (Record<string, unknown> | undefined)[]
+                    : kind === 'appearance-preset'
+                        ? [
+                            (await readRootSelection(reader, { members: { appearancePresets: [id] } })).members.appearancePresets[id],
+                            (known.appearancePresets as Database['appearancePresets'] | undefined)?.find((preset) => preset.id === id),
+                        ]
+                        : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
+                        : [root, known]) as (Record<string, unknown> | undefined)[]
                 if (!moved && (!stored || !before || !Object.hasOwn(stored, name) || canonicalValuesEqual(stored[name], before[name]))) continue
                 const value = stored?.[name]
-                changed[field] = field === 'selectedPersona' && typeof value === 'string' ? Math.max(0, orders.personas?.indexOf(value) ?? 0) : value
+                changed[field] = field === 'selectedPersona' && typeof value === 'string'
+                    ? Math.max(0, orders.personas?.indexOf(value) ?? 0)
+                    : value
             }
             return changed
         },
@@ -4161,8 +4174,9 @@ export function createPersistentDataRuntime(
         waitForNativeGenerationTarget: ({ characterId, conversationId }) => nativeGuard.holdConflict([
             { kind: 'conversation', key1: characterId, key2: conversationId },
         ])?.settled ?? Promise.resolve('released'),
-        waitForStalledNativeRecovery: target => Promise.race(stalledNativeSends(target).map(({ reached }) => reached)),
-        getStalledNativeSend: target => stalledNativeSends(target)[0]?.outcome,
+        waitForStalledNativeRecovery: ({ characterId, conversationId }) => Promise.race([...nativeTickets.values()]
+            .filter(({ target }) => target.characterId === characterId && target.conversationId === conversationId)
+            .flatMap(({ stalled }) => stalled ? [stalled.reached] : [])),
         async adoptNativeTargetCommits({ characterId, conversationId }) {
             const adopting = nativeGuard.holdWrite({ conversations: [{ type: 'replace-range', characterId, conversationId }] })
             if (adopting && await adopting.settled === 'fenced') return 'fenced'

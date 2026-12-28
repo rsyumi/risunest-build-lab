@@ -8,6 +8,7 @@
 //! `StageError::Unsupported(name)`, so the owner runs the TS mapping instead; an error TS raises on purpose is
 //! `StageError::Invalid(name)`. A mapping returns before any output either way.
 
+pub mod appearance;
 pub mod card_export;
 pub mod card_import;
 mod charbook;

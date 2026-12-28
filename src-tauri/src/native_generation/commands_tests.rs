@@ -2532,9 +2532,7 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     "#), json!({"comment":"named","type":"manual","conditions":[],
         "effect":[{"type":"triggerlua","code":"function named(id) error('Synthetic named failure.') end"}]}),
         json!({"comment":"","type":"start","conditions":[],"effect":[{"type":"v2RunTrigger","target":"named","indent":0}]})]});
-    let root = json!({"enabledModules":["failing"],"modules":[{"id":"failing","name":"Synthetic module","trigger":[
-        card(r#"listenEdit("editRequest", function() error("Synthetic module failure.") end)"#)]}]});
-    let harness = setup_character(&server.origin, root, None, character);
+    let harness = setup_character(&server.origin, json!({}), None, character);
     let revision = harness.revision();
     let initial = harness.conversation();
     let ticket = harness.reserve().await;
@@ -2548,9 +2546,8 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     let issued = harness.issued(&ticket).await;
     assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
     let shown = serde_json::to_value(&issued).unwrap();
-    assert_eq!(shown["luaRequestNotice"], json!({"errors":[
-        {"script":"Synthetic character","message":"[string \"...\"]:4: Synthetic request listener failure."},
-        {"script":"Synthetic module","message":"[string \"...\"]:1: Synthetic module failure."}]}));
+    assert_eq!(shown["luaRequestNotice"],
+        json!({"kind":"error","message":"[string \"...\"]:4: Synthetic request listener failure."}));
     assert_eq!(shown["toolAlerts"], json!(["Lua (start)\n[string \"...\"]:7: Synthetic start failure.",
         "Lua (named)\n[string \"...\"]:1: Synthetic named failure."]));
     assert!(issued.failure.is_none());
@@ -6076,7 +6073,7 @@ async fn command_restart_after_issued_reports_interrupted_and_never_redispatches
             let status = &active[0];
             assert_eq!((&status.ticket, &status.phase, status.dispatch, status.output),
                 (&ticket, &Phase::Running, RouteDispatch::Issued, RouteOutput::None));
-            assert!(status.recovering && !status.reply_kept && !status.streaming);
+            assert!(status.recovering && !status.streaming);
             assert_eq!(with_store(app.state(), |store| store.revision()).unwrap(), revision);
         }
         let status = commands::status(app.handle().clone(), ticket.clone(), None).await.unwrap();
@@ -6192,7 +6189,7 @@ async fn a_preparation_that_cannot_be_stored_holds_only_its_own_chat_while_the_p
     refuse_messages(&harness);
     let _ = bounded(commands::execute(harness.handle(), ticket.clone())).await;
     let status = harness.wait_until(&ticket, |status| status.recovering).await;
-    assert_eq!((&status.phase, status.dispatch, status.pending_commit, status.reply_kept), (&Phase::Running, RouteDispatch::None, true, false));
+    assert_eq!((&status.phase, status.dispatch, status.pending_commit), (&Phase::Running, RouteDispatch::None, true));
     assert_eq!(server.requests(), 0);
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((proof.at, proof.output_message_id.clone()), ("preparing", None));
@@ -6227,8 +6224,8 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
             told = read(&status).await.unwrap();
         }
         let _ = bounded(execute).await.unwrap();
-        assert_eq!((&status.phase, status.pending_commit, status.output, status.streaming, status.reply_kept),
-            (&Phase::Running, true, RouteOutput::Unavailable, false, true), "{streaming}");
+        assert_eq!((&status.phase, status.pending_commit, status.output, status.streaming),
+            (&Phase::Running, true, RouteOutput::Unavailable, false), "{streaming}");
         // A page that has not seen this yet is told at once.
         let seen = json!({"phase":"running", "dispatch":"issued", "checkpoint":status.checkpoint, "committedRevision":status.committed_revision,
             "pendingCommit":true, "preparationReady":true, "output":"unavailable", "cancelDecision":null,
