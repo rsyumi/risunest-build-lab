@@ -634,7 +634,7 @@ impl PersistentStore {
         super::portable_validation::validate_records(source, probe)?;
         let stage = self.replace_begin()?;
         let result = (|| -> StoreResult<()> {
-            let transaction = self.connection.transaction()?;
+            let transaction = crate::sqlite_open::write_transaction(&self.connection)?;
             let staging = stage.staging_id.as_str();
             let mut expected = Vec::with_capacity(TABLES.len());
             for table in TABLES {

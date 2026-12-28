@@ -928,7 +928,8 @@ export interface PersistentMutationToken {
 }
 
 export class PersistentMutationFencedError extends Error {
-    constructor() {
+    /** `replacing` tells a refusal that lasts only until the replacement is done. */
+    constructor(readonly replacing = false) {
         super('A destructive persistent replacement is active')
         this.name = 'PersistentMutationFencedError'
     }
@@ -1117,6 +1118,7 @@ export class SaveCoordinator {
     /** Whether the working set holds a change that a fence refused to count. */
     private changedDuringFence = false
     private publishAfterFenceRelease = false
+    private readonly afterFenceRelease: (() => void)[] = []
     private pendingByteCount = 0
     private debounceHandle: unknown
     private readonly operationMutex = new Mutex()
@@ -1148,6 +1150,7 @@ export class SaveCoordinator {
         owner: symbol
         state: 'acquiring' | 'held'
         blockedPrePublicationDirty: boolean
+        refresh?: true
         refreshBaseline?: CapturedState
     } | null = null
     private get destructiveReplacementFence() {
@@ -1215,6 +1218,10 @@ export class SaveCoordinator {
 
     get hasDestructiveReplacementFence(): boolean {
         return this.destructiveReplacementFence !== null
+    }
+
+    get hasCommittedWorkingSetRefreshFence(): boolean {
+        return this.destructiveReplacementFence?.refresh === true
     }
 
     get hasPendingPersistenceWork(): boolean {
@@ -3441,6 +3448,7 @@ export class SaveCoordinator {
         const owner = Symbol('committed-working-set-refresh')
         this.destructiveReplacementFence = {
             owner,
+            refresh: true,
             state: 'acquiring',
             blockedPrePublicationDirty: false,
         }
@@ -3512,6 +3520,12 @@ export class SaveCoordinator {
         this.endDestructiveReplacementFence()
     }
 
+    /** Runs `resume` once no replacement is under way and the working set needs no refresh. */
+    afterReplacement(resume: () => void): void {
+        if (this.destructiveReplacementFence || this.committedRefreshRevision !== null) this.afterFenceRelease.push(resume)
+        else resume()
+    }
+
     /** Starts again what waited for the fence, unless the working set has to be refreshed first. */
     private endDestructiveReplacementFence(): void {
         this.destructiveReplacementFence = null
@@ -3530,6 +3544,7 @@ export class SaveCoordinator {
             this.flushAfterFenceRelease = false
             this.armDebounce()
         }
+        for (const resume of this.afterFenceRelease.splice(0)) resume()
     }
 
     materializePersistentDatabaseSnapshotWithRevision(
@@ -6785,19 +6800,6 @@ export class SaveCoordinator {
         }
     }
 
-    assertReceiveArchiveHasNoPendingEdits(characterIds: ReadonlySet<string>): void {
-        const authority = this.windowedCharacterBaseline?.authority
-        const live = this.dependencies.captureSelectedConversationAuthority?.()
-        if (authority && (authority.overlay?.dirty || live?.sessionVersion !== live?.persistedSessionVersion ||
-            this.pendingWindowedActivationChange || this.pendingCharacterRecency || this.pendingWindowedChatListChange) &&
-            characterIds.has(authority.characterId)) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-        if (this.pendingConversationMutations.some(({ event }) => characterIds.has(event.characterId))) {
-            throw new ConversationJournalConflictError('journal-owner-changed')
-        }
-    }
-
     captureWindowedJournalPublicationGuard(): () => void {
         const baseline = this.windowedCharacterBaseline
         const pending = [...this.pendingConversationMutations]
@@ -7533,7 +7535,7 @@ export class SaveCoordinator {
             this.committedRefreshRevision !== null ||
             (expectedAuthorityEpoch !== undefined && expectedAuthorityEpoch !== this.authorityEpoch)
         ) {
-            throw new PersistentMutationFencedError()
+            throw new PersistentMutationFencedError(this.destructiveReplacementFence !== null)
         }
     }
 
@@ -7545,7 +7547,7 @@ export class SaveCoordinator {
             this.authorityEpoch !== expectedAuthorityEpoch ||
             this.destructiveReplacementFence?.state === 'held'
         ) {
-            throw new PersistentMutationFencedError()
+            throw new PersistentMutationFencedError(this.destructiveReplacementFence?.state === 'held')
         }
     }
 

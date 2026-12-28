@@ -1,11 +1,8 @@
 <script lang="ts">
     import { language } from 'src/lang'
     import SettingButton from 'src/lib/Setting/RisuNest/SettingButton.svelte'
-    import PersistentReceiveConflict from './PersistentReceiveConflict.svelte'
     import {
-        persistentReceiveConflict,
         persistentWorkingSetRefreshRevision,
-        resolveStoredReceiveConflict,
         retryCommittedWorkingSetRefresh,
     } from 'src/ts/storage/persistentDataRuntime.svelte'
 
@@ -15,9 +12,7 @@
     } from 'src/ts/storage/sync/external/applicationRecovery'
 
     const unknown = $derived($externalApplicationRecovery?.confirmationPending === true)
-    const conflict = $derived($externalApplicationRecovery === null && $persistentWorkingSetRefreshRevision !== null
-        ? $persistentReceiveConflict : null)
-    const recovery = $derived($externalApplicationRecovery?.jobId ?? (conflict ? null : $persistentWorkingSetRefreshRevision))
+    const recovery = $derived($externalApplicationRecovery?.jobId ?? $persistentWorkingSetRefreshRevision)
     const title = $derived(unknown
         ? language.risuNest.persistentData.confirmApplicationTitle
         : language.risuNest.persistentData.refreshTitle)
@@ -29,16 +24,6 @@
         if (recovery !== null) panel?.focus()
         refreshFailed = false
     })
-
-    async function runConflictAction<T>(id: string, run: () => Promise<T>, stale: T): Promise<T> {
-        if (refreshing || conflict?.id !== id) return stale
-        refreshing = true
-        try {
-            return await run()
-        } finally {
-            refreshing = false
-        }
-    }
 
     async function refresh(): Promise<void> {
         if (refreshing || recovery === null) return
@@ -61,14 +46,7 @@
     }
 </script>
 
-{#if conflict}
-    <PersistentReceiveConflict
-        {conflict}
-        blocked={refreshing}
-        retry={(id) => runConflictAction(id, retryCommittedWorkingSetRefresh, null)}
-        resolve={(request) => runConflictAction(request.id, () => resolveStoredReceiveConflict(request), { kind: 'conflict-changed' } as const)}
-    />
-{:else if recovery !== null}
+{#if recovery !== null}
     <div class="fixed inset-0 z-work-dialog-recovery flex items-center justify-center bg-black/60 p-4">
         <div
             bind:this={panel}

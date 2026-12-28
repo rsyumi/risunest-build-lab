@@ -1,10 +1,13 @@
 use super::progress::{within, LANES};
 use super::{Result, SyncError};
-use crate::persistent_store::{commands::{with_store_mut, ReceiveRenderer}, PersistentStore};
+use crate::persistent_store::{commands::{with_store_mut, ReceiveRenderer}, PersistentStore, StoreError};
 use crate::persistent_store::receive_batches::{AdvanceRequest, AdvanceResult, BeginRequest, BeginResult, Capability};
 use std::collections::BTreeSet;
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
 use tauri::{AppHandle, Manager};
+
+/// How long a command of sync waits for a page that is being stored. Sync asks again after that.
+const RECEIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[derive(Default)]
 pub(crate) struct ServerSyncCommandState {
     offline_notice_claimed: AtomicBool,
@@ -199,8 +202,29 @@ fn with_status_store<R: tauri::Runtime, T>(app: &AppHandle<R>, operation: impl F
 /// is recorded with the command that asked for it.
 #[track_caller]
 fn job_store<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PersistentStore> {
-    with_store_mut(app.state(), |store| store.open_native_job_store())
-        .map_err(|error| SyncError::caused("local-store-unavailable", 503, error.to_string()))
+    with_store_mut(app.state(), |store| store.open_native_job_store()).map_err(job_store_error)
+}
+/// A page that is being stored keeps the library busy, as any other job of the library does.
+fn job_store_error(error: StoreError) -> SyncError {
+    match error {
+        StoreError::CommitBusy => error.into(),
+        error => SyncError::caused("local-store-unavailable", 503, error.to_string()),
+    }
+}
+/// The store for a command that sync starts by itself, such as a send. While a received page is being stored, the
+/// store refuses a job until the last step of that page. The command waits for it, so that a page which arrives
+/// during a send is no failure of the send.
+fn transport_store<R: tauri::Runtime>(app: &AppHandle<R>, cancelled: &AtomicBool) -> Result<PersistentStore> {
+    let started = std::time::Instant::now();
+    loop {
+        match with_store_mut(app.state(), |store| store.open_native_job_store()) {
+            Err(StoreError::CommitBusy) if started.elapsed() < RECEIVE_WAIT => {
+                check_receive(cancelled)?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result.map_err(job_store_error),
+        }
+    }
 }
 async fn blocking<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T> + Send + 'static,
@@ -416,7 +440,7 @@ pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::Se
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_push(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<Option<risunest_sync_wire::lww::PushReceipt>> {
-    logged_blocking("push",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.push(store,&request,&generating))})).await
+    logged_blocking("push",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.push(store,&request,&generating))})).await
 }
 fn receive_job<R: tauri::Runtime, T>(app: &AppHandle<R>, epoch: u64, run: impl FnOnce(Arc<AtomicBool>) -> Result<T>) -> Result<T> {
     within(&LANES.receive, || {
@@ -557,23 +581,23 @@ fn retry_unpublished<R: tauri::Runtime>(app:&AppHandle<R>,request:crate::persist
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_check_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
-    logged_blocking("check-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,false))})).await
+    logged_blocking("check-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,false))})).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_switch_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
-    logged_blocking("switch-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,true))})).await
+    logged_blocking("switch-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,true))})).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_drain(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<()> {
-    logged_blocking("drain",move||within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store| {let mut next=request;while core.push(store,&next,&generating)?.is_some(){next.request_id=uuid::Uuid::new_v4().to_string();}if !store.lww_read_outbox(next.binding_authority,1)?.entries.is_empty(){return Err(SyncError::new("generation-active",409));}Ok(())})})).await
+    logged_blocking("drain",move||within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store| {let mut next=request;while core.push(store,&next,&generating)?.is_some(){next.request_id=uuid::Uuid::new_v4().to_string();}if !store.lww_read_outbox(next.binding_authority,1)?.entries.is_empty(){return Err(SyncError::new("generation-active",409));}Ok(())})})).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_hydrate(app:AppHandle,request:crate::persistent_store::lww::Header,selected_character_id:Option<String>,representatives_only:Option<bool>,icon_priority:Option<crate::persistent_store::asset_residency::RepresentativeImagePriority>)->Result<()> {
-    logged_blocking("hydrate",move|| within(&LANES.hydrate,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"hydrate")?;let store=job_store(&app)?;if representatives_only.unwrap_or(false) && store.server_asset_policy()?==super::residency::AssetPolicy::Full{return Ok(());}hydrate_binding_assets_ordered(&store,&request,cancelled,selected_character_id.as_deref(),icon_priority.as_ref(),||{})})).await
+    logged_blocking("hydrate",move|| within(&LANES.hydrate,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"hydrate")?;let store=transport_store(&app,&cancelled)?;if representatives_only.unwrap_or(false) && store.server_asset_policy()?==super::residency::AssetPolicy::Full{return Ok(());}hydrate_binding_assets_ordered(&store,&request,cancelled,selected_character_id.as_deref(),icon_priority.as_ref(),||{})})).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_pending_count(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<u64> {
-    logged_blocking("pending-count",move||Ok(job_store(&app)?.lww_outbox_count(request.binding_authority)?)).await
+    logged_blocking("pending-count",move||with_status_store(&app,|store|Ok(store.lww_outbox_count(request.binding_authority)?))).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_progress()->Vec<super::progress::LaneSnapshot> {LANES.snapshot()}
@@ -609,7 +633,7 @@ async fn start_notification_job<R: tauri::Runtime>(app:AppHandle<R>,request:crat
     let start=app.state::<ServerSyncCommandState>().begin_notification()?;
     let lookup=start.cancelled.clone();
     let copy=app.clone();
-    let config=blocking(move|| {let mut store=job_store(&copy)?;if store.lww_binding_authority()?!=request.binding_authority {return Err(SyncError::new("binding-authority-changed",409));}with_lww_client(&mut store,Some(lookup),|core,_| {core.client.resolve_identity()?;Ok(core.client.config())})}).await?;
+    let config=blocking(move|| {let mut store=transport_store(&copy,&lookup)?;if store.lww_binding_authority()?!=request.binding_authority {return Err(SyncError::new("binding-authority-changed",409));}with_lww_client(&mut store,Some(lookup),|core,_| {core.client.resolve_identity()?;Ok(core.client.config())})}).await?;
     let events=app.clone();
     let connection=app.clone();
     app.state::<ServerSyncCommandState>().install_notification(start,move|guard| tauri::async_runtime::spawn(async move {
@@ -887,6 +911,39 @@ mod tests {
         assert_eq!((error.code.as_str(), error.retryable), ("server-not-bound", false));
         assert_eq!(policy(&app), AssetPolicy::Full);
         assert_released(&app);
+    }
+    #[test]
+    fn a_command_of_sync_waits_for_the_page_that_is_being_stored() {
+        use crate::persistent_store::receive_batches::Source;
+        let (_root, mut store) = super::super::lww_tests::local();
+        let source = Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
+        let candidate = store.prepare_native_receive(&source).unwrap();
+        store.begin_local_native_receive(&BeginRequest { candidate: candidate.clone(), source, native_baseline: None }).unwrap();
+        let mut receiving = store.open_native_job_store().unwrap();
+        let app = mock_app(store);
+        let busy = job_store(app.handle()).err().expect("a job that keeps others out does not begin beside a page");
+        assert_eq!((busy.code.as_str(), busy.status), ("library-operation-busy", 409));
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(transport_store(app.handle(), &cancelled).err().expect("a stop ends the wait").code, "cancelled");
+        cancelled.store(false, Ordering::Release);
+        std::thread::scope(|scope| {
+            let (asked, waits) = std::sync::mpsc::channel();
+            let (handle, cancelled) = (app.handle().clone(), &cancelled);
+            let opened = scope.spawn(move || {
+                asked.send(()).unwrap();
+                transport_store(&handle, cancelled).map(|store| store.generation_blocking_receive().unwrap())
+            });
+            waits.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!opened.is_finished());
+            for _ in 0..100 {
+                let state = receiving.read_native_receive_state(&candidate).unwrap();
+                if receiving.generation_blocking_receive().unwrap().is_none() { break; }
+                let next = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: Vec::new() };
+                receiving.waiting_for_admission(|store| store.advance_local_native_receive(&next)).unwrap();
+            }
+            assert_eq!(opened.join().unwrap().unwrap(), None);
+        });
     }
     #[test]
     fn an_unavailable_job_store_returns_a_retryable_fault_and_releases_admission() {

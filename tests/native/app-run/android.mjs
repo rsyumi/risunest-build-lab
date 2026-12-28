@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
-import { App, holdInPage, readAnswers, startHolds, until } from './app.mjs'
+import { App, readAnswers, until } from './app.mjs'
 
 const run = promisify(execFile)
 const packageName = 'io.github.rsyumi.risunest'
@@ -45,9 +45,7 @@ function recordBridge(answers, long) {
                     }
                 }
             }
-            const held = head && globalThis.__appRunHolds?.[head[1]]
-            if (held) held.push(() => bridge.postMessage(data))
-            else bridge.postMessage(data)
+            bridge.postMessage(data)
         } }
         return true
     }
@@ -150,8 +148,7 @@ export class AndroidApp extends App {
         await this.send('Runtime.addBinding', { name: '__appRunNote' })
         const source = `(${recordBridge})(${JSON.stringify(readAnswers.source)}, 262144)`
         await this.send('Page.addScriptToEvaluateOnNewDocument', { source })
-        await this.evaluate(startHolds(this.atStart) + source)
-        this.atStart = undefined
+        await this.evaluate(source)
     }
 
     received(message) {
@@ -202,7 +199,6 @@ export class AndroidApp extends App {
     }
 
     endAt() { throw new Error('not available on Android') }
-    holdAt(commands, options) { return holdInPage(this, commands, options) }
     profileExists() { return false }
     /** Ends what this run started for the app. */
     done() { this.log?.kill() }
