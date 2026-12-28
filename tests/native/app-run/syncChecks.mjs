@@ -361,7 +361,12 @@ const receives = [
 ]
 
 /** A question whose reply is stored in full and shown, also while the other app sends. */
-async function says(s, [character, chat], name, plan = {}) {
+async function says(s, place, name, plan) {
+    // Only the app under test has its dialogs in the evidence of a check.
+    try { await said(s, place, name, plan) }
+    catch (error) { throw new Error(`${error.message}; dialogs of that app: ${JSON.stringify(await s.app.evaluate(() => __appRun.modals().map(__appRun.text)))}`) }
+}
+async function said(s, [character, chat], name, plan = {}) {
     const { message: before } = await s.conversation(character, chat)
     const question = `Question of ${name}.`, parts = words(name, plan.count ?? 6)
     s.plans.push({ parts, ...plan, question })
@@ -421,15 +426,16 @@ const pages = [
         await s.at(...mine)
         await s.peer.at(...theirs)
         await quiet(s)
-        const mark = s.mark(), each = async (app, place, names, plan) => { for (const name of names) await says(app, place, name, plan) }
+        const mark = s.mark(), others = s.peer.mark(), each = async (app, place, names, plan) => { for (const name of names) await says(app, place, name, plan) }
         // One long reply beside the pages, then short ones, of which each is stored in several steps.
         await Promise.all([says(s, mine, 'LONGBESIDE', { count: 250, delayMs: 50 }), each(s.peer, theirs, ['PAGEA', 'PAGEB', 'PAGEC', 'PAGED', 'PAGEE'])])
         await Promise.all([each(s, mine, ['SHORTA', 'SHORTB', 'SHORTC', 'SHORTD', 'SHORTE']), each(s.peer, theirs, ['PAGEF', 'PAGEG', 'PAGEH', 'PAGEI', 'PAGEJ'])])
         await s.noDialog()
+        await s.peer.noDialog()
         await same(s)
         await shows(s, ...mine, 4)
         await shows(s, ...theirs, 4)
-        return { conflicts: conflicts(s, mark), received: s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_native_receive_begin').length }
+        return { conflicts: [conflicts(s, mark), conflicts(s.peer, others)], received: s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_native_receive_begin').length }
     }],
 ]
 
