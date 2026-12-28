@@ -4480,9 +4480,11 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.deepEqual(await driver.errorDialogs(), [], 'Selected-module output shows no error dialog')
     }
     if (response?.postParserLua) {
-        assert.deepEqual(status.luaOutputTriggerNotice, response.postParserLua.notice)
+        const { errors: [{ script, message }, ...others] } = status.luaOutputTriggerNotice
+        assert.deepEqual([message, others], [response.postParserLua.notice.message, []])
+        assert.equal(script, response.seed.character.name, 'The post-parser notice names the card of the failing script')
         assert.equal(status.luaOutputNotice, undefined, 'The post-parser notice uses its own status field')
-        await driver.error(`${languageEnglish.risuNest.luaOutputTriggerError}\n${response.postParserLua.notice.message}`, { exact: true })
+        await driver.error(`${languageEnglish.risuNest.luaOutputTriggerError}\n${script}: ${message}`, { exact: true })
         assert.equal((await driver.errorDialogs()).length, 1, 'The renderer presents one post-parser notice')
         await driver.evaluate(`(() => {
             const title = [...document.querySelectorAll('.z-modal h2')].find(element =>
