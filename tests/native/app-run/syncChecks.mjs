@@ -159,8 +159,8 @@ async function broken(s, state, name) {
     await s.at('long', 'long-b')
     await quiet(s)
     const done = s.expect()
+    const hold = await s.app.holdAt('pds_native_receive_advance')
     try {
-        const hold = await s.app.holdAt('pds_native_receive_advance')
         await pictureReply(s.peer, `${name}PICTURE`)
         await hold.held()
         s.way.set(state)
@@ -181,6 +181,9 @@ async function broken(s, state, name) {
         await s.at('second', 'second-c')
         await imagesOf(s, `${name}PICTURE`, 1)
         return { times, awayMs, equalMs }
+    } catch (error) {
+        await hold.release().catch(() => {})
+        throw error
     } finally {
         s.way.set('open')
         await done()

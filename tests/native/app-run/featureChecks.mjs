@@ -69,12 +69,13 @@ const tools = [
         await s.press(1995, '.button-icon-translate')
         await s.shown('[ko:A1995]')
         const requests = offered(s, from)
-        assert.deepEqual(requests, { main: 'none', translate: 'depth' })
-        const { 'Chat replies': chat, Translation: translation } = await setTools(s, { 'Chat replies': true })
-        assert.deepEqual([chat, translation], [false, true])
+        assert.deepEqual(requests, { summary: 'depth', main: 'none', translate: 'depth' })
+        const { 'Chat replies': chat, 'Long-term memory summaries': summaries, Translation: translation } = await setTools(s, {})
+        assert.deepEqual([chat, summaries, translation], [false, true, true])
         return { requests }
     }],
     ['16.4 Stop beside a tool server that never answers leaves the chat usable', async s => {
+        await setTools(s, { 'Chat replies': true })
         await s.at('second', 'second-c')
         const { message: before } = await s.conversation('second', 'second-c')
         const calls = () => s.provider.requests.filter(({ kind, body, held }) => kind === 'mcp' && body?.method === 'tools/call' && held).length
@@ -279,6 +280,7 @@ const appearance = s => s.app.evaluate(() => ({ background: getComputedStyle(doc
     size: getComputedStyle(document.querySelector('.chattext') ?? document.body).fontSize }))
 /** Chooses an appearance preset from its list. */
 async function choose(s, name, id) {
+    const done = s.expect()
     await openSettings(s, 'Display & Audio')
     await until(() => s.app.evaluate(() => {
         const [panel] = __appRun.all('.risunest-panel').filter(element => __appRun.text(element).startsWith('Appearance presets'))
@@ -286,7 +288,7 @@ async function choose(s, name, id) {
         return !!panel
     }), 'the list of the presets')
     await until(() => s.app.evaluate(value => {
-        const button = __appRun.modals().flatMap(modal => __appRun.all('button', modal)).find(element => __appRun.text(element).startsWith(value))
+        const button = __appRun.modals().flatMap(modal => __appRun.all('button', modal)).find(element => __appRun.text(element).endsWith(value))
         button?.click()
         return !!button
     }, name), `the preset ${name}`)
@@ -294,6 +296,7 @@ async function choose(s, name, id) {
     if (await s.app.evaluate(() => __appRun.modals().length > 0)) await s.do('click', '[role="dialog"] button[title="Cancel"]')
     await s.noDialog()
     await closeSettings(s)
+    await done()
 }
 /** The picture that the list of the characters shows for one of them, once it is drawn. */
 const avatar = (s, id) => until(() => s.app.evaluate(value => {
