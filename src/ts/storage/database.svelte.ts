@@ -1356,6 +1356,12 @@ export interface Database{
     risunestChatEditPopup?: boolean
     risunestScrollNavigation?: boolean
     risunestSyncStatusUi?: boolean
+    risunestMcpChat?: boolean
+    risunestMcpEmotion?: boolean
+    risunestMcpMemory?: boolean
+    risunestMcpScript?: boolean
+    risunestMcpSuggestion?: boolean
+    risunestMcpTranslation?: boolean
     pluginDevelopMode?: boolean
     echoMessage?:string
     echoDelay?:number

@@ -1,6 +1,9 @@
 [
     { "kind": "mcp", "action": "initialize" },
     { "kind": "mcp", "action": "list" },
+    { "kind": "mcp", "action": "initialize", "preparing": true },
+    { "kind": "mcp", "action": "list", "preparing": true },
+    { "kind": "mcp", "action": "call", "preparing": true },
     { "kind": "inlayImage" },
     { "kind": "inlayCaption" },
     { "kind": "assetImage" },

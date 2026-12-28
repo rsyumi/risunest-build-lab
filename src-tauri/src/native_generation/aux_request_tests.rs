@@ -66,7 +66,7 @@ fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(A
 
 /// The sizes that `errors.requestTooLarge` tells the user, and the limits that keep them, as parts of the real ones.
 pub(crate) const SIZE_PART: usize = 64;
-pub(crate) const PROMISED_FILES: usize = 90 * 1024 * 1024 / SIZE_PART;
+pub(crate) const PROMISED_FILES: usize = 45 * 1024 * 1024 / SIZE_PART;
 pub(crate) fn parted_limits() -> OwnerLimits {
     let mut limits = OwnerLimits::production();
     limits.transport.max_request_bytes /= SIZE_PART;
@@ -619,6 +619,133 @@ async fn a_request_that_ran_a_tool_is_not_sent_again() {
         let offers: Vec<Json> = server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect();
         assert_eq!(offers.iter().filter(|body| body["messages"].as_array().unwrap().len() == 1).count(), 1, "{model}: {offers:?}");
     }
+}
+
+fn tool_settings(patch: Json) -> Json {
+    let mut settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","enabledModules":["dice","graph"],"modules":[
+        {"id":"dice","mcp":{"url":"internal:dice"}},{"id":"graph","mcp":{"url":"internal:graphmem"}},{"id":"other","mcp":{"url":"plugin:other"}}]});
+    settings.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+    settings
+}
+
+/// A model that writes to the memory graph, if the request offers that, and then answers.
+async fn tool_server(offered: bool) -> crate::native_generation::ollama_transport_tests::generation::loopback::Server {
+    let write = json!({"role":"assistant","content":"Writing.","tool_calls":[{"id":"call_1","type":"function",
+        "function":{"name":"writeMemory","arguments":"{\"name\":\"tide\",\"summary\":\"low\"}"}}]});
+    let messages = offered.then_some(write).into_iter().chain([json!({"role":"assistant","content":"Done."})]);
+    serve(|_, _| messages.map(|message| respond("200 OK", &[("Content-Type", "application/json")],
+        vec![json!({"choices":[{"message":message}]}).to_string().into_bytes()], End::Finish)).collect()).await
+}
+
+/// The page of a request, which holds the memory graph. Returns the tools it ran.
+async fn graph_page<T>(port: &HostPort, pending: impl std::future::Future<Output = T>) -> (T, Vec<Json>) {
+    let (consumer, mut ran) = (uuid::Uuid::new_v4(), Vec::new());
+    tokio::pin!(pending);
+    loop {
+        let next = tokio::select! { biased;
+            reply = &mut pending => return (reply, ran),
+            next = port.exchange(consumer, true, None, None, Duration::from_secs(20)) => next.unwrap(),
+        };
+        let HostExchange::Call { id, .. } = next else { continue };
+        let call = &serde_json::to_value(next).unwrap()["call"];
+        assert_eq!((&call["kind"], &call["entry"]), (&json!("mcp"), &json!("internal:graphmem")), "{call}");
+        let value = match call["action"].as_str().unwrap() {
+            "initialize" => json!(true),
+            "list" => json!([{"name":"writeMemory","description":"","inputSchema":{"type":"object"}}]),
+            _ => {
+                ran.push(json!([call["name"], call["arguments"]]));
+                json!([{"type":"text","text":"Saved."}])
+            }
+        };
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    }
+}
+
+fn assert_tool_round(server: &crate::native_generation::ollama_transport_tests::generation::loopback::Server, ran: Vec<Json>, offered: bool, id: &str) {
+    let bodies: Vec<Json> = server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect();
+    let names = |body: &Json| body.get("tools").map(|tools| tools.as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect::<Vec<_>>());
+    if !offered {
+        assert_eq!((bodies.len(), names(&bodies[0]), ran), (1, None, vec![]), "{id}");
+        return;
+    }
+    let tools = Some(vec![json!("rollDice"), json!("writeMemory")]);
+    assert_eq!(bodies.iter().map(names).collect::<Vec<_>>(), [tools.clone(), tools], "{id}");
+    assert_eq!(ran, [json!(["writeMemory", {"name":"tide","summary":"low"}])], "{id}");
+    assert_eq!(bodies[1]["messages"].as_array().unwrap().last().unwrap()["content"], "Saved.", "{id}");
+}
+
+#[tokio::test]
+async fn module_tools_go_with_the_requests_of_a_send_whose_switch_is_on() {
+    type Resolve = fn(&PreparationSnapshot, &Json) -> Result<AuxPlan, PreparationError>;
+    let groups: [(&str, bool, &str, Resolve); 3] = [
+        ("risunestMcpScript", true, "submodel", |snapshot, db| super::resolve_script("submodel", Overrides::default(), snapshot, db, None, AGENT)),
+        ("risunestMcpMemory", false, "memory", |snapshot, db| super::resolve_summary(snapshot, db, AGENT)),
+        ("risunestMcpEmotion", false, "emotion", |snapshot, db| resolve("emotion", Overrides::default(), snapshot, db, None, AGENT)),
+    ];
+    for (key, default, mode, resolve) in groups {
+        for stored in [None, Some(true), Some(false)] {
+            let (id, offered) = (format!("{key} {stored:?}"), stored.unwrap_or(default));
+            // The other switches do not matter.
+            let mut patch = json!({"risunestMcpChat":!offered,"risunestMcpScript":!offered,"risunestMcpMemory":!offered,"risunestMcpEmotion":!offered});
+            match stored { Some(on) => patch[key] = json!(on), None => { patch.as_object_mut().unwrap().remove(key); } }
+            let (_directory, snapshot) = snapshot(&tool_settings(patch));
+            let mut plan = resolve(&snapshot, &effective_settings(&snapshot).unwrap()).unwrap();
+            assert_eq!(plan.needs_plugin_port(), offered, "{id}");
+            let server = tool_server(offered).await;
+            point(plan.provider_mut().unwrap(), &server.origin);
+            let (budget, port, cancel) = (budget(), Arc::new(HostPort::default().with_mcp().preparing()), Cancellation::new());
+            let user = Text::from_str("Synthetic user", &budget).unwrap();
+            let request = SubRequest { mode: Text::from_str(mode, &budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
+                messages: vec![PromptMessage::new(Role::User, Text::from_str("Hi", &budget).unwrap())] };
+            let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None,
+                plugin_port: Some(port.clone()), hypa_v3: false };
+            let (reply, ran) = graph_page(&port, run(&mut plan, &request, context, &cancel)).await;
+            let HostReply::Llm(Ok(_)) = reply.unwrap() else { panic!("{id}: no answer") };
+            assert_tool_round(&server, ran, offered, &id);
+        }
+    }
+}
+
+#[tokio::test]
+async fn module_tools_go_with_a_page_request_that_asks_for_them() {
+    for offered in [false, true] {
+        // The page has read the switch.
+        let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({"risunestMcpScript":false})))));
+        let options = if offered { json!({"mcpTools":true}) } else { json!({}) };
+        let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &options);
+        assert_eq!(request.needs_host(), offered);
+        let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
+        let server = tool_server(offered).await;
+        point(prepared.plan.provider_mut().unwrap(), &server.origin);
+        let (port, cancel) = (Arc::new(HostPort::default().with_mcp()), Cancellation::new());
+        let (reply, ran) = graph_page(&port, prepared.execute(&cancel, Some(port.clone()))).await;
+        let text = if offered { "Writing.\n\n\n\nDone." } else { "Done." };
+        assert_eq!((&json!(reply)["type"], &json!(reply)["result"]), (&json!("success"), &json!(text)));
+        assert_tool_round(&server, ran, offered, &format!("offered: {offered}"));
+    }
+}
+
+#[tokio::test]
+async fn a_page_request_ends_as_a_throw_when_a_server_of_the_modules_does_not_start() {
+    let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({})))));
+    let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({"mcpTools":true}));
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
+    let server = tool_server(false).await;
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let (port, cancel, consumer) = (Arc::new(HostPort::default().with_mcp()), Cancellation::new(), uuid::Uuid::new_v4());
+    let answer = async {
+        let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("expected a start: {call:?}") };
+        assert_eq!(json!(call)["call"]["action"], "initialize");
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":false,"message":"Error: Synthetic failure"}"#})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    };
+    let (reply, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(prepared.execute(&cancel, Some(port.clone())), answer)
+    }).await.expect("the request did not settle");
+    assert_eq!(json!(reply), json!({"type":"fail","thrown":true,"result":"Synthetic failure"}));
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -1346,31 +1473,6 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
         assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
     }
-}
-
-#[tokio::test]
-async fn a_request_too_large_for_a_plugin_is_refused_with_the_size_of_a_page_call() {
-    let server = serve(|_, _| vec![respond("500 Synthetic", &[], Vec::new(), End::Finish)]).await;
-    for (model, plugins) in [
-        ("pluginmodel:::synthetic", PluginCapture { aux_providers: plugin_capture("provider").aux_providers, ..Default::default() }),
-        ("gpt4o", PluginCapture { replacer_before_request: 1, ..Default::default() }),
-        ("gpt4o", PluginCapture { body_intercepters: 1, ..Default::default() }),
-    ] {
-        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
-        host.plugins = Some(PluginCapture { settled: true, ..plugins });
-        let mut plan = plan(&json!({"subModel":model,"requestRetrys":1,"openAIKey":"synthetic","fallbackModels":{"memory":["","echo_model"]}}),
-            Some(&host)).unwrap();
-        if model == "gpt4o" { point(plan.provider_mut().unwrap(), &server.origin); }
-        let budget = budget();
-        let user = Text::from_str("Synthetic user", &budget).unwrap();
-        let port = Arc::new(HostPort::with_page_bytes(64).preparing());
-        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None,
-            plugin_port: Some(port), hypa_v3: false };
-        let request = request(&fixture("openai"), &budget);
-        let result = tokio::time::timeout(Duration::from_secs(20), run(&mut plan, &request, context, &Cancellation::new())).await.unwrap();
-        assert!(matches!(&result, Err(StageError::Limit(name)) if name == "page-request"), "{model}: {result:?}");
-    }
-    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]

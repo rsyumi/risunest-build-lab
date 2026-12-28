@@ -23,6 +23,7 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { mcpToolsEnabled } from './mcp/toolUse'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
@@ -31,7 +32,7 @@ import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { interruptedMessage, isRequestTooLarge, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
+import { interruptedMessage, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -51,9 +52,6 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-// A limit that is met while the request is written has no stage, unlike one that its reply meets.
-const refusalName = (category: string, field: string | null, stage: string | null) =>
-    category === 'limit' && field && !stage ? `limit:${field}` : field
 // What the user reads when the app cannot generate this send, at reservation or while the send runs.
 function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
     if (category === 'context-limit') return language.errors.toomuchtoken
@@ -64,7 +62,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     const limited = category === 'limit' || field === 'lua-host-limit'
     if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(refusalName(category, field, stage))
+        return unsupportedReplyMessage(field)
     }
     return null
 }
@@ -172,7 +170,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         if (history.length > 4) history.shift()
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
-            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local || !plugins ? undefined : { preparingProviders: plugins, target })
             void host.finished.catch(error => {
                 hostFailure = { error }
                 cancel('authority')
@@ -739,6 +737,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+                || (mcpToolsEnabled(getDatabase(), 'emotion') && getModuleMcps().length)
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -1121,7 +1120,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                 } finally { pin?.release() }
             }
             const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
-            const tools = options.kind === 'body' && getModuleMcps().length
+            const tools = getModuleMcps().length
             if (tools) serveNativeMcpPage()
             // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
             return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
@@ -1133,11 +1132,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
         throw error
     }
     if ('unsupported' in reply) return { refused: reply.unsupported }
-    if ('failure' in reply) {
-        const { category, field, stage } = reply.failure
-        // A preview fits less than a request does.
-        if (isRequestTooLarge(refusalName(category, field, stage))) return { refused: 'preview-limit' }
-        throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
-    }
+    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
     return reply
 }
