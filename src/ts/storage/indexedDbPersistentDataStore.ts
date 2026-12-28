@@ -1,4 +1,3 @@
-import { hasCbsSyntax } from '../parser/cbsSyntax'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { PersistentStorageQuotaError } from './persistentDataStore'
 import isEqual from 'lodash/isEqual'
@@ -67,7 +66,6 @@ const DATABASE_VERSION = 1
 const DATABASE_SCHEMA_ID = 'risunest-persistent-data-v1'
 const MESSAGE_PAGE_SIZE = 128
 const SNAPSHOT_LEASE_TTL_MS = 24 * 60 * 60 * 1000
-const CURRENT_REVISION_ATTEMPTS = 3
 const MAX_INDEX_VALUE = Number.MAX_SAFE_INTEGER
 // Add every generation-scoped record family here so lease COW and cleanup cannot omit it.
 const INDEXED_GENERATION_STORE_NAMES = [
@@ -721,7 +719,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                     ...(role === undefined ? {} : { role }),
                     ...(disabled === undefined ? {} : { disabled }),
                     parserInert: typeof data === 'string'
-                        && !hasCbsSyntax(data)
+                        && !data.includes('{{')
                         && !data.includes('}}')
                         && !data.includes('<Thoughts>')
                         && !data.includes('</Thoughts>'),
@@ -1188,17 +1186,6 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         return projectSelectionIndexes(result)
     }
 
-    /** Another tab can commit between the two steps, so a few newer revisions are followed. */
-    async acquireCurrentRevision(): Promise<PersistentRevisionLease> {
-        for (let attempt = 1; ; attempt++) {
-            try {
-                return await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                if (!(error instanceof RevisionConflictError) || attempt >= CURRENT_REVISION_ATTEMPTS) throw error
-            }
-        }
-    }
-
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
         const database = this.requireDatabase()
         const lease = `snapshot-${revision}-${globalThis.crypto.randomUUID()}`
@@ -1432,7 +1419,7 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
                             ...(role === undefined ? {} : { role }),
                             ...(disabled === undefined ? {} : { disabled }),
                             parserInert: typeof data === 'string'
-                                && !hasCbsSyntax(data)
+                                && !data.includes('{{')
                                 && !data.includes('}}')
                                 && !data.includes('<Thoughts>')
                                 && !data.includes('</Thoughts>'),
@@ -2718,8 +2705,8 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         if (!root) throw new TypeError('Missing root')
         const value = root.value as unknown as Record<string, unknown>
         if (kind === 'root') patch(value, id)
-        else if (kind === 'exists' && ['modules', 'loadouts', 'customModels', 'persona'].includes(id)) {
-            const collectionKey = id === 'persona' ? 'personas' : id
+        else if (kind === 'exists' && ['modules', 'loadouts', 'customModels', 'persona', 'appearance-preset'].includes(id)) {
+            const collectionKey = id === 'persona' ? 'personas' : id === 'appearance-preset' ? 'appearancePresets' : id
             const values = (value[collectionKey] ??= []) as Record<string, unknown>[]
             const index = values.findIndex((item) => item.id === field)
             if (mutation.type === 'delete') { if (index >= 0) values.splice(index, 1) }
@@ -2744,6 +2731,10 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             const persona = (value.personas as Record<string, unknown>[]).find((item) => item.id === id)
             if (!persona) throw new TypeError('Missing persona parent')
             patch(persona, field)
+        } else if (kind === 'appearance-preset') {
+            const preset = (value.appearancePresets as Record<string, unknown>[] | undefined)?.find((item) => item.id === id)
+            if (!preset) throw new TypeError('Missing appearance preset parent')
+            patch(preset, field)
         } else if (kind === 'preset-protected') {
             const values = (value.protectedPresetValues ??= {}) as Record<string, unknown>
             patch(values, id)

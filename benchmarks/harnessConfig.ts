@@ -2,7 +2,6 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import { defineConfig, mergeConfig, type Plugin } from "vite";
 import productConfig from "../vite.config";
-import { appFrontendEnv, nativeSiblingsVariable } from "../scripts/nativeSiblings.mjs";
 
 // Harnesses consume the product's compiler/plugins; product builds do not load this file.
 export function harnessConfig(
@@ -31,10 +30,6 @@ export function harnessConfig(
         },
       },
     };
-    // The streaming and tokenizer fixtures drive the TypeScript engine, which only a web build contains.
-    if (name === "streaming" || name === "tokenizer")
-      process.env[nativeSiblingsVariable] = "0";
-    else Object.assign(process.env, appFrontendEnv());
     const base =
       typeof productConfig === "function"
         ? await productConfig(environment)
