@@ -54,6 +54,22 @@ describe('alert queue', () => {
         expect(get(alerts)).toEqual({ type: 'wait', msg: 'Loading' })
     })
 
+    it('changes a dialog in place until it is closed', async () => {
+        const { alerts, published } = queue()
+        const [first, waiting] = [{ type: 'error', msg: 'first' }, { type: 'error', msg: 'waiting' }] as const
+        const closed = alerts.open(first)
+        alerts.set(waiting)
+        expect(alerts.replace(waiting, { type: 'error', msg: 'waiting, longer' })).toBe(true)
+        expect(alerts.replace(first, { type: 'error', msg: 'first, longer' })).toBe(true)
+        expect(published).toEqual(['error:first', 'error:first, longer'])
+
+        alerts.set({ type: 'none', msg: 'ok' })
+        await expect(closed).resolves.toBe('ok')
+        expect(alerts.replace(first, { type: 'error', msg: 'late' })).toBe(false)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(get(alerts)).toMatchObject({ type: 'error', msg: 'waiting, longer' })
+    })
+
     it('does not republish a visible dialog for a status written behind it', () => {
         const { alerts, published } = queue()
         alerts.set({ type: 'normal', msg: 'Saved' })

@@ -704,39 +704,46 @@ mod tests {
     fn zip_keeps_leased_bytes_and_extension_after_alias_rewrite_and_counts_unreadable_items() {
         use crate::native_file_jobs::{JobKind, JobRegistry};
         let (directory, mut store, revision, mut alias) = fixture();
-        let prepared = store.prepare_risu_save_export(revision).unwrap();
+        let page = store.acquire_revision(revision).unwrap();
         let cas = PayloadCas::new(directory.path()).unwrap();
         let replacement = cas.prepare_bytes(b"new synthetic webp").unwrap();
         alias.object_hash = Some(replacement.content_hash);
         alias.size = replacement.byte_size as i64;
         alias.ext = "webp".into();
-        store.commit_asset_alias(&alias, revision).unwrap();
-        let owned = directory.path().join("owned");
-        fs::create_dir(&owned).unwrap();
+        let newer = store.commit_asset_alias(&alias, revision).unwrap().revision;
         let target = directory.path().join("chosen.zip");
-        let job = JobRegistry::default()
-            .create(JobKind::ExportGalleryZip)
+        // The page's own pin keeps what its selection was read from. Without one, the job takes what is current.
+        for (lease, revision, name, expected) in [
+            (Some(page.lease.as_str()), revision, "photo.png", b"original synthetic image".as_slice()),
+            (None, newer, "photo.webp", b"new synthetic webp".as_slice()),
+        ] {
+            let owned = directory.path().join(name);
+            fs::create_dir(&owned).unwrap();
+            let job = JobRegistry::default()
+                .create(JobKind::ExportGalleryZip)
+                .unwrap();
+            let result = export_gallery(
+                store.prepare_record_export(lease).unwrap(),
+                GallerySelection::Inlay {
+                    keys: vec!["inlay-1".into(), "missing".into()],
+                },
+                true,
+                &owned,
+                &directory.path().join("handoffs"),
+                Some(&target),
+                &job,
+            )
             .unwrap();
-        let result = export_gallery(
-            prepared,
-            GallerySelection::Inlay {
-                keys: vec!["inlay-1".into(), "missing".into()],
-            },
-            true,
-            &owned,
-            &directory.path().join("handoffs"),
-            Some(&target),
-            &job,
-        )
-        .unwrap();
-        assert_eq!(result.warning_codes, vec!["gallery-skipped:1"]);
-        let mut archive = zip::ZipArchive::new(File::open(target).unwrap()).unwrap();
-        assert_eq!(archive.len(), 1);
-        let mut entry = archive.by_name("photo.png").unwrap();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"original synthetic image");
-        assert_eq!(job.status().progress.completed_items, 2);
+            assert_eq!(result.revision, revision);
+            assert_eq!(result.warning_codes, vec!["gallery-skipped:1"]);
+            let mut archive = zip::ZipArchive::new(File::open(&target).unwrap()).unwrap();
+            assert_eq!(archive.len(), 1);
+            let mut entry = archive.by_name(name).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, expected);
+            assert_eq!(job.status().progress.completed_items, 2);
+        }
         assert!(fs::read_dir(directory.path().join("assets/job-pins"))
             .unwrap()
             .next()
@@ -751,7 +758,7 @@ mod tests {
         let revision = store.commit_asset_alias(&alias, revision).unwrap().revision;
         alias.key = "inlay-2".into();
         alias.name = "CON".into();
-        let revision = store.commit_asset_alias(&alias, revision).unwrap().revision;
+        store.commit_asset_alias(&alias, revision).unwrap();
         let owned = directory.path().join("owned");
         fs::create_dir(&owned).unwrap();
         let target = directory.path().join("chosen.zip");
@@ -759,7 +766,7 @@ mod tests {
         let mut keys = vec!["inlay-1".into(); 12];
         keys.push("inlay-2".into());
         export_gallery(
-            store.prepare_risu_save_export(revision).unwrap(),
+            store.prepare_record_export(None).unwrap(),
             GallerySelection::Inlay { keys },
             true,
             &owned,
@@ -792,7 +799,7 @@ mod tests {
     fn single_download_hydrates_remote_bytes_and_returns_an_owned_mobile_handoff() {
         use crate::native_file_jobs::{JobKind, JobRegistry};
         use crate::server_sync::residency::test_remote;
-        let (directory, mut store, revision, alias) = fixture();
+        let (directory, mut store, _, alias) = fixture();
         let cas = PayloadCas::new(directory.path()).unwrap();
         let hash = alias.object_hash.as_deref().unwrap();
         let bytes = cas.read_object(hash).unwrap().unwrap();
@@ -805,7 +812,7 @@ mod tests {
         let job = JobRegistry::default()
             .create(JobKind::ExportGalleryFile)
             .unwrap();
-        let prepared = store.prepare_gallery_file_export(revision, "inlay", &alias.key).unwrap();
+        let prepared = store.prepare_gallery_file_export(None, "inlay", &alias.key).unwrap();
         let readers = prepared.reader().unwrap().active_readers();
         let result = export_gallery(
             prepared,
@@ -835,7 +842,7 @@ mod tests {
     #[test]
     fn single_missing_file_and_cancel_preserve_the_chosen_destination() {
         use crate::native_file_jobs::{JobKind, JobRegistry};
-        let (directory, mut store, revision, _) = fixture();
+        let (directory, mut store, _, _) = fixture();
         let owned = directory.path().join("owned");
         fs::create_dir(&owned).unwrap();
         let target = directory.path().join("chosen.png");
@@ -843,7 +850,7 @@ mod tests {
         let job = JobRegistry::default()
             .create(JobKind::ExportGalleryFile)
             .unwrap();
-        let prepared = store.prepare_gallery_file_export(revision, "inlay", "missing").unwrap();
+        let prepared = store.prepare_gallery_file_export(None, "inlay", "missing").unwrap();
         let readers = prepared.reader().unwrap().active_readers();
         let error = export_gallery(
             prepared,
@@ -864,7 +871,7 @@ mod tests {
         let registry = JobRegistry::default();
         let job = registry.create(JobKind::ExportGalleryFile).unwrap();
         job.request_cancel().unwrap();
-        let prepared = store.prepare_gallery_file_export(revision, "inlay", "inlay-1").unwrap();
+        let prepared = store.prepare_gallery_file_export(None, "inlay", "inlay-1").unwrap();
         let readers = prepared.reader().unwrap().active_readers();
         let error = export_gallery(
             prepared,
