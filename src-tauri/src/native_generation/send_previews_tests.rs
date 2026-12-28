@@ -131,15 +131,17 @@ fn tool_case(entry: Value, root: Value) -> (Value, Value, Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_server_that_fails_after_a_start_trigger_model_never_repeats_the_request() {
-    for starts in [true, false] { plugin_server_failure(starts).await; }
+    for starts in [true, false] { for asked in [false, true] { plugin_server_failure(starts, asked).await; } }
 }
 
-/// A server that does not start fails the preview. One that starts and lists nothing is left out.
-async fn plugin_server_failure(starts: bool) {
+/// A server that does not start fails the preview. One that starts and lists nothing is left out. With the switch on, the model of
+/// the start trigger has `asked` it before.
+async fn plugin_server_failure(starts: bool, asked: bool) {
     let reply = json!({"model":"synthetic-model","message":{"role":"assistant","content":"Harbor"},"done":true}).to_string().into_bytes();
     let server = serve(|_, _| vec![respond("200 OK", &[("content-type", "application/json")], vec![reply], End::Finish)]).await;
     let (root, mut preset, mut character) = tool_case(json!("plugin:synthetic"),
-        json!({"ollamaURL":server.origin,"ollamaModel":"synthetic-model","ollamaThinkingMode":"auto","subModel":"ollama-hosted"}));
+        json!({"ollamaURL":server.origin,"ollamaModel":"synthetic-model","ollamaThinkingMode":"auto","subModel":"ollama-hosted",
+            "risunestMcpScript":asked}));
     preset["subModel"] = json!("ollama-hosted");
     character["lowLevelAccess"] = json!(true);
     character["triggerscript"] = json!([{"type":"start","comment":"","conditions":[],"effect":[
@@ -149,8 +151,14 @@ async fn plugin_server_failure(starts: bool) {
     host["pageCalls"] = json!(true);
     host["plugins"]["mcpIds"] = json!(["plugin:synthetic"]);
     let calls = page_calls();
-    let preview = hooked(&harness, "body", host, |call| Some(if starts && *call == calls["initialize"] { json!({"ok":true,"value":true}) }
-        else { assert_eq!(*call, calls[if starts { "list" } else { "initialize" }]); json!({"ok":false,"message":"Error: Synthetic failure"}) })).await.unwrap();
+    let mut preparing = Vec::new();
+    let preview = hooked(&harness, "body", host, |call| {
+        let mut call = call.clone();
+        let own = call.as_object_mut().unwrap().remove("preparing").is_none();
+        if call["action"] == "initialize" { preparing.push(!own); }
+        Some(if starts && call == calls["initialize"] { json!({"ok":true,"value":true}) }
+            else { assert_eq!(call, calls[if starts { "list" } else { "initialize" }]); json!({"ok":false,"message":"Error: Synthetic failure"}) })
+    }).await.unwrap();
     match preview {
         Preview::Failure { failure, .. } if !starts => assert!(
             failure.sdk_message.as_deref().is_some_and(|message| message.contains("Synthetic failure")), "{:?}", failure.sdk_message),
@@ -161,7 +169,9 @@ async fn plugin_server_failure(starts: bool) {
         }
         other => panic!("{}", serde_json::to_value(other).unwrap()),
     }
-    assert_eq!(server.requests().len(), 1);
+    // A trigger whose model cannot be asked ends the preview.
+    assert_eq!(server.requests().len(), usize::from(starts || !asked));
+    assert_eq!(preparing, match (asked, starts) { (false, _) => vec![false], (true, false) => vec![true], (true, true) => vec![true, false] });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -177,6 +187,20 @@ async fn a_body_preview_leaves_out_the_tools_of_a_server_that_asks_for_a_login()
     let names = body("login", preview)["body"]["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect::<Vec<_>>();
     assert_eq!(names, [json!("rollDice")]);
     assert_eq!(server.requests().iter().map(|request| request.path.as_str()).collect::<Vec<_>>(), ["/mcp"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_preview_shows_the_tools_only_with_the_switch_of_the_chat_reply_on() {
+    for (root, shown) in [(json!({}), true), (json!({"risunestMcpChat":true}), true), (json!({"risunestMcpChat":false}), false)] {
+        let (root, preset, character) = tool_case(json!("internal:dice"), root);
+        let harness = setup(&root, &preset, &character);
+        let mut host = hook_host(false, false, false);
+        host["pageCalls"] = json!(true);
+        let preview = commands::preview(harness.handle(), harness.request("body", Some(host))).await.unwrap();
+        let tools = body("switch", preview)["body"]["tools"].take();
+        assert_eq!(tools[0]["function"]["name"], if shown { json!("rollDice") } else { Value::Null }, "{tools}");
+        assert_eq!(tools.is_null(), !shown);
+    }
 }
 
 macro_rules! host_calls {
@@ -229,7 +253,8 @@ fn store_inlay(harness: &Harness, mime: &str) {
 
 fn page_answer(call: &Value) -> Value {
     let value = match call["kind"].as_str().unwrap() {
-        "mcp" if call["action"] == "list" => json!([]),
+        "mcp" if call["action"] == "list" => json!([{"name":"look","description":"","inputSchema":{"type":"object"}}]),
+        "mcp" if call["action"] == "call" => json!([{"type":"text","text":"Fog."}]),
         "mcp" | "previewBody" => json!(true),
         "embed" => return embedding_answer(&json!(vec![[1, 0]; call["texts"].as_array().unwrap().len()])),
         "provider" => json!({"kind":"success","value":"Harbor"}),
@@ -258,6 +283,8 @@ async fn previews_send_every_page_call_on_the_list_and_no_other() {
     let reply = |value: Value| respond("200 OK", &[("content-type", "application/json")], vec![value.to_string().into_bytes()], End::Finish);
     let server = serve(|_, _| vec![
         reply(json!({"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":page_calls()["drawn"]["data"]}}]}}]})),
+        reply(json!({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[
+            {"id":"call_1","type":"function","function":{"name":"look","arguments":"{}"}}]}}]})),
         reply(json!({"choices":[{"message":{"role":"assistant","content":"Low tide."}}]})),
     ]).await;
     let plugins = json!([{"name":"synthetic","enabled":true,"version":"3.0"}]);
@@ -302,12 +329,15 @@ async fn previews_send_every_page_call_on_the_list_and_no_other() {
     root["customModels"] = json!([chat, {"id":"xcustom:::drawing","internalId":"drawing","format":5,"url":format!("{}/drawing", server.origin),
         "key":"synthetic-drawing","flags":[1]}]);
     root["plugins"] = plugins;
+    root["modules"] = json!([{"name":"Tools","description":"","id":"tools","lorebook":[],"mcp":{"url":"plugin:synthetic"}}]);
+    root["enabledModules"] = json!(["tools"]);
     preset["subModel"] = json!("xcustom:::drawing");
     show(&mut character, vec![json!([model("submodel"), model("model")])]);
     let models = setup(&root, &preset, &character);
     store_inlay(&models, "image/gif");
     let mut model_host = hook_host(false, false, false);
     model_host["plugins"]["bodyIntercepters"] = json!(1);
+    model_host["plugins"]["mcpIds"] = json!(["plugin:synthetic"]);
 
     let (mut root, _, _) = super::memory_send::preview_case("hypav3-summary-success", &server.origin);
     let character = root.as_object_mut().unwrap().remove("characters").unwrap();
@@ -327,7 +357,7 @@ async fn previews_send_every_page_call_on_the_list_and_no_other() {
     }
     let missing = list.iter().filter(|call| !sent.contains(call)).collect::<Vec<_>>();
     assert!(missing.is_empty(), "no preview sent {missing:?}");
-    assert_eq!(server.requests().len(), 2);
+    assert_eq!(server.requests().len(), 3);
 }
 
 // TypeScript would build the same body again and again: its reply check reads the preview as a reply.

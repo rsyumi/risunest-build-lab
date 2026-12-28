@@ -94,11 +94,6 @@ static LIMITS: LazyLock<Mutex<Arc<OutputLimits>>> = LazyLock::new(Mutex::default
 
 pub(crate) fn display_limits() -> Arc<OutputLimits> { LIMITS.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 
-/// The text that a display trigger leaves.
-pub(crate) fn shown_text(display: Option<Value>) -> Option<Text> {
-    match display { Some(Value::Text(text)) => Some(text), _ => None }
-}
-
 /// A page that loads again tries every rule again. A display of the page before keeps the record that it began with.
 pub(crate) fn reset_display_limits() { *LIMITS.lock().unwrap_or_else(PoisonError::into_inner) = Arc::default(); }
 
@@ -585,7 +580,7 @@ impl<R: Rng + Send + Clone> LiveText<R> {
     fn run_trigger(input: TriggerInput, cbs: &mut DisplayCbs<R>, data: &Text, regex_stopped: &mut bool, budget: &Budget)
         -> Result<Option<Text>, StageError> {
         let request = TriggerRequest {
-            mode: TriggerMode::Display, display_mode: true, display: Some(Value::Text(data.copy(budget)?)), manual_name: None,
+            mode: TriggerMode::Display, display_mode: true, display: Some(data.copy(budget)?), manual_name: None,
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
         let rng = cbs.rng().clone();
@@ -594,7 +589,7 @@ impl<R: Rng + Send + Clone> LiveText<R> {
         let step = TriggerRun::new(input, cbs, DisplayTokens, patterns, rng, RandomIds(OsEntropy)).run(request, budget);
         *regex_stopped |= stopped.load(Ordering::Relaxed);
         match step {
-            Ok(Step::Done(output)) if output.effects.is_empty() => Ok(shown_text(output.display)),
+            Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
             Ok(Step::NeedsHost(_)) => Err(StageError::Invalid("display-host".into())),
             // processScriptFull continues with the post-Lua text if runTrigger throws.

@@ -1006,6 +1006,7 @@ fn a_record_that_arrives_brings_every_kind_of_waiting_row_through_the_receive_ke
         change(&["exists", "conversation", id, "chat"], 2, serde_json::json!(true)),
         Change { key: unit_key(&["messages", id, "chat"]).unwrap(), stamp: stamp(2), value: incoming_message_value(&store, id, "chat", "held-message") },
         change(&["order", "conversations", id], 2, serde_json::json!({"ids":["chat"],"folders":[]})),
+        change(&["appearance-preset", id, "customCSS"], 2, serde_json::json!(".held{}")),
         change(&["persona", id, "name"], 2, serde_json::json!("held-persona")),
         change(&["preset", id, "name"], 2, serde_json::json!("held-preset")),
         change(&["record", "modules", id], 2, serde_json::json!({"id":id,"name":"held-module"})),
@@ -1015,7 +1016,7 @@ fn a_record_that_arrives_brings_every_kind_of_waiting_row_through_the_receive_ke
     kernel_receive(&mut store, "waiting", 1, waiting.iter().cloned().chain([other, gone.clone()]).collect());
     assert_eq!(receive_rows(&store), (waiting.len() as i64 + 2, 0));
     let mut records = vec![change(&["exists", "character", id], 2, serde_json::json!({"type":"character"}))];
-    records.extend(["modules", "persona", "preset"].map(|kind| change(&["exists", kind, id], 2, serde_json::json!(true))));
+    records.extend(["modules", "persona", "preset", "appearance-preset"].map(|kind| change(&["exists", kind, id], 2, serde_json::json!(true))));
     records.push(Change { key: unit_key(&["exists", "character", "gone"]).unwrap(), stamp: stamp(3), value: UnitValue::Deleted });
     kernel_receive(&mut store, "records", 2, records);
     assert_eq!(receive_rows(&store), (1, 0));

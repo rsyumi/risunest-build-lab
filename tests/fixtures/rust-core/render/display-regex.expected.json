@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/render-display-regex.oracle.test.ts",
   "fixtureSha256": "93965ee31fcc3885285971dbfeb384a3016117ad933f6d3de780a05f30e8ee7f",
   "tsSourceSha256": {
-    "src/lib/ChatScreens/DefaultChatScreen.svelte": "d762d33e8c76c45dca7adc62102da8972cad0e693530111849ffd2f137dc031d",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "dfd699fc66a8697df5da0805cffb397cdbc0a8bd2f929553347396fc5d04bec1",
     "src/lib/ChatScreens/ChatBody.svelte": "4e1824d2693fba29b3f3aedd9cdfea198bf245db4b54902d253d5f6dd54dc879",
     "src/ts/chatScreenshotRange.ts": "07dcb240b93cfdc886dd6d16879bd41311a684d4007aa116587f77e341a54b7c",
     "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7",

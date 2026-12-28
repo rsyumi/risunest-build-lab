@@ -1,7 +1,7 @@
 import { get, toStore } from 'svelte/store'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
-import { alertError, alertStore, alertToast } from '../alert'
+import { alertError, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
 import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
@@ -23,15 +23,17 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { mcpToolsEnabled } from './mcp/toolUse'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
 import { isNativeLiveReplyOnScreen } from './nativeLiveReply.svelte'
 import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
+import { createScriptErrorWindow } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { interruptedMessage, isRequestTooLarge, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
+import { interruptedMessage, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -51,9 +53,6 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-// A limit that is met while the request is written has no stage, or that of the request triggers.
-const refusalName = (category: string, field: string | null, stage: string | null) =>
-    category === 'limit' && field && (!stage || stage === 'request') ? `limit:${field}` : field
 // What the user reads when the app cannot generate this send, at reservation or while the send runs.
 function unsupportedMessage(category: string, field: string | null, stage: string | null): string | null {
     if (category === 'context-limit') return language.errors.toomuchtoken
@@ -64,7 +63,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     const limited = category === 'limit' || field === 'lua-host-limit'
     if (limited && (stage === 'body' || stage === 'output')) return language.risuNest.nativeGeneration.replyLimit
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(refusalName(category, field, stage))
+        return unsupportedReplyMessage(field)
     }
     return null
 }
@@ -172,7 +171,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         if (history.length > 4) history.shift()
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
-            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local || !plugins ? undefined : { preparingProviders: plugins, target })
             void host.finished.catch(error => {
                 hostFailure = { error }
                 cancel('authority')
@@ -342,7 +341,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<string>()
+    const luaErrorWindows = [createScriptErrorWindow(), createScriptErrorWindow(), createScriptErrorWindow()]
+    const reportedLuaTimeouts = new Set<number>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -494,30 +494,25 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         while (shownToolAlerts < alerts.length) alertError(alerts[shownToolAlerts++])
         if (signal?.aborted) return current
         const regexTimeout = current.regexTimeoutNotice && !reportedRegexTimeout
-        let combineTimeouts = false
         const notices = [
-            ['editRequest', current.luaRequestNotice, language.risuNest.luaRequestError],
-            ['editOutput', current.luaOutputNotice, language.risuNest.luaOutputError],
-            ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
+            [current.luaRequestNotice, language.risuNest.luaRequestError],
+            [current.luaOutputNotice, language.risuNest.luaOutputError],
+            [current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
-        for (const [phase, notice, message] of notices) {
-            // The error of a phase can follow its time limit.
-            const report = notice && `${phase}:${notice.kind}`
-            if (!report || reportedLuaNotices.has(report)) continue
-            reportedLuaNotices.add(report)
-            try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
-                else if (regexTimeout) combineTimeouts = true
-                else noticeScriptTimeout(false)
-            } catch (error) { console.error(error) }
-        }
-        if (regexTimeout) {
-            reportedRegexTimeout = true
-            try {
-                if (combineTimeouts) alertToast(`${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}`)
-                else noticeRegexTimeout()
-            } catch (error) { console.error(error) }
-        }
+        let scriptTimeout = false
+        notices.forEach(([notice, title], step) => {
+            try { luaErrorWindows[step](title, notice) } catch (error) { console.error(error) }
+            if (!notice?.timedOut || reportedLuaTimeouts.has(step)) return
+            reportedLuaTimeouts.add(step)
+            scriptTimeout = true
+        })
+        // A window takes the place of a notice that was shown before it.
+        if (regexTimeout) reportedRegexTimeout = true
+        try {
+            if (scriptTimeout && regexTimeout) alertToast(`${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}`)
+            else if (scriptTimeout) noticeScriptTimeout(false)
+            else if (regexTimeout) noticeRegexTimeout()
+        } catch (error) { console.error(error) }
         return current
     }
     // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
@@ -692,7 +687,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const leaveStalled = (stalled: NativeGenerationStatus) => {
         runtime.followStalledNativeGeneration(stalled)
         options.onRerollOwner?.(ticket)
-        return { completed: false as const, error: stalledRecoveryMessage() }
+        return { completed: false as const, error: stalledRecoveryMessage(stalled.replyKept ? 'stalled-reply' : 'stalled') }
     }
     try {
         // The reply could not be stored either, so end the send before its request.
@@ -739,6 +734,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+                || (mcpToolsEnabled(getDatabase(), 'emotion') && getModuleMcps().length)
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -1016,7 +1012,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
             if (error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
             // The page is free, so only a send that an ended process left can still hold the conversation.
-            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage())
+            if (error.message === 'native-generation:target-active') throw new Error(stalledRecoveryMessage(runtime.getStalledNativeSend(target) ?? 'stalled'))
             if (!ticket && typeof error.message === 'string' && error.message.startsWith('native-generation:')) {
                 const code = error.message.slice('native-generation:'.length)
                 const message = reservationFailureMessage(code)
@@ -1121,7 +1117,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                 } finally { pin?.release() }
             }
             const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
-            const tools = options.kind === 'body' && getModuleMcps().length
+            const tools = getModuleMcps().length
             if (tools) serveNativeMcpPage()
             // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
             return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
@@ -1133,11 +1129,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
         throw error
     }
     if ('unsupported' in reply) return { refused: reply.unsupported }
-    if ('failure' in reply) {
-        const { category, field, stage } = reply.failure
-        // A preview fits less than a request does.
-        if (isRequestTooLarge(refusalName(category, field, stage))) return { refused: 'preview-limit' }
-        throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
-    }
+    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
     return reply
 }
