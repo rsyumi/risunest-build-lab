@@ -198,8 +198,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 holdingProvider = holding
             }
             void watchCancellation()
-            const ownTool = reply.call.kind === 'mcp' && (options.moduleTools || options.risuAccess && reply.call.entry === 'internal:risuai')
-            if (holdingTool && !ownTool && (!options.target || (reply.call.kind === 'embed' && reply.call.preparing))) {
+            const ownTool = options.risuAccess && reply.call.kind === 'mcp' && reply.call.entry === 'internal:risuai'
+            if (holdingTool && !ownTool && (!options.target || reply.call.preparing)) {
                 throw new Error('Unexpected native MCP call')
             }
             // Even the initial tool listing can read the preparation's committed variables.
@@ -209,7 +209,6 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 && !reply.call.preparing && !!options.ticket
             const stopInference = (reply.call.kind === 'embed' || reply.call.kind === 'localSummary') && !reply.call.finishOnStop
             const stopListing = reply.call.kind === 'mcp' && reply.call.action !== 'call' && !reply.call.finishOnStop
-                && !reply.call.preparing && !reply.call.followUp
             const stops = outputImage || stopInference || stopListing ? options.callStop : undefined
             if (outputImage) window.addEventListener('pagehide', stopHost, { once: true })
             if (stops?.aborted) stopHost()
@@ -254,14 +253,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                         inference.dispose()
                         activeEmbedding = undefined
                     }
-                } else if (reply.call.kind === 'mcp') {
-                    const { call } = reply
-                    // The stored reply can hold memory entries of its own, even if the status poll is still behind.
-                    if (call.entry === 'internal:graphmem' && call.action === 'call' && call.followUp && options.beforeNextChoice) {
-                        await waitWhileLive(options.beforeNextChoice(undefined, signal, true), signal)
-                    }
-                    json = await waitWhileLive(runMCP(call), signal, served?.assertTarget)
-                } else if (reply.call.kind === 'image') {
+                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal, served?.assertTarget)
+                else if (reply.call.kind === 'image') {
                     // The inlay write must use the checkpoint revision, even if the status poll is still behind.
                     const ownsOutput = outputImage && options.beforeNextChoice
                         ? await waitWhileLive(options.beforeNextChoice(undefined, signal, true), signal) : undefined

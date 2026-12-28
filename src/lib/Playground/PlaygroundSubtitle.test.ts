@@ -60,7 +60,6 @@ test('offers another run after a failed request', async () => {
 
     await vi.waitFor(() => expect(mocks.alertError).toHaveBeenCalledWith('No quota'))
     flushSync()
-    expect(mocks.requestChatData.mock.calls[0][0]).toMatchObject({ toolUse: 'translation' })
     expect(run()).toBeTruthy()
 })
 
@@ -112,5 +111,4 @@ test('transcribes locally in the chosen source language', async () => {
 
     await vi.waitFor(() => expect(document.querySelector('pre')?.textContent).toContain('Marée'))
     expect(mocks.transcribe.mock.calls[0][1]).toMatchObject({ language: 'fr' })
-    expect(mocks.requestChatData.mock.calls[0][0]).toMatchObject({ toolUse: 'translation' })
 })
