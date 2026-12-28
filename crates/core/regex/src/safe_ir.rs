@@ -200,25 +200,21 @@ impl SafeRegex {
     pub fn captures(&self) -> usize { self.captures }
     pub fn is_match(&self, input: &str) -> bool { self.regex.is_match(input) }
 
-    /// `input.replace(regex, template)`; every match is nonempty, so no empty-match advance applies. `tokens` reads the
-    /// template once there is a match, and `None` of it is returned.
-    pub fn replace(&self, input: &str, tokens: impl FnOnce() -> Option<Vec<Token>>) -> Option<String> {
-        let mut matches = self.regex.captures_iter(input).peekable();
-        if matches.peek().is_none() { return Some(input.to_owned()); }
-        let tokens = tokens()?;
+    /// `input.replace(regex, template)`; every match is nonempty, so no empty-match advance applies.
+    pub fn replace(&self, input: &str, tokens: &[Token]) -> String {
         let mut output = String::with_capacity(input.len());
         let mut end = 0;
         let mut groups = Vec::with_capacity(self.captures + 1);
-        for found in matches {
+        for found in self.regex.captures_iter(input) {
             groups.clear();
             groups.extend((0..=self.captures).map(|index| found.get(index).map(|group| group.range())));
             let whole = groups[0].clone().expect("whole match");
             output.push_str(&input[end..whole.start]);
-            substitute_str(&tokens, input, &groups, &mut output);
+            substitute_str(tokens, input, &groups, &mut output);
             end = whole.end;
             if !self.global { break; }
         }
         output.push_str(&input[end..]);
-        Some(output)
+        output
     }
 }

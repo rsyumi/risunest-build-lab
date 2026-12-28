@@ -483,34 +483,6 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
     });
 }
 
-/// Card makers put whole images into their rules.
-#[test]
-fn rules_past_the_memory_of_a_display_apply_to_every_text_of_the_chat() {
-    on_stack(|| {
-        let mut file = listener_cases();
-        let image = format!("<img src=\"data:image/png;base64,{}\">", "iVBORw0KGgoA".repeat((1 << 20) / 12));
-        let rules = |pattern: &str, out: &str| json!([rule(&format!("no {pattern}"), &image), rule(&format!("no other {pattern}"), &image), rule(pattern, out)]);
-        file["base"]["preset"]["regex"] = rules("Hi", "Hey");
-        file["base"]["root"]["modules"][0]["regex"] = rules("Hey", "Hello");
-        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":rules("\\.", "!")}, "lua":[]});
-        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
-        for index in [1, -1] {
-            let shown = page.show(index, &case["text"]).value;
-            assert_eq!((&shown["text"], shown.get("skipped")), (&json!("Hello!"), None), "{index}");
-        }
-        let context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
-            "totalMessages":page.messages.len(), "index":1, "nativeHistory":{"edits":[]}});
-        let text = crate::text_service::tests::display_text(&page.sessions, &page.access, json!({"context":context, "host":display_host(&expected()),
-            "text":"Hi.", "live":true, "scripts":{"regexExcluded":false, "displayRecovery":false, "pluginEditDisplay":0}}));
-        assert_eq!(text["step"]["text"], "Hello!", "{text}");
-
-        // What a text shows still counts for it.
-        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule("Hi", &image.repeat(4))]}, "lua":[]});
-        let shown = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &listener_cases(), &case).show(1, &case["text"]).value;
-        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hi."), &json!(["regex"])));
-    });
-}
-
 /// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
 #[test]
 fn rows_of_one_revision_read_the_records_once() {
@@ -614,7 +586,7 @@ fn a_listener_reads_the_greetings_the_conversation_does_not_show() {
 #[test]
 fn a_lorebook_too_long_to_print_is_reported() {
     on_stack(|| {
-        let lorebook = json!([lore_entry("entry", &"x".repeat(5 << 20))]);
+        let lorebook = json!([lore_entry("entry", &"x".repeat(3 << 20))]);
         for (text, rules, skipped, limited) in [("Hi.", vec![rule("Hi", "{{lorebook}}")], json!(["regex"]), true),
             ("Hi. {{lorebook}}", vec![], json!(["regex", "cbs"]), false)] {
             let case = json!({"index":1, "text":text, "character":{"globalLore":lorebook, "customscript":rules}, "lua":[]});

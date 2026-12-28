@@ -175,7 +175,7 @@ impl PersistentStore {
             let proven = read_receipt(library, &attempt.request_id)?.filter(|(digest, revision)|
                 *digest == attempt.intent_digest && attempt.expected_revision.checked_add(1) == Some(*revision));
             next.committed_revision = next.committed_revision.max(proven.map(|(_, revision)| revision));
-            next.clear_unapplied_attempt(library)?;
+            next.attempt = None;
         }
         if matches!(next.tool_write, Some(ToolWrite::Pending)) { next.tool_write = None; }
         if end { next.phase = Phase::Interrupted; }
