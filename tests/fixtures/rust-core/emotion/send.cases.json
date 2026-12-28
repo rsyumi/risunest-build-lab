@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3, "botPresetsId": 0, "selectedPersona": 0,
+      "personas": [{ "id": "persona-a", "name": "Synthetic user", "personaPrompt": "", "note": "", "icon": "" }],
+      "plugins": [], "modules": [], "enabledModules": [], "loadouts": [],
+      "openAIKey": "sk-synthetic-emotion", "usePlainFetch": true,
+      "useStreaming": false, "genTime": 1, "requestRetrys": 0, "emotionProcesser": "submodel"
+    },
+    "preset": {
+      "id": "preset-a", "name": "Synthetic preset", "aiModel": "gpt4o", "subModel": "gpt41-mini",
+      "mainPrompt": "Synthetic main.", "jailbreak": "", "globalNote": "",
+      "maxContext": 4000, "maxResponse": 64, "temperature": 80, "top_p": 0.9,
+      "frequencyPenalty": 20, "PresensePenalty": 30,
+      "promptTemplate": null, "promptPreprocess": false,
+      "formatingOrder": ["main", "description", "personaPrompt", "chats", "lastChat", "jailbreak", "lorebook", "globalNote", "authorNote"]
+    },
+    "character": {
+      "type": "character", "chaId": "character", "name": "Synthetic character", "chatPage": 0,
+      "viewScreen": "emotion", "inlayViewScreen": false, "desc": "", "firstMessage": "Welcome.",
+      "bias": [], "globalLore": [], "customscript": [], "triggerscript": []
+    },
+    "conversation": {
+      "id": "conversation", "name": "Synthetic conversation", "note": "", "fmIndex": -1, "localLore": [], "scriptstate": {}
+    },
+    "messages": [{ "role": "user", "data": "How do you feel?", "chatId": "question" }]
+  },
+  "cases": [
+    {
+      "id": "configured-exact",
+      "root": { "emotionPrompt2": "Pick the closest expression." },
+      "preset": {
+        "seperateModelsForAxModels": true,
+        "seperateModels": { "emotion": "gpt35_0125", "memory": "", "translate": "", "otherAx": "" },
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "emotion": { "temperature": 25, "top_p": 0.75, "presence_penalty": 5, "frequency_penalty": 10 },
+          "memory": {}, "translate": {}, "otherAx": {}, "overrides": {}
+        }
+      },
+      "names": ["happy", "unhappy", "neutral", "놀람"],
+      "recentEmotions": ["neutral", "happy", "retired", "놀람", "happy"],
+      "reply": "I lost my favorite book.", "answer": " U N\nHAPPY ",
+      "tape": [0.375, 0.125, 0.875]
+    },
+    {
+      "id": "default-neutral",
+      "names": ["happy", "neutral"], "recentEmotions": [],
+      "reply": "I am reading.", "answer": "undecided", "tape": [0.25]
+    },
+    {
+      "id": "contains",
+      "names": ["neutral", "shy", "happy"], "recentEmotions": ["happy"],
+      "reply": "I hide my face.", "answer": "Seems S H Y!", "tape": [0.5, 0.125]
+    },
+    {
+      "id": "no-match",
+      "names": ["happy", "shy"], "recentEmotions": ["retired", "shy", "happy", "shy", "happy"],
+      "reply": "I'm not sure.", "answer": "undecided", "tape": [0.75]
+    },
+    {
+      "id": "embedding-recent",
+      "root": {
+        "emotionProcesser": "embedding", "hypaModel": "custom",
+        "hypaCustomSettings": { "url": "https://synthetic-embedding.invalid/v1/embeddings", "model": "synthetic-embedding", "key": "" }
+      },
+      "names": ["happy", "calm", "shy"], "recentEmotions": ["calm", "retired", "retired", "happy", "retired"],
+      "reply": "I smile quietly.", "vectors": [[[0.5, 0], [0.484375, 0], [0, 1]], [[1, 0]]], "tape": []
+    },
+    {
+      "id": "inlay-emotion",
+      "character": { "inlayViewScreen": true, "newGenData": { "emotionInstructions": "Choose from {{slot}}." } },
+      "names": ["happy", "shy"], "recentEmotions": [],
+      "reply": "Hello. <Emotion=\"happy\">", "tape": []
+    }
+  ]
+}

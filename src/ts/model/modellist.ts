@@ -610,6 +610,26 @@ for(let i=0; i<LLMModels.length; i++){
     }
 }
 
+// registerModelDynamic appends to the list the app starts with.
+const startingModelCount = LLMModels.length
+
+/**
+ * The part of getModelInfo that only the running list decides: the record of a model registered after the start, or null for
+ * an id that ends in the fallback record. Undefined for an id the starting list, its prefix or the stored settings decide.
+ */
+export function getRegisteredModel(id: string): LLMModel | null | undefined {
+    const index = LLMModels.findIndex(model => model.id === id)
+    if (index >= 0) return index < startingModelCount ? undefined : LLMModels[index]
+    if (!id || ['hf:::', 'horde:::', 'xcustom:::'].some(prefix => id.startsWith(prefix))) return undefined
+    return customV3ProviderMetaStore.some(model => model.id === id) && id.startsWith('pluginmodel:::') ? undefined : null
+}
+
+/** getModelInfo for an id whose record only this page holds, and undefined for one the app core places itself. */
+export function getPageModelInfo(id: unknown, db: Database): LLMModel | undefined {
+    if (typeof id !== 'string') return
+    return id.startsWith('pluginmodel:::') || getRegisteredModel(id) ? getModelInfo(id, db) : undefined
+}
+
 export async function registerModelDynamic(){
 
     if(!DBState.db.dynamicModelRegistry){

@@ -13,7 +13,7 @@ vi.mock('src/ts/stores.svelte', async () => {
     const QuickSettings = $state({ open: true, index: 0 })
     return {
         DBState, QuickSettings, settingsOpen: writable(false), MobileGUI: writable(false), MobileGUIStack: writable(0),
-        MobileSideBar: writable(0), selectedCharID: writable(0), disableHighlight: writable(false), sideBarStore: writable(true),
+        MobileSideBar: writable(0), selectedCharID: writable(0), disableHighlight: writable(false), sideBarStore: writable(true), sideBarClosing: writable(false),
     } satisfies Partial<typeof import('src/ts/stores.svelte')>
 })
 // The bot page stands in as one of its text fields, which can open the popup editor.

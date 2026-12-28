@@ -1,9 +1,9 @@
 import { get, writable } from "svelte/store";
 import type { character, Database } from "./storage/database.svelte";
-import { type simpleCharacterArgument } from "./parser/parser.svelte";
+import type { simpleCharacterArgument } from "./parser/parser.svelte";
 export { alertStore } from "./alertQueue";
 import { moduleUpdate } from "./process/modules";
-import { resetScriptCache } from "./process/scripts";
+import { resetScriptCache } from "./process/scriptResultCache";
 import type { hubType } from "./characterCards";
 import type { CapturedChatMessageTarget } from "./chatMessageUi";
 
