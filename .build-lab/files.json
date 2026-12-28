@@ -31275,8 +31275,8 @@
     {
       "path": "src/ts/storage/sync/serverSyncRuntime.test.ts",
       "mode": "100644",
-      "bytes": 24335,
-      "sha256": "29001df0094baacffb03d0d669e2a477ffd74b94430827a1d80ccf61b1001f95"
+      "bytes": 24452,
+      "sha256": "1b39b23308d1987a6cc8b91d97223474a5ba7d9c26115b42510ae63ac57e5837"
     },
     {
       "path": "src/ts/storage/sync/serverSyncScheduler.test.ts",

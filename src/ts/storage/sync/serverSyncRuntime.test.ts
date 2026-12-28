@@ -219,6 +219,7 @@ it('confirms a page once and keeps editing open when Sync now is pressed while t
     h.receivedChange = 'received while Sync now was pressed'
     const running = production.receiveAvailableServerChanges().catch(() => {})
     const page = await reached
+    const confirmed = nextAck()
     const syncNow = production.retryServerSync()
     workingCopy.username = 'typed while Sync now was pressed'
     h.runtime.markPersistentDataDirty(1)
@@ -227,9 +228,10 @@ it('confirms a page once and keeps editing open when Sync now is pressed while t
     await running
     await syncNow
     expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    expect(h.invoke.mock.calls.filter(([command, args]) => command === 'server_sync_lww_ack' && args.request.requestId === page)).toHaveLength(1)
+    await expect(confirmed).resolves.toMatchObject({ request: { requestId: page } })
     await h.runtime.flushPendingData('after-sync-now')
     expect(h.runtime.revision).toBe(before + 2)
+    expect(h.invoke.mock.calls.filter(([command, args]) => command === 'server_sync_lww_ack' && args.request.requestId === page)).toHaveLength(1)
     expect(workingCopy).toMatchObject({ username: 'typed while Sync now was pressed', characters: [{ notes: 'received while Sync now was pressed' }] })
 })
 
