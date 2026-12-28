@@ -87,6 +87,7 @@ export const nodeAppTests = [
   'src/ts/nativeLog.test.ts',
   'src/ts/nativeScreenshotArchiveWriter.test.ts',
   'src/ts/nativeStartup.test.ts',
+  'src/ts/network/boundedFetchPreview.test.ts',
   'src/ts/network/localNetwork.test.ts',
   'src/ts/network/networkLog.test.ts',
   'src/ts/network/requestAbortScope.test.ts',
