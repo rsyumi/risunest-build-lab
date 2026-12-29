@@ -101,7 +101,7 @@ pub(super) enum OfferState {
 
 pub(super) fn offered(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, written: &StoreResult<Status>) -> StoreResult<Offered> {
     // Nothing refused the output itself, so its owner keeps it for another write.
-    if written.as_ref().is_err_and(StoreError::is_busy) { return Ok(Offered::Unresolved); }
+    if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Offered::Unresolved); }
     let closed = matches!(written, Err(error) if is_code(error, "execution-closed"));
     Ok(match store.generation_resolve_output(owner, sequence, output_hash)? {
         OutputResolution::Committed(receipt) => Offered::Committed(receipt),
@@ -190,7 +190,7 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
         let written = if stopped || cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
-        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || written.as_ref().is_err_and(StoreError::is_busy));
+        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || matches!(written, Err(StoreError::CommitBusy)));
         written
     });
     match (result, choice) {

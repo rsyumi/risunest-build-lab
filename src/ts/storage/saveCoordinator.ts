@@ -257,7 +257,6 @@ export interface WindowedConversationPersistenceAuthority {
 export interface WindowedJournalRebasePlan {
     authority: WindowedConversationPersistenceAuthority
     revision: DataRevision
-    historyUnchanged: boolean
     assertCurrent(): void
     adopt(persisted: CompleteCharacter): void
 }
@@ -2750,19 +2749,22 @@ export class SaveCoordinator {
 
     async expirePersistentTrash(now = Date.now()): Promise<number> {
         const cutoff = now - 3 * 24 * 60 * 60 * 1000
-        const expired: string[] = []
-        const revision = this.revision
-        let cursor: string | undefined
-        do {
-            const page = await this.dependencies.store.queryCharacters({
-                order: 'configured', trash: true, limit: 200, cursor,
-            })
-            this.assertReadRevision(revision, page.revision)
-            for (const summary of page.items) {
-                if (isTauri ? summary.trashStampMs !== undefined && BigInt(summary.trashStampMs) < BigInt(cutoff) : summary.trashTime !== undefined && summary.trashTime < cutoff) expired.push(summary.id)
-            }
-            cursor = page.nextCursor
-        } while (cursor)
+        // The end of a reply can be stored beside this.
+        const expired = await this.enqueue(() => this.readAtCurrentHead(async (revision) => {
+            const ids: string[] = []
+            let cursor: string | undefined
+            do {
+                const page = await this.dependencies.store.queryCharacters({
+                    order: 'configured', trash: true, limit: 200, cursor,
+                })
+                this.assertReadRevision(revision, page.revision)
+                for (const summary of page.items) {
+                    if (isTauri ? summary.trashStampMs !== undefined && BigInt(summary.trashStampMs) < BigInt(cutoff) : summary.trashTime !== undefined && summary.trashTime < cutoff) ids.push(summary.id)
+                }
+                cursor = page.nextCursor
+            } while (cursor)
+            return ids
+        }))
         let removed = 0
         for (let offset = 0; offset < expired.length; offset += 128) {
             removed += await this.deletePersistentCharacters(
@@ -2865,8 +2867,7 @@ export class SaveCoordinator {
                 }
                 return { mutated, orderChanged, changedLoadouts, withoutDeleted, liveBeforeCommit, committed: await this.commitAtRevision(commit) }
             }
-            // An expired character is deleted only at the revision its expiry was read from.
-            const deletion = await (expiryCutoff === undefined ? this.readAtCurrentHead(removeStored, true) : removeStored(this.revision))
+            const deletion = await this.readAtCurrentHead(removeStored, true)
             if (!deletion) return 0
             const { mutated, orderChanged, changedLoadouts, withoutDeleted, liveBeforeCommit, committed } = deletion
             const committedLoadouts = new Map(changedLoadouts.map((loadout) => [loadout.id, loadout]))
@@ -6743,9 +6744,6 @@ export class SaveCoordinator {
         assertCurrent()
         return {
             authority: capturedAuthority, revision: currentLease.revision,
-            historyUnchanged: mapping.kind === 'mapped' && mapping.originalCount === mapping.currentCount &&
-                (mapping.originalCount === 0 || mapping.spans.length === 1 && mapping.spans[0].originalStart === 0 &&
-                    mapping.spans[0].currentStart === 0 && mapping.spans[0].count === mapping.originalCount),
             assertCurrent: () => { assertCurrent(); overlayRebase?.assertCurrent() },
             adopt: persisted => {
                 assertCurrent()

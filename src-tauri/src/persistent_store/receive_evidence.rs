@@ -35,7 +35,7 @@ pub(crate) struct NativeReceiveEvidence {
 impl PersistentStore {
     /// What a page that shows the leased revision was built on. The app core stores by itself, so the head may have moved on.
     pub(crate) fn read_native_receive_evidence(&self, lease: &str) -> StoreResult<NativeReceiveEvidence> {
-        let (source, _) = self.read_view(lease)?;
+        let (source, _) = self.read_view(Some(lease))?;
         let identity = sync_selection::identity(source)?;
         // Job stores have independent connections. Hold both writer boundaries only while sampling.
         let device = kernel_guard(self.device_store()?.connection())?;

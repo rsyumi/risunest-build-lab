@@ -2,7 +2,7 @@ use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, Prepa
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::{CapturedProvider, Profile, SendTarget};
-use crate::persistent_store::{generation::{CancelReason, StoreHolder, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
+use crate::persistent_store::{generation::{CancelReason, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -714,7 +714,7 @@ impl Drop for PreparationAbandonment {
     }
 }
 
-enum PreparingBegin { Started(PreparingSession), Existing(Status), Held }
+enum PreparingBegin { Started(PreparingSession), Existing(Status) }
 enum CapturedPreparation { Snapshot { session: PreparingSession, snapshot: PreparationSnapshot }, Finished(ReadyPreparation) }
 enum CompletedPreparation {
     Promote { session: PreparingSession, payload: PreparationPayload, captured: CapturedPlan },
@@ -976,29 +976,7 @@ pub(crate) async fn prepare_ready_ollama_async(ticket: Ticket, host: OwnerHost, 
 }
 
 pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
-    let receive_wait = owner::RECEIVE_WAIT;
-    #[cfg(test)]
-    let receive_wait = host.receive_wait.unwrap_or(receive_wait);
-    let (started, mut pauses) = (std::time::Instant::now(), owner::WriterPauses::new());
-    let session = loop {
-        let waits = started.elapsed() < receive_wait;
-        match begin_preparing(&access, ticket.clone(), detached.clone(), limits, waits).await.map_err(StoreError::or_busy)? {
-            PreparingBegin::Started(session) => break session,
-            PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)),
-            PreparingBegin::Held => tokio::time::sleep(pauses.next()).await,
-        }
-    };
-    let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = Box::pin(prepare_started_ollama(session, host, access, embedding, plugins, receive_wait)).await;
-    if result.is_ok() { abandonment.armed = false; }
-    result
-}
-
-// `waits` answers `Held` instead of beginning while another connection writes to the store of the journal.
-async fn begin_preparing(access: &Arc<dyn owner::OwnerStore>, ticket: Ticket, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, waits: bool)
-    -> StoreResult<PreparingBegin> {
-    owner::joined(owner::segment(access, move |store| {
-        if waits && !detached.load(Ordering::SeqCst) && store.generation_store_holder()? == Some(StoreHolder::Device) { return Ok(PreparingBegin::Held); }
+    let begin = owner::joined(owner::segment(&access, move |store| {
         owner::reconcile_limited(store, limits.pass, &mut owner::resolve_owner)?;
         if owner::registered(&owner::scope(store)?, &ticket) { return Ok(PreparingBegin::Existing(owner::resolve_owner(store, &ticket)?)); }
         if store.generation_status(&ticket)?.phase != Phase::Reserved { return Ok(PreparingBegin::Existing(owner::resolve_owner(store, &ticket)?)); }
@@ -1015,7 +993,12 @@ async fn begin_preparing(access: &Arc<dyn owner::OwnerStore>, ticket: Ticket, de
             Start::Started { .. } => Ok(PreparingBegin::Started(PreparingSession { owner, lifecycle, operation })),
             Start::Existing(status) => { lifecycle.release(); Ok(PreparingBegin::Existing(status)) }
         }
-    })).await
+    })).await?;
+    let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
+    let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
+    let result = Box::pin(prepare_started_ollama(session, host, access, embedding, plugins)).await;
+    if result.is_ok() { abandonment.armed = false; }
+    result
 }
 
 /// How long a start trigger tries to store its variables while other commits hold it up, beside the wait for a receive.
@@ -1051,11 +1034,10 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
 }
 
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
-    embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>, receive_wait: std::time::Duration)
-    -> PreparationServiceResult<ReadyPreparation> {
+    embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     // Later segments carry paid summaries and script effects, so each waits for a receive to end.
     let stops = std::iter::once(session.lifecycle.preparing_cancel()).chain(session.lifecycle.preparing_user_stop()).collect();
-    let receive = owner::ReceiveWait::new(stops, receive_wait);
+    let receive = owner::ReceiveWait::new(stops, owner::RECEIVE_WAIT);
     let captured = preparing_segment(&access, &receive, None, move |store, diagnostic| {
         store.waiting_for_admission(|store| {
             let preparing = joined_preparing_control(store, &session)?;

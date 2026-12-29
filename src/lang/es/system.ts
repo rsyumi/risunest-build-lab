@@ -178,7 +178,6 @@ export const system = {
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
         interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
-        storeBusy: "No se pudo generar la respuesta porque todavía se estaban guardando otros datos. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
         replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
         replyNotStored: "No se pudo guardar la respuesta. Comprueba el espacio de almacenamiento y reinicia la aplicación. La respuesta se guardará tras el reinicio.",
     },

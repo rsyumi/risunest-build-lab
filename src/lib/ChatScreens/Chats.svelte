@@ -240,7 +240,6 @@
     let parserProjectionLoadFailed = $state(false)
     let historyRowsLoadFailed = $state(false)
     let latestPairLoadFailed = $state(false)
-    let loadFailuresVersion: string | undefined
     let initialLatestFollow = false
     let initialLatestMessageCount: number | null = null
     const USER_SCROLL_INTENT_MS = 1000
@@ -806,8 +805,9 @@
             queueProjectionReconcile()
         }).catch((error) => {
             if (destroyed || source !== activeViewportSource || latestPairLookup !== lookup || latestPairController.signal.aborted) return
-            // A change of the conversation ended this lookup, whether or not it moved the version.
-            if (error instanceof DOMException && error.name === 'AbortError') {
+            const current = source.snapshot()
+            if (error instanceof DOMException && error.name === 'AbortError' &&
+                (current.version !== snapshot.version || current.storeRevision !== snapshot.storeRevision)) {
                 latestPairLookup = null
                 queueProjectionReconcile()
                 return
@@ -948,17 +948,6 @@
                 if (sourceLoads.get(loadKey) === controller) sourceLoads.delete(loadKey)
             })
         }
-    }
-
-    // A failed read belongs to the rows that it asked for. The rows of a newer version are read again.
-    function dropOldLoadFailures(sourceSnapshot: ConversationViewportSnapshot | null): void {
-        if (!sourceSnapshot) return
-        const version = `${sourceSnapshot.sourceToken}:${sourceSnapshot.version}`
-        if (version === loadFailuresVersion) return
-        loadFailuresVersion = version
-        initialRowsLoadFailed = false
-        historyRowsLoadFailed = false
-        latestPairLoadFailed = false
     }
 
     function retryInitialSourceRows(): void {
@@ -1487,7 +1476,6 @@
         const reloadPointerMap = get(ReloadChatPointer)
         const sourceSnapshot = currentSourceSnapshot()
         const jump = currentPendingJump()
-        dropOldLoadFailures(sourceSnapshot)
         updateLatestPair()
         const jumpRow = jump && !jump.message ? sourceSnapshot?.rowAt(jump.index) : null
         if (jump && jumpRow && sourceSnapshot) {

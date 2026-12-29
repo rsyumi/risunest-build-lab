@@ -666,7 +666,7 @@ impl PersistentStore {
         require_owner(&previous, owner)?;
         let previous = match self.generation_resolve_attempt(&owner.ticket, &previous) {
             Ok(record) => record,
-            Err(error) if error.is_busy() => return Ok(Some(OutputResolution::Unresolved)),
+            Err(StoreError::CommitBusy) => return Ok(Some(OutputResolution::Unresolved)),
             Err(error) => return Err(error),
         };
         // Only the exact staged receipt permits replacing a terminal frame. A closing preview
@@ -677,7 +677,7 @@ impl PersistentStore {
             return Ok(None);
         }
         let written = self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, CheckpointWrite::Strict(inlays));
-        if written.as_ref().is_err_and(StoreError::is_busy) { return Ok(Some(OutputResolution::Unresolved)); }
+        if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Some(OutputResolution::Unresolved)); }
         // A rejected refresh can leave a valid receipt for the old text at sequence one. A stored write also ends the send
         // when its message edits removed the reply.
         if replacing {
