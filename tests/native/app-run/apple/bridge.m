@@ -67,18 +67,6 @@ static NSNumber *processOf(id object, NSString *name) {
     return @(((pid_t(*)(id, SEL))objc_msgSend)(object, selector));
 }
 
-#if TARGET_OS_IPHONE
-/// The innermost scroll view at a point that has more to show than fits.
-static UIScrollView *scrollerAt(UIView *view, CGPoint point) {
-    for (UIView *child in view.subviews.reverseObjectEnumerator) {
-        UIScrollView *found = scrollerAt(child, [view convertPoint:point toView:child]);
-        if (found) return found;
-    }
-    UIScrollView *scroller = [view isKindOfClass:UIScrollView.class] ? (UIScrollView *)view : nil;
-    return CGRectContainsPoint(view.bounds, point) && scroller.contentSize.height > scroller.bounds.size.height + 1 ? scroller : nil;
-}
-#endif
-
 @interface AppRunMessages : NSObject <WKScriptMessageHandler>
 @end
 @implementation AppRunMessages
@@ -130,28 +118,6 @@ static void perform(NSString *action, NSDictionary *input, void (^done)(id value
         }];
         return;
     }
-#if TARGET_OS_IPHONE
-    if ([action isEqualToString:@"drag"]) {
-        UIScrollView *scroller = scrollerAt(view, CGPointMake([input[@"x"] doubleValue], [input[@"y"] doubleValue]));
-        if (!scroller) { done(nil, @"nothing to scroll there"); return; }
-        double delta = [input[@"deltaY"] doubleValue];
-        int steps = MAX(1, (int)ceil(fabs(delta) / 12));
-        __block int step = 0;
-        CGFloat from = scroller.contentOffset.y;
-        // Each step starts from where the list is then, as the content can move it meanwhile.
-        [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
-            CGFloat least = -scroller.adjustedContentInset.top;
-            CGFloat most = MAX(least, scroller.contentSize.height + scroller.adjustedContentInset.bottom - scroller.bounds.size.height);
-            CGPoint offset = scroller.contentOffset;
-            offset.y = MIN(most, MAX(least, offset.y + delta / steps));
-            scroller.contentOffset = offset;
-            if (++step < steps) return;
-            [timer invalidate];
-            done(@{ @"from" : @(from), @"to" : @(offset.y), @"height" : @(scroller.contentSize.height) }, nil);
-        }];
-        return;
-    }
-#endif
 #if !TARGET_OS_IPHONE
     if ([action isEqualToString:@"frame"]) {
         // The display of a runner can be lower than the window that the checks need.

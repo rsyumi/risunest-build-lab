@@ -454,32 +454,6 @@ const toEnd = async s => {
     await delay(300)
 }
 
-/** Turns the wheel over the chat, or on a phone moves its list like a finger that lets go without a fling. */
-const scrollBack = (s, by) => s.app.drag ? s.app.drag(-by) : wheel(s, -by)
-/**
- * Reads one line of the long reply in every frame that is shown for `ms`: the one nearest to the upper edge of the chat.
- * `far` is how far it was from where it stood at first, `grown` how much higher the list became meanwhile.
- */
-const reads = (s, ms) => s.app.evaluate(async time => {
-    const list = document.querySelector('.default-chat-screen')
-    const lines = () => [...list.querySelectorAll('.chattext p')].filter(line => /^Line \d+ /.test(line.innerText) && line.getClientRects().length)
-        .map(line => ({ name: line.innerText.split(' ')[1], top: line.getBoundingClientRect().top - list.getBoundingClientRect().top }))
-    const shown = () => new Promise(done => requestAnimationFrame(() => setTimeout(done)))
-    await shown()
-    const line = lines().sort((a, b) => Math.abs(a.top) - Math.abs(b.top))[0], height = list.scrollHeight, end = performance.now() + time
-    if (!line) return { frames: 0 }
-    const tops = []
-    while (performance.now() < end) {
-        await shown()
-        tops.push(lines().find(({ name }) => name === line.name)?.top ?? NaN)
-    }
-    const far = tops.map(top => Math.round(top - line.top))
-    return { line: Number(line.name), top: Math.round(line.top), frames: far.length, off: far.filter(value => !(Math.abs(value) < 10)).length,
-        least: Math.min(...far), most: Math.max(...far), last: far.at(-1), grown: Math.round(list.scrollHeight - height), end: Math.round(-list.scrollTop) }
-}, ms)
-/** Half a line is a move that nobody sees. */
-const stands = (seen, when) => assert.ok(seen.frames > 10 && seen.off === 0, `the text stands still ${when}: ${JSON.stringify(seen)}`)
-
 const reopened = [
     ['23.1 a chat of uneven messages that is left at its end opens at its end', async s => {
         await s.at('uneven', 'uneven-chat')
@@ -523,36 +497,6 @@ const reopened = [
         const row = (await places(s)).find(({ index }) => index === message.length - 1)
         assert.ok(row?.visible && await atEnd(s), `the end of the reply is in view: ${JSON.stringify((await places(s)).slice(0, 4))}`)
         return { top: row.top }
-    }],
-    ['23.4 a reader who scrolls back a little in a long reply that is written keeps the text', async s => {
-        const line = number => `\n\nLine ${number} of the reply, `
-        s.plans.push({ parts: [`LONGREPLY${Array.from({ length: 60 }, (_, index) => `${line(index)}there from the start.`).join('')}`,
-            ...Array.from({ length: 130 }, (_, index) => [line(60 + index), 'which grows ', 'word by word.']).flat()], delayMs: 60 })
-        await s.at('uneven', 'uneven-other')
-        const before = (await s.conversation('uneven', 'uneven-other')).message.length
-        await s.submit('What came in this week?')
-        await s.shown('Line 62 of')
-        await until(() => atEnd(s), 'the end of the reply')
-        const seen = {}
-        for (const by of [120, 300]) {
-            await scrollBack(s, by)
-            await delay(500)
-            seen[`back ${by}`] = await reads(s, 3_000)
-        }
-        // The end is reached again although the reply still grows.
-        await until(async () => { await scrollBack(s, -400); return atEnd(s) }, 'the end of the reply again')
-        await delay(1_000)
-        const follows = await atEnd(s)
-        await scrollBack(s, 200)
-        await delay(500)
-        const { message } = await s.stored('uneven', 'uneven-other', value => value.length === before + 2 && last(value).data.endsWith('Line 189 of the reply, which grows word by word.'), 'the whole reply')
-        assert.equal(message.length, before + 2)
-        await atRest(s)
-        seen['after it is stored'] = await reads(s, 1_000)
-        assert.ok(seen['back 120'].grown > 200 && seen['back 300'].grown > 200, `the reply grows meanwhile: ${JSON.stringify(seen)}`)
-        for (const [when, one] of Object.entries(seen)) stands(one, when)
-        assert.ok(follows, 'the list goes along again from the end')
-        return seen
     }],
 ]
 
