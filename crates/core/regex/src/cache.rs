@@ -178,7 +178,8 @@ mod tests {
     #[test]
     fn pattern_cache_counts_compiled_bytes_and_refuses_past_the_compile_limits() {
         let budget = crate::engine::tests::budget();
-        let words = (0..400).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|");
+        // The lookahead keeps the words from a plan, which a pattern past the size limit gives up first.
+        let words = format!("(?=w)(?:{})", (0..400).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|"));
         let compiled = CompiledPattern::compile(&units(&words), "g").unwrap().compiled_bytes();
         let source = 2 * units(&words).len() + 1;
         assert!(compiled > source, "{compiled} {source}");
