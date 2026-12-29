@@ -370,6 +370,7 @@ describe('a failure outside the receives and sends', () => {
 
 describe('a start that the server answers late', () => {
     let answer: () => void
+    let refuse: (reason: unknown) => void
     const flush = async () => { for (let i = 0; i < 4; i++) { await settle(); await vi.advanceTimersByTimeAsync(0) } }
     beforeEach(() => { vi.useFakeTimers(); f.offline = false; Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }) })
     afterEach(() => { vi.useRealTimers() })
@@ -377,10 +378,28 @@ describe('a start that the server answers late', () => {
         const base = f.invoke.getMockImplementation()!
         let silent = true
         f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_activate' && silent
-            ? (silent = false, new Promise(resolve => { answer = () => resolve(null) })) : base(command, args))
+            ? (silent = false, new Promise((resolve, reject) => { answer = () => resolve(null); refuse = reject })) : base(command, args))
         const installed = production.installServerSyncProduction()
         await vi.advanceTimersByTimeAsync(5_000); await installed
     }
+    it.each(['late in the start', 'in the middle of a session'])('syncs again once a device that the server refused %s is registered again', async when => {
+        const refusal = { code: 'unauthorized', status: 401, retryable: false }
+        if (when === 'late in the start') { await silentStart(); refuse(refusal) }
+        else {
+            await production.installServerSyncProduction(); await flush()
+            const base = f.invoke.getMockImplementation()!
+            let refused = false
+            f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_pull' && !refused ? (refused = true, Promise.reject(refusal)) : base(command, args))
+            await vi.advanceTimersByTimeAsync(60_000)
+        }
+        await flush()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, error: 'unauthorized' })
+        f.invoke.mockClear()
+        await production.connectServerSync({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'device', token: 'synthetic' }); await flush()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '' })
+        const lanes = ['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start']
+        expect(new Set(commands().filter(command => lanes.includes(command)))).toEqual(new Set(lanes))
+    })
     it('keeps the plugins waiting, without a failure, while Sync now replaces the receive they wait for', async () => {
         await silentStart()
         const { configurePluginStartup, pluginStartupGate } = await import('../../plugins/pluginStartupGate')
