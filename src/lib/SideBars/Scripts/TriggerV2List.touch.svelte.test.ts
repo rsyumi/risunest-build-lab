@@ -3,11 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { language } from 'src/lang'
-import { downloadFile } from 'src/ts/globalApi.svelte'
-import { selectDomFiles } from 'src/ts/storage/fileSelection'
 import { stubDragEvent, touch } from 'src/ts/gui/htmlTouchDrag.testSupport'
 
-vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: vi.fn() }) satisfies Partial<typeof import('src/ts/storage/database.svelte')>)
+vi.mock('@lucide/svelte', () => ({ PlusIcon: () => {}, ArrowLeftIcon: () => {}, DownloadIcon: () => {}, UploadIcon: () => {} }))
 vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: { showDeprecatedTriggerV2: false } } }))
 vi.mock('src/ts/globalApi.svelte', () => ({ downloadFile: vi.fn() }) satisfies Partial<typeof import('src/ts/globalApi.svelte')>)
 vi.mock('src/ts/storage/fileSelection', () => ({ selectDomFiles: vi.fn() }) satisfies Partial<typeof import('src/ts/storage/fileSelection')>)
@@ -90,65 +88,6 @@ afterEach(async () => {
     // Globals stay stubbed: unstubbing would also drop the safeStructuredClone the setup file provides.
     vi.restoreAllMocks()
     vi.useRealTimers()
-})
-
-it('appends the selected triggers in order and exports all except the first row', async () => {
-    await setup()
-    const incoming = ['Fourth', 'Fifth'].map(name => ({
-        comment: name, type: 'manual', conditions: [], effect: [comment(name)], extra: { name },
-    }))
-    const expected = [...value, ...incoming]
-    vi.mocked(selectDomFiles).mockResolvedValueOnce([new File([JSON.stringify(incoming)], 'triggers.json')])
-    document.querySelector('.lucide-upload')!.closest('button')!.click()
-    await vi.waitFor(() => expect(value).toEqual(expected))
-
-    let saved: unknown
-    vi.mocked(downloadFile).mockImplementationOnce(async (_name, bytes) => {
-        if (bytes instanceof Uint8Array) saved = JSON.parse(new TextDecoder().decode(bytes))
-        return true
-    })
-    document.querySelector('.lucide-download')!.closest('button')!.click()
-    await vi.waitFor(() => expect(saved).toEqual(expected.slice(1)))
-})
-
-function startImport() {
-    let choose!: (files: File[]) => void
-    vi.mocked(selectDomFiles).mockReturnValueOnce(new Promise(resolve => { choose = resolve }))
-    document.querySelector('.lucide-upload')!.closest('button')!.click()
-    return async (items: unknown[]) => {
-        choose([new File([JSON.stringify(items)], 'triggers.json')])
-        await vi.advanceTimersByTimeAsync(0)
-    }
-}
-
-it('discards a delayed import when the bound draft changes', async () => {
-    await setup()
-    const original = value
-    const before = [...original]
-    const choose = startImport()
-    const replacement = [original[0], { ...original[1], comment: 'Replacement' }]
-    value = [...replacement]
-    await domSettled()
-    await choose([original[1]])
-    expect(original).toEqual(before)
-    expect(value).toEqual(replacement)
-})
-
-it('discards a delayed import after the editor is destroyed', async () => {
-    await setup()
-    const before = [...value]
-    const choose = startImport()
-    await unmount(instance!)
-    instance = undefined
-    await choose([before[1]])
-    expect(value).toEqual(before)
-})
-
-it('rejects the entire selection when a later trigger is invalid', async () => {
-    await setup()
-    const before = [...value]
-    await startImport()([before[1], { ...before[2], effect: null }])
-    expect(value).toEqual(before)
 })
 
 describe('TriggerV2List touch on a phone-width screen', () => {

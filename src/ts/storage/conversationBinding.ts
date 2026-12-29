@@ -1,26 +1,4 @@
 import type { Chat } from './database.svelte'
-import type { ConversationSelection } from './persistentDataStore'
-import type { PreparedUnitIntent } from './saveCoordinator'
-
-/** Submitted answers include confirmed defaults. Reapply them at the pinned revision on every retry. */
-export function prepareOnboardingBinding(
-    characterId: string,
-    conversationId: string,
-    stored: Pick<ConversationSelection, 'scriptstatePresent' | 'scriptstateIsMap'>,
-    answers: ReadonlyMap<string, string>,
-): PreparedUnitIntent {
-    const set = [...answers].map(([key, value]): [string, unknown] => ['$' + key, value])
-    const done: [string, unknown] = ['onboardingDone', true]
-    return {
-        unitMutations: [],
-        conversations: [{
-            type: 'replace-range', characterId, conversationId, start: 0, deleteCount: 0, messages: [],
-            patch: stored.scriptstatePresent && !stored.scriptstateIsMap
-                ? { set: [done, ['scriptstate', Object.fromEntries(set)]], delete: [] }
-                : { set: [done], delete: [], scriptstate: { set, delete: [] } },
-        }],
-    }
-}
 
 /** Chat-level bindings that only touch conversation metadata. */
 export type ConversationBindingPatch = Partial<Pick<
