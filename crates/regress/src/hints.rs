@@ -155,12 +155,13 @@ impl Probe {
 /// Eight units in a vector register. Each comparison fills the units that are equal with ones.
 #[cfg(all(target_arch = "x86_64", not(feature = "prohibit-unsafe")))]
 mod lanes {
+    // SAFETY of each call here: SSE2 is part of the architecture, and only `load` reads memory, the 16 bytes of
+    // `units`, which need no alignment.
     use core::arch::x86_64::*;
     pub type Lanes = __m128i;
     pub const COUNT: usize = 8;
     /// The bits of one unit in [`bits`].
     pub const BITS: usize = 1;
-    // SAFETY: it reads the 16 bytes of `units`, which need no alignment. SSE2 is part of the architecture.
     #[inline(always)]
     pub fn load(units: &[u16; COUNT]) -> __m128i { unsafe { _mm_loadu_si128(units.as_ptr().cast()) } }
     #[inline(always)]
@@ -178,11 +179,11 @@ mod lanes {
 
 #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
 mod lanes {
+    // SAFETY of each call here: NEON is part of the architecture, and only `load` reads memory, the 16 bytes of `units`.
     use core::arch::aarch64::*;
     pub type Lanes = uint16x8_t;
     pub const COUNT: usize = 8;
     pub const BITS: usize = 4;
-    // SAFETY: it reads the 16 bytes of `units`. NEON is part of the architecture.
     #[inline(always)]
     pub fn load(units: &[u16; COUNT]) -> uint16x8_t { unsafe { vld1q_u16(units.as_ptr()) } }
     #[inline(always)]

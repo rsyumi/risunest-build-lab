@@ -1175,12 +1175,12 @@ fn find<Input: crate::indexing::ControlledInput>(finder: &crate::hints::Finder, 
 fn find_choice<Input: crate::indexing::ControlledInput>(choice: &crate::hints::Choice, input: &Input, from: Input::Position,
     budget: &mut crate::MatchBudget<'_>) -> Result<Option<Input::Position>, crate::MatchAbort> {
     find(&choice.finder, choice.literals.len(), input, from, budget, |start| {
-        // In front of a low surrogate this may be inside a pair, where only a search can start.
-        (start == from || input.next_left_pos(start).and_then(|left| input.next_right_pos(left)) == Some(start))
-            && choice.literals.iter().any(|literal| {
-                let mut end = start;
-                literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end))
-            })
+        choice.literals.iter().any(|literal| {
+            let mut end = start;
+            literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end))
+        })
+            // In front of a low surrogate this may be inside a pair, where only a search can start.
+            && (start == from || input.next_left_pos(start).and_then(|left| input.next_right_pos(left)) == Some(start))
     })
 }
 
