@@ -558,7 +558,7 @@ const reopened = [
         assert.ok(follows, 'the list goes along again from the end')
         return seen
     }],
-    ['23.5 replies that come in one piece are shown to a reader at the end', async s => {
+    ['23.5 replies that come in one piece, or in two close together, are shown to a reader at the end', async s => {
         await s.at('uneven', 'uneven-other')
         await toEnd(s)
         const { length } = (await s.conversation('uneven', 'uneven-other')).message
@@ -569,8 +569,8 @@ const reopened = [
                 .observe(list, { childList: true, subtree: true })
         })
         for (let reply = 0; reply < pieces; reply++) {
-            const text = `ONEPIECE${reply} ${'and all that came with it '.repeat(reply % 2 ? 4 : 60)}`.trim()
-            s.plans.push({ parts: [text] })
+            const text = `ONEPIECE${reply} ${'and all that came with it '.repeat(reply % 4 < 2 ? 60 : 4)}`.trim()
+            s.plans.push(reply % 2 ? { parts: [text.slice(0, 40), text.slice(40)], delayMs: reply * 7 % 60 } : { parts: [text] })
             await s.submit(`What is the news of round ${reply}?`)
             await s.stored('uneven', 'uneven-other', value => value.length === length + 2 * (reply + 1) && last(value).data === text, 'the reply')
             await atRest(s)

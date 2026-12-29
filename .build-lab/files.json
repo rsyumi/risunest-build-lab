@@ -35703,8 +35703,8 @@
     {
       "path": "tests/native/app-run/featureChecks.mjs",
       "mode": "100644",
-      "bytes": 35516,
-      "sha256": "9fca40e6a2b6c3f00df7a3c13fcc29d6d9cbdb9fae3d85d214dfa328c3934471"
+      "bytes": 35633,
+      "sha256": "a54d77a0e5466e10ff48161703c8e40d1db079afabc84208d7c0015616647f54"
     },
     {
       "path": "tests/native/app-run/files.mjs",
