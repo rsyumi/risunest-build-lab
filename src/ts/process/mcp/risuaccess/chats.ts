@@ -1,29 +1,8 @@
-import type { MCPTool, RPCToolCallContent } from '../mcplib'
-import { PersistentConversationReadStaleError, readPinnedSelectedConversationWindow, type PersistentSelectedConversationWindowQuery } from 'src/ts/storage/persistentConversationRead'
-import { getPersistentDataRuntime, readPersistentSelectedConversationWindow } from 'src/ts/storage/persistentDataRuntime.svelte'
-import { RisuAccessHandler } from './handler'
+import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from '../mcplib'
+import { readPersistentSelectedConversationWindow } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { resolveCharacterId } from './utils'
 
-async function readOriginalHistory(query: PersistentSelectedConversationWindowQuery & { conversationId: string }) {
-  const runtime = getPersistentDataRuntime()
-  const epoch = runtime.getStorageAuthorityEpoch()
-  const current = () => !query.signal?.aborted && runtime.getStorageAuthorityEpoch() === epoch
-
-  // A selection change invalidates the lease read even though both IDs are pinned.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const selected = await readPinnedSelectedConversationWindow(runtime, query)
-      if (current()) return selected
-      break
-    } catch (error) {
-      if (!(error instanceof PersistentConversationReadStaleError) || !current()) break
-    }
-  }
-  query.signal?.throwIfAborted()
-  throw new Error('Original conversation is unavailable')
-}
-
-export class ChatHandler extends RisuAccessHandler {
+export class ChatHandler extends MCPToolHandler {
   getTools(): MCPTool[] {
     return [
       {
@@ -61,8 +40,7 @@ export class ChatHandler extends RisuAccessHandler {
   }
 
   async getChatHistory(id: string, count: number = 20, offset: number = 0): Promise<RPCToolCallContent[]> {
-    const target = !id ? this.target : undefined
-    const characterId = target ? target.characterId : resolveCharacterId(id)
+    const characterId = resolveCharacterId(id)
     if (!characterId) {
       return [
         {
@@ -76,12 +54,12 @@ export class ChatHandler extends RisuAccessHandler {
     if (count < 1) count = 1
     if (offset < 0) offset = 0
 
-    const reason = 'risuaccess-chat-history-read'
-    const selected = target
-      ? await readOriginalHistory({
-          characterId, conversationId: target.conversationId, count, offset, reason, signal: this.signal,
-        })
-      : await readPersistentSelectedConversationWindow(characterId, count, offset, reason)
+    const selected = await readPersistentSelectedConversationWindow(
+      characterId,
+      count,
+      offset,
+      'risuaccess-chat-history-read',
+    )
     if (!selected) {
       return [
         {
