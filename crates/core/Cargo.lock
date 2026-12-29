@@ -884,7 +884,6 @@ dependencies = [
 name = "risunest-regex"
 version = "0.1.0"
 dependencies = [
- "memchr",
  "regex",
  "regex-compat-experimental",
  "risunest-ir",
