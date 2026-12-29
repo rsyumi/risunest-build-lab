@@ -7,6 +7,8 @@ export function installPageTools() {
     const text = element => (element?.innerText ?? '').replace(/\s+/g, ' ').trim()
     const all = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
     const dialogs = []
+    // The bars over a chat whose rows did not come, also those that go away again.
+    const bars = []
     const failures = []
     const last = new WeakMap()
     const modals = () => all('.z-modal, [role="dialog"], [role="alertdialog"]')
@@ -16,6 +18,11 @@ export function installPageTools() {
             if (!value || last.get(modal) === value) continue
             last.set(modal, value)
             dialogs.push({ at: Date.now(), text: value })
+        }
+        for (const bar of all('[data-chat-load-error]')) {
+            if (last.has(bar)) continue
+            last.set(bar, true)
+            bars.push({ at: Date.now(), text: text(bar) })
         }
     }
     new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true })
@@ -38,7 +45,7 @@ export function installPageTools() {
     let frames, builds, scripts, screen, marks
     const loading = () => all('[data-chat-initial-loading], .inset-0.z-30 > .loading-progress').length > 0
     globalThis.__appRun = {
-        visible, text, all, dialogs, failures, modals,
+        visible, text, all, bars, dialogs, failures, modals,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
         // The innermost visible elements that show exactly this text.
         clickText(value, root = document) {

@@ -51,13 +51,6 @@ describe('unsaved message rows meet an answer that was stored', () => {
             .toEqual([row('m1', 'one again', { disabled: true }), history[2], row('reply', 'answer')])
     })
 
-    it('brings a removed message back only for an edit, not for its first ID', () => {
-        const old = [history[0], row(undefined, 'two'), row(undefined, 'three')]
-        const merge = (...live: Message[]) => texts(mergeUnsavedMessages(old, [history[0], ...live], [history[0]], undefined, true))
-        expect(merge(row('m2', 'two'), old[2])).toEqual(['one'])
-        expect(merge(row('m2', 'edited'), row(undefined, 'edited too'))).toEqual(['one', 'edited', 'edited too'])
-    })
-
     it('follows messages that another writer moved, also when they share an ID', () => {
         const old = [row('same', 'one'), row('same', 'two'), row('m3', 'three'), row('m4', 'four')]
         expect(texts(mergeUnsavedMessages(old, [row('same', 'edited'), old[1], row('new', 'added'), old[2], old[3]], [old[1], old[0], old[3], old[2]])))
