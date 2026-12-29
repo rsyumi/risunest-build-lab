@@ -154,7 +154,7 @@ export function controlledBounds() {
         ]),
         { id: 'negative-lookahead', rules: [rule('(?!a+$)')], input, limits: { work_units: 32 }, abort: 'WorkLimit' },
         { id: 'negative-lookbehind', rules: [rule('(?<!a+)$')], input, start: 256, limits: { work_units: 32 }, abort: 'WorkLimit' },
-        { id: 'capture-initialization', rules: [rule(`z${groups}`)], input: units('b'), limits: { work_units: 24 }, abort: 'WorkLimit' },
+        { id: 'capture-initialization', rules: [rule(`z${groups}`)], input: units('z'), limits: { work_units: 24 }, abort: 'WorkLimit' },
         { id: 'capture-copy-restore-result', rules: [rule(`(?!(?:z${groups}))`)], input: units('a'), limits: { work_units: 120 }, abort: 'WorkLimit' },
         { id: 'allocation', rules: [rule('(a)')], input: units('a'), limits: { allocation_bytes: 0 }, abort: 'AllocationBudget' },
         { id: 'depth', rules: [rule('(?=(?=(a)))a')], input: units('a'), limits: { lookaround_depth: 1 }, abort: 'LookaroundDepth' },

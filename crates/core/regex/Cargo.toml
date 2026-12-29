@@ -6,7 +6,6 @@ publish = false
 license-file = "../../../LICENSE"
 
 [dependencies]
-memchr = "2.8.3"
 regex = "1.13.1"
 regex-compat-experimental = { path = "../../regex-compat-experimental" }
 risunest-ir = { path = "../ir" }
