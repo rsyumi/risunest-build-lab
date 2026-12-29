@@ -554,14 +554,14 @@ const pages = [
         await s.noDialog()
         await s.peer.noDialog()
         // The bar over a chat whose rows did not come stays until its button is pressed.
+        const bars = () => Promise.all([s.app, s.peer.app].map((app, index) => app.evaluate(count => __appRun.bars.slice(count).map(({ at }) => at), barsBefore[index])))
         for (const [name, { app }] of [['first', s], ['second', s.peer]]) {
-            await until(() => app.evaluate(() => __appRun.all('[data-chat-load-error]').length === 0), `a loaded chat in the ${name} app`, 5_000)
+            await until(() => app.evaluate(() => __appRun.all('[data-chat-load-error]').length === 0), `a loaded chat in the ${name} app, bars at ${JSON.stringify(await bars())}`, 5_000)
         }
-        const bars = await Promise.all([s.app, s.peer.app].map((app, index) => app.evaluate(count => __appRun.bars.slice(count), barsBefore[index])))
         await same(s)
         await shows(s, ...mine, 4)
         await shows(s, ...theirs, 4)
-        return { bars, conflicts: [conflicts(s, mark), conflicts(s.peer, others)], received: s.app.ipc.slice(mark).filter(({ command, answer }) => command === 'server_sync_lww_ack' && answer === 'ok').length }
+        return { bars: await bars(), conflicts: [conflicts(s, mark), conflicts(s.peer, others)], received: s.app.ipc.slice(mark).filter(({ command, answer }) => command === 'server_sync_lww_ack' && answer === 'ok').length }
     }],
     ['19.11a a message is edited in a chat that was opened while a page was taken over', async s => {
         const place = mine, text = 'EDITEDMEANWHILE in the opened chat.'
