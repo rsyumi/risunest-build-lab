@@ -172,7 +172,7 @@ impl PersistentStore {
     /// Deletes the source units staged for `generation` once its replacement
     /// committed. A commit that is retried stages them again first.
     pub(crate) fn release_replacement_source(&mut self, generation: &str) -> StoreResult<()> {
-        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
+        let tx = self.connection.transaction()?;
         clear(&tx, generation, None)?;
         Ok(tx.commit()?)
     }

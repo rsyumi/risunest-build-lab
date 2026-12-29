@@ -36,9 +36,7 @@ const percentile = (values: number[], ratio: number) => {
   ];
 };
 
-/** In the `app-core` profile the bundle has no page engine, so a row that is not stored shows without its display scripts. */
 export async function runStreamingSuite(api: FixtureApi, profile = "smoke") {
-  const pageScripts = profile !== "app-core";
   const cases: Record<string, unknown>[] = [];
   let phase = "start";
   let lastSource = "";
@@ -59,7 +57,7 @@ export async function runStreamingSuite(api: FixtureApi, profile = "smoke") {
           profile === "stress" ? 50000 : 1000,
         );
         const source =
-          "<Thoughts>" + thought + `\nLATEST-SYNTHETIC</Thoughts>${pageScripts ? "\n" : "\n\n"}**Answer**`;
+          "<Thoughts>" + thought + "\nLATEST-SYNTHETIC</Thoughts>\n**Answer**";
         lastSource = source;
         const started = performance.now();
         await api.publish(source);
@@ -137,17 +135,14 @@ export async function runStreamingSuite(api: FixtureApi, profile = "smoke") {
         await until(
           () =>
             root().querySelector("strong")?.textContent === "Answer" &&
-            (pageScripts
-              ? !root().querySelector("details")
-              : !!root().querySelector("details:not([open], [data-risu-streaming-thought])")) &&
+            !root().querySelector("details") &&
             !preview(),
           "canonical-final",
         );
-        if (pageScripts)
-          check(
-            !root().textContent?.includes("LATEST-SYNTHETIC"),
-            "final-removal",
-          );
+        check(
+          !root().textContent?.includes("LATEST-SYNTHETIC"),
+          "final-removal",
+        );
         check(api.sourceMatches(source), "final-source-preserved");
         cases.push({
           id: phase,

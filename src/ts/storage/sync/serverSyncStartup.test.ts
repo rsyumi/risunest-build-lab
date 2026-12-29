@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SyncBindingState } from './bindingFlow'
-import { nativeReceiveCompletion } from '../nativeReceive.testSupport'
+import type { LwwApplyResult } from '../persistentDataStore'
 import { language } from 'src/lang'
 
 const f = vi.hoisted(() => ({
@@ -24,7 +24,9 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
     refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
-    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
+    applyPersistentLwwReceive: async (): Promise<LwwApplyResult> => ({
+        revision: f.runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [], hasBodyReferences: false,
+    }),
     flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
@@ -67,7 +69,7 @@ beforeEach(async () => {
         }
         if (command === 'server_sync_configure') f.pending = { endpoint: args.config.endpoint, libraryId: args.config.libraryId, epoch: 'epoch', serverEmpty: true }
         if (command === 'server_sync_lww_push') { if (f.pushError) throw f.pushError; if (!f.outbox) return null; f.outbox -= 1; f.pushed += 1; return { accepted: 1 } }
-        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', incomingKeys: [], receivedUnits: 0, more: false, progress: {kind: 'server', cursor: '0'}, hasBodyReferences: false, hasRepresentativeReferences: false }
+        if (command === 'server_sync_lww_pull') return { bindingAuthority: f.binding.targetAuthority, requestId: 'pull', changes: [] }
         if (command === 'server_sync_lww_pending_binding') return structuredClone(f.pending)
         if (command === 'server_sync_lww_pending_count') return f.outbox
         if (command === 'server_sync_lww_inspect') {
@@ -311,40 +313,6 @@ describe('persisted server offline startup', () => {
     })
 })
 
-describe('a start that the server answers late', () => {
-    let answer: () => void
-    const flush = async () => { for (let i = 0; i < 4; i++) { await settle(); await vi.advanceTimersByTimeAsync(0) } }
-    beforeEach(() => { vi.useFakeTimers(); f.offline = false; Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }) })
-    afterEach(() => { vi.useRealTimers() })
-    async function silentStart() {
-        const base = f.invoke.getMockImplementation()!
-        let silent = true
-        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_activate' && silent
-            ? (silent = false, new Promise(resolve => { answer = () => resolve(null) })) : base(command, args))
-        const installed = production.installServerSyncProduction()
-        await vi.advanceTimersByTimeAsync(5_000); await installed
-    }
-    it('keeps the plugins waiting, without a failure, while Sync now replaces the receive they wait for', async () => {
-        await silentStart()
-        const { configurePluginStartup, pluginStartupGate } = await import('../../plugins/pluginStartupGate')
-        const phases: string[] = []
-        let starts = 0
-        const stop = pluginStartupGate.state.subscribe(value => { phases.push(value.phase) })
-        configurePluginStartup(() => true, async () => { if (await pluginStartupGate.ensure()) starts++ })
-        try {
-            await pluginStartupGate.ensure(); await flush()
-            const manual = production.retryServerSync(); await flush()
-            answer(); await manual; await flush()
-            expect(starts).toBe(1)
-            expect(phases.at(-1)).toBe('released')
-            expect(phases).not.toContain('failed')
-        } finally {
-            stop(); configurePluginStartup(() => false, async () => {})
-            pluginStartupGate.invalidate(); pluginStartupGate.state.set({ phase: 'released', since: 0 })
-        }
-    })
-})
-
 describe('first binding stopped after its target switch', () => {
     const pending = (serverEmpty: boolean) => ({ endpoint: 'https://synthetic.invalid', libraryId: 'library', epoch: 'epoch', serverEmpty })
     beforeEach(() => { f.configured = false; f.offline = false })
@@ -377,18 +345,6 @@ describe('first binding stopped after its target switch', () => {
         f.pending = pending(true); f.inspectError = { code: 'server-unreachable', status: 503, retryable: true }
         await expect(production.installServerSyncProduction()).resolves.toBeUndefined()
         expect(commands()).not.toContain('server_sync_lww_activate')
-        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
-    })
-    it('keeps startup going and waits for Connect when the server takes the connection and never answers', async () => {
-        const answer = f.invoke.getMockImplementation()!
-        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_pending_binding' ? new Promise(() => {}) : answer(command, args))
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        try {
-            let started = false
-            void production.installServerSyncProduction().then(() => { started = true })
-            await vi.advanceTimersByTimeAsync(5_000)
-            expect(started).toBe(true)
-        } finally { vi.useRealTimers() }
         expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
     })
     it('changes nothing when no first binding stopped', async () => {
@@ -445,6 +401,39 @@ async function readCode(deviceId: string, text = language) {
     input.dispatchEvent(new Event('input', { bubbles: true })); await settle()
     button(text.risuNest.serverSync.readRegistration)!.click(); await settle()
 }
+
+describe('a failure outside the receives and sends', () => {
+    const copy = language.risuNest.serverSync
+    const shown = () => [copy.errorHelp, copy.failed, copy.ready].filter(text => document.body.textContent!.includes(text))
+    const see = (value: string) => { Object.defineProperty(document, 'visibilityState', { value, configurable: true }); document.dispatchEvent(new Event('visibilitychange')) }
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); f.offline = false; see('visible') })
+    afterEach(() => { vi.useRealTimers() })
+    it('shows a refused Sync now until a receive and a send have both worked again', async () => {
+        await production.installServerSyncProduction(); await settle(); await settings()
+        expect(shown()).toEqual([copy.ready])
+        f.repairError = { code: 'library-operation-busy', status: 409, retryable: true }
+        f.pushError = { code: 'server-sync-busy', status: 409, retryable: true }
+        f.invoke.mockClear()
+        button(copy.syncNow)!.click(); await settle(); await settle()
+        expect(commands()).toContain('server_sync_lww_ack')
+        expect(shown()).toEqual([copy.errorHelp, copy.failed])
+        f.pushError = undefined
+        await vi.advanceTimersByTimeAsync(1000); await settle()
+        expect(shown()).toEqual([copy.ready])
+    })
+    it('shows a failure to leave the screen only until sync works again', async () => {
+        await production.installServerSyncProduction(); await settle(); await settings()
+        const base = f.invoke.getMockImplementation()!
+        f.invoke.mockImplementation(async (command, args) => {
+            if (command === 'server_sync_notify_stop') throw { code: 'server-sync-state-unavailable', status: 503, retryable: true }
+            return base(command, args)
+        })
+        see('hidden'); await settle()
+        expect(shown()).toEqual([copy.errorHelp, copy.failed])
+        see('visible'); await settle(); await settle()
+        expect(shown()).toEqual([copy.ready])
+    })
+})
 
 describe('a duplicate device connecting again with a registration code', () => {
     it('refuses a used code before reading the library and keeps connecting as a new device available', async () => {

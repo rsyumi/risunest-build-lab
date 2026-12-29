@@ -1,30 +1,7 @@
 import { test, expect } from './fixture'
 import { languageKorean as language } from '../../src/lang/ko'
 
-declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { pauseEditing(): void; open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { receive(): void; finishReload(): void; load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
-
-test('App keeps the dialog of paused editing over an open screen until the stored data is reloaded', async ({ page }) => {
-    const copy = language.risuNest.persistentData
-    await page.goto('/lazyApp.html')
-    await page.evaluate(() => window.lazyApp.open('settings'))
-    const display = page.getByRole('button', { name: language.display, exact: true })
-    await expect(display).toBeVisible()
-    await page.evaluate(() => window.lazyApp.pauseEditing())
-    const dialog = page.getByRole('dialog', { name: copy.refreshTitle, exact: true })
-    await expect(dialog).toBeFocused()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeFocused()
-    await page.evaluate(() => new Promise<void>(resolve => {
-        window.addEventListener('popstate', () => resolve(), { once: true })
-        history.back()
-    }))
-    await expect(dialog).toBeFocused()
-    await dialog.getByRole('button', { name: copy.refresh, exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-    await expect(display).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(display).toHaveCount(0)
-})
+declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { receive(): void; finishReload(): void; load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
 
 const hosts = ['settings', 'custom', 'grid', 'presets', 'personas', 'mobile'] as const
 for (const back of ['header', 'Escape', 'history'] as const) {
