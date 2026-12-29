@@ -13,6 +13,5 @@ export function backgroundErrorMessage(error: unknown): string | Error {
     }
     const message = value && typeof value === 'object' ? (value as { message?: unknown }).message : undefined
     if (typeof message === 'string' && message.trim()) return message
-    if (value && typeof value === 'object' && (value as { code?: unknown }).code === 'saving-delayed') return language.risuNest.savingDelayed
     return language.risuNest.backgroundDataFailed
 }

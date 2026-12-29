@@ -1,11 +1,7 @@
 import { get } from "svelte/store";
-import { isTauri } from "src/ts/platform";
-import { recordScriptEmotion } from "src/ts/process/scriptEmotion";
-import { editScriptMessage } from "src/ts/process/scriptMessageEdit";
+import { processScriptFull, risuChatParser } from "src/ts/process/scripts";
 import { type Message } from "src/ts/storage/database.svelte";
 import { DBState, selectedCharID } from "src/ts/stores.svelte";
-import { evaluateText, runEditProcess, selectedTextTarget } from "src/ts/text/textService";
-import { processScriptFull, risuChatParser } from "src/ts/text/webParser";
 import { language } from "src/lang";
 import {
   queryChatMessageTargetAt,
@@ -183,8 +179,6 @@ export async function processRegexScript(
   msg: Message,
   msgIndex: number = -1
 ): Promise<Message> {
-  if (isTauri) return { ...msg, data: await processRegexScriptNatively(msg, msgIndex) };
-
   const char = DBState.db.characters[get(selectedCharID)];
   const newData: string = (
     await processScriptFull(
@@ -202,31 +196,6 @@ export async function processRegexScript(
     ...msg,
     data: newData,
   };
-}
-
-async function processRegexScriptNatively(
-  msg: Message,
-  msgIndex: number
-): Promise<string> {
-  const target = selectedTextTarget();
-  const row = await captureCurrentHypaMessageAt(msgIndex);
-  const result = await runEditProcess(
-    {
-      text: await evaluateText(msg.data, { role: msg.role, target }),
-      index: msgIndex,
-      conditions: { chatRole: msg.role },
-    },
-    target
-  );
-
-  // Every @@inject of a message writes the same row, so the last one stays.
-  const injected = result.edits.at(-1);
-  if (injected && row) await editScriptMessage(row, currentHypaMessageContext, injected.data);
-  for (const [name, image] of result.emotions) {
-    recordScriptEmotion(target.characterId, [name, image, Date.now()]);
-  }
-
-  return result.text;
 }
 
 export function getCategoryName(categoryId: string | undefined, categories: any[]): string {
