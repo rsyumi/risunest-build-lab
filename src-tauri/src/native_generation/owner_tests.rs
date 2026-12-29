@@ -357,7 +357,6 @@ impl Drop for PreparingHooks {
         READY_HANDOFF.with(|hook| hook.borrow_mut().take());
         lww::BEFORE_COMMIT_ADMISSION.with(|hook| hook.borrow_mut().take());
         lww::BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take());
-        lww::AFTER_INTENT_RESERVED.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_PREPARING_JOURNAL_ADMISSION.with(|hook| hook.borrow_mut().take());
     }
@@ -5821,16 +5820,13 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
         let (entered, reached) = oneshot::channel();
         let (resume, resumed) = mpsc::channel();
         // Terminal settlement follows the Variables timeout, or the legacy claim's Memory timeout.
-        let mut limits = OwnerLimits::production();
         if bounded {
-            // Only the wait within the segments is left.
-            limits.receive_wait = std::time::Duration::ZERO;
             let mut faults = vec![None, Some(Fault::Hold { entered, release: resumed })];
             if legacy_memory { faults.insert(1, None); }
             harness.faults(faults);
         }
         let (release, holder) = hold_admission(harness.directory.path());
-        let task = harness.execute_with(ready, limits);
+        let task = harness.execute(ready);
         let reached = if bounded {
             Some(tokio::time::timeout(std::time::Duration::from_secs(60), reached).await)
         } else { tokio::time::sleep(std::time::Duration::from_millis(100)).await; None };
@@ -5847,8 +5843,8 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
         let evidence = harness.evidence(&ticket);
         if bounded {
             assert_eq!(phase(&execution), Phase::Failed);
-            let descriptor = if legacy_memory { failure("interrupted", Some("store-busy"), Some("dispatch")) }
-                else { failure("interrupted", Some("store-busy"), Some("preparation")) };
+            let descriptor = if legacy_memory { failure("interrupted", Some("dispatch-claim"), Some("dispatch")) }
+                else { failure("interrupted", Some("variables"), Some("preparation")) };
             assert_eq!((evidence.dispatch, evidence.failure), (DispatchState::None, descriptor));
             assert_eq!((server.requests().len(), harness.messages().len()), (0, 3));
             assert_eq!(harness.store.revision().unwrap(), revision);
@@ -5982,133 +5978,6 @@ async fn no_receive_starts_between_the_look_of_a_send_and_its_commit() {
     assert_send_effects(&harness, since);
     let receive = begin_receive(&mut harness.store);
     finish_receive(&harness.store, &receive);
-}
-
-fn database(directory: &std::path::Path, holder: &str) -> std::path::PathBuf {
-    if holder == "library" { return directory.join("persistent").join(crate::persistent_store::DATABASE_FILE); }
-    PersistentStore::open(directory).unwrap().device_store().unwrap().connection().path().unwrap().into()
-}
-
-// Another connection writes to one of the two databases, or commits, until `release` fires.
-fn hold_store(directory: &std::path::Path, holder: &str) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    if holder == "admission" { return hold_admission(directory); }
-    let writer = rusqlite::Connection::open(database(directory, holder)).unwrap();
-    let (held, holding) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        held.send(()).unwrap();
-        let _ = released.recv();
-        writer.execute_batch("ROLLBACK").unwrap();
-    });
-    holding.recv().unwrap();
-    (release, holder)
-}
-
-#[tokio::test]
-async fn a_send_waits_for_another_writer_of_the_store_and_names_one_that_stays() {
-    for holder in ["device", "library", "admission"] { for case in ["preparation", "ends", "outlives", "stop"] {
-        let name = format!("{case}, {holder}");
-        let server = serve(vec![reply(r#""Done.""#, None)]).await;
-        let mut harness = setup(&server.origin, json!({}), None);
-        let since = now_millis();
-        let ticket = harness.reserve();
-        let ready = if case == "preparation" { None } else { Some(harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await) };
-        // The waits within a segment are short, so only the one outside them can carry the send.
-        {
-            let mut store = harness.access.store.lock().unwrap();
-            store.set_admission_wait(admission_wait(std::time::Duration::from_millis(20)));
-            store.device_store().unwrap().connection().busy_timeout(std::time::Duration::from_millis(20)).unwrap();
-        }
-        let (release, held) = hold_store(harness.directory.path(), holder);
-        let waiting = after_segment(&harness, if case == "outlives" { 0 } else { 3 });
-        let Some(ready) = ready else {
-            let preparing = harness.preparing(&ticket);
-            waiting.await;
-            release.send(()).unwrap();
-            held.join().unwrap();
-            let prepared = prepared(preparing).await;
-            assert!(matches!(prepared, Ok(ReadyPreparation::Ready(_))), "{name}: {prepared:?}");
-            assert_send_effects(&harness, since);
-            continue;
-        };
-        let mut limits = OwnerLimits::production();
-        if case == "outlives" { limits.receive_wait = std::time::Duration::from_millis(50); }
-        let task = harness.execute_with(ready, limits);
-        waiting.await;
-        assert!(server.requests().is_empty(), "{name}");
-        // Stop reaches the owner before it is stored.
-        if case == "stop" { assert_eq!(owner::signal(&owner::scope(&harness.store).unwrap(), &ticket, CancelReason::User), owner::Presence::Live, "{name}"); }
-        if case == "ends" { release.send(()).unwrap(); }
-        let execution = finish(task).await;
-        if case != "ends" { release.send(()).unwrap(); }
-        held.join().unwrap();
-        match case {
-            "ends" => {
-                assert_eq!(phase(&execution), Phase::Completed, "{name}");
-                assert_output_row(&harness, &ticket, &execution, "Done.");
-                assert_eq!(server.requests().len(), 1, "{name}");
-            }
-            "stop" => {
-                assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Cancelled, "{name}: {:?}", execution.diagnostic);
-                assert_eq!((server.requests().len(), harness.messages().len()), (0, harness.message_count), "{name}");
-            }
-            // The claim of the request writes to the device store alone, and the reply needs both.
-            _ if holder == "device" => {
-                let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
-                assert_eq!((status.phase, harness.evidence(&ticket).failure),
-                    (Phase::Failed, failure("interrupted", Some("store-busy"), Some("dispatch"))), "{name}");
-                assert_eq!((server.requests().len(), harness.messages().len()), (0, harness.message_count), "{name}");
-            }
-            _ => {
-                assert!(execution.result.is_err(), "{name}: {:?}", execution.result);
-                assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Completed, "{name}");
-                assert_eq!((server.requests().len(), harness.messages().len()), (1, harness.message_count + 1), "{name}");
-                assert_eq!(harness.messages().last().unwrap()["data"], "Done.", "{name}");
-            }
-        }
-        assert_send_effects(&harness, since);
-    } }
-}
-
-// A receive stages its page without the admission of commits, so it can begin after a commit has reserved its write.
-#[tokio::test]
-async fn a_commit_of_a_send_waits_for_a_page_that_is_staged_after_its_look() {
-    let server = serve(vec![reply(r#""Done.""#, None)]).await;
-    let mut harness = setup(&server.origin, json!({}), None);
-    let since = now_millis();
-    let ticket = harness.reserve();
-    let staged = Arc::new(AtomicUsize::new(0));
-    let device = database(harness.directory.path(), "device");
-    let faults = || (0..32).map(|_| {
-        let (staged, device) = (staged.clone(), device.clone());
-        Some(Fault::Before(Box::new(move |_: &mut PersistentStore| {
-            lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-                let page = rusqlite::Connection::open(device).unwrap();
-                page.execute_batch("BEGIN IMMEDIATE").unwrap();
-                staged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    page.execute_batch("ROLLBACK").unwrap();
-                });
-            })));
-        })))
-    }).collect::<Vec<_>>();
-    harness.faults(faults());
-    let ready = match prepared(harness.preparing(&ticket)).await {
-        Ok(ReadyPreparation::Ready(ready)) => ready,
-        other => panic!("not ready: {other:?}"),
-    };
-    let preparing = staged.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(preparing > 0);
-    harness.faults(faults());
-    let execution = finish(harness.execute_with(ready, OwnerLimits::production())).await;
-    harness.faults(Vec::new());
-    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert!(staged.load(std::sync::atomic::Ordering::SeqCst) > preparing);
-    assert_output_row(&harness, &ticket, &execution, "Done.");
-    assert_eq!(server.requests().len(), 1);
-    assert_send_effects(&harness, since);
 }
 
 #[tokio::test]
@@ -9144,8 +9013,6 @@ async fn async_preparing_commits_wait_within_their_bound_for_device_admission_a_
         let revision = harness.store.revision().unwrap();
         let deadline = std::time::Duration::from_millis(if bounded { 150 } else { 10_000 });
         harness.access.store.lock().unwrap().set_admission_wait(admission_wait(deadline));
-        // Only the wait within the segments is left.
-        harness.host.receive_wait = Some(std::time::Duration::ZERO);
         let (entered, reached) = oneshot::channel();
         // The capture segment's interaction commit is the first one that needs device admission.
         harness.faults(vec![None, Some(Fault::Before(Box::new(move |_| {

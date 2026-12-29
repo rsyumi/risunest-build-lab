@@ -178,7 +178,6 @@ export const system = {
         requestHeader: "Không thể gửi tin nhắn vì tiêu đề yêu cầu có tên hoặc giá trị không thể gửi.",
         interaction: "Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.",
         receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
-        storeBusy: "Không thể tạo phản hồi vì dữ liệu khác vẫn đang được lưu. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
         replyLimit: "Không thể xử lý hết phản hồi vì phản hồi vượt quá giới hạn mà ứng dụng có thể xử lý.",
         replyNotStored: "Không thể lưu phản hồi. Hãy kiểm tra dung lượng lưu trữ rồi khởi động lại ứng dụng. Phản hồi sẽ được lưu sau khi khởi động lại.",
     },

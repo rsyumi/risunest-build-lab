@@ -70,27 +70,8 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     }
     return null
 }
-// The core names every other writer that kept the store past the wait of a step this way.
-const isStoreBusy = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'commit-busy'
-// How long an accepted send waits as well, before its step gives up.
-const storeBusyLimitMs = 30_000
-const storeBusyPauseMs = 100
-/** Accepts the send once no other writer keeps the store, or answers null when it is stopped first. */
-async function reserveOnFreeStore(request: NativeGenerationReserveRequest, signal: AbortSignal | undefined) {
-    const started = performance.now()
-    for (;;) {
-        try { return await nativeGenerationReserveOllama(request) }
-        catch (error) {
-            if (!isStoreBusy(error)) throw error
-            if (signal?.aborted) return null
-            if (performance.now() - started >= storeBusyLimitMs) throw error
-        }
-        await new Promise(resolve => setTimeout(resolve, storeBusyPauseMs))
-    }
-}
-function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>, storeBusy = false): string {
+function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>): string {
     if (status.phase === 'stale') return language.generationConversationChanged
-    if (storeBusy && status.phase === 'interrupted') return language.risuNest.nativeGeneration.storeBusy
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -106,7 +87,6 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
             return language.risuNest.plugins.generationFailure
         }
         if (status.failure.category === 'interrupted' && status.failure.field === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
-        if (status.failure.category === 'interrupted' && status.failure.field === 'store-busy') return language.risuNest.nativeGeneration.storeBusy
         const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
         if (unsupported !== null) return unsupported
         return interruptedMessage(`${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`)
@@ -341,7 +321,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const target = Object.freeze({ characterId: options.target.characterId, conversationId: options.target.conversationId })
     const store = runtime.store
     let refused: string | undefined
-    let storeBusy = false
     let ticket: NativeGenerationTicket | undefined
     let status: NativeGenerationStatus | undefined
     let guarded = false
@@ -763,13 +742,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             providerPins = pinNativeProviders(host.plugins)
-            const reservation = await reserveOnFreeStore({
+            const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
                 intent: options.intent, host,
                 ...(options.historyWindow && { historyWindow: options.historyWindow }),
-            }, signal)
-            if (!reservation) return
+            })
             if ('unsupported' in reservation) {
                 refused = reservation.unsupported
                 return
@@ -868,7 +846,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             catch (error) {
                 status = await readStatus()
                 if (status.phase === 'reserved') throw error
-                storeBusy = isStoreBusy(error)
             }
             finally { pin?.release() }
         }
@@ -972,7 +949,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 } }),
             }
         }
-        if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status, storeBusy))
+        if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
             if (hostFailure) return { completed: false, error: lostExchangeMessage(hostFailure.error) }
             // Native gave the reply up by itself, such as when it held this page for gone.
@@ -1033,7 +1010,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     output: 'unavailable', committedRevision: status?.committedRevision })
             }
         }
-        if (isStoreBusy(error)) throw new Error(language.risuNest.nativeGeneration.storeBusy)
         if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error) {
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
