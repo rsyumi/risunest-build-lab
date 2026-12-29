@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "registry": {
+    "google": [
+      {
+        "name": "models/gemini-9-synthetic",
+        "displayName": "Gemini 9 Synthetic",
+        "supportedGenerationMethods": [
+          "generateContent"
+        ]
+      },
+      {
+        "name": "models/gemini-9-unnamed",
+        "supportedGenerationMethods": [
+          "generateContent",
+          "countTokens"
+        ]
+      },
+      {
+        "name": "models/gemini-2.5-pro",
+        "displayName": "Listed",
+        "supportedGenerationMethods": [
+          "generateContent"
+        ]
+      },
+      {
+        "name": "models/embedding-9",
+        "displayName": "Embedding",
+        "supportedGenerationMethods": [
+          "embedContent"
+        ]
+      }
+    ],
+    "anthropic": [
+      {
+        "id": "claude-synthetic-9-20300101",
+        "display_name": "Claude Synthetic 9"
+      },
+      {
+        "id": "claude-synthetic-unnamed"
+      }
+    ],
+    "openai": [
+      {
+        "id": "gpt-9-synthetic"
+      },
+      {
+        "id": "gpt-4o"
+      },
+      {
+        "id": "o9-synthetic"
+      }
+    ]
+  },
+  "baseDb": {
+    "usePlainFetch": true,
+    "openAIKey": "sk-synthetic-openai",
+    "claudeAPIKey": "sk-synthetic-claude",
+    "google": {
+      "accessToken": "synthetic-google",
+      "projectId": ""
+    },
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "thinkingType": "budget",
+    "adaptiveThinkingEffort": "high",
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "user",
+    "generationSeed": -1,
+    "newOAIHandle": true,
+    "gptVisionQuality": "low",
+    "autofillRequestUrl": true,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "openAIFlexProcessing": false,
+    "localNetworkMode": false,
+    "genTime": 1
+  },
+  "cases": [
+    {
+      "id": "starting-list",
+      "starting": true
+    },
+    {
+      "id": "live-registry",
+      "live": true
+    },
+    {
+      "id": "live-custom-flags",
+      "live": true,
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          8,
+          6
+        ]
+      }
+    },
+    {
+      "id": "lookup-empty",
+      "model": ""
+    },
+    {
+      "id": "lookup-removed",
+      "model": "gpt-0-removed"
+    },
+    {
+      "id": "lookup-old-response-api",
+      "model": "instructgpt35-response-api"
+    },
+    {
+      "id": "lookup-unregistered-google",
+      "model": "dynamic_google_gemini-9-synthetic"
+    },
+    {
+      "id": "lookup-removed-plugin",
+      "model": "pluginmodel:::Synthetic"
+    },
+    {
+      "id": "lookup-removed-custom",
+      "model": "xcustom:::gone"
+    },
+    {
+      "id": "lookup-webllm",
+      "model": "hf:::Synthetic/model"
+    },
+    {
+      "id": "lookup-horde",
+      "model": "horde:::synthetic"
+    },
+    {
+      "id": "lookup-not-ascii",
+      "model": "モデル"
+    },
+    {
+      "id": "lookup-custom-flags-skip-an-unlisted-id",
+      "model": "gpt-0-removed",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          8,
+          6
+        ]
+      }
+    }
+  ]
+}
