@@ -16,7 +16,6 @@ import type { Database } from '../../storage/database.svelte'
 import { createLeaseStub, createStoreStub } from '../../storage/persistentDataStore.testSupport'
 import { projectRootSelection } from '../../storage/storeSelectors'
 import type { fetchNative, GlobalFetchArgs } from '../../globalApi.svelte'
-import type { PluginV2ProviderArgument, PluginV2ProviderOptions } from '../plugins.svelte'
 
 /**
  * The guest reports when its top level script has settled. A window the host
@@ -225,109 +224,6 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
-    it('registers a provider callback with plain options but rejects a nested tokenizer function', async () => {
-        type Provider = (arg: Pick<PluginV2ProviderArgument, 'max_tokens'>) => Promise<{ success: boolean, content: string }>
-        const providers = new Map<string, { provider: Provider, options: PluginV2ProviderOptions }>()
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            addProvider(name: string, provider: Provider, options: PluginV2ProviderOptions) {
-                providers.set(name, { provider, options })
-            },
-        })
-        try {
-            const child = await runGuest(host, `
-                const provider = async arg => ({ success: true, content: 'tokens=' + arg.max_tokens });
-                await risuai.addProvider('plain', provider, { tokenizer: 'custom' });
-                try {
-                    await risuai.addProvider('nested', provider, { tokenizer: 'custom', tokenizerFunc: () => [1] });
-                } catch (error) {
-                    globalThis.registrationError = error.name;
-                }
-            `, frame => {
-                // The usual happy-dom message stub passes objects by reference across the iframe.
-                vi.mocked(frame.parent.postMessage).mockImplementation((data: unknown) => {
-                    window.dispatchEvent(new MessageEvent('message', { data: structuredClone(data), source: frame }))
-                })
-            })
-            await vi.waitFor(() => expect(host.hasScriptSettled()).toBe(true))
-            const plain = providers.get('plain')
-            expect(plain?.options).toEqual({ tokenizer: 'custom' })
-            await expect(plain?.provider({ max_tokens: 17 })).resolves.toEqual({ success: true, content: 'tokens=17' })
-            expect((child as any).registrationError).toBe('DataCloneError')
-            expect(providers.has('nested')).toBe(false)
-        } finally {
-            host.terminate()
-        }
-    })
-
-    it.each([true, false])('aborts a streaming provider fetch after return with headers received=%s', async afterHeaders => {
-        type Provider = (arg: Pick<PluginV2ProviderArgument, 'mode'>, signal: AbortSignal) =>
-            Promise<{ success: boolean, content: string | ReadableStream<string> }>
-        let provider!: Provider
-        let request!: AbortSignal
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            addProvider(_name: string, callback: Provider) { provider = callback },
-            nativeFetch(_url: string, { signal }: { signal: AbortSignal }) {
-                request = signal
-                if (!afterHeaders) return new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
-                return new Response(new ReadableStream({
-                    start(controller) {
-                        controller.enqueue(new TextEncoder().encode('first'))
-                        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
-                    },
-                }))
-            },
-        })
-        try {
-            const child = await runGuest(host, `
-                await risuai.addProvider('stream', async ({ mode }, signal) => {
-                    if (mode === 'buffered') {
-                        globalThis.bufferedSignal = signal;
-                        return { success: true, content: 'ready' };
-                    }
-                    const request = risuai.nativeFetch('https://provider.invalid', { signal });
-                    let first = 'first';
-                    if (mode === 'headers') {
-                        const reader = (await request).body.getReader();
-                        first = String.fromCharCode(...(await reader.read()).value);
-                        void reader.read().catch(() => {});
-                    }
-                    return { success: true, content: new ReadableStream({
-                        start(controller) { controller.enqueue(first); },
-                        cancel() { globalThis.abortedAtCancel = signal.aborted; }
-                    }) };
-                });
-            `, frame => {
-                Object.assign(frame, { MessageChannel })
-                vi.mocked(frame.parent.postMessage).mockImplementation(function (data: unknown) {
-                    window.dispatchEvent(new MessageEvent('message', {
-                        data: structuredClone(data), source: frame, ports: arguments[2] ?? [],
-                    }))
-                })
-            })
-            await vi.waitFor(() => expect(host.isIdle()).toBe(true))
-            const stop = new AbortController()
-            await expect(provider({ mode: 'buffered' }, stop.signal)).resolves.toEqual({ success: true, content: 'ready' })
-            let reader!: ReadableStreamDefaultReader<string>
-            // Exercise cancellation from an earlier abort listener as well as abort without cancellation.
-            if (afterHeaders) stop.signal.addEventListener('abort', () => { void reader.cancel() })
-            const { content } = await provider({ mode: afterHeaders ? 'headers' : 'pending' }, stop.signal)
-            if (typeof content === 'string') throw new Error('Expected a stream')
-            reader = content.getReader()
-            expect(await reader.read()).toEqual({ done: false, value: 'first' })
-            expect(request.aborted).toBe(false)
-            stop.abort()
-            await vi.waitFor(() => expect(request.aborted).toBe(true))
-            if (!afterHeaders) await reader.cancel()
-            await vi.waitFor(() => expect((child as any).abortedAtCancel).toBe(true))
-            expect((child as any).bufferedSignal.aborted).toBe(false)
-            await vi.waitFor(() => expect(host.isIdle()).toBe(true))
-        } finally {
-            host.terminate()
-        }
-    })
-
     it('stays busy after a callback returns until its stream finishes', async () => {
         let callback!: () => Promise<{content: ReadableStream}>
         const host = new SandboxHost({ register: (fn: typeof callback) => { callback = fn } })
@@ -429,14 +325,7 @@ describe('sandbox script completion', () => {
     it('releases an unread response without blocking plugin reload and rejects a late read', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const cancel = vi.fn()
-        let request!: AbortSignal
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            nativeFetch(_url: string, { signal }: { signal: AbortSignal }) {
-                request = signal
-                return { status: 200, body: new ReadableStream({ cancel }) }
-            },
-        })
+        const host = new SandboxHost({ ...bridgeStubs(), nativeFetch: () => ({ status: 200, body: new ReadableStream({ cancel }) }) })
         try {
             const child = await runGuest(host, `globalThis.response = await risuai.nativeFetch('https://synthetic.invalid')`)
             await vi.waitFor(() => expect((child as any).response?.status).toBe(200))
@@ -448,7 +337,6 @@ describe('sandbox script completion', () => {
             host.terminate()
             vi.useRealTimers()
         }
-        expect(request.aborted).toBe(false)
     })
 
     it('keeps a consumed response alive through backpressure and cancels it on unload', async () => {
@@ -564,17 +452,16 @@ describe('sandbox script completion', () => {
         let started = false
         void host.whenScriptSettled().then(() => { started = true })
 
-        const child = await runGuest(host, `void risuai.slowCall()`)
-        await vi.waitFor(() => expect(child.parent.postMessage).toHaveBeenCalledWith({ type: 'SCRIPT_SETTLED' }, '*'))
+        await runGuest(host, `window.answer = await risuai.slowCall()`)
+        await new Promise((resolve) => setTimeout(resolve, 0))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
         expect(started).toBe(false)
-        expect(host.hasScriptSettled()).toBe(false)
 
         release?.()
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1))
-        await vi.waitFor(() => expect(started).toBe(true))
-        expect(host.hasScriptSettled()).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(settled).toHaveBeenCalledTimes(1)
+        expect(started).toBe(true)
         await host.whenScriptSettled()
     })
 

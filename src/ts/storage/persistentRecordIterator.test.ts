@@ -209,8 +209,14 @@ describe('persistent record iterators', () => {
 describe('store selectors', () => {
     it('reads one operation on a lease at the current head and releases it on every exit', async () => {
         const releases: number[] = []
+        let head = 4
         const store = createStoreStub({
-            acquireCurrentRevision: async () => createLeaseStub({ revision: 5, release: async () => { releases.push(5) } }),
+            readRevision: async () => head,
+            acquireRevision: async (revision) => {
+                // The head moves once between reading it and taking the lease.
+                if (revision === 4) { head = 5; throw new RevisionConflictError(4, 5) }
+                return createLeaseStub({ revision, release: async () => { releases.push(revision) } })
+            },
         })
         await expect(readAtCurrentRevision(store, async (reader) => reader.revision)).resolves.toBe(5)
         await expect(readAtCurrentRevision(store, async () => { throw new Error('read failed') })).rejects.toThrow('read failed')
