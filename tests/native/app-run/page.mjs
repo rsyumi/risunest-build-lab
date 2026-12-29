@@ -140,21 +140,24 @@ export function installPageTools() {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
             return { spans: scripts.spans, shown: [...scripts.shown].map(Number).sort((a, b) => a - b) }
         },
-        /** Records on every frame which messages have the frame that a jump draws around its target. */
+        /** The messages that have the frame that a jump draws around its target. */
+        framed: () => all('.default-chat-screen .ring-2.ring-blue-500').map(element =>
+            Number((element.closest('[data-chat-index]') ?? element.querySelector('[data-chat-index]'))?.dataset.chatIndex)),
+        /** Records on every frame which messages have that frame, and when that changes. */
         watchMarks() {
             if (marks) marks.stop = true
-            const run = marks = { stop: false, shown: new Set() }
+            const run = marks = { stop: false, shown: new Set(), from: Date.now(), frames: 0, times: [] }
             const tick = () => {
                 if (run.stop) return
-                for (const element of all('.default-chat-screen .ring-2.ring-blue-500')) {
-                    const row = element.closest('[data-chat-index]') ?? element.querySelector('[data-chat-index]')
-                    run.shown.add(Number(row?.dataset.chatIndex))
-                }
+                const now = globalThis.__appRun.framed()
+                run.frames++
+                now.forEach(index => run.shown.add(index))
+                if (String(now) !== String(run.times.at(-1)?.[1] ?? [])) run.times.push([Date.now() - run.from, now])
                 requestAnimationFrame(tick)
             }
             tick()
         },
-        marked() { marks.stop = true; return [...marks.shown] },
+        marked() { marks.stop = true; return { shown: [...marks.shown], frames: marks.frames, after: Date.now() - marks.from, times: marks.times, now: globalThis.__appRun.framed() } },
         /** Counts how often the content of each message on the screen before this index is built again. */
         watchRows(end) {
             builds?.observer.disconnect()

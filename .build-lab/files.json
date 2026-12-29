@@ -19671,14 +19671,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 214081,
-      "sha256": "3bed3eaddf414da452c4e8f56f8900777d60c84a8b0b97192772735cc0f2dcfa"
+      "bytes": 212084,
+      "sha256": "831818dab8d0fd0f9eca5f96eb51760620cae2cb999d835798420113227121f1"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 329131,
-      "sha256": "42e82e98a46b3f8d9618b6609626956d8bba52eba8307009a49de0a702a0e231"
+      "bytes": 323599,
+      "sha256": "83f8b5f89b9aa23dfa04d61f228f727f65f92679df7a03f12d798624274350db"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -35697,8 +35697,8 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 130592,
-      "sha256": "6f29f4c98906ea53250049dec34c8661dc8a439a4db3bae58ca98817b50525aa"
+      "bytes": 130833,
+      "sha256": "fbf5f7231888fbb449631f73cb778199a8662c31c43aafe0e36c17d00f0219cd"
     },
     {
       "path": "tests/native/app-run/featureChecks.mjs",
@@ -35745,8 +35745,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 10821,
-      "sha256": "87cd1ae2d197c5eb8ea54e81e0dd441a0b3d69bfd930c2cc759cfa3b96c29d16"
+      "bytes": 11240,
+      "sha256": "ec3c538e7c1e47fdb17b9a56adb1b9af85521dbc10261c7d289a5cd7b4edaa1e"
     },
     {
       "path": "tests/native/app-run/provider.mjs",
@@ -35769,8 +35769,8 @@
     {
       "path": "tests/native/app-run/session.mjs",
       "mode": "100644",
-      "bytes": 18075,
-      "sha256": "8c93815752c3a66035aeea12e32555350f6eb03156ee59b2cee5a3491051501a"
+      "bytes": 18291,
+      "sha256": "28713e49b86a21c14d18aa1a777ffd2dcec36a24fb90c24df32311173e5c28b1"
     },
     {
       "path": "tests/native/app-run/syncChecks.mjs",

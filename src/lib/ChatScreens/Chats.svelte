@@ -251,11 +251,6 @@
     let readerScrollAt = Number.NEGATIVE_INFINITY
     const READER_SCROLL_REST_MS = 200
     let scrollPointerHeld = false
-    // A mouse that goes up from where its button was pressed scrolls the list without a wheel: it draws a selection, or
-    // pulls with the middle button. In Chromium the middle button also pulls after a click, until the next press.
-    const MOUSE_PULL_PX = 5
-    let mousePress: { y: number; middle: boolean; held: boolean } | null = null
-    let mousePulls = false
     const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab']
     const EDITABLE_TARGET = 'input, textarea, [contenteditable]:not([contenteditable="false"])'
     // While the browser drives a scroll (wheel and key animations, flings, scrollbar drags), it keeps its
@@ -1320,7 +1315,7 @@
 
     /** Whether the browser moved the list for new heights, to keep a row that it chose in place, and not the reader. */
     function isMovedByHeight(): boolean {
-        if (!scrollContainer || scrollPointerHeld || mousePulls) return false
+        if (!scrollContainer || scrollPointerHeld) return false
         // A correction can have noted the new height before the browser moves the list for it.
         const most = heightMove()
         if (most === 0) return false
@@ -1328,22 +1323,6 @@
         return scrollContainer.clientWidth !== containerWidth ||
             (isUnsettled() && Math.abs(scrollPosition() - lastScrollTop) <= most + 1 &&
                 performance.now() - Math.max(userScrollIntentAt, readerScrollAt) > READER_SCROLL_REST_MS)
-    }
-
-    /**
-     * Whether a list that follows its end was moved by somebody. Besides input and an explicit jump only a move that no
-     * height explains tells that: the search of the browser, a screen reader or a plugin.
-     */
-    function isMovedFromEnd(): boolean {
-        const moved = -scrollPosition()
-        if (moved === 0 || isOpening() || scrollContainer?.clientWidth !== containerWidth) return false
-        return mousePulls || moved > heightMove()
-    }
-
-    /** Transfers the initial positioning to a history anchor. A commit can come before the event of the move. */
-    function leaveEndWhenMoved(): void {
-        // A smooth scroll starts with less than a pixel, and would end if the list went back.
-        if (initialLatestFollow && scrollPosition() < -1 && isMovedFromEnd()) initialLatestFollow = false
     }
 
     /** Whether somebody scrolled, also when the event is still to come. While iOS holds a place only input counts. */
@@ -1639,7 +1618,6 @@
         const newLastMessage = hasNewLastMessage(sourceSnapshot)
         syncIdentityRegistration(scope, reloadPointerMap)
         const keySource = viewportKeySource(scope, sourceSnapshot)
-        leaveEndWhenMoved()
         if (options.jumpTarget !== undefined) initialLatestFollow = false
         else if (initialLatestFollow && !isOpening() &&
             (newLastMessage || (initialLatestMessageCount !== null && messageCount !== initialLatestMessageCount))) {
@@ -2412,7 +2390,6 @@
             if (heldPlace) holdLonger()
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
-        leaveEndWhenMoved()
         // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
         const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const keepLivePlace = heldPlace ? null : holdLivePlace()
@@ -3629,7 +3606,6 @@
 
     function refreshViewportHeights(): void {
         if (!viewportResult || !chatBody) return
-        leaveEndWhenMoved()
         // A height can move the view without a scroll. The rows are those of the place that is shown then.
         const anchor = initialLatestFollow ? null : settledAnchor()
         if (anchor) {
@@ -3772,14 +3748,11 @@
         })
     }
 
-    // No commit draws a growing reply, so that nothing else notes its height while the list stays where it is.
-    // WebKit also does not always keep the messages above it in place.
+    // WebKit does not always keep the messages above a growing reply in place.
     $effect(() => {
         const live = liveReplyElement
-        if (!live || typeof ResizeObserver === 'undefined') return
+        if (!live || !(isDesktopWebKit || holdsPlaces) || typeof ResizeObserver === 'undefined') return
         const observer = new ResizeObserver(() => {
-            if (scrollPosition() === lastScrollTop) notePosition()
-            if (!(isDesktopWebKit || holdsPlaces)) return
             if (!scrollContainer || initialLatestFollow || currentPendingJump() || followsLiveRow() || isScrolled()) return
             expectLateHeights()
             returnToPlace()
@@ -3815,7 +3788,6 @@
                 return
         }
         userScrollIntentAt = performance.now()
-        if (!mousePress?.held) endMousePull()
         // Any other input takes over from a touch scroll.
         lastTouchAt = event.type === 'touchmove' ? userScrollIntentAt : Number.NEGATIVE_INFINITY
         if (event.type === 'wheel') {
@@ -3856,19 +3828,6 @@
 
     function notePointerTarget(event: PointerEvent): void {
         lastPointerInChat = !!scrollContainer && event.target instanceof Node && scrollContainer.contains(event.target)
-        endMousePull()
-        if (lastPointerInChat && event.pointerType === 'mouse') mousePress = { y: event.clientY, middle: event.button === 1, held: true }
-    }
-
-    function endMousePull(): void {
-        mousePress = null
-        mousePulls = false
-    }
-
-    function releaseMouse(): void {
-        if (!mousePress?.held) return
-        if (mousePress.middle && !mousePulls && !isDesktopWebKit) mousePress.held = false
-        else endMousePull()
     }
 
     function handleScrollKey(event: KeyboardEvent): void {
@@ -3892,8 +3851,6 @@
     function handlePointerMove(event: PointerEvent): void {
         // A scrollbar drag reports no moves; one without buttons means its release was missed.
         if (scrollPointerHeld && event.buttons === 0) releaseScrollPointer()
-        if (event.buttons === 0) releaseMouse()
-        if (mousePress) mousePulls = event.clientY < mousePress.y - MOUSE_PULL_PX
     }
 
     function handleScrollEnd(): void {
@@ -3908,11 +3865,16 @@
         }
         releasePlace()
         if (!scrollContainer || suppressScroll || finishViewportLayoutChange || !viewportResult) return
-        // Layout and browser scroll anchoring also emit scroll events.
+        // Layout and browser scroll anchoring also emit scroll events. Only input, an explicit jump or
+        // a move that no height explains transfers initial positioning to a history anchor: the search
+        // of the browser, its middle button, a selection drawn upwards, a screen reader or a plugin.
         if (initialLatestFollow) {
-            if (!isMovedFromEnd()) keepInitialLatestPosition()
-            leaveEndWhenMoved()
-            if (initialLatestFollow) return
+            const moved = -scrollPosition()
+            const isBrowser = isOpening() || scrollContainer.clientWidth !== containerWidth || moved <= heightMove()
+            if (isBrowser) keepInitialLatestPosition()
+            // A smooth scroll starts with less than a pixel, and would end if the list went back.
+            if (isBrowser || moved <= 1) return
+            initialLatestFollow = false
         }
         if (currentPendingJump()) return
         const currentTop = scrollPosition()
@@ -4413,11 +4375,8 @@
         window.addEventListener('pointerdown', notePointerTarget, true)
         window.addEventListener('pointermove', handlePointerMove, { passive: true })
         window.addEventListener('blur', releaseScrollPointer)
-        window.addEventListener('blur', endMousePull)
         window.addEventListener('pointerup', releaseScrollPointer)
-        window.addEventListener('pointerup', releaseMouse)
         window.addEventListener('pointercancel', releaseScrollPointer)
-        window.addEventListener('pointercancel', endMousePull)
         const unsubscribeProfile = subscribeRuntimePerformanceProfile(() => reconcileViewport())
         return () => {
             unsubscribeProfile()
@@ -4437,11 +4396,8 @@
             window.removeEventListener('pointerdown', notePointerTarget, true)
             window.removeEventListener('pointermove', handlePointerMove)
             window.removeEventListener('blur', releaseScrollPointer)
-            window.removeEventListener('blur', endMousePull)
             window.removeEventListener('pointerup', releaseScrollPointer)
-            window.removeEventListener('pointerup', releaseMouse)
             window.removeEventListener('pointercancel', releaseScrollPointer)
-            window.removeEventListener('pointercancel', endMousePull)
             resizeObserver?.disconnect()
             resizeObserver = null
             retainScreenAnchor()

@@ -138,7 +138,9 @@ export class Session {
                 await this.choose(button)
                 await delay(500)
             }
-            return this.app.evaluate(() => __appRun.modals().length === 0)
+            // On a slow start the terms come some time after the character list.
+            this.accepted ||= await this.app.invoke('pds_get_device_setting', { key: 'risunest_tos_v1' }) === 'true'
+            return this.accepted && this.app.evaluate(() => __appRun.modals().length === 0)
         }, 'a screen without dialogs')
     }
 

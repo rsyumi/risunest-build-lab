@@ -2173,6 +2173,8 @@ async function jumpFar(s, index, text, go) {
     await s.shown(token('V', 3999))
     await until(() => atEnd(s), 'the end of the chat')
     await atRest(s)
+    // The frame of the jump before stays for two seconds.
+    await until(async () => !(await s.do('framed')).length, 'the end of the last frame', 5_000)
     await s.do('watchMarks')
     const from = Date.now()
     await go()
@@ -2210,10 +2212,10 @@ const far = [
                     return found.length === 1
                 }, `#${index}Mark${index}`), 'the bookmark in the list')
             })
-            assert.deepEqual(result.marked, [index], 'the frame around the message of the bookmark')
+            assert.deepEqual(result.marked.shown, [index], `the frame around the message of the bookmark ${JSON.stringify(result.marked)}`)
             rounds.push(result)
         }
-        return { rounds: rounds.map(({ index, ms, top }) => `${index}: ${ms} ms ${top}`) }
+        return { rounds: rounds.map(({ index, ms, top, marked }) => `${index}: ${ms} ms ${top}, frame ${JSON.stringify(marked.times)}`) }
     }],
 ]
 
