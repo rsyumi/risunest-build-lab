@@ -220,7 +220,7 @@ impl CompiledPattern {
         if last_index > input.len() { return Ok(None); }
         // Under `u` an index between the two units of a character stands for that character.
         let last_index = if self.unicode && last_index > 0 && advance(input, last_index - 1, true) > last_index { last_index - 1 } else { last_index };
-        if let Some(safe) = &self.safe {
+        if let Some(safe) = self.safe.as_ref().filter(|safe| safe.may_take_over(input.len())) {
             let steps = PATIENCE.max(safe.patience()) * (input.len() as u64 + EXTRA_UNITS);
             let patient = MatchLimits { work_units: limits.work_units.min(steps), ..limits };
             match self.backtrack(input, last_index, patient, started, budget) {

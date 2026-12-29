@@ -566,6 +566,9 @@ impl SafeRegex {
     /// The steps for each unit of a text that the general engine does in the time of a slow search here, `0` when it is not slow.
     pub(crate) fn patience(&self) -> u64 { if self.slow { self.cost as u64 / 2 } else { 0 } }
 
+    /// `false` for a text of so many units that a search in it is certainly refused.
+    pub(crate) fn may_take_over(&self, units: usize) -> bool { self.needle.is_some() || self.cost.saturating_mul(units) <= MAX_SEARCH }
+
     fn reader(&self) -> Option<&Reader> { self.reader.get_or_init(|| Reader::new(&self.source)).as_ref() }
 
     /// What finds a match in `input`, and the groups that it can get wrong there, `None` when the text needs the general engine.
