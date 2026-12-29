@@ -24067,6 +24067,36 @@
       "sha256": "bd4a21429cead0e54260039d06a8117eb8a4edbcc7fb7c772fb0b14cdab26db6"
     },
     {
+      "path": "tests/browser/zzv/k1.txt",
+      "mode": "100644",
+      "bytes": 185149,
+      "sha256": "6469a09770a2f59f7cceb70cc1f4eb4d4135abfc1359443c3411165117cb51c5"
+    },
+    {
+      "path": "tests/browser/zzv/k2.txt",
+      "mode": "100644",
+      "bytes": 185106,
+      "sha256": "ec28fe0c449f01f3854affb2528582111a7289257ea3348ca7f93276fbf8a926"
+    },
+    {
+      "path": "tests/browser/zzv/k3.txt",
+      "mode": "100644",
+      "bytes": 185407,
+      "sha256": "57dbd7cf84882e8d50dffd126cee4a9425ba2f27d45a03ea6bc27e0364787a2e"
+    },
+    {
+      "path": "tests/browser/zzv/k4.txt",
+      "mode": "100644",
+      "bytes": 185463,
+      "sha256": "8d3f4bde0d1a85fe6e28d5c1f7d9e02249f7c365c18f6d4d3a8332f0c33eae27"
+    },
+    {
+      "path": "tests/browser/zzv/k5.txt",
+      "mode": "100644",
+      "bytes": 184912,
+      "sha256": "8eeebba769a1ad41ee60d2fb062d68618ab64ddfc5e208edf2e6d388578a967c"
+    },
+    {
       "path": "tests/browser/zzv/keya.txt",
       "mode": "100644",
       "bytes": 185552,
