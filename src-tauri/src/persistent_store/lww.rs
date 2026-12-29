@@ -1470,7 +1470,10 @@ impl PersistentStore {
         )?;
         if path.is_empty() { return Err(error("backup-device-path-unavailable")); }
         let mut barrier = crate::sqlite_open::open(&path)?;
-        let tx = barrier.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| StoreError::from(error).or_busy())?;
+        let tx = barrier.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
+            error => error.into(),
+        })?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents i WHERE complete=0 AND NOT EXISTS(SELECT 1 FROM lww_intent_failures f WHERE f.request_id=i.request_id AND f.quarantined=1)) OR EXISTS(SELECT 1 FROM lww_receive WHERE finished=0 AND authority=(SELECT binding_authority FROM lww_clock WHERE singleton=1))", [], |row| row.get::<_,bool>(0))? {
             return Err(StoreError::CommitBusy);
         }

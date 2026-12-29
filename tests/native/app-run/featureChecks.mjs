@@ -428,6 +428,8 @@ const files = [
 
 /** How often a chat is opened again at its end. */
 const returns = Number(process.env.APP_RUN_RETURNS ?? 6)
+/** How many replies come in one piece. */
+const pieces = Number(process.env.APP_RUN_PIECES ?? 4)
 /** Looks at another chat and comes back to the message `index`, which has to be where it was, also once every row has its height. */
 async function comesBack(s, index) {
     await atRest(s)
@@ -453,6 +455,33 @@ const toEnd = async s => {
     // The jump takes a few frames also in a chat that is at its end, and its last step can undo a turn of the wheel in WebKit.
     await delay(300)
 }
+
+/** Turns the wheel over the chat, or on a phone moves its list like a finger that lets go without a fling. */
+const scrollBack = (s, by) => s.app.drag ? s.app.drag(-by) : wheel(s, -by)
+/**
+ * Reads one line of the long reply in every frame that is shown for `ms`: the one nearest to the upper edge of the chat.
+ * `far` is how far it was from where it stood at first, `grown` how much higher the list became meanwhile. `from` is a line
+ * that was read before.
+ */
+const reads = (s, ms, from = null) => s.app.evaluate(async (time, from) => {
+    const list = document.querySelector('.default-chat-screen')
+    const lines = () => [...list.querySelectorAll('.chattext p')].filter(line => /^Line \d+ /.test(line.innerText) && line.getClientRects().length)
+        .map(line => ({ name: line.innerText.split(' ')[1], top: line.getBoundingClientRect().top - list.getBoundingClientRect().top }))
+    const shown = () => new Promise(done => requestAnimationFrame(() => setTimeout(done)))
+    await shown()
+    const line = from ?? lines().sort((a, b) => Math.abs(a.top) - Math.abs(b.top))[0], height = list.scrollHeight, end = performance.now() + time
+    if (!line) return { frames: 0 }
+    const tops = []
+    while (performance.now() < end) {
+        await shown()
+        tops.push(lines().find(({ name }) => name === String(line.name))?.top ?? NaN)
+    }
+    const far = tops.map(top => Math.round(top - line.top))
+    return { name: line.name, top: line.top, frames: far.length, off: far.filter(value => !(Math.abs(value) < 10)).length,
+        least: Math.min(...far), most: Math.max(...far), last: far.at(-1), grown: Math.round(list.scrollHeight - height), end: Math.round(-list.scrollTop) }
+}, ms, from)
+/** Half a line is a move that nobody sees. */
+const stands = (seen, when) => assert.ok(seen.frames > 10 && seen.off === 0, `the text stands still ${when}: ${JSON.stringify(seen)}`)
 
 const reopened = [
     ['23.1 a chat of uneven messages that is left at its end opens at its end', async s => {
@@ -497,6 +526,69 @@ const reopened = [
         const row = (await places(s)).find(({ index }) => index === message.length - 1)
         assert.ok(row?.visible && await atEnd(s), `the end of the reply is in view: ${JSON.stringify((await places(s)).slice(0, 4))}`)
         return { top: row.top }
+    }],
+    ['23.4 a reader who scrolls back a little in a long reply that is written keeps the text', async s => {
+        const line = number => `\n\nLine ${number} of the reply, `
+        s.plans.push({ parts: [`LONGREPLY${Array.from({ length: 60 }, (_, index) => `${line(index)}there from the start.`).join('')}`,
+            ...Array.from({ length: 130 }, (_, index) => [line(60 + index), 'which grows ', 'word by word.']).flat()], delayMs: 60 })
+        await s.at('uneven', 'uneven-other')
+        const before = (await s.conversation('uneven', 'uneven-other')).message.length
+        await s.submit('What came in this week?')
+        await s.shown('Line 62 of')
+        await until(() => atEnd(s), 'the end of the reply')
+        const seen = {}
+        for (const by of [120, 300]) {
+            await scrollBack(s, by)
+            await delay(500)
+            seen[`back ${by}`] = await reads(s, 3_000)
+        }
+        // The end is reached again although the reply still grows.
+        await until(async () => { await scrollBack(s, -400); return atEnd(s) }, 'the end of the reply again')
+        await delay(1_000)
+        const follows = await atEnd(s)
+        await scrollBack(s, 200)
+        await delay(500)
+        seen['back 200'] = await reads(s, 300)
+        const { message } = await s.stored('uneven', 'uneven-other', value => value.length === before + 2 && last(value).data.endsWith('Line 189 of the reply, which grows word by word.'), 'the whole reply')
+        assert.equal(message.length, before + 2)
+        await atRest(s)
+        seen['after it is stored'] = await reads(s, 1_000, seen['back 200'])
+        assert.ok(seen['back 120'].grown > 200 && seen['back 300'].grown > 200, `the reply grows meanwhile: ${JSON.stringify(seen)}`)
+        for (const [when, one] of Object.entries(seen)) stands(one, when)
+        assert.ok(follows, 'the list goes along again from the end')
+        return seen
+    }],
+    ['23.5 replies that come in one piece, or in two close together, are shown to a reader at the end', async s => {
+        await s.at('uneven', 'uneven-other')
+        await toEnd(s)
+        const { length } = (await s.conversation('uneven', 'uneven-other')).message
+        // A reply can be stored before it got a row, or before that had its text. This tells how many did.
+        await s.app.evaluate(() => {
+            const rows = new Set(), texts = new Set(), list = document.querySelector('.default-chat-screen')
+            globalThis.writtenReplies = { rows, texts }
+            new MutationObserver(() => {
+                for (const row of list.querySelectorAll('[data-native-live-reply]')) {
+                    rows.add(row.dataset.nativeLiveReply)
+                    if (row.innerText.trim()) texts.add(row.dataset.nativeLiveReply)
+                }
+            }).observe(list, { childList: true, subtree: true })
+        })
+        const hidden = []
+        for (let reply = 0; reply < pieces; reply++) {
+            const text = `ONEPIECE${reply} ${'and all that came with it '.repeat(reply % 4 < 2 ? 60 : 4)}`.trim()
+            s.plans.push(reply % 2 ? { parts: [text.slice(0, 40), text.slice(40)], delayMs: reply * 7 % 60 } : { parts: [text] })
+            await s.submit(`What is the news of round ${reply}?`)
+            await s.stored('uneven', 'uneven-other', value => value.length === length + 2 * (reply + 1) && last(value).data === text, 'the reply')
+            await atRest(s)
+            await delay(300)
+            const row = (await places(s)).find(({ index }) => index === length + 2 * reply + 1)
+            if (row?.visible && await atEnd(s)) continue
+            hidden.push(reply)
+            await toEnd(s)
+        }
+        const seen = { replies: pieces, ...await s.app.evaluate(() => ({ withRow: writtenReplies.rows.size, withText: writtenReplies.texts.size })), hidden }
+        assert.equal(hidden.length, 0, `every reply is in view: ${JSON.stringify(seen)}`)
+        return seen
     }],
 ]
 
