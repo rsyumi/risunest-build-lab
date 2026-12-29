@@ -24,6 +24,7 @@ use crate::directives::{self, Directive, MoveMatch};
 use crate::engine::{ran_out_of_time, regress_engine, CompileError, CompiledPattern, MatchLimits, DEFAULT_MATCH_LIMITS};
 use crate::prepared::PreparedScripts;
 use crate::replacement::UnitMatch;
+use crate::safe_ir::Replaced;
 use crate::script::{self, ascii, has_cbs_syntax, has_cbs_syntax_str, mode_name, CustomScript, Held, PlanEntry, Units16};
 use crate::timeout_memory::TimeoutMemory;
 use risunest_ir::budget::Budget;
@@ -624,7 +625,9 @@ impl<P: TextProcessor> Runner<P> {
                     return Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })));
                 }
                 Err(error) => {
-                    if let Some(units) = &rules.data.units { run.remember(entry, &units.data, &error); }
+                    if ran_out_of_time(&error) {
+                        if let Ok(units) = rules.data.units(budget) { run.remember(entry, units, &error); }
+                    }
                     run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?;
                 }
             }
@@ -759,12 +762,17 @@ pub(crate) fn parses_cache_pattern(script: &CustomScript) -> bool {
 }
 
 /// The data between operations, as text, UTF-16 units or both; each form is built only when an operation needs it.
-struct Data { text: Option<Text>, units: Option<Units16> }
+struct Data {
+    text: Option<Text>,
+    units: Option<Units16>,
+    /// [`Self::has_cbs_syntax`], once it was asked.
+    cbs: Option<bool>,
+}
 
 impl Data {
-    fn from_text(text: Text) -> Self { Self { text: Some(text), units: None } }
+    fn from_text(text: Text) -> Self { Self { text: Some(text), units: None, cbs: None } }
     fn from_units(units: Vec<u16>, budget: &Budget) -> Result<Self, StageError> { Ok(Self::from_units16(Units16::from_vec(units, budget)?)) }
-    fn from_units16(units: Units16) -> Self { Self { text: None, units: Some(units) } }
+    fn from_units16(units: Units16) -> Self { Self { text: None, units: Some(units), cbs: None } }
 
     fn units(&mut self, budget: &Budget) -> Result<&[u16], StageError> {
         if self.units.is_none() { self.units = Some(Units16::of(self.text.as_ref().expect("data"), budget)?); }
@@ -787,8 +795,27 @@ impl Data {
     }
 
     fn has_cbs_syntax(&mut self, budget: &Budget) -> Result<bool, StageError> {
-        if let Some(view) = self.text.as_ref().and_then(Text::as_unicode) { return Ok(has_cbs_syntax_str(view)); }
-        Ok(has_cbs_syntax(self.units(budget)?))
+        if let Some(known) = self.cbs { return Ok(known); }
+        let found = match self.text.as_ref().and_then(Text::as_unicode) {
+            Some(view) => has_cbs_syntax_str(view),
+            None => has_cbs_syntax(self.units(budget)?),
+        };
+        self.cbs = Some(found);
+        Ok(found)
+    }
+
+    fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
+        let copy = match (&self.text, &self.units) {
+            (Some(text), _) => Self::from_text(text.copy(budget)?),
+            (None, Some(units)) => {
+                budget.work(units.data.len())?;
+                let mut copy = Units16::with_capacity(units.data.len(), budget)?;
+                copy.data.extend_from_slice(&units.data);
+                Self::from_units16(copy)
+            }
+            (None, None) => unreachable!("data"),
+        };
+        Ok(Self { cbs: self.cbs, ..copy })
     }
 }
 
@@ -935,9 +962,10 @@ impl<P: TextProcessor> Run<'_, P> {
         if compiled.has_safe_plan() {
             if let Some((safe, view)) = compiled.safe_for(data.text(self.budget)?) {
                 self.budget.work(view.len())?;
-                let matched = safe.is_match(view);
-                self.record(entry, EngineClass::Rust);
-                return Ok(matched);
+                if let Some(matched) = safe.is_match(view) {
+                    self.record(entry, EngineClass::Rust);
+                    return Ok(matched);
+                }
             }
         }
         let units = data.units(self.budget)?;
@@ -947,23 +975,38 @@ impl<P: TextProcessor> Run<'_, P> {
         Ok(matched)
     }
 
-    /// `data.replace(regex, template)` as new data; `data` itself only gains the forms the search reads.
-    fn replace(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data, template: &[u16]) -> Result<Data, StageError> {
+    /// `data.replace(regex, template)` as new data, `None` when nothing matched; `data` itself only gains the forms the
+    /// search reads.
+    fn replace(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data, template: &[u16]) -> Result<Option<Data>, StageError> {
         if compiled.has_safe_plan() {
-            if let Some((safe, view)) = compiled.safe_for(data.text(self.budget)?) {
-                if let Some(output) = CompiledPattern::safe_replace(safe, view, template, self.budget)? {
-                    let _output = self.budget.reserve_owned(output.capacity())?;
-                    let text = Text::from_str(&output, self.budget)?;
-                    self.record(entry, EngineClass::Rust);
-                    return Ok(Data::from_text(text));
-                }
+            let replaced = compiled.replace_text(data.text(self.budget)?, template, self.config.match_limits, self.budget)?;
+            if !matches!(replaced, Replaced::Declined) { self.record(entry, EngineClass::Rust); }
+            match replaced {
+                Replaced::Same => return Ok(None),
+                Replaced::New(text) => return Ok(Some(Data::from_text(text))),
+                Replaced::Declined => {}
             }
         }
         let units = data.units(self.budget)?;
         compiled.admit(units)?;
         let output = compiled.replace_units(units, template, self.config.match_limits, self.budget)?;
         self.record(entry, regress_engine());
-        Ok(Data::from_units16(output))
+        Ok(output.map(Data::from_units16))
+    }
+
+    /// The data after a rule replaced its matches in `data`, which CBS reads again even when nothing matched.
+    fn replaced(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data) -> Result<Outcome, StageError> {
+        let replaced = match self.replace(entry, compiled, data, &entry.replacement)? {
+            Some(replaced) => replaced,
+            None if data.has_cbs_syntax(self.budget)? => data.copy(self.budget)?,
+            None => return Ok(Outcome::Keep),
+        };
+        self.parse_output_data(replaced).map(Outcome::Data)
+    }
+
+    /// The data without the matches of a rule that matches.
+    fn removed(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data) -> Result<Data, StageError> {
+        match self.replace(entry, compiled, data, &[])? { Some(replaced) => Ok(replaced), None => data.copy(self.budget) }
     }
 
     /// `matchAll` for a global pattern, otherwise `[input.match(regex)]`, as `@@move_top`/`@@move_bottom` read it,
@@ -1014,8 +1057,7 @@ impl<P: TextProcessor> Run<'_, P> {
         };
         let replacement = &entry.replacement;
         if !(script::starts_with(replacement, "@@") || !entry.actions.is_empty()) {
-            let replaced = self.replace(entry, &compiled, data, replacement)?;
-            return self.parse_output_data(replaced).map(Outcome::Data);
+            return self.replaced(entry, &compiled, data);
         }
         if !self.test(entry, &compiled, data)? {
             if directives::repeats_back(entry, chat_index) { return Ok(Outcome::Read(compiled)); }
@@ -1038,7 +1080,7 @@ impl<P: TextProcessor> Run<'_, P> {
             // `chat.message[chatID].data = data` with the rule input, which throws for a message that does not exist;
             // a capture context writes nothing.
             Directive::Inject => {
-                let replaced = self.replace(entry, &compiled, data, &[])?;
+                let replaced = self.removed(entry, &compiled, data)?;
                 if self.config.capture_context { return Ok(Outcome::Data(replaced)); }
                 let index = self.state.prompt_index.or_else(|| usize::try_from(chat_index).ok())
                     .ok_or_else(|| invalid("inject-message"))?;
@@ -1053,7 +1095,7 @@ impl<P: TextProcessor> Run<'_, P> {
             }
             directive @ (Directive::MoveTop | Directive::MoveBottom) => {
                 let (found, _held) = self.move_matches(entry, &compiled, data)?;
-                let mut current = self.replace(entry, &compiled, data, &[])?.into_units(budget)?;
+                let mut current = self.removed(entry, &compiled, data)?.into_units(budget)?;
                 for found in &found {
                     let output = directives::move_output(replacement, found);
                     let length = output.len() + current.data.len() + 1;
@@ -1067,10 +1109,7 @@ impl<P: TextProcessor> Run<'_, P> {
                 }
                 Ok(Outcome::Data(Data::from_units16(current)))
             }
-            Directive::Replace => {
-                let replaced = self.replace(entry, &compiled, data, replacement)?;
-                self.parse_output_data(replaced).map(Outcome::Data)
-            }
+            Directive::Replace => self.replaced(entry, &compiled, data),
         }
     }
 
@@ -1566,6 +1605,25 @@ mod tests {
         assert_eq!(names, ["call1-user", "call2-user", "call3-user", "call4-user"]);
     }
 
+    /// Takes one pair of braces from around the text.
+    struct PeelCbs;
+    impl TextProcessor for PeelCbs {
+        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+            let input = lossy(input);
+            Ok(TextOutput { text: Text::from_str(input.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")).unwrap(), budget)?, effects: Vec::new() })
+        }
+        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+    }
+
+    #[test]
+    fn cbs_reads_the_text_again_after_a_rule_that_matches_nothing() {
+        let budget = budget();
+        let scripts = ["z", "(?=z)z"].map(|pattern| plain(pattern, "-", ScriptMode::EditOutput, "", &budget)).into();
+        let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), PeelCbs, ResultLimits::NORMAL);
+        let output = finish(runner.run(request(ScriptMode::EditOutput, "{{{{{{{{x}}}}}}}}", &budget), &budget));
+        assert_eq!(lossy(&output.text), "{{x}}");
+    }
+
     #[test]
     fn leaves_other_stages_to_the_owner() {
         let budget = budget();
@@ -1884,7 +1942,7 @@ mod tests {
             cancel).unwrap()
     }
 
-    /// `(?:a+)+$` backtracks exponentially on this input.
+    /// `(?=a)(?:a+)+$` backtracks exponentially on this input. The lookahead keeps it on the general engine.
     fn catastrophic() -> String { format!("{}!", "a".repeat(40)) }
 
     fn skipped(runner: &Runner<impl TextProcessor>) -> Vec<(usize, StageError)> {
@@ -1894,8 +1952,8 @@ mod tests {
     #[test]
     fn a_search_limit_skips_its_rule_and_later_rules_run() {
         let budget = budget();
-        let scripts = vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
-            plain("(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
+        let scripts = vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget), plain("!", "?", ScriptMode::EditOutput, "", &budget),
+            plain("(?=a)(a|b)*[c-z]", "Y", ScriptMode::EditOutput, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts);
         // The first rule tries every way to divide a short run; the third keeps an entry for every character.
         config.match_limits = MatchLimits { work_units: 100_000, allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
@@ -1957,14 +2015,14 @@ mod tests {
     fn the_run_budget_reaches_into_a_search() {
         // The search would stop at its own limit and skip the rule; the run's work limit ends the run first.
         let budget = budget_with(200_000, 1 << 26, Arc::new(AtomicBool::new(false)));
-        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]), NoCbs,
+        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]), NoCbs,
             ResultLimits::NORMAL);
         assert_eq!(runner.run(request(ScriptMode::EditOutput, &catastrophic(), &budget), &budget).unwrap_err(), StageError::Limit(Cow::Borrowed("work")));
         assert!(runner.report().skipped.is_empty());
         // Cancellation stops a search that would otherwise run to its own limit and skip the rule.
         let cancel = Arc::new(AtomicBool::new(false));
         let budget = budget_with(1 << 40, 1 << 26, cancel.clone());
-        let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]);
+        let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", ScriptMode::EditOutput, "", &budget)]);
         config.match_limits = MatchLimits { work_units: 1 << 26, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         let memory = Arc::new(TimeoutMemory::default());
@@ -2125,7 +2183,7 @@ mod tests {
     fn a_stopped_rule_stays_out_of_the_other_rows_of_the_prompt() {
         let budget = budget();
         let mode = ScriptMode::EditProcess;
-        let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "X", mode, "", &budget), plain("!", "?", mode, "", &budget)]);
+        let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "X", mode, "", &budget), plain("!", "?", mode, "", &budget)]);
         config.match_limits = MatchLimits { work_units: 100_000, ..DEFAULT_MATCH_LIMITS };
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
         runner.set_output_limits(Arc::new(OutputLimits::new(None)));
@@ -2202,7 +2260,7 @@ mod tests {
         let budget = budget();
         let memory = Arc::new(TimeoutMemory::default());
         // Keeps an entry for every character.
-        let rule = || plain("(a|b)*[c-z]", "X", ScriptMode::EditOutput, "", &budget);
+        let rule = || plain("(?=a)(a|b)*[c-z]", "X", ScriptMode::EditOutput, "", &budget);
         let text = "ab".repeat(2000);
         let limits = MatchLimits { allocation_bytes: 1 << 16, ..DEFAULT_MATCH_LIMITS };
         for _ in 0..2 { assert_eq!(send(&memory, rule(), &text, limits, &budget), (text.clone(), true)); }
@@ -2213,7 +2271,7 @@ mod tests {
         let budget = budget();
         let memory = Arc::new(TimeoutMemory::default());
         let run = |time: Duration, source: &str| {
-            let mut config = ScriptRunnerConfig::new(vec![plain("(?:a+)+$", "@@repeat_back end", ScriptMode::EditOutput, "", &budget)]);
+            let mut config = ScriptRunnerConfig::new(vec![plain("(?=a)(?:a+)+$", "@@repeat_back end", ScriptMode::EditOutput, "", &budget)]);
             config.match_limits.time = time;
             let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
             runner.set_output_limits(Arc::new(OutputLimits::default().with_memory(memory.clone())));
@@ -2284,7 +2342,7 @@ mod tests {
     fn replace_output_is_charged_as_it_grows() {
         let budget = budget();
         let template = "x".repeat(30);
-        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain("[^b]", &template, ScriptMode::EditOutput, "g", &budget)]), NoCbs,
+        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![plain("(?=a)[^b]", &template, ScriptMode::EditOutput, "g", &budget)]), NoCbs,
             ResultLimits::NORMAL);
         let before = budget.peak_bytes();
         let output = finish(runner.run(request(ScriptMode::EditOutput, &"a".repeat(1000), &budget), &budget));
