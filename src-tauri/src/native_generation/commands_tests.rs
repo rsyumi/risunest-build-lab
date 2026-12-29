@@ -1261,7 +1261,7 @@ async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_e
     assert!(!harness.status(&ticket).await.streaming);
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase.clone(), status.output, status.streaming, status.streamed), (Phase::Completed, RouteOutput::Committed, false, false));
+    assert_eq!((status.phase.clone(), status.output, status.streaming), (Phase::Completed, RouteOutput::Committed, false));
     let bodies = server.bodies();
     assert_eq!(bodies.len(), 1);
     assert_eq!(serde_json::from_slice::<Value>(&bodies[0]).unwrap()["stream"], false);
@@ -2923,8 +2923,7 @@ async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchang
         assert_eq!(request["stream"], true);
         server.release();
         assert!(matches!(exchange(Some(25_000)).await.unwrap(), HostExchange::Closed));
-        let status = harness.settled(&ticket).await;
-        assert_eq!((status.phase, status.streaming, status.streamed), (Phase::Completed, false, true));
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
         assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic stream reply.");
         assert_eq!(server.requests(), 1);
     }

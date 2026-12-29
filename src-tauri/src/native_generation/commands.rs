@@ -208,9 +208,6 @@ pub(crate) struct RouteStatus {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) regex_timeout_notice: bool,
     pub(crate) streaming: bool,
-    /// Whether the reply comes as a stream, also once it is done. A page can first see it then.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) streamed: bool,
     /// Only the active list carries the latest accepted buffered retry rules to a new renderer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) ban_characterset: Vec<String>,
@@ -833,7 +830,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         output: match output { OutputState::None => RouteOutput::None, OutputState::EmptyChoices => RouteOutput::EmptyChoices,
             OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, error_info, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
-        lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming, streamed: status.streaming,
+        lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         regex_timeout_notice: lua_notices.regex_timeout,
         defer_streaming_display: streaming && status.defer_streaming_display,
         ban_characterset: Vec::new(),

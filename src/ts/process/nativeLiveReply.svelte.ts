@@ -41,8 +41,6 @@ interface ReplyReader {
 const replies = new SvelteMap<string, NativeLiveReply>()
 const readers = new Map<string, ReplyReader>()
 const watchedTargets = new Map<string, { mounts: number }>()
-/** The last reply of a conversation that came as a stream. It can be stored before any of its text was read. */
-const streamedReplies = new Map<string, string>()
 let visibilityGeneration = 0
 let readInFlight = false
 let stopVisibility: (() => void) | undefined
@@ -53,19 +51,6 @@ const onScreen = (key: string) => visible() && watchedTargets.has(key)
 
 export function getNativeLiveReply(characterId?: string, conversationId?: string): NativeLiveReply | undefined {
     if (characterId && conversationId) return replies.get(targetKey(characterId, conversationId))
-}
-
-export function noteStreamedReply({ characterId, conversationId, messageId, streamed }: {
-    characterId: string
-    conversationId: string
-    messageId?: string
-    streamed?: true
-}): void {
-    if (streamed && messageId) streamedReplies.set(targetKey(characterId, conversationId), messageId)
-}
-
-export function isStreamedReply(characterId?: string, conversationId?: string, messageId?: string): boolean {
-    return !!characterId && !!conversationId && !!messageId && streamedReplies.get(targetKey(characterId, conversationId)) === messageId
 }
 
 /** Whether the view shows the reply as far as it is processed. A chat that comes back shows an older text at first. */
@@ -139,7 +124,6 @@ export function startNativeLiveReply(
     }
     readers.set(key, reader)
     replies.set(key, reader.reply)
-    noteStreamedReply({ ...status, streamed: true })
     requestLatest()
     return reader.release
 }
