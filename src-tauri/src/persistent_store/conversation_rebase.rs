@@ -55,8 +55,8 @@ impl PersistentStore {
     }
 
     fn rebase_conversation_history_bounded(&self, request: &Request, max_spans: usize, max_cells: usize, max_keys: usize) -> StoreResult<Mapping> {
-        let (old_connection, old_target) = self.read_view(Some(&request.baseline_lease))?;
-        let (new_connection, new_target) = self.read_view(Some(&request.current_lease))?;
+        let (old_connection, old_target) = self.read_view(&request.baseline_lease)?;
+        let (new_connection, new_target) = self.read_view(&request.current_lease)?;
         let old_identity = super::sync_selection::identity(old_connection)?;
         let new_identity = super::sync_selection::identity(new_connection)?;
         let active_identity = super::sync_selection::identity(&self.connection)?;

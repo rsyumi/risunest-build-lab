@@ -944,7 +944,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Inlay(_)) => Err(invalid("inlay-read")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
         GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
-        GenerationError::Store(error) => Err(error),
+        GenerationError::Store(error) => Err(error.or_busy()),
     }
 }
 

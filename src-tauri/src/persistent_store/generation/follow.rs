@@ -138,7 +138,7 @@ impl PersistentStore {
             // A target deleted and created again is another one.
             let same = |before: &Option<UnitFence>, now: &Option<UnitFence>| before.is_none() || before == now;
             if !same(&previous.fence.character, &fence.character) || !same(&previous.fence.conversation, &fence.conversation) { return Ok(None); }
-            let (db, _) = store.read_view(Some(lease))?;
+            let (db, _) = store.read_view(lease)?;
             Ok(reply_index(db, previous, fence.count)?.map(|index| previous.followed(fence, index)))
         });
         match followed { Err(StoreError::Validation { .. }) => Ok(None), followed => followed }

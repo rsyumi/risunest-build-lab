@@ -133,8 +133,7 @@ export async function readLwwReceiveRebaseKeys(
         }
         const detail = await reader.readCharacter(id)
         if (!detail) { add('exists', 'character', id); continue }
-        // Which chat is open is no received change. A refresh keeps it open where the store names another one.
-        fields(['character', id], before, detail.value, new Set(['chaId', 'chats', 'chatFolders', 'chatPage']))
+        fields(['character', id], before, detail.value, new Set(['chaId', 'chats', 'chatFolders']))
         const foldersChanged = canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])
         if (catalog) {
             if (foldersChanged) add('order', 'conversations', id)
