@@ -23887,6 +23887,12 @@
       "sha256": "b31bc6556f9d4c7bb6c121676b962e1ee6e1ec4dc180460b3c5a5532eeedb7d3"
     },
     {
+      "path": "tests/browser/zz5Wheel.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1896,
+      "sha256": "128c4b4469c0aecd53be5f2dee37c89b67137ca708af5e9acf3c2f360e681421"
+    },
+    {
       "path": "tests/browser/zzAfter.browser.spec.ts",
       "mode": "100644",
       "bytes": 3054,
@@ -24089,6 +24095,12 @@
       "mode": "100644",
       "bytes": 946,
       "sha256": "0bac2bb1b52f636f3ff0ffbdf101c9e28b0745ca3c257509b0cb895c2402fdc9"
+    },
+    {
+      "path": "tests/browser/zzv/runx.sh",
+      "mode": "100644",
+      "bytes": 261,
+      "sha256": "0891b2c47e31ed1ef26276c887046af5c913b36603cafd83176987547fbac78e"
     },
     {
       "path": "tests/buildLocal.node-test.mjs",
