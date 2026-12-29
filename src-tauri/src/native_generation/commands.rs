@@ -218,6 +218,9 @@ pub(crate) struct RouteStatus {
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
+    /// What the row of a streamed reply tells about its request while the reply is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generation_info: Option<Value>,
     /// Names from editprocess belong to preparation, even when no reply commits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) process_emotions: Vec<String>,
@@ -838,6 +841,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         defer_streaming_display: streaming && status.defer_streaming_display,
         ban_characterset: Vec::new(),
         message_time: streaming.then_some(status.message_time),
+        generation_info: None,
         process_emotions,
         stream_emotions,
         emotions,
@@ -860,9 +864,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let pending = publishing && evidence.status.phase.terminal();
     let current = (published.is_some() || frozen.is_some()) && store.library_identity()? == target.library_identity;
     let streaming = current && published.is_some() && !evidence.status.phase.terminal();
-    let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
+    let stream_emotions = if current { frozen.or_else(|| published.as_ref()?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
         stream_emotions, tool_alerts, redraw, speech);
+    status.generation_info = published.filter(|_| streaming && status.continued_message_id.is_none())
+        .map(|live| live.generation_info(&status.message_id));
     status.recovering = store.generation_left_open(ticket)?
         || status.pending_commit && !owner::is_live(&scope, ticket) && store.generation_given_up(ticket)?;
     status.reply_kept = status.recovering && store.generation_keeps_reply(ticket)?;

@@ -15573,8 +15573,8 @@
     {
       "path": "src-tauri/src/native_generation/commands.rs",
       "mode": "100644",
-      "bytes": 51534,
-      "sha256": "649a54cb7766145f8c24a5a1f2ee7e3c7daed2c39686a94d6f2eee2045f58a3d"
+      "bytes": 51933,
+      "sha256": "66427def8581b492490302eb56fdec993426793c0a8268439d3ead9b6a57fe0f"
     },
     {
       "path": "src-tauri/src/native_generation/commands/auxiliary.rs",
@@ -15627,8 +15627,8 @@
     {
       "path": "src-tauri/src/native_generation/commands_tests.rs",
       "mode": "100644",
-      "bytes": 425450,
-      "sha256": "408b1699c67ecb9488b3862129e544a6c54197b7f3c3dcd39df78049619ab8b7"
+      "bytes": 425911,
+      "sha256": "cc48800f2cfd2a9f46236878355049192f2399aceffcc916c5448fa66d6b25a9"
     },
     {
       "path": "src-tauri/src/native_generation/deepseek_send_commands_tests.rs",
@@ -15837,8 +15837,8 @@
     {
       "path": "src-tauri/src/native_generation/live_output.rs",
       "mode": "100644",
-      "bytes": 29291,
-      "sha256": "e03108125c2c29f6d6f5f3da5c84e546af2d701d1b4caa3886b40031f2624fb9"
+      "bytes": 29420,
+      "sha256": "780f755323b6f0a08139cd815d8536b6b9277e9a2e0a1790b318ffa59ed63d2c"
     },
     {
       "path": "src-tauri/src/native_generation/local_ollama_tests.rs",
@@ -17283,8 +17283,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation.rs",
       "mode": "100644",
-      "bytes": 315472,
-      "sha256": "432aa2263139199590aa470c8430168e7f96b9ca2fdff4a2e1488bd168a1f361"
+      "bytes": 315820,
+      "sha256": "83cbd4e021aa256076c9feaa4554ae531e3d89a2001461e56f7ad3071843941e"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/follow.rs",
@@ -19581,8 +19581,8 @@
     {
       "path": "src/lib/ChatScreens/ChatMountProbe.test.svelte",
       "mode": "100644",
-      "bytes": 6708,
-      "sha256": "bc0db80fcc7db8c08c17e885bc9e8d9b8f028e1314c4120c698006ca5c4b2ec3"
+      "bytes": 6869,
+      "sha256": "7e51216cea987a6c4d500d0ac2933d55a38a243a2085979bbccfec258a8d5f4a"
     },
     {
       "path": "src/lib/ChatScreens/ChatScreen.chatListDuringReply.test.ts",
@@ -19671,14 +19671,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 220234,
-      "sha256": "16886c889f43991c4208abe9be34e977d945afb238474c3b1f587d3945640589"
+      "bytes": 220288,
+      "sha256": "7c5fb869877cfd53f57714413c845300a4347d34573b2017de95a0c1c75db235"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 355498,
-      "sha256": "8684c90e1c1d47d13e2be9d037d5428e7ec864940a11bb6d143e261dbf0d836a"
+      "bytes": 355751,
+      "sha256": "0146cc344e9fd8671b8106caa28b8f393b7c1129ac6cf2715c01f4a1bdb26078"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -29763,8 +29763,8 @@
     {
       "path": "src/ts/storage/nativeGeneration.ts",
       "mode": "100644",
-      "bytes": 34818,
-      "sha256": "2ee2e84fbc2d4413f5475ce479c1246fdbf3115656f36f1ed31c4f572f191ad8"
+      "bytes": 34992,
+      "sha256": "35f13f2cd6dc144c69558396c64ac8b4d6b4d3a00d15d0847ae560d4ccabf1e2"
     },
     {
       "path": "src/ts/storage/nativeGenerationGuard.test.ts",
@@ -29781,8 +29781,8 @@
     {
       "path": "src/ts/storage/nativeGenerationPort.ts",
       "mode": "100644",
-      "bytes": 6990,
-      "sha256": "420da38d949a13895b9699bbaccb8aaf271ad939c2b63bf70b67929a94f62ec5"
+      "bytes": 7157,
+      "sha256": "de5de8ce39e6ac082c48bb154afa8dc4730d76644484c3dbc66753a12ffae011"
     },
     {
       "path": "src/ts/storage/nativeInput.test.ts",
@@ -30099,8 +30099,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.nativeGeneration.test.ts",
       "mode": "100644",
-      "bytes": 324905,
-      "sha256": "8625c5d1d6a0e8278d993e33d7af5d18d7d5a0b11304a97433ae2fb71e242ef7"
+      "bytes": 324990,
+      "sha256": "0c38dd64da1bbec531fa05c2b9efc349e43f784f4f5346bc90ff1fe07a46ff3e"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
@@ -30123,8 +30123,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 234642,
-      "sha256": "11bdb4611237bab1b368d3fccc66f26a010b20290cc257f0399756002db90d01"
+      "bytes": 234727,
+      "sha256": "e40acacb5625fb3b593ef6d073412893928beeb54be2bfe6a12826abda5ceb52"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",

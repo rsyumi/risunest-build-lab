@@ -183,6 +183,8 @@ impl LiveOutput {
         Self { state: watch::Sender::new(LiveState { prepared_inlays, ..Default::default() }), info, tool_calls }
     }
 
+    pub(super) fn generation_info(&self, message_id: &str) -> serde_json::Value { self.info.generation_info(message_id, None) }
+
     pub(super) fn publish(&self, next: String) -> bool {
         self.publish_with_emotions(next, Vec::new())
     }

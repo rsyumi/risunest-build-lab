@@ -450,6 +450,7 @@
             chatId: liveReply.messageId,
             saying: liveReply.characterId,
             time: liveReply.time,
+            generationInfo: liveReply.generationInfo,
         } : undefined
     })
     let liveReplyElement: HTMLDivElement | undefined = $state()

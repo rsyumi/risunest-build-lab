@@ -254,7 +254,7 @@ function startWholeReply(owner: character, reply: Message, continued: boolean, i
         characterId: owner.chaId,
         conversationId: owner.chats[0].id!,
         messageId: reply.chatId!,
-        ...(continued && { continuedMessageId: reply.chatId! }),
+        ...(continued ? { continuedMessageId: reply.chatId! } : { generationInfo: reply.generationInfo }),
         deferDisplay: false,
         time: 42,
     }, 'off', async (_ticket, have) => !isRead
@@ -529,14 +529,15 @@ describe('Chats imperative mount lifecycle', () => {
     test.each([
         ['new', 'session'], ['continued', 'session'], ['new', 'windowed'],
     ] as const)('shows a finished %s reply until its stored row is drawn from the %s source', async (kind, sourceKind) => {
-        const stored = [makeMessage(1), makeMessage(2)]
+        const generationInfo = { model: 'synthetic-model' }
+        const stored = [makeMessage(1), makeMessage(2, { generationInfo })]
         const owner = makeCharacter([...stored])
         const { session, source: sessionSource } = makeViewportSource(owner)
         const rows = [...stored]
         const { source: windowedSource, adopt } = makeAdoptingViewportSource(owner, rows)
         const source = sourceKind === 'windowed' ? windowedSource : sessionSource
         const continued = kind === 'continued'
-        const reply = continued ? { ...stored[1], data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
+        const reply = continued ? { ...stored[1], data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply', generationInfo })
         const release = startWholeReply(owner, reply, continued)
         const visible = () => probeElements(target).filter((row) => {
             const container = row.closest<HTMLElement>('.chat-message-container')!
@@ -550,6 +551,7 @@ describe('Chats imperative mount lifecycle', () => {
             })
             await vi.waitFor(() => expect(visible()).toEqual(shown))
             const live = target.querySelector<HTMLElement>('[data-native-live-reply]')!
+            expect(live.querySelector<HTMLElement>('[data-chat-probe]')?.dataset.model).toBe(generationInfo.model)
             const earlier = probeElements(target).at(-1)!
             chatMountProbe.holdDisplay = true
             if (sourceKind === 'windowed') {

@@ -600,12 +600,21 @@ pub(crate) struct ClosingOutput {
     pub(crate) prepared_inlays: Option<Arc<[String]>>,
 }
 
+impl OutputInfo {
+    // `generationInfo` as the TS route has it. A reply that is still written has no timing.
+    pub(crate) fn generation_info(&self, message_id: &str, timing: Option<Value>) -> Value {
+        let mut fields = json!({ "model": self.model, "generationId": message_id,
+            "inputTokens": self.input_tokens, "outputTokens": self.output_tokens, "maxContext": self.max_context });
+        if let Some(timing) = timing { fields["stageTiming"] = timing; }
+        if let Some(tokens) = &self.token_breakdown { fields["tokenBreakdown"] = tokens.clone(); }
+        fields
+    }
+}
+
 fn write_output_info(message: &mut Value, record: &Record, info: &OutputInfo) {
     let stage1 = record.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
-    message["generationInfo"] = json!({ "model": info.model, "generationId": record.message_id,
-        "inputTokens": info.input_tokens, "outputTokens": info.output_tokens, "maxContext": info.max_context,
-        "stageTiming": { "stage1": stage1, "stage2": 0, "stage3": info.stage3, "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) } });
-    if let Some(tokens) = &info.token_breakdown { message["generationInfo"]["tokenBreakdown"] = tokens.clone(); }
+    message["generationInfo"] = info.generation_info(&record.message_id, Some(json!({ "stage1": stage1, "stage2": 0, "stage3": info.stage3,
+        "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) })));
     message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
 }
 

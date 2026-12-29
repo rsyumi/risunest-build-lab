@@ -3,6 +3,7 @@ import type {
     NativeGenerationDecimal, NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult,
     NativeGenerationStreamUpdate,
 } from './nativeGeneration'
+import type { MessageGenerationInfo } from './database.svelte'
 import type { DataRevision } from './persistentDataStore'
 import type {
     NativeGenerationGuardPhase,
@@ -35,6 +36,7 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly messageId?: string
     readonly continuedMessageId?: string
     readonly messageTime?: number
+    readonly generationInfo?: MessageGenerationInfo
     readonly outputRecordKeys?: readonly string[]
     readonly dispatch?: 'none' | 'issued' | 'uncertain'
     readonly toolAlerts?: readonly string[]
@@ -47,6 +49,7 @@ export interface NativeGenerationLiveReplyStatus extends NativeGenerationGuardTa
     readonly messageId: string
     readonly continuedMessageId?: string
     readonly time: number
+    readonly generationInfo?: MessageGenerationInfo
     readonly deferDisplay: boolean
 }
 
