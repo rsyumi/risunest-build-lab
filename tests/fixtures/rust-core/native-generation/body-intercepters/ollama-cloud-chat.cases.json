@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "basic", "reply": "completion" },
+    { "id": "streaming", "reply": "stream", "streaming": true }
+  ]
+}

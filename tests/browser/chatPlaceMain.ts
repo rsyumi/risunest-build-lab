@@ -79,8 +79,8 @@ export const chatPlace = {
         source = openSource()
         flushSync(() => host.open(0, source))
     },
-    /** Changes the last message where it is. `60+800` is one that grows by 800 px later. */
-    changeLast(height: number | string) {
+    /** Changes the last message where it is. */
+    changeLast(height: number) {
         session!.replaceRange(session!.positionAt(29), 1, [{ ...rows[29], data: String(height) }])
     },
     /** Stores the chat without the message that stands at the given index. */

@@ -13,9 +13,12 @@
     import { exportMayLeavePartialFile } from 'src/ts/storage/nativeExportFile'
     import { isPageHidden } from 'src/ts/pageVisibility'
 
+    /** With `replyId`, only the requests of the chat reply with that generation ID, without the log's own settings and filters. */
+    let { replyId }: { replyId?: string } = $props()
     const t = $derived(language.risuNest.networkLog)
     const budgets = [128, 256, 512, 1024, 2048, 4096, 8192]
     let settings = $state<NetworkLogSettings | null>(null)
+    const recordingNotice = $derived(settings?.retain ? t.retainedNotice : t.notice)
     let listing = $state<NetworkLogListing | null>(null)
     let retained = $state(false)
     let search = $state('')
@@ -87,7 +90,7 @@
     }
     async function loadList() {
         const version = ++listVersion
-        const result = await networkLog<NetworkLogListing>({ op: 'list', query: { retained, search, status, offset } })
+        const result = await networkLog<NetworkLogListing>({ op: 'list', query: { retained, search, status, offset, ...(replyId === undefined ? {} : { replies: { one: replyId } }) } })
         if (mounted && version === listVersion) listing = result
     }
     async function loadDetail() {
@@ -180,7 +183,8 @@
 </script>
 
 <div class="network-log min-w-0 pb-5">
-    <SettingGroup title={t.title} description={t.notice}>
+    {#if replyId === undefined}
+    <SettingGroup title={t.title} description={recordingNotice}>
         {#snippet actions()}
             {#if settings}<span class="flex items-center gap-2 text-xs text-subtext"><span class="h-1.5 w-1.5 rounded-full" class:bg-green-500={settings.enabled} class:bg-textcolor2={!settings.enabled}></span>{settings.enabled ? t.on : t.off}</span>{/if}
         {/snippet}
@@ -206,9 +210,17 @@
             </details>
         {:else}<p class="p-4 text-sm text-subtext">{t.loading}</p>{/if}
     </SettingGroup>
+    {:else if settings && !settings.enabled}
+        <div class="rounded-lg border border-darkborderc bg-darkbg p-4">
+            <p class="text-sm text-textcolor">{t.recordingOff}</p>
+            <p class="mt-1 text-xs text-subtext">{recordingNotice}</p>
+            <button class="recording-start mt-3 bg-darkbutton text-textcolor" disabled={busy} onclick={() => configure({ enabled: true })}>{t.startRecording}</button>
+        </div>
+    {/if}
     {#if error}<p class="mt-3 break-words text-sm text-draculared" role="alert">{error}</p>{/if}
     {#if listing?.warning}<p class="mt-3 text-sm text-draculared" role="status">{reason(listing.warning)}</p>{/if}
-    <p class="mt-2 min-h-4 text-xs text-subtext" aria-live="polite">{notice}</p>
+    <p class="mt-2 text-xs text-subtext" class:min-h-4={replyId === undefined} aria-live="polite">{notice}</p>
+    {#if replyId === undefined}
     <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
         <div class="risu-seg flex gap-1 rounded-md bg-darkbg p-1" aria-label={t.title}>
             <button class:scope-active={!retained} onclick={() => { retained = false; filter() }}>{t.recent}</button>
@@ -220,6 +232,8 @@
         <label class="search-box flex min-w-0 flex-1 items-center gap-2 rounded-md border border-darkborderc bg-darkbg px-3"><Search size={15} class="shrink-0 text-subtext"/><input class="min-w-0 flex-1 border-0 bg-transparent py-2 text-sm outline-none" aria-label={t.search} placeholder={t.search} bind:value={search} oninput={searchChanged}/></label>
         <select class="risu-select" aria-label={t.status} bind:value={status} onchange={filter}><option value="all">{t.all}</option><option value="error">{t.errors}</option><option value="active">{t.active}</option></select>
     </div>
+    {/if}
+    {#if replyId === undefined || listing?.items.length || settings?.enabled}
     <div class="mt-3 overflow-hidden rounded-lg border border-darkborderc bg-darkbg">
         {#each groupNetworkLogItems(listing?.items ?? []) as group (group[0].operationId ?? group[0].id)}
             <div class="request-group border-b border-darkborderc/50 last:border-b-0" class:operation-group={!!group[0].operationId}>
@@ -231,12 +245,15 @@
             </button>
             {/each}
             </div>
-        {:else}<div class="px-4 py-10 text-center text-sm text-subtext">{t.empty}</div>{/each}
+        {:else}<div class="px-4 py-10 text-center text-sm text-subtext">{replyId === undefined ? t.empty : listing ? t.replyEmpty : t.loading}</div>{/each}
     </div>
+    {/if}
+    {#if replyId === undefined || offset > 0 || listing?.hasMore}
     <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-subtext">
-        <span>{t.storage} {logSize((retained ? listing?.retainedBytes : listing?.recentBytes) ?? 0)}{#if settings} / {logSize((retained ? settings.retainedMib : settings.recentMib) * 1024 * 1024)}{/if}</span>
+        <span>{#if replyId === undefined}{t.storage} {logSize((retained ? listing?.retainedBytes : listing?.recentBytes) ?? 0)}{#if settings} / {logSize((retained ? settings.retainedMib : settings.recentMib) * 1024 * 1024)}{/if}{/if}</span>
         {#if offset > 0 || listing?.hasMore}<div class="flex gap-2"><button disabled={offset === 0} onclick={() => { offset = Math.max(0, offset - 50); void refresh() }}>{t.previous}</button><button disabled={!listing?.hasMore} onclick={() => { offset += 50; void refresh() }}>{t.next}</button></div>{/if}
     </div>
+    {/if}
     {#if detail}
         <section class="mt-5 min-w-0 overflow-hidden rounded-lg border border-darkborderc bg-darkbg" aria-label={detail.request.url}>
             <div class="border-b border-darkborderc px-4 py-3">
