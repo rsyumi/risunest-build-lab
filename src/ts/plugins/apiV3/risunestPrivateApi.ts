@@ -7,6 +7,7 @@ import {
     normalizeConversationPatchInput,
     type ConversationPatchResult,
 } from '../conversationPatch'
+import { withNativeGenerationPatch } from '../../process/generationRequestPhase'
 import type { ConversationPatchAccess } from '../conversationPatchAccess'
 import { normalizeHostToolCallInput, type HostToolAccess, type HostToolList } from '../hostToolBridge'
 import type { ChatViewEvent, ChatViewListenerAccess } from '../chatViewEvents'
@@ -27,6 +28,7 @@ export interface RisunestPrivateApiDependencies {
     hasDatabasePermission(): Promise<boolean>
     /** The periodic `dbWrite` permission, the one `setChatToIndex` asks for. */
     hasDatabaseWritePermission(): Promise<boolean>
+    permissionEpoch?(): number
     /** The periodic `hostTools` permission that the host tool methods ask for. */
     hasHostToolPermission(): Promise<boolean>
     lifetimeSignal: AbortSignal
@@ -78,18 +80,27 @@ export function createRisunestPrivateApi(dependencies: RisunestPrivateApiDepende
         async patchConversation(input?: unknown): Promise<ConversationPatchResult> {
             const request = normalizeConversationPatchInput(input)
             const signal = inputSignal(input)
-            return patchLedger.run(request.mutationId, async () => {
+            const epoch = dependencies.permissionEpoch?.()
+            return patchLedger.run(request.mutationId, () => withNativeGenerationPatch(request, dependencies.lifetimeSignal, async scope => {
                 const linked = linkPluginQueryAbortSignals(signal, dependencies.lifetimeSignal)
                 try {
                     throwIfAborted(linked.signal)
                     const granted = await dependencies.hasDatabaseWritePermission()
                     throwIfAborted(linked.signal)
                     if (!granted) throw new Error('Conversation patches require the dbWrite permission')
-                    return await dependencies.patchAccess.patchConversation(request, linked.signal)
+                    if (scope === undefined) return await dependencies.patchAccess.patchConversation(request, linked.signal)
+                    return await dependencies.patchAccess.patchConversation(request, linked.signal, scope && {
+                        ...scope,
+                        assertCurrent() {
+                            throwIfAborted(linked.signal)
+                            if (epoch !== dependencies.permissionEpoch?.()) throw new Error('Conversation patches require the dbWrite permission')
+                            scope.assertCurrent()
+                        },
+                    })
                 } finally {
                     linked.dispose()
                 }
-            })
+            }))
         },
         async listHostTools(): Promise<HostToolList> {
             await requireHostToolPermission()

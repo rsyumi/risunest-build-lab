@@ -17,11 +17,8 @@ pub(crate) fn ios_prepare_restart(app: AppHandle) -> Result<(), String> {
         if pending.is_some() {
             return Err("restart-already-pending".into());
         }
-        let native = app
-            .state::<crate::native_file_jobs::NativeFileJobState>()
-            .admission
-            .file(true)
-            .map_err(str::to_owned)?;
+        let files = app.state::<crate::native_file_jobs::NativeFileJobState>();
+        let native = crate::async_worker::blocking(|| files.admission.exclusive_after_sweep()).map_err(str::to_owned)?;
         let renderer = app
             .state::<crate::persistent_store::PersistentStoreState>()
             .acquire_device_maintenance()
