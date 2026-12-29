@@ -562,11 +562,16 @@ const reopened = [
         await s.at('uneven', 'uneven-other')
         await toEnd(s)
         const { length } = (await s.conversation('uneven', 'uneven-other')).message
-        // A reply can be stored before its text was drawn. This tells how many were.
+        // A reply can be stored before it got a row, or before that had its text. This tells how many did.
         await s.app.evaluate(() => {
-            const seen = globalThis.writtenReplies = new Set(), list = document.querySelector('.default-chat-screen')
-            new MutationObserver(() => { for (const row of list.querySelectorAll('[data-native-live-reply]')) if (row.innerText.trim()) seen.add(row.dataset.nativeLiveReply) })
-                .observe(list, { childList: true, subtree: true })
+            const rows = new Set(), texts = new Set(), list = document.querySelector('.default-chat-screen')
+            globalThis.writtenReplies = { rows, texts }
+            new MutationObserver(() => {
+                for (const row of list.querySelectorAll('[data-native-live-reply]')) {
+                    rows.add(row.dataset.nativeLiveReply)
+                    if (row.innerText.trim()) texts.add(row.dataset.nativeLiveReply)
+                }
+            }).observe(list, { childList: true, subtree: true })
         })
         for (let reply = 0; reply < pieces; reply++) {
             const text = `ONEPIECE${reply} ${'and all that came with it '.repeat(reply % 4 < 2 ? 60 : 4)}`.trim()
@@ -578,7 +583,7 @@ const reopened = [
             const row = (await places(s)).find(({ index }) => index === length + 2 * reply + 1)
             assert.ok(row?.visible && await atEnd(s), `reply ${reply} is in view: ${JSON.stringify((await places(s)).slice(0, 4))}`)
         }
-        return { replies: pieces, drawnWhileWritten: await s.app.evaluate(() => globalThis.writtenReplies.size) }
+        return { replies: pieces, ...await s.app.evaluate(() => ({ withRow: writtenReplies.rows.size, withText: writtenReplies.texts.size })) }
     }],
 ]
 
