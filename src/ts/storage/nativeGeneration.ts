@@ -233,6 +233,7 @@ export interface NativeGenerationStatus {
     /** Only the active list identifies an abandoned renderer. */
     rerollDetached?: true
     streaming: boolean
+    streamed?: true
     /** Only the active list returns a running ticket's buffered retry rules. */
     banCharacterset?: string[]
     /** An issued stream keeps the deferral setting captured at reservation. */

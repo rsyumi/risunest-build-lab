@@ -22,6 +22,8 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly characterId: string
     readonly conversationId: string
     readonly streaming: boolean
+    /** The reply comes as a stream, also once it is done. */
+    readonly streamed?: true
     readonly recovering?: true
     /** A reply of the recovering send is kept, and native stores it in a later process at the latest. */
     readonly replyKept?: true

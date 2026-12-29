@@ -2646,8 +2646,7 @@ mod controlled_matching {
     #[test]
     fn controlled_surrogates_and_start_offsets_preserve_old_api() {
         let input = [0xd83d, 0xde00, 0xd800, 97, 0xdc00];
-        // The loops go back to where they have begun, which can be inside the pair.
-        for pattern in ["(.)", r"(\uD800)", r"(\uDC00)", "(?:)", "([^a]*)[yz]", "(?<=[yz]([^a]*))"] {
+        for pattern in ["(.)", r"(\uD800)", r"(\uDC00)", "(?:)"] {
             for unicode in [false, true] {
                 let regex = Regex::with_flags(pattern, if unicode { "u" } else { "" }).unwrap();
                 for start in 0..=input.len() + 1 {
@@ -2714,14 +2713,13 @@ mod controlled_matching {
     fn controlled_capture_initialization_snapshot_restore_and_result_work() {
         let groups = "()".repeat(32);
         for (pattern, text, work_units) in [
-            // This attempt fails at once, so the steps are those of the groups that are set up for it.
-            (format!("[^z]{groups}"), "z", 24),
+            (format!("z{groups}"), "b", 24),
             (format!("(?!(?:z{groups}))"), "a", 120),
         ] {
             let regex = Regex::new(&pattern).unwrap();
             let input = units(text);
             let mut limited = MatchBudget::new(MatchLimits { work_units, ..limits() }, None, None);
-            assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut limited).err(), Some(MatchAbort::WorkLimit), "{pattern}");
+            assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut limited).err(), Some(MatchAbort::WorkLimit));
             assert_eq!(limited.usage().active_lookaround_depth, 0);
             let found = regex.find_first_from_ucs2_controlled(&input, 0, &mut budget()).unwrap();
             assert_eq!(found.map(|m| m.range()), regex.find_from_ucs2(&input, 0).next().map(|m| m.range()));
@@ -2819,10 +2817,6 @@ mod controlled_matching {
         let (regex, input, mut budget) = (Regex::new(r"b\d").unwrap(), units(&format!("{}b", "a".repeat(1000))), budget());
         assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none());
         assert!(budget.usage().work_units <= input.len() as u64 + 100, "{} steps", budget.usage().work_units);
-        // Nothing is tried behind the start of the text that a match starts at.
-        let (regex, mut budget) = (Regex::new(r"^\d").unwrap(), self::budget());
-        assert!(regex.find_first_from_ucs2_controlled(&input, 0, &mut budget).unwrap().is_none());
-        assert!(budget.usage().work_units <= 20, "{} steps", budget.usage().work_units);
     }
 
     #[test]
@@ -2854,53 +2848,6 @@ mod controlled_matching {
                     assert_eq!(new.as_ref().map(|m| (m.range(), m.captures())), old.as_ref().map(|m| (m.range(), &m.captures[..])), "{pattern} / {flags} on {text:?} from {start}");
                 }
             }
-        }
-    }
-
-    #[test]
-    fn controlled_needed_string_is_found_at_every_place() {
-        // The search looks at 16 starts at once, and at 1,024 before it asks the budget.
-        let (low, high) = ("\\ude00", "\\ud83d");
-        for (pattern, flags, needle, others) in [
-            ("a", "", "a", "bc"), ("ab", "", "ab", "ba"), ("abcdefghijklmnopqrstuvwxyz", "", "abcdefghijklmnopqrstuvwxyz", "abc"),
-            ("aaaaaaaaaaaaaaaaaaab", "", "aaaaaaaaaaaaaaaaaaab", "a"), ("k-é", "iu", "\u{212a}-É", "K-"), ("a\u{1f600}b", "iu", "A\u{1f600}B", "a\u{1f600}"),
-            ("\u{10428}x", "iu", "\u{10400}X", "\u{10429}"), ("[a\u{1f600}]bcdc", "u", "\u{1f600}bcdc", "abcdb\u{1f600}bcdb"), ("[a\u{1f600}]bcdc", "u", "abcdc", "\u{1f600}bcdb"), ("(?:<b>|<i>|한글|z)", "", "<i>", "<b"), ("(?:foo|bar|baz|qux|quux|corge|grault)", "i", "GRAULT", "graul"),
-            ("(?:foo|bar|baz|qux|quux|corge|grault)", "i", "FOO", "graul"), ("(?:[0-9]+b|cd)", "", "1b", "c"),
-            ("(?:\"([^\"]*)\"|<([^>]*)>)", "", "<a>", "\">"), ("^b", "m", "\nb", "a b"), ("^b", "m", "\u{2028}b", "ab\u{2020}"), ("^b", "m", "\u{2029}b", "ab"), ("^b", "", "\nb", "a"),
-            // The same bytes one further.
-            ("\u{101}\u{102}", "", "\u{101}\u{102}", "\u{201}\u{101}"), ("\u{101}", "", "\u{101}", "\u{201}\u{100}\u{1}"),
-            // Half of a pair is a character without `u` only.
-            (low, "u", "x", "\u{1f600}"), (high, "u", "x", "\u{1f600}"), (low, "", "\u{1f600}", "\u{1f601}"), (high, "", "\u{1f600}", "\u{1fa00}"),
-        ] {
-            let regex = Regex::with_flags(pattern, flags).unwrap();
-            for front in (0..40).chain(1000..1050) {
-                let mut input = others.encode_utf16().cycle().take(front).chain(units(needle)).collect::<Vec<_>>();
-                if needle == "x" { input.extend([0xdc00, 0xde00, 0xd83d, 0xd83d, 0xde00]); }
-                for end in [input.len(), front + 1] {
-                    for start in [0, 1, 11, front.saturating_sub(17), front, front + 1] {
-                        let (old, new) = if flags.contains('u') {
-                            (regex.find_from_utf16(&input[..end], start).next(), regex.find_first_from_utf16_controlled(&input[..end], start, &mut budget()))
-                        } else {
-                            (regex.find_from_ucs2(&input[..end], start).next(), regex.find_first_from_ucs2_controlled(&input[..end], start, &mut budget()))
-                        };
-                        assert_eq!(new.unwrap().map(|m| m.range()), old.map(|m| m.range()), "{pattern} / {flags} behind {front} of {others:?} from {start} to {end}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn controlled_search_for_a_needed_string_can_be_stopped() {
-        let input = vec![97; 100_000];
-        for pattern in ["z", "(?:x|y|z)", "a*z"] {
-            let regex = Regex::new(pattern).unwrap();
-            let mut limited = MatchBudget::new(MatchLimits { work_units: 90_000, ..limits() }, None, None);
-            assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut limited).err(), Some(MatchAbort::WorkLimit), "{pattern}");
-            let pulse = |work_units| work_units < 10_000;
-            let mut stopped = budget().with_pulse(&pulse);
-            assert_eq!(regex.find_first_from_ucs2_controlled(&input, 0, &mut stopped).err(), Some(MatchAbort::Cancelled), "{pattern}");
-            assert!(stopped.usage().work_units < 20_000, "{pattern} after {} steps", stopped.usage().work_units);
         }
     }
 

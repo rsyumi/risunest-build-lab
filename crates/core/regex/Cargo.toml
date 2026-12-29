@@ -6,8 +6,7 @@ publish = false
 license-file = "../../../LICENSE"
 
 [dependencies]
-memchr = "2.8.3"
-regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "unicode", "perf", "meta", "hybrid", "nfa-backtrack"] }
+regex = "1.13.1"
 regex-compat-experimental = { path = "../../regex-compat-experimental" }
 risunest-ir = { path = "../ir" }
 

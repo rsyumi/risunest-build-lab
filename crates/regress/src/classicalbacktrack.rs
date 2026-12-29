@@ -535,11 +535,10 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                         self.bts.pop();
                         continue;
                     }
-                    // The way back can take a pair at once in the middle of which the loop has begun.
                     let newmax = if Dir::FORWARD {
-                        input.next_left_pos(*max).map(|newmax| newmax.max(*min))
+                        input.next_left_pos(*max)
                     } else {
-                        input.next_right_pos(*max).map(|newmax| newmax.min(*min))
+                        input.next_right_pos(*max)
                     };
                     if let Some(newmax) = newmax {
                         *pos = newmax;
@@ -1125,94 +1124,27 @@ struct Literals<Position>([Option<(Position, Position)>; crate::hints::MAX_LITER
 impl<Position: PositionType> Literals<Position> {
     /// Moves on to a search from `from`, which is never before an earlier one. Returns whether they are all there, and
     /// where the first one is. All these calls together read the input once for each literal at most.
-    fn advance<Input: crate::indexing::ControlledInput<Position = Position>>(&mut self, literals: &[crate::hints::Choice], input: &Input,
+    fn advance<Input: InputIndexer<Position = Position>>(&mut self, literals: &[Vec<crate::hints::Literal>], input: &Input,
         mut from: Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Position>, crate::MatchAbort> {
-        for (choice, found) in literals.iter().zip(&mut self.0) {
+        for (list, found) in literals.iter().zip(&mut self.0) {
             if found.is_none_or(|(start, _)| start < from) {
-                let Some(start) = find_choice(choice, input, from, budget)? else { return Ok(None) };
+                let mut start = from;
+                while !list.iter().any(|literal| {
+                    let mut end = start;
+                    literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end))
+                }) {
+                    budget.charge(list.len())?;
+                    let Some(next) = input.next_right_pos(start) else { return Ok(None) };
+                    start = next;
+                }
                 // A match may use another one of the list, which starts here at the earliest.
-                let end = (0..choice.shortest).try_fold(start, |end, _| input.next_right_pos(end));
+                let shortest = list.iter().map(Vec::len).min().unwrap_or(0);
+                let end = (0..shortest).try_fold(start, |end, _| input.next_right_pos(end));
                 *found = Some((start, end.unwrap_or(start)));
             }
             from = found.expect("found above").1;
         }
         Ok(Some(self.0[0].map_or(from, |(start, _)| start)))
-    }
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-/// The first position from `from` on that `finder` proposes and `holds` accepts. Each unit that it leaves behind
-/// costs `steps`, as if a start there had been tried alone. They are charged a stretch at a time, so that the budget
-/// is asked about as often as in an attempt.
-fn find<Input: crate::indexing::ControlledInput>(finder: &crate::hints::Finder, steps: usize, input: &Input, from: Input::Position,
-    budget: &mut crate::MatchBudget<'_>, holds: impl Fn(Input::Position) -> bool) -> Result<Option<Input::Position>, crate::MatchAbort> {
-    const STRETCH: usize = 1024;
-    // The next one is often near, and blocks only pay behind a few starts.
-    const NEAR: usize = 8;
-    let mut from = from;
-    for _ in 0..NEAR {
-        if holds(from) { return Ok(Some(from)); }
-        budget.charge(steps)?;
-        let Some(next) = input.next_right_pos(from) else { return Ok(None) };
-        from = next;
-    }
-    let (units, offset) = (input.raw_units(), input.pos_to_offset(from));
-    let mut at = offset;
-    while at < units.len() {
-        let end = units.len().min(at + STRETCH);
-        let found = finder.find(units, at..end, &|start| holds(from + (start - offset)));
-        budget.charge((found.unwrap_or(end) - at) * steps)?;
-        if let Some(found) = found { return Ok(Some(from + (found - offset))); }
-        at = end;
-    }
-    // The end of the text is a start as well.
-    budget.charge(steps)?;
-    Ok(None)
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-/// The first position from `from` on where one of the strings is.
-fn find_choice<Input: crate::indexing::ControlledInput>(choice: &crate::hints::Choice, input: &Input, from: Input::Position,
-    budget: &mut crate::MatchBudget<'_>) -> Result<Option<Input::Position>, crate::MatchAbort> {
-    find(&choice.finder, choice.literals.len(), input, from, budget, |start| {
-        choice.literals.iter().any(|literal| {
-            let mut end = start;
-            literal.iter().all(|chars| scm::CharSet { chars }.matches(input, Forward::new(), &mut end))
-        })
-            // In front of a low surrogate this may be inside a pair, where only a search can start.
-            && (start == from || input.next_left_pos(start).and_then(|left| input.next_right_pos(left)) == Some(start))
-    })
-}
-
-#[cfg(all(feature = "std", feature = "utf16"))]
-/// The first position from `pos` on where a match can start, as far as the hints tell.
-#[inline(always)]
-fn next_candidate<Input: crate::indexing::ControlledInput>(hints: &crate::hints::SearchHints, literals: &mut Literals<Input::Position>,
-    input: &Input, mut pos: Input::Position, budget: &mut crate::MatchBudget<'_>) -> Result<Option<Input::Position>, crate::MatchAbort> {
-    use crate::hints::LineStart;
-    if hints.literals.is_empty() && hints.first.is_none() && hints.line_start.is_none() { return Ok(Some(pos)); }
-    let is_line_end = Input::CharProps::is_line_terminator;
-    loop {
-        if let Some(line_start) = &hints.line_start && let Some(left) = input.peek_left(pos) {
-            let LineStart::Line(finder) = line_start else { return Ok(None) };
-            if !is_line_end(left) {
-                let holds = |end| input.peek_right(end).is_some_and(is_line_end);
-                let Some(end) = find(finder, 1, input, pos, budget, holds)? else { return Ok(None) };
-                pos = end + 1;
-            }
-        }
-        let Some(literal) = literals.advance(&hints.literals, input, pos, budget)? else { return Ok(None) };
-        let start = match &hints.first {
-            Some(choice) => {
-                let Some(start) = find_choice(choice, input, pos, budget)? else { return Ok(None) };
-                start
-            }
-            None if hints.starts_with_literal => literal,
-            None => pos,
-        };
-        // Without these the strings are behind the new start as well.
-        if start == pos || (hints.first.is_none() && hints.line_start.is_none()) { return Ok(Some(start)); }
-        pos = start;
     }
 }
 
@@ -1257,18 +1189,21 @@ fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
     re: &'r CompiledRegex, input: Input, start: usize, anchored: bool, budget: &mut crate::MatchBudget<'_>,
 ) -> Result<Option<crate::ControlledMatch<'r>>, crate::MatchAbort> {
     budget.check()?;
-    let mut literals = Literals([None; crate::hints::MAX_LITERALS]);
-    let first = match input.try_move_right(input.left_end(), start) {
-        Some(pos) if !anchored => next_candidate(&re.hints, &mut literals, &input, pos, budget)?,
-        pos => pos,
-    };
-    let Some(mut pos) = first else {
+    let Some(mut pos) = input.try_move_right(input.left_end(), start) else {
         budget.check()?;
         return Ok(None);
     };
     let mut matcher = MatchAttempter::try_new(re, input.left_end(), crate::control::Checked(budget))?;
+    let mut literals = Literals([None; crate::hints::MAX_LITERALS]);
     loop {
         matcher.policy.0.charge(1)?;
+        if !anchored && !re.hints.literals.is_empty() {
+            let Some(first) = literals.advance(&re.hints.literals, &input, pos, matcher.policy.0)? else {
+                matcher.policy.0.check()?;
+                return Ok(None);
+            };
+            if re.hints.starts_with_literal { pos = first; }
+        }
         if let Some(end) = matcher.try_at_pos(input, 0, pos, Forward::new())? {
             let mut captures = Vec::new();
             matcher.policy.0.reserve(&mut captures, matcher.s.groups.len())?;
@@ -1287,10 +1222,6 @@ fn search_controlled<'r, Input: crate::indexing::ControlledInput>(
             _ if anchored => None,
             Some(leading) => next_start(&mut matcher, &input, pos, leading)?,
             None => input.next_right_pos(pos),
-        };
-        let next = match next {
-            Some(next) => next_candidate(&re.hints, &mut literals, &input, next, matcher.policy.0)?,
-            None => None,
         };
         let Some(next) = next else { matcher.policy.0.check()?; return Ok(None); };
         pos = next;
