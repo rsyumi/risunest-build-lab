@@ -281,7 +281,7 @@ impl Residency {
             let hashes = page.into_iter().map(|(hash, _)| hash).collect::<Vec<_>>();
             let current = self.active_sizes(&hashes)?;
             register(hashes.into_iter().zip(current).map(|(hash, size)| {
-                size.map(|size| (hash, size)).ok_or_else(|| SyncError::new("remote-object-unavailable", 409))
+                size.map(|size| (hash, size)).ok_or_else(|| SyncError::new("receive-needs-custody", 409))
             }).collect::<Result<_>>()?)
         })
     }
