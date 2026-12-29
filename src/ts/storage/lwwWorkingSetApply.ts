@@ -1,12 +1,10 @@
 import { sharedRootFields } from './persistentRootFields'
-import { replaceArrayRange } from '../arrayRange'
 import { createCatalogCharacterStub, createCatalogPresetWorkingSet, getCatalogCharacterMetadata, isCatalogPresetLoaded, isCatalogPresetWorkingSet, placeCatalogPresetBody } from './workingSetCatalog'
 import { createConversationSummaryStub, createConversationSummaryFromMetadata } from './conversationResidency'
 import type { Chat, Database, botPreset, character } from './database.svelte'
-import type { CapturedReceiveConversationEdits } from './saveCoordinator'
 import { CONTENT_CHANGE_PAGE_LIMIT, type ContentChangeKey, type PersistentRevisionReader, type PersistentRoot } from './persistentDataStore'
 import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
-import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, isUneditedCharacter, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
+import { captureMaterializedCharacter, captureMaterializedConversation, diffFields, diffRecordCollection, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 import { getCatalogCountMetadata, isArchivedCharacter, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isMemberRootField, rootDraft, type RootEntries } from './entryBaselines'
@@ -16,13 +14,6 @@ import { isMetadataOnlySelectedConversation } from './selectedConversationLifecy
 import { windowedTtsDefault } from './characterTtsConfig'
 
 type CompleteCharacter = character
-
-export class LwwWorkingSetConflictError extends Error {
-    constructor(readonly kind: 'archived-owner', readonly characterId: string) {
-        super('Received archive conflicts with unsaved character edits')
-        this.name = 'LwwWorkingSetConflictError'
-    }
-}
 
 export interface LwwWorkingSetBaseline {
     /** A draft of `rootEntries`: the projection replaces its fields and copies a value before editing it in place. */
@@ -38,37 +29,6 @@ export function captureLwwWorkingSetBaseline(database: Database, rootEntries: Ro
     return { root: rootDraft(rootEntries), rootEntries, presets: presets && canonicalClone(presets),
         presetRecords: [...presetRecords],
         characters: materialized ?? database.characters.filter((value) => !isWorkingSetCharacterStub(value)).map(captureMaterializedCharacter) }
-}
-
-export function prepareLwwReceiveDiscardBaseline(baseline: LwwWorkingSetBaseline, captured: CapturedReceiveConversationEdits): { baseline: LwwWorkingSetBaseline; keys: string[] } {
-    // Projections replace top-level fields, so the copies can share every nested value with the baseline.
-    const next: LwwWorkingSetBaseline = {
-        ...baseline, root: { ...baseline.root }, presets: baseline.presets && baseline.presets.map(value => ({ ...value })),
-        presetRecords: baseline.presetRecords.map(value => ({ ...value })),
-        characters: baseline.characters.map(value => ({ ...value, chats: value.chats.map(chat => ({ ...chat })) })),
-    }
-    const owner = next.characters.find(value => value.chaId === captured.characterId)
-    const conversation = owner?.chats.find(value => value.id === captured.conversationId)
-    if (!owner || !conversation) throw new Error('Discard baseline no longer contains the selected conversation')
-    const keys: string[] = []
-    const fields = (target: object, prefix: string[], changes: CapturedReceiveConversationEdits['characterFields']) => {
-        const record = target as Record<string, unknown>
-        for (const change of changes) {
-            if (change.type === 'delete') delete record[change.field]
-            else defineOwnEnumerableProperty(record, change.field, canonicalClone(change.value))
-            keys.push(JSON.stringify([...prefix, change.field]))
-        }
-    }
-    fields(owner, ['character', captured.characterId], captured.characterFields)
-    fields(conversation, ['conversation', captured.characterId, captured.conversationId], captured.conversationFields)
-    if (captured.ranges.length) {
-        if (Object.hasOwn(conversation, 'message')) {
-            conversation.message = conversation.message.slice()
-            for (const range of captured.ranges) replaceArrayRange(conversation.message, range.start, range.deleteCount, canonicalClone(range.messages))
-        }
-        keys.push(JSON.stringify(['messages', captured.characterId, captured.conversationId]))
-    }
-    return { baseline: next, keys }
 }
 
 /** Only the resident catalog and conversation targets survive a native history page. */
@@ -173,7 +133,8 @@ export async function readLwwReceiveRebaseKeys(
         }
         const detail = await reader.readCharacter(id)
         if (!detail) { add('exists', 'character', id); continue }
-        fields(['character', id], before, detail.value, new Set(['chaId', 'chats', 'chatFolders']))
+        // Which chat is open is no received change. A refresh keeps it open where the store names another one.
+        fields(['character', id], before, detail.value, new Set(['chaId', 'chats', 'chatFolders', 'chatPage']))
         const foldersChanged = canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])
         if (catalog) {
             if (foldersChanged) add('order', 'conversations', id)
@@ -293,7 +254,7 @@ export async function applyLwwWorkingSetUnits(
     verifyProjection?: () => Promise<void>,
     heldGenerations?: {
         targets: readonly { characterId: string; conversationId: string }[]
-        replay(before: Chat['message'], live: Chat['message'], stored: Chat['message']): Chat['message']
+        replay(before: Chat['message'], live: Chat['message'], stored: Chat['message'], target: { characterId: string; conversationId: string }): Chat['message']
     },
 ): Promise<LwwWorkingSetBaseline> {
     const charactersById = liveIndex ?? new Map(database.characters.map((value) => [value.chaId,value]))
@@ -421,12 +382,6 @@ export async function applyLwwWorkingSetUnits(
     const presetSummaries = new Map(presetCatalog?.items.map((summary) => [summary.id, summary]))
     if (verifyProjection) await verifyProjection()
     beforeProjection?.()
-    for (const [kind, id] of keys) if (nativeReceive && kind === 'archive' && summaries.get(id)?.archived) {
-        const live = charactersById.get(id), before = baselineById.get(id)
-        if (live && !isWorkingSetCharacterStub(live) && (!before || !isUneditedCharacter(before, captureMaterializedCharacter(live)))) {
-            throw new LwwWorkingSetConflictError('archived-owner', id)
-        }
-    }
     // A receive can see a native reply before the ticket adopts it. Rebase held edits before
     // patchField moves the baseline, or the later adoption sees the new reply as a deleted row.
     if (heldGenerations) {
@@ -437,7 +392,7 @@ export async function applyLwwWorkingSetUnits(
             const live = charactersById.get(characterId)?.chats.find(chat => chat.id === conversationId)
             const before = baselineById.get(characterId)?.chats.find(chat => chat.id === conversationId)
             if (!live || !before || canonicalJson(live.message) === canonicalJson(before.message)) continue
-            edits.push({ live, messages: heldGenerations.replay(before.message, live.message, remote.value.message) })
+            edits.push({ live, messages: heldGenerations.replay(before.message, live.message, remote.value.message, { characterId, conversationId }) })
         }
         for (const { live, messages } of edits) live.message = messages
     }

@@ -22,7 +22,7 @@ use crate::native_generation::service::{history_window_selector, GenerationError
 use crate::native_tokenizer::GenerationCounter;
 use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
-use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
+use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use crate::render_display_regex::run_limits;
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
@@ -730,6 +730,8 @@ fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&Fro
             affected_unit_keys: std::mem::take(&mut pending.affected_unit_keys), emotions: std::mem::take(&mut pending.emotions),
             regex_timeout_notice: pending.untold.tell(), lua: InputLua::default() },
         Ok(Resolution::NotCommitted) => stale("revision"),
+        // The replay stores it once the library is free, so the page asks for this request again.
+        Ok(Resolution::Unresolved(RecoveryIssue::Busy)) => return Err(StoreError::CommitBusy),
         Ok(Resolution::Unresolved(_)) => return Err(crate::persistent_store::script_access::error("unresolved-commit")),
         Err(error) => reply_for(error)?,
     };

@@ -721,7 +721,9 @@ mod binding_tests {
             inspection_id: Some(inspection), initial_publication: true,
         }).unwrap();
         let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
+        let reached = crate::sqlite_open::save_beside_next_write(&store.connection);
         assert!(store.lww_finish_initial_publication(&header).unwrap());
+        assert!(reached.load(std::sync::atomic::Ordering::Acquire));
         let queued = store.lww_read_outbox(bound.target_authority, 100).unwrap().entries;
         assert_eq!(queued.len(), units.len());
         for unit in units {

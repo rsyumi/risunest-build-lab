@@ -171,7 +171,7 @@ impl PersistentStore {
     // The caller keeps the original lease until these witnesses and the submitted journal agree.
     // A later hash never authorizes an old positional range without a rebase.
     pub(crate) fn archive_reconcile_histories(&self, lease: &str, owner: &str, conversations: &[String]) -> StoreResult<Vec<HistoryWitness>> {
-        let (db, target) = self.read_view(Some(lease))?;
+        let (db, target) = self.read_view(lease)?;
         if archive::is_archived(db, &target.generation, owner)? { return Err(archive::archived_error(owner)); }
         let mut unique = BTreeSet::new();
         conversations.iter().map(|id| {

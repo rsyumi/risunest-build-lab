@@ -452,7 +452,7 @@ fn read_error(error: DisplayReadError) -> StageError {
         DisplayReadError::Stage(error) => error,
         DisplayReadError::Missing(name) => StageError::Unsupported(name.into()),
         // The page asks again, as after any other change that met the read.
-        DisplayReadError::Store(StoreError::CommitBusy | StoreError::RevisionConflict { .. }) => StageError::Unsupported("display-stale".into()),
+        DisplayReadError::Store(error) if error.is_busy() || matches!(error, StoreError::RevisionConflict { .. }) => StageError::Unsupported("display-stale".into()),
         DisplayReadError::Store(_) => StageError::Invalid("display-store".into()),
     }
 }

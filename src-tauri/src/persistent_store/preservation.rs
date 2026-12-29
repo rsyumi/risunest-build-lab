@@ -10,7 +10,7 @@ impl PersistentStore {
         destination: &Path,
         cancellation: &dyn CancellationProbe,
     ) -> StoreResult<(u64, u64)> {
-        let (source, target) = self.read_view(Some(lease))?;
+        let (source, target) = self.read_view(lease)?;
         let mut output = crate::sqlite_open::open(destination)?;
         {
             let backup = rusqlite::backup::Backup::new(source, &mut output)?;

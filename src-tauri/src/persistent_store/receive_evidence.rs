@@ -33,8 +33,9 @@ pub(crate) struct NativeReceiveEvidence {
 }
 
 impl PersistentStore {
+    /// What a page that shows the leased revision was built on. The app core stores by itself, so the head may have moved on.
     pub(crate) fn read_native_receive_evidence(&self, lease: &str) -> StoreResult<NativeReceiveEvidence> {
-        let (source, _) = self.read_view(Some(lease))?;
+        let (source, _) = self.read_view(lease)?;
         let identity = sync_selection::identity(source)?;
         // Job stores have independent connections. Hold both writer boundaries only while sampling.
         let device = kernel_guard(self.device_store()?.connection())?;
@@ -43,9 +44,6 @@ impl PersistentStore {
         if identity.store_id != current.store_id || identity.library_epoch != current.library_epoch ||
             identity.generation != current.generation || identity.selection_epoch != current.selection_epoch {
             return Err(StoreError::Validation { message: "receive evidence library identity changed".into() });
-        }
-        if identity.revision != current.revision {
-            return Err(StoreError::RevisionConflict { expected: identity.revision, actual: current.revision });
         }
         Ok(NativeReceiveEvidence { identity, binding_authority: lww::authority(&device)?, device_plugins: device_fence(&device)?, device_revision: Some(device_revision(&device)?) })
     }

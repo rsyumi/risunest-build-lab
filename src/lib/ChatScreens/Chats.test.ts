@@ -14,6 +14,7 @@ import {
 } from 'src/ts/conversationViewportSource'
 import { EditableViewportFixture } from 'src/ts/conversationViewportSource.testSupport'
 import type { ConversationViewportSource } from 'src/ts/conversationViewportSource'
+import type { ConversationWindowQuery } from 'src/ts/storage/persistentDataStore'
 import type { SelectedConversationMessageEditIntent, SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
 import type {
     LiveChatParserProjection,
@@ -1043,7 +1044,7 @@ describe('Chats imperative mount lifecycle', () => {
         expect(scan.reads).toBeGreaterThanOrEqual(initialReads + 10_000)
     })
 
-    test('retries a latest-pair lookup invalidated before a queued source update runs', async () => {
+    test.each([true, false])('retries a latest-pair lookup invalidated before a queued source update runs (version moved=%s)', async moved => {
         const messages = Array.from({ length: 100 }, (_, index) => makeMessage(index))
         messages[98].role = 'user'
         const currentCharacter = makeCharacter(messages)
@@ -1056,9 +1057,43 @@ describe('Chats imperative mount lifecycle', () => {
         const replacement = Promise.resolve([98, 99])
         lookup = replacement
         reject(new DOMException('Synthetic conversation changed', 'AbortError'))
-        session.edit(session.locate(99), { ...messages[99], data: 'synthetic changed row' })
+        if (moved) session.edit(session.locate(99), { ...messages[99], data: 'synthetic changed row' })
         await vi.waitFor(() => expect(find.mock.results.some(result => result.value === replacement)).toBe(true))
-        expect(target.querySelector('[data-chat-history-load-error]')).toBeNull()
+        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
+    })
+
+    test('shows the retry row for a failed latest-pair lookup and not for one that a commit overtook', async () => {
+        const messages = Array.from({ length: 100 }, (_, index) => makeMessage(index, { role: index === 0 ? 'user' : 'char' }))
+        let fail = false
+        let storedRevision = 2
+        const window = ({ characterId, conversationId, startIndex = 0, limit = 1 }: ConversationWindowQuery) => {
+            const endIndex = Math.min(messages.length, startIndex + limit)
+            return { characterId, conversationId, startIndex, endIndex, totalMessages: messages.length,
+                messages: messages.slice(startIndex, endIndex), hasMoreBefore: startIndex > 0, hasMoreAfter: endIndex < messages.length }
+        }
+        const readPair = vi.fn(async (query: ConversationWindowQuery) => {
+            if (fail) throw new Error('synthetic read failure')
+            const value = window(query)
+            return { revision: storedRevision, value: { ...value, messages: value.messages.map(({ role }) => ({ role, parserInert: true })) } }
+        })
+        const source = new PersistentConversationViewportSource({
+            reader: {
+                readConversationWindow: async query => ({ revision: source.snapshot().storeRevision!, value: window(query) }),
+                readConversationMessageMetadataWindow: readPair,
+            },
+            characterId: 'character-id', conversationId: 'chat-room-id', revision: 1, totalMessages: messages.length, rowBudget: 64,
+        })
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source } })
+        await vi.waitFor(() => expect(readPair).toHaveBeenCalledOnce())
+        await domSettled()
+        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
+        source.advanceUnchangedRevision(2)
+        await vi.waitFor(() => expect(readPair).toHaveBeenCalledTimes(3))
+        await domSettled()
+        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
+        fail = true
+        source.advanceRevision(3, messages.length)
+        await vi.waitFor(() => expect(target.querySelector('[data-chat-load-error]')).not.toBeNull())
     })
 
     test('prepares by viewport height and preserves latest-pair plugin DOM across an old-history jump', async () => {
@@ -4746,13 +4781,14 @@ describe('Chats imperative mount lifecycle', () => {
         }
     })
 
-    test('shows one recoverable later history failure while retaining readable rows', async () => {
+    test.each(['the retry button', 'a newer version'])('shows one later history failure while retaining readable rows until %s reads them again', async recovery => {
         const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
         let failEarlier = true
+        let revision = 1
         const reader = vi.fn(async ({ startIndex, limit }) => {
             if (startIndex < 136 && failEarlier) throw new Error('synthetic history failure')
             const endIndex = Math.min(startIndex + limit, messages.length)
-            return { revision: 1, value: { characterId: 'character-id', conversationId: 'chat-room-id', startIndex, endIndex, totalMessages: messages.length,
+            return { revision, value: { characterId: 'character-id', conversationId: 'chat-room-id', startIndex, endIndex, totalMessages: messages.length,
                 messages: messages.slice(startIndex, endIndex), hasMoreBefore: startIndex > 0, hasMoreAfter: endIndex < messages.length } }
         })
         const source = new PersistentConversationViewportSource({ reader: { readConversationWindow: reader }, characterId: 'character-id', conversationId: 'chat-room-id', revision: 1, totalMessages: messages.length, rowBudget: 64 })
@@ -4777,7 +4813,8 @@ describe('Chats imperative mount lifecycle', () => {
         expect(reader).toHaveBeenCalledTimes(attempts)
         expect(probeElements(target)).toEqual(rows)
         failEarlier = false
-        target.querySelector<HTMLButtonElement>('[data-chat-load-retry]')!.click()
+        if (recovery === 'the retry button') target.querySelector<HTMLButtonElement>('[data-chat-load-retry]')!.click()
+        else source.advanceRevision(revision = 2, messages.length)
         await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-135')).toBe(true))
         expect(target.querySelector('[data-chat-load-error]')).toBeNull()
     })
