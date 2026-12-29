@@ -3742,6 +3742,29 @@ describe('Chats imperative mount lifecycle', () => {
             }
         })
 
+        // The search of the browser or a screen reader gives no other sign than the move.
+        test('gives way to a jump from the end into a long reply that is written there', async () => {
+            const { scrollParent, settle, scroll, growReply } = await reopen({ os: 'windows', replying: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            const now = performance.now.bind(performance)
+            let height = 20_000, late = 0
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            vi.spyOn(performance, 'now').mockImplementation(() => now() + late)
+            for (let part = 0; part < 4; part++) {
+                height += 300
+                growReply(300)
+                await nextFrame()
+                await nextFrame()
+                late += 1_000
+            }
+            expect(scrollParent.scrollTop).toBe(0)
+            await scroll(-900)
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(-900)
+        })
+
         test('stays above a reply while a commit draws messages that get their heights later', async () => {
             const { settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true, replying: true })
             await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
@@ -3949,6 +3972,76 @@ describe('Chats imperative mount lifecycle', () => {
             await nextFrame()
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(0)
+        })
+
+        const mouse = (type: string, clientY: number, init: PointerEventInit = {}) =>
+            new PointerEvent(type, { bubbles: true, pointerType: 'mouse', clientY, buttons: 1, ...init })
+        test.each<{ name: string; top: number; act: (row: HTMLElement) => void }>([
+            { name: 'a selection is drawn upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', -10))
+            } },
+            { name: 'the middle button pulls upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 4 }))
+            } },
+            { name: 'the mouse goes up after a click with the middle button', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointerup', 400, { button: 1, buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 0 }))
+            } },
+            { name: 'a message is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 398))
+            } },
+            { name: 'the middle button is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+            } },
+            { name: 'a selection was drawn', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointerup', 360, { buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            { name: 'a button was released outside the window', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            ...(['pointercancel', 'blur'] as const).map(type => ({ name: `a selection ended with ${type}`, top: 0, act: (row: HTMLElement) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                window.dispatchEvent(new Event(type))
+            } })),
+        ])('is $top at the end of the chat when the list moves up 20 px while a message grows and $name', async ({ top, act }) => {
+            const { scrollParent, row, settle, scroll, grow } = await reopen({ os: 'windows' })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            act(row(199)!)
+            grow(199, 600)
+            await scroll(-20)
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
+        test.each([{ from: 'somebody', by: -700, top: -700 }, { from: 'the browser', by: -60, top: 0 }])('is $top at the end of the chat when $from moved the list and a message is replaced before its event', async ({ by, top }) => {
+            const { scrollParent, settle, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            let height = 20_000
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            await nextFrame()
+            const now = performance.now.bind(performance)
+            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
+            height += 60
+            scrollParent.scrollTop = by
+            await commit(messages => { messages[198] = makeMessage(198, { chatId: 'another' }) })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(top)
         })
 
         test('is the end of the chat again a second after another last message', async () => {
