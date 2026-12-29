@@ -160,7 +160,8 @@ export class App {
         await this.startHold?.()
         this.startHold = undefined
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
-        this.own(await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')"))
+        // On Android the app refuses every call until it has noticed the start of its page.
+        this.own(await until(() => this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')"), 'the data directory of the app'))
         await this.send('Page.enable')
         await this.send('Runtime.enable')
         const source = `(${installPageTools})()`
@@ -238,7 +239,11 @@ export class App {
         const expression = typeof source === 'function' ? `(${source})(...${JSON.stringify(values)})` : source
         const { result, exceptionDetails } = await this.send('Runtime.evaluate',
             { expression, awaitPromise: true, returnByValue: true, userGesture: true }, 120_000)
-        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description?.split('\n')[0] ?? exceptionDetails.text)
+        if (exceptionDetails) {
+            const { exception, text } = exceptionDetails
+            // Tauri refuses with a plain text.
+            throw new Error(exception?.description?.split('\n')[0] ?? (typeof exception?.value === 'string' ? exception.value : text))
+        }
         return result.value
     }
 

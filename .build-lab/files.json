@@ -35655,8 +35655,8 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 19971,
-      "sha256": "a9ae36ffc4df1dacda63de3895be5a692b2aec52b826a6c3c1ee364b9bbd6c04"
+      "bytes": 20264,
+      "sha256": "23cb12fb6cbb0b99b52f63da62c0b55602f46df66d5386ea591d2155c102031d"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
