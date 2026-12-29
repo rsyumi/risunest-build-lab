@@ -2460,7 +2460,7 @@ fn reserve_readable_log(log: Option<&Connection>, mode: Mode) -> StoreResult<Opt
     let Some(log) = log.filter(|_| mode == Mode::Stored) else { return Ok(None) };
     match kernel_guard(log) {
         Ok(guard) => Ok(Some(guard)),
-        Err(StoreError::CommitBusy) => Err(StoreError::CommitBusy),
+        Err(error) if error.is_busy() => Err(error),
         Err(error) => {
             crate::nlog!("warn", "the transport log of a receive cannot be read: {}", error);
             Ok(None)

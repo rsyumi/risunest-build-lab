@@ -4021,8 +4021,8 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         part?: 'Lua' | 'MCP' | 'triggerScript' | 'tokenizer' | 'modules'
-        execution?: string; ran?: boolean; interrupted?: boolean
-        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
+        execution?: string; ran?: boolean; interrupted?: boolean; busy?: 'begin' | 'preparation'
+        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'storeBusy' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' }, part: 'Lua' },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' }, part: 'triggerScript' },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' }, part: 'tokenizer' },
@@ -4043,13 +4043,16 @@ describe('ordinary native Send', () => {
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, part: 'modules', ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
         { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
+        { name: 'another writer that outlasts the wait of a request', failure: { category: 'interrupted', stage: 'dispatch', field: 'store-busy' }, ran: true, message: 'storeBusy' },
+        { name: 'another writer that outlasts the wait of the start', busy: 'begin', message: 'storeBusy' },
+        { name: 'another writer that outlasts the wait of the preparation', busy: 'preparation', message: 'storeBusy' },
         { name: 'an invalid reservation', reservation: 'invalid:effect', part: 'triggerScript' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer', part: 'tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
         { name: 'a chat whose last send could not be settled', execution: 'target-active', message: 'stalledRecovery' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, part, ran, interrupted, message }) => {
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, part, ran, interrupted, busy, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
@@ -4062,6 +4065,11 @@ describe('ordinary native Send', () => {
                 part === 'Lua' || part === 'MCP' ? part : part ? language[part] : language.risuNest.nativeGeneration.anyPart)
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (execution) h.options.onExecute = () => { throw { code: 'validation', message: `native-generation:${execution}` } }
+        if (busy) h.options.onPreparation = async () => {
+            if (busy === 'begin') h.options.onStatus = () => ({ ...h.status(), phase: 'reserved' })
+            else await h.finish('interrupted', false)
+            throw { code: 'commit-busy', message: 'previous commit is still finishing' }
+        }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
         if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
@@ -4079,12 +4087,31 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure || execution ? 1 : 0)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure || execution || busy ? 1 : 0)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
+    })
+
+    it.each([false, true])('waits for another writer of the store before it accepts a send (stopped=%s)', async stopped => {
+        const h = await fixture({ messageCount: 2 })
+        const controller = new AbortController()
+        let refusals = 0
+        h.options.onReserve = () => {
+            if (stopped && refusals === 2) controller.abort()
+            if (stopped || refusals < 3) { refusals++; throw { code: 'commit-busy', message: 'previous commit is still finishing' } }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        if (!stopped) {
+            await h.pending()
+            await h.finish()
+        }
+        await expect(sending).resolves.toBe(!stopped)
+        expect(refusals).toBe(3)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(stopped ? 0 : 1)
+        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
     it.each((['complete', 'limited', 'windowed'] as const).flatMap(history => (['ordinary', 'continue'] as const).map(intent => ({ history, intent }))),

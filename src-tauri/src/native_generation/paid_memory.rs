@@ -71,7 +71,7 @@ impl Keeper {
 pub(super) fn store_paid(store: &mut PersistentStore, owner: &Owner, lifecycle_id: &str, paid: &PaidMemory, ending: bool) -> StoreResult<()> {
     let Some(plan) = paid.slot().plan.clone() else { return Ok(()) };
     match store.generation_keep_paid_memory(owner, lifecycle_id, &plan, ending) {
-        Err(error @ (StoreError::CommitBusy | StoreError::RevisionConflict { .. })) => Err(error),
+        Err(error) if error.is_busy() || matches!(error, StoreError::RevisionConflict { .. }) => Err(error),
         _ => Ok(()),
     }
 }

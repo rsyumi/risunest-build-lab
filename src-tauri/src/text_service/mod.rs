@@ -88,7 +88,8 @@ impl CommandFailure for TextFailure {
 impl From<DisplayReadError> for TextFailure {
     fn from(error: DisplayReadError) -> Self {
         let (code, name) = match error {
-            DisplayReadError::Store(StoreError::RevisionConflict { .. } | StoreError::CommitBusy) | DisplayReadError::Missing("display-stale") => ("stale", None),
+            DisplayReadError::Missing("display-stale") => ("stale", None),
+            DisplayReadError::Store(error) if error.is_busy() || matches!(error, StoreError::RevisionConflict { .. }) => ("stale", None),
             DisplayReadError::Store(_) => ("failed", Some("store".to_owned())),
             DisplayReadError::Missing(name) => ("missing", Some(name.to_owned())),
             DisplayReadError::Stage(StageError::Unsupported(name)) => ("unsupported", Some(name.into_owned())),

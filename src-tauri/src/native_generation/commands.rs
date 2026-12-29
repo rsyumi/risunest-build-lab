@@ -884,7 +884,8 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
 fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
     match service::resolve_owner(store, ticket) {
-        Ok(_) | Err(StoreError::CommitBusy) => {}
+        Ok(_) => {}
+        Err(error) if error.is_busy() => {}
         // The next look tries again to store what an ended process left.
         Err(error) if matches!(store.generation_left_open(ticket), Ok(true)) => {
             crate::nlog!("warn", "native generation {} of an earlier process is not settled yet: {error}", ticket.sequence.0);
@@ -944,7 +945,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Inlay(_)) => Err(invalid("inlay-read")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
         GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
-        GenerationError::Store(error) => Err(error),
+        GenerationError::Store(error) => Err(error.or_busy()),
     }
 }
 

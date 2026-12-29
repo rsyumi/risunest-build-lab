@@ -151,6 +151,8 @@ struct Page {
     twice: bool,
     /// The next commit names the revision before the current one.
     behind: Arc<AtomicBool>,
+    /// Another connection writes to the library during the next commit.
+    locked: Arc<AtomicBool>,
     /// The native send that runs beside the press.
     sending: Arc<Mutex<Option<Owner>>>,
     /// Answers the `request` calls of scripts.
@@ -161,23 +163,31 @@ impl Page {
     fn new(store: &Store) -> Self {
         crate::native_generation::commands::host_init(AGENT).unwrap();
         Self { store: Arc::clone(store), operation: uuid::Uuid::new_v4().to_string(), answers: Arc::default(), during: Arc::default(), later: false, unread: Arc::default(),
-            events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), sending: Arc::default(), requests: None }
+            events: Arc::default(), left: Arc::default(), replies: Arc::default(), twice: false, behind: Arc::default(), locked: Arc::default(), sending: Arc::default(), requests: None }
     }
 
     fn call(&self, step: InteractionStep) -> StoreResult<InteractionReply> {
         let mut store = lock(&self.store);
         let target = target(&store);
-        let behind = matches!(step, InteractionStep::Commit { .. }) && self.behind.swap(false, Ordering::AcqRel);
+        let commits = matches!(step, InteractionStep::Commit { .. });
+        let behind = commits && self.behind.swap(false, Ordering::AcqRel);
         let request = InteractionRequest { operation: self.operation.clone(), character_id: target.character_id, conversation_id: target.conversation_id,
             expected_revision: store.revision().unwrap() - i64::from(behind), library_identity: target.library_identity, binding_authority: target.binding_authority, step };
         let reader = Mutex::new(store.open_native_job_store()?);
         let reads: StoreReads = Arc::new(move |read| { read(&reader.lock().unwrap_or_else(PoisonError::into_inner)); Ok(()) });
+        let writer = (commits && self.locked.swap(false, Ordering::AcqRel)).then(|| {
+            store.set_writer_wait(Duration::from_millis(20));
+            let writer = rusqlite::Connection::open(store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            writer
+        });
         let mut ask = |request| interaction_in(&mut store, request, |agent| {
             let mut host = OwnerHost::new(agent)?;
             host.lua_request = self.requests.clone();
             Ok(Resources { host, cache: None, draws: Draws::Fresh, reads: Arc::clone(&reads) })
         });
         let reply = ask(request.clone())?;
+        drop(writer);
         if self.twice { assert_eq!(ask(request)?, reply); }
         Ok(reply)
     }
@@ -575,6 +585,14 @@ async fn a_call_asked_again_after_a_lost_reply_stores_nothing_twice() {
     let _documents = DOCUMENTS.read().await;
     let oracle = Oracle::read();
     for id in ["trigger-chat-edits", "button-dialogs", "during-append"] { replayed(&oracle, id, |page| page.twice = true).await; }
+}
+
+/// The page repeats what a busy store refused, so the lock of another writer may not end the press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_is_stored_after_another_writer_held_the_library() {
+    let _documents = DOCUMENTS.read().await;
+    let replies = replayed(&Oracle::read(), "trigger-chat-edits", |page| page.locked.store(true, Ordering::Release)).await;
+    assert_eq!(replies.iter().filter(|reply| matches!(reply, InteractionReply::Ready { reason: Some(reason), .. } if reason == "busy")).count(), 1);
 }
 
 /// A send that starts during a dialog goes on beside the press, and its commits move the revision.

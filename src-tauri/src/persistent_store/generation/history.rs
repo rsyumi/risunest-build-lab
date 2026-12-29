@@ -182,7 +182,7 @@ impl PersistentStore {
     /// a message names a function that lists every field, all are whole while their stored text allows it.
     pub(crate) fn generation_read_rows(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         read_rows(db, &read.generation, character_id, conversation_id, range, whole, max_bytes)
     }
 
@@ -190,7 +190,7 @@ impl PersistentStore {
     pub(crate) fn generation_message_range(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         max_bytes: usize) -> StoreResult<Vec<Value>> {
         let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         let mut messages = Vec::new();
         let rows = range.start as i64..range.end as i64;
         if super::super::query::message_bytes(db, &read.generation, character_id, conversation_id, rows.clone())? > max_bytes {
@@ -211,7 +211,7 @@ impl PersistentStore {
         let vacant = |row: &Value| is_partial(row) && history_id_vacant(row, windowed);
         if !history.messages.iter().any(vacant) { return Ok(()); }
         let lease = self.acquire_revision(history.revision)?.lease;
-        let completed = self.read_view(Some(&lease)).and_then(|(db, read)| history.messages.iter_mut().filter(|row| vacant(row))
+        let completed = self.read_view(&lease).and_then(|(db, read)| history.messages.iter_mut().filter(|row| vacant(row))
             .try_for_each(|row| complete_rows(db, &read.generation, &target.character_id, &target.conversation_id, std::slice::from_mut(row))));
         self.release_revision(&lease)?;
         completed
@@ -220,7 +220,7 @@ impl PersistentStore {
     // The target's current fence and reroll record with the named character and conversation fields, without rows.
     pub(super) fn generation_fields_at_lease(&self, target: &Target, character: &[&'static str], conversation: &[&'static str], lease: &str)
         -> StoreResult<(StoredHistory, Fence)> {
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
         let names: Vec<_> = character.iter().copied().chain(["type"]).collect();
         let card = self.read_named_fields(FieldRecord::Character(&target.character_id), &names, Some(lease))?.ok_or_else(|| invalid("missing-character"))?;
@@ -235,7 +235,7 @@ impl PersistentStore {
 
     fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, settings: &[&Value], max_bytes: usize, lease: &str)
         -> StoreResult<(StoredHistory, Fence)> {
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
         let mut character = self.read_character(&target.character_id, Some(lease))?.ok_or_else(|| invalid("missing-character"))?.value;
         if character.get("type").and_then(Value::as_str) != Some("character") { return Err(invalid("unsupported-character")); }
@@ -451,7 +451,7 @@ impl PersistentStore {
         use crate::native_generation::service::history_window_row;
         use risunest_records::history_window::PAGE_SIZE;
 
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         let mut messages = Vec::new();
         let mut bytes = 0usize;
         while let Some(last) = selector.next() {
@@ -481,7 +481,7 @@ impl PersistentStore {
     }
 
     pub(super) fn generation_hypa_v3_summary_fence(&self, target: &Target, lease: &str) -> StoreResult<Option<UnitFence>> {
-        let (db, _) = self.read_view(Some(lease))?;
+        let (db, _) = self.read_view(lease)?;
         unit_fence(db, &["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])
     }
 
@@ -575,7 +575,7 @@ impl PersistentStore {
     /// The root for a preparation, with the defaults a load gives it. Prompts, scripts and providers read most of its
     /// settings by name, so only the stored plugins with their code are left out, unless no page reported its own.
     pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
-        let (db, read) = self.read_view(Some(lease))?;
+        let (db, read) = self.read_view(lease)?;
         let fields = super::root_store::read_fields(db, &read.generation)?;
         // A root kept as one text has no field rows.
         let mut root = if plugins || fields.is_empty() { self.read_root(Some(lease))?.value } else {

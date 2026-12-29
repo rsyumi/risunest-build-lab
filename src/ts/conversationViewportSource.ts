@@ -1,4 +1,4 @@
-import { projectConversationWindows } from './projectedConversationWindowReader'
+import { ConversationRevisionChangedError, projectConversationWindows } from './projectedConversationWindowReader'
 import { ChatRenderIdentityRegistry } from './chatRenderIdentity'
 import type {
     CapturedChatMessageTarget,
@@ -512,6 +512,7 @@ implements ConversationViewportSource {
     private latestPair: Promise<number[]> | null = null
     // Ranges read from a store revision that this source had not adopted yet.
     private aheadRanges: ConversationViewportRangeRequest[] = []
+    private readonly revisionWaits = new Set<() => void>()
 
     constructor(options: PersistentConversationViewportSourceOptions) {
         if (typeof options.characterId !== 'string' || options.characterId.length === 0) {
@@ -652,6 +653,7 @@ implements ConversationViewportSource {
         this.currentRevision = revision
         this.persistedTotalMessages = storedCount
         this.totalMessages = this.overlay?.count ?? storedCount
+        this.endRevisionWaits()
         const aheadRanges = this.aheadRanges.splice(0)
         if (!structureChanged) {
             for (const range of aheadRanges) void this.ensureRange(range).catch(() => this.notifyListeners())
@@ -714,13 +716,15 @@ implements ConversationViewportSource {
         const expectedTotal = this.overlay ? this.totalMessages : this.persistedTotalMessages
         const sameConversationRevision = this.captureRevisionCheck()
         const reader = this.captureProjectedReader(this.reader, sameConversationRevision)
-        const lookup = scanLatestMessagePair(this.totalMessages, async (start, limit, found) => {
+        const current = <T extends { revision: number }>(result: T | null): T => {
+            if (!sameConversationRevision(result ? result.revision : this.currentRevision)) throw new ConversationRevisionChangedError()
+            if (!result) throw new Error(`Conversation ${this.conversationId} was not found`)
+            return result
+        }
+        const readPage = async (start: number, limit: number, found: ReadonlyMap<Message['role'], number>) => {
             const query = { characterId: this.characterId, conversationId: this.conversationId, startIndex: start, limit }
             if (reader.readConversationMessageMetadataWindow) {
-                const metadata = await reader.readConversationMessageMetadataWindow(query)
-                if (!sameConversationRevision(metadata?.revision) || !metadata) {
-                    throw new DOMException('Conversation changed during pair lookup', 'AbortError')
-                }
+                const metadata = current(await reader.readConversationMessageMetadataWindow(query))
                 if (metadata.value.characterId !== this.characterId || metadata.value.conversationId !== this.conversationId ||
                     metadata.value.startIndex !== Math.min(start, expectedTotal) ||
                     metadata.value.endIndex !== Math.min(start + limit, expectedTotal) ||
@@ -737,12 +741,11 @@ implements ConversationViewportSource {
                     if (!summary || summary.disabled || (summary.role !== 'char' && summary.role !== 'user') || roles.has(summary.role)) continue
                     let message = this.rows.get(index)?.row.message
                     if (!message) {
-                        const body = await reader.readConversationWindow({ ...query, startIndex: index, limit: 1 })
-                        if (!sameConversationRevision(body?.revision) || !body || body.value.startIndex !== index ||
-                            body.value.endIndex !== index + 1 || body.value.messages.length !== 1 ||
+                        const body = current(await reader.readConversationWindow({ ...query, startIndex: index, limit: 1 }))
+                        if (body.value.startIndex !== index || body.value.endIndex !== index + 1 || body.value.messages.length !== 1 ||
                             body.value.characterId !== this.characterId || body.value.conversationId !== this.conversationId ||
                             body.value.totalMessages !== expectedTotal) {
-                            throw new DOMException('Conversation changed during pair lookup', 'AbortError')
+                            throw new Error('Conversation pair lookup returned a mismatched message')
                         }
                         message = body.value.messages[0]
                     }
@@ -753,10 +756,7 @@ implements ConversationViewportSource {
                 }
                 return messages
             }
-            const result = await reader.readConversationWindow(query)
-            if (!sameConversationRevision(result?.revision) || !result) {
-                throw new DOMException('Conversation changed during pair lookup', 'AbortError')
-            }
+            const result = current(await reader.readConversationWindow(query))
             if (result.value.characterId !== this.characterId || result.value.conversationId !== this.conversationId ||
                 result.value.startIndex !== Math.min(start, expectedTotal) ||
                 result.value.endIndex !== Math.min(start + limit, expectedTotal) ||
@@ -765,11 +765,43 @@ implements ConversationViewportSource {
                 throw new Error('Conversation pair lookup returned a mismatched window')
             }
             return result.value.messages
+        }
+        const superseded = () => this.latestPair !== lookup || !sameConversationRevision(this.currentRevision)
+        const lookup = scanLatestMessagePair(this.totalMessages, async (start, limit, found) => {
+            for (;;) {
+                const revision = this.currentRevision
+                try {
+                    return await readPage(start, limit, found)
+                } catch (error) {
+                    if (!(error instanceof ConversationRevisionChangedError)) throw error
+                    // The store is ahead of this source, so the page is read again at the next adopted revision.
+                    if (revision === this.currentRevision && !superseded()) await this.nextRevision(signal)
+                    signal.throwIfAborted()
+                    if (superseded()) throw error
+                }
+            }
         }, signal).then((indices) => {
             if (this.disposed || this.latestPair !== lookup) throw new DOMException('Conversation changed during pair lookup', 'AbortError')
             return indices
         }).catch((error) => { if (this.latestPair === lookup) this.latestPair = null; throw error })
         return this.latestPair = lookup
+    }
+
+    private nextRevision(signal: AbortSignal): Promise<void> {
+        if (signal.aborted) return Promise.resolve()
+        return new Promise(resolve => {
+            const end = () => {
+                this.revisionWaits.delete(end)
+                signal.removeEventListener('abort', end)
+                resolve()
+            }
+            this.revisionWaits.add(end)
+            signal.addEventListener('abort', end)
+        })
+    }
+
+    private endRevisionWaits(): void {
+        for (const end of [...this.revisionWaits]) end()
     }
 
     // A commit that leaves the conversation alone only moves the revision, so a read from
@@ -868,6 +900,7 @@ implements ConversationViewportSource {
         this.persistedTotalMessages = totalMessages
         this.totalMessages = totalMessages
         this.epoch += 1
+        this.endRevisionWaits()
         this.invalidatePositionProofs(0)
         this.pins.clear()
         this.rows = new Map()
@@ -918,6 +951,7 @@ implements ConversationViewportSource {
     dispose(): void {
         if (this.disposed) return
         this.disposed = true
+        this.endRevisionWaits()
         this.pins.clear()
         this.rows.clear()
         this.notifyListeners()

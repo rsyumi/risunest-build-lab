@@ -2072,7 +2072,7 @@ fn with_store_between_commits<T, E: From<StoreError>>(
     loop {
         check()?;
         match with_store_mutex_admitted(state, permit, &step) {
-            Err(StoreError::CommitBusy) if backoff.pause() => {}
+            Err(error) if error.is_busy() && backoff.pause() => {}
             result => return Ok(result?),
         }
     }

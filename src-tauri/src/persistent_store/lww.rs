@@ -1704,6 +1704,13 @@ impl PersistentStore {
         self.admission_wait = wait;
     }
 
+    /// How long this connection waits for another writer of the library or of the device store.
+    #[cfg(test)]
+    pub(crate) fn set_writer_wait(&self, wait: std::time::Duration) {
+        self.connection.busy_timeout(wait).unwrap();
+        self.device_store().unwrap().connection().busy_timeout(wait).unwrap();
+    }
+
     /// Holds device admission while `work` runs, as a commit on this connection does.
     #[cfg(test)]
     pub(crate) fn holding_admission<T>(&self, work: impl FnOnce() -> T) -> StoreResult<T> {
@@ -2113,7 +2120,7 @@ impl PersistentStore {
     }
     fn recover_intents(&mut self, opening: bool) -> StoreResult<bool> {
         let admission = match self.acquire_intent_admission() {
-            Err(StoreError::CommitBusy) if opening => return Ok(false),
+            Err(failure) if opening && failure.is_busy() => return Ok(false),
             result => result?,
         };
         self.recover_intents_holding(opening, &admission)
@@ -2129,7 +2136,8 @@ impl PersistentStore {
         if opening && pending && super::receive_batches::read_coordinator(self.device_store()?.connection())?
             .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) {
             return match self.recover_receive_switch_holding(admission) {
-                Ok(()) | Err(StoreError::CommitBusy) => Ok(false),
+                Ok(()) => Ok(false),
+                Err(failure) if failure.is_busy() => Ok(false),
                 Err(StoreError::Validation { .. }) if super::receive_batches::damaged_history_kept(
                     self.device_store()?.connection(), &self.connection)? => Ok(false),
                 Err(failure) => Err(failure),
@@ -2139,7 +2147,7 @@ impl PersistentStore {
         // that another connection may hold for a long write.
         let custody = if settled || pending { self.require_unowned_intent_admission(admission) } else { self.observe_unowned_intent_admission(admission) };
         match custody {
-            Err(StoreError::CommitBusy) if opening => return Ok(false),
+            Err(failure) if opening && failure.is_busy() => return Ok(false),
             // The page gives up a receive history that cannot be read once the library is open.
             Err(StoreError::Validation { .. }) if opening && super::receive_batches::damaged_history_kept(
                 self.device_store()?.connection(), &self.connection)? => return Ok(false),
@@ -2162,14 +2170,14 @@ impl PersistentStore {
         };
         for (request_id, expected, stamp, body, digest) in rows {
             match self.require_unowned_intent_admission(admission) {
-                Err(StoreError::CommitBusy) if opening => return Ok(false),
+                Err(failure) if opening && failure.is_busy() => return Ok(false),
                 result => result?,
             }
             let authority = self.lww_binding_authority()?;
             match self.recover_intent_admitted(admission, authority, &request_id, expected, &stamp, &body, &digest) {
                 Ok(()) => {}
                 // These pass on their own, so they do not count toward setting the intent aside.
-                Err(failure @ (StoreError::CommitBusy | StoreError::SnapshotReleased)) => {
+                Err(failure) if failure.is_busy() || matches!(failure, StoreError::SnapshotReleased) => {
                     if opening {
                         return Ok(false);
                     }

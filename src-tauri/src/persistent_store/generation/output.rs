@@ -641,10 +641,10 @@ impl PersistentStore {
         }
         let checkpoint = Checkpoint { sequence: 1, text: output.text.to_string() };
         let write = CheckpointWrite::Partial { closing: true, prepared_inlays: output.prepared_inlays.as_deref().unwrap_or_default() };
-        if let Err(StoreError::CommitBusy) = self.generation_write_checkpoint_held(owner, previous, &checkpoint, variables, Some(&output.info), write) {
-            return Err(StoreError::CommitBusy);
+        match self.generation_write_checkpoint_held(owner, previous, &checkpoint, variables, Some(&output.info), write) {
+            Err(error) if error.is_busy() => Err(StoreError::CommitBusy),
+            _ => self.generation_record(&owner.ticket),
         }
-        self.generation_record(&owner.ticket)
     }
 }
 
@@ -666,7 +666,7 @@ impl PersistentStore {
         require_owner(&previous, owner)?;
         let previous = match self.generation_resolve_attempt(&owner.ticket, &previous) {
             Ok(record) => record,
-            Err(StoreError::CommitBusy) => return Ok(Some(OutputResolution::Unresolved)),
+            Err(error) if error.is_busy() => return Ok(Some(OutputResolution::Unresolved)),
             Err(error) => return Err(error),
         };
         // Only the exact staged receipt permits replacing a terminal frame. A closing preview
@@ -677,7 +677,7 @@ impl PersistentStore {
             return Ok(None);
         }
         let written = self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, CheckpointWrite::Strict(inlays));
-        if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Some(OutputResolution::Unresolved)); }
+        if written.as_ref().is_err_and(StoreError::is_busy) { return Ok(Some(OutputResolution::Unresolved)); }
         // A rejected refresh can leave a valid receipt for the old text at sequence one. A stored write also ends the send
         // when its message edits removed the reply.
         if replacing {
@@ -712,7 +712,7 @@ impl PersistentStore {
         if execution.dispatch_id.is_none() { return Err(invalid("dispatch-required")); }
         let record = match self.generation_resolve_attempt(&owner.ticket, &previous) {
             Ok(record) => record,
-            Err(StoreError::CommitBusy) => return Ok(OutputResolution::Unresolved),
+            Err(error) if error.is_busy() => return Ok(OutputResolution::Unresolved),
             Err(error) => return Err(error),
         };
         if record.attempt.is_some() { return Ok(OutputResolution::Unresolved); }

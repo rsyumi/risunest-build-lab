@@ -86,7 +86,7 @@ impl PersistentStore {
     }
 
     fn reroll_segment(&self, target: &Target, lease: &str, revision: i64, recovery: &Value, end: i64) -> StoreResult<Segment> {
-        let db = self.read_view(Some(lease))?.0;
+        let db = self.read_view(lease)?.0;
         let start = reroll_anchor(db, target, recovery)?.map(|(_, start)| start).or_else(|| recovery["startIndex"].as_i64()).unwrap_or(end).clamp(0, end.max(0));
         let count = usize::try_from(end - start + 1).map_err(|_| invalid("reroll-anchor"))?;
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
@@ -104,7 +104,7 @@ impl PersistentStore {
         let added: HashSet<&str> = record.reply_place.iter().flat_map(|place| &place.added).map(String::as_str)
             .filter(|id| !following.contains(id)).collect();
         if added.is_empty() { return Ok(Default::default()); }
-        let last: Option<i64> = self.read_view(Some(lease))?.0.query_row(
+        let last: Option<i64> = self.read_view(lease)?.0.query_row(
             "SELECT MAX(message_index) FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3
              AND message_id IN (SELECT value FROM json_each(?4))",
             params![target.library_identity, target.character_id, target.conversation_id, serde_json::to_string(&added)?], |row| row.get(0))?;
@@ -117,7 +117,7 @@ impl PersistentStore {
 
     fn reroll_range(&self, record: &Record, claim: &RerollClaim, lease: &str, revision: i64, recovery: &Value, first: i64)
         -> StoreResult<Option<ConversationMutation>> {
-        let db = self.read_view(Some(lease))?.0;
+        let db = self.read_view(lease)?.0;
         let paid_id = output_message_id(record);
         let end = if recovery["firstOutput"]["id"] == paid_id { first } else {
             let Some(end) = output_position(db, &record.target, paid_id)? else { return Ok(None) };
@@ -158,7 +158,7 @@ impl PersistentStore {
                 else { return Ok(None) };
             if !reroll_matches(record, &metadata.value.conversation) { return Ok(None); }
             let mut recovery = metadata.value.conversation["rerollRecovery"].take();
-            let db = store.read_view(Some(lease))?.0;
+            let db = store.read_view(lease)?.0;
             let fence = capture_fence(db, target, metadata.value.total_messages)?;
             let anchor = reroll_anchor(db, target, &recovery)?;
             let range = match anchor {
