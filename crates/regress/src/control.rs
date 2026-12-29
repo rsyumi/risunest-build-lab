@@ -99,8 +99,7 @@ mod checked {
     /// Reusable budget with sticky terminal errors. Its work adds up over the searches it serves.
     ///
     /// Polls cancellation, the pulse and deadlines at entry/exit, reservations and at most
-    /// 64 charged actions apart. The search for a needed string charges up to 1,024 starts at
-    /// once, which take about as long. Allocation and native scheduling can still stall.
+    /// 64 charged actions apart. Allocation and native scheduling can still stall.
     /// No hard wall-time, physical heap, constructor or destruction bound is made.
     #[derive(Debug)]
     pub struct MatchBudget<'cancel> {
