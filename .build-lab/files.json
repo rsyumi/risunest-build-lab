@@ -2319,8 +2319,8 @@
     {
       "path": "benchmarks/rust-regex-compat/fixtures.mjs",
       "mode": "100644",
-      "bytes": 16486,
-      "sha256": "928296a3a5cdc51983167b839a9893e16e9213e29313a6a78fb4e474a6dc6170"
+      "bytes": 16489,
+      "sha256": "f8f6d73c83d0abe1371cc0b9394720b294d273422f7179e0bf4ad55a22b520a4"
     },
     {
       "path": "benchmarks/rust-regex-compat/native/Cargo.lock",
@@ -8673,8 +8673,8 @@
     {
       "path": "crates/regress/src/classicalbacktrack.rs",
       "mode": "100644",
-      "bytes": 53331,
-      "sha256": "c232d592b2845ffd85f8a60c46868ecfc6c80cc1396df8f23e32e5724dd479c1"
+      "bytes": 57138,
+      "sha256": "0f4823afbd722f41239f0c82faf1bd7b737f962574d5a8f5453f97fed35d0cab"
     },
     {
       "path": "crates/regress/src/codepointset.rs",
@@ -8685,8 +8685,8 @@
     {
       "path": "crates/regress/src/control.rs",
       "mode": "100644",
-      "bytes": 18975,
-      "sha256": "77fa36648841929de057516efc6a1a7318cc7ffa7652e32ad80613875ff8458d"
+      "bytes": 19076,
+      "sha256": "5d268c79d8b31fc0b682a807224dd54b863e55c1fb2d8609bfabc55341aa817a"
     },
     {
       "path": "crates/regress/src/cursor.rs",
@@ -8709,8 +8709,8 @@
     {
       "path": "crates/regress/src/hints.rs",
       "mode": "100644",
-      "bytes": 7547,
-      "sha256": "13885ebc7910d71373324f0565d8bed3e844b2b9b69c06f905ed3c83d32a2c60"
+      "bytes": 17796,
+      "sha256": "2a3b3e19b2170401b8965cfbe7ec48b6fd48725164d53c7835b92140d39a290c"
     },
     {
       "path": "crates/regress/src/indexing.rs",
@@ -8853,8 +8853,8 @@
     {
       "path": "crates/regress/tests/tests.rs",
       "mode": "100644",
-      "bytes": 145660,
-      "sha256": "683d0ac6821c2d3dd5cf0e5a918339f4c88e80b78ab4c9149fdfbe78e6983ea9"
+      "bytes": 149778,
+      "sha256": "60b2d2382d87d5f4e8174ae9d1b162a7701f634cd2d4b188d4a05bbf647a6199"
     },
     {
       "path": "crates/regress/tests/unicode_property_escapes.rs",
@@ -19671,14 +19671,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 218863,
-      "sha256": "53633c0eb63de73c7a2554fb55e8f48026673c99c18840baea6e4cfaeb501c91"
+      "bytes": 216487,
+      "sha256": "e6a7625c9ecb3f0041d7fd2f602c5b3ca3d2e84a4a663e937bc14a073a77e079"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 351952,
-      "sha256": "68b4f00ee65578d75857deeefd432ab5b4dbfaf346b417bf4ea4528f0ebf79bf"
+      "bytes": 339416,
+      "sha256": "4cc0ebdc52e81617d704dea264647b5f2d37b8b4c19a79518212be84463cefe2"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -36822,8 +36822,8 @@
     {
       "path": "benchmarks/rust-regex-compat/README.md",
       "mode": "100644",
-      "bytes": 9832,
-      "sha256": "699ea7265273e04961ffacf4d2dc620ef5d5e70de95848e61c18e6a5828b4fde",
+      "bytes": 9954,
+      "sha256": "7954129147437e259c6acd45ae964993e07e0d5c93fae2859fdb7d9dab915599",
       "reason": "explanatory-document"
     },
     {

@@ -245,14 +245,12 @@
     let initialLatestMessageCount: number | null = null
     /** The last message that the list knows of. Its row can still wait to be drawn. */
     let lastMessageId: string | undefined
-    /** The reply that was written last. It can be stored before its live row was drawn. */
+    /** The new reply that the last commit had at the end of the list. */
     let lastLiveReplyId: string | undefined
     const USER_SCROLL_INTENT_MS = 1000
     let userScrollIntentAt = Number.NEGATIVE_INFINITY
     /** When the reader last moved the list. A turn of the wheel or a key moves it on for a moment. */
     let readerScrollAt = Number.NEGATIVE_INFINITY
-    /** When the reader last scrolled towards the end of the list. */
-    let readerReturnAt = Number.NEGATIVE_INFINITY
     const READER_SCROLL_REST_MS = 200
     let scrollPointerHeld = false
     // A mouse that goes up from where its button was pressed scrolls the list without a wheel: it draws a selection, or
@@ -300,7 +298,6 @@
     // steps of a slow turn, WebKit would lose a part of the next one.
     const WHEEL_REST_MS = 400
     const PLACE_ANSWER_MS = 150
-    const LIVE_ROW_KEY = 'live-reply:'
     let wheelRestTimer: ReturnType<typeof setTimeout> | null = null
     let askedPlace: { top: number; step: number } | null = null
     let lastWheelStep = 0
@@ -1015,7 +1012,7 @@
         const nextConversationIdentity = currentConversationHandoffIdentity()
         const previousSnapshot = currentSourceSnapshot()
         const nextSnapshot = source?.snapshot() ?? null
-        const previousAnchor = storedAnchor(readingAnchor())
+        const previousAnchor = readingAnchor()
         const preserveHandoff = (
             source !== null &&
             activeViewportSource !== null &&
@@ -1168,24 +1165,36 @@
             [...mountedElements.values()].find((element) => element.dataset.nativeLiveReply !== undefined) ?? null
     }
 
-    /** The row of a reply that is not stored yet, by its message. */
-    function liveRow(): { key: string; index: number; element: HTMLElement } | null {
-        const display = untrack(() => liveRowDisplay)
-        return display && liveReplyElement
-            ? { key: LIVE_ROW_KEY + display.message.chatId, index: display.index + renderedStartOffset, element: liveReplyElement } : null
+    /** Whether the list is at its end, and not only because it became too short for the reader's place. */
+    function isReaderAtEnd(): boolean {
+        return scrollPosition() > -1 && cameToEnd
     }
 
-    /** The message of a row that is, or was, on the page. */
-    function messageIdOf(key: string): string | undefined {
-        return key.startsWith(LIVE_ROW_KEY) ? key.slice(LIVE_ROW_KEY.length) : renderedMessageIds.get(key)
+    /** Whether the reader is in the reply that is still written, or at its end, and not above it. */
+    function followsLiveRow(): boolean {
+        const live = scrollContainer && liveRowElement()
+        return !!live && (isReaderAtEnd() || live.getBoundingClientRect().top <= scrollContainer!.getBoundingClientRect().top)
     }
 
-    /**
-     * Whether the reader is at the end of a reply that is still written, and goes along with it. A list that became too
-     * short for the reader's place is at its end without that.
-     */
-    function goesAlong(): boolean {
-        return cameToEnd && !initialLatestFollow && !heldPlace && !currentPendingJump() && !!liveRowElement() && scrollPosition() > -1
+    /** Keeps the end of the list, or a live row that reaches past the top, where it is on the screen. */
+    function holdLivePlace(): (() => void) | null {
+        const live = liveRowElement()
+        const container = scrollContainer
+        if (!live || !container || initialLatestFollow || currentPendingJump()) return null
+        const id = live.dataset.nativeLiveReply
+        const offset = live.getBoundingClientRect().top - container.getBoundingClientRect().top
+        const atEnd = isReaderAtEnd()
+        if (!atEnd && offset > 0) return null
+        return () => {
+            if (atEnd) {
+                if (container.scrollTop !== 0) container.scrollTop = 0
+                notePosition()
+            } else {
+                const row = liveRowElement() ?? [...mountedElements].find(([key]) => renderedMessageIds.get(key) === id)?.[1]
+                if (row) keepRowAt(row, offset)
+            }
+            takePlace()
+        }
     }
 
     function captureDomAnchor(): ChatViewportAnchor | null {
@@ -1194,15 +1203,16 @@
         if (containerRect.height <= 0) return viewportAnchor
         let closest: { key: string; index: number; offset: number; distance: number } | null = null
         let pending: typeof closest = null
-        const live = liveCover ? null : liveRow()
-        const rows = [...mountedElements].map(([key, element]) => ({ key, index: Number(element.dataset.chatViewportIndex), element }))
-        for (const { key, index, element } of live ? [...rows, live] : rows) {
-            if (!element.isConnected || Number.isNaN(index)) continue
-            const rect = placedRect(element)
+        for (const [key, element] of mountedElements) {
+            if (!element.isConnected) continue
+            const indexText = element.dataset.chatViewportIndex
+            if (indexText === undefined) continue
+            const index = Number(indexText)
+            const rect = element.getBoundingClientRect()
             if (rect.bottom <= rect.top || rect.bottom <= containerRect.top || rect.top >= containerRect.bottom) continue
             const offset = rect.top - containerRect.top
             const distance = Math.abs(offset)
-            if (element.dataset.chatHeightPending === 'true' && element !== liveCover?.stored) {
+            if (element.dataset.chatHeightPending === 'true') {
                 if (!pending || distance < pending.distance) pending = { key, index, offset, distance }
             } else if (!closest || distance < closest.distance) closest = { key, index, offset, distance }
         }
@@ -1399,7 +1409,8 @@
         if (heldPlace && !isMoved) return heldPlace
         releasePlace()
         const shown = captureDomAnchor()
-        if (goesAlong()) unsettledAt = -1
+        // A reply that is still written is followed instead.
+        if (followsLiveRow()) unsettledAt = -1
         if (viewportAnchor && placeEnd?.generation === positionGeneration && isAtListEnd()) {
             viewportAnchor = movedWithEnd(viewportAnchor, placeEnd.offset)
             notePlaceEnd()
@@ -1449,7 +1460,7 @@
         if (!anchor || keySource.keyAt(anchor.indexHint) === anchor.key) return anchor
         const known = keySource.indexOf(anchor.key)
         if (known >= 0) return { ...anchor, indexHint: known }
-        const messageId = messageIdOf(anchor.key)
+        const messageId = renderedMessageIds.get(anchor.key)
         if (messageId === undefined || currentMessageCount(sourceSnapshot) === 0) return anchor
         let indexHint = -1
         for (const { message, absoluteIndex } of loadedRows(sourceSnapshot)) {
@@ -1479,18 +1490,8 @@
         return { key, indexHint: index, relativeOffset: Math.max(top - (scrollContainer?.getBoundingClientRect().top ?? 0), -height) }
     }
 
-    /** The place by the stored row before a live row, which is in no viewport. */
-    function storedAnchor(anchor: ChatViewportAnchor | null): ChatViewportAnchor | null {
-        if (!anchor?.key.startsWith(LIVE_ROW_KEY)) return anchor
-        const indexHint = anchor.indexHint - 1
-        const key = [...mountedElements].find(([, element]) => Number(element.dataset.chatViewportIndex) === indexHint)?.[0]
-        return key === undefined ? null
-            : { key, indexHint, relativeOffset: anchor.relativeOffset - (measuredHeights.get(key) ?? ESTIMATED_MESSAGE_HEIGHT) }
-    }
-
     function drawnRow(key: string): HTMLElement | undefined {
-        const live = key.startsWith(LIVE_ROW_KEY) ? liveRow() : null
-        const element = live?.key === key ? live.element : mountedElements.get(key)
+        const element = mountedElements.get(key)
         return element && liveCover?.stored === element ? liveCover.live : element
     }
 
@@ -1664,31 +1665,35 @@
         }
         const atEnd = isAtListEnd(), aboveEnd = scrollPosition() <= -1
         const liveReplyId = untrack(() => visibleLiveReplyId)
-        const isNewReply = liveReplyId !== undefined && liveReplyId !== lastLiveReplyId
-        const isWritten = liveReplyId !== undefined || currentChat.isStreaming || newLastMessage?.chatId === lastLiveReplyId
-        lastLiveReplyId = liveReplyId ?? lastLiveReplyId
+        const hasNewLiveReply = liveReplyId !== undefined && liveReplyId !== lastLiveReplyId
+        lastLiveReplyId = liveReplyId
         // A reader at the end goes along with a message of the user and with a reply that is still written.
         if (atEnd && cameToEnd && !jump && options.jumpTarget === undefined &&
-            (isNewReply || (newLastMessage && (newLastMessage.role === 'user' || isWritten)))) {
+            (hasNewLiveReply || newLastMessage?.role === 'user' || (newLastMessage && currentChat?.isStreaming))) {
             releasePlace()
             initialLatestFollow = true
         }
-        const staysAtEnd = options.jumpTarget === undefined && goesAlong()
+        // A growing live row moves the view without a scroll event, so the last anchor is old, unless it is being kept.
+        const liveAnchor = liveRowElement() && (followsLiveRow() || (aboveEnd && !isUnsettled())) ? captureDomAnchor() : null
+        const keepLivePlace = options.jumpTarget === undefined && !heldPlace ? holdLivePlace() : null
         if (atEnd || scrollPosition() !== lastScrollTop) readingAnchor()
         // At the end the place above moved with it, this one did not.
-        if (staysAtEnd || (atEnd && pendingMissingRowsAnchor && mountedElements.has(pendingMissingRowsAnchor.key))) pendingMissingRowsAnchor = null
+        if (atEnd && pendingMissingRowsAnchor && mountedElements.has(pendingMissingRowsAnchor.key)) pendingMissingRowsAnchor = null
         const requestedAnchor = heldPlace ?? options.anchor
         const readerAnchor =
-            initialLatestFollow || jump || staysAtEnd
+            initialLatestFollow || jump
                 ? null
                 : requestedAnchor !== undefined
                   ? requestedAnchor
                   : options.preserveAnchor === false
                     ? viewportAnchor
                     : (pendingSourceHandoffAnchor ??
+                      liveAnchor ??
                       pendingMissingRowsAnchor ??
                       viewportAnchor ??
                       captureDomAnchor())
+        // Moving to the older anchor and back would end a running scroll.
+        if (keepLivePlace) pendingMissingRowsAnchor = null
         settleEditorDrafts(currentChat, sourceSnapshot)
         releaseClosedEditorPins()
         const budget = getRuntimePerformanceBudgets().chatMountedMessageBudget
@@ -1703,12 +1708,7 @@
             pins: currentPins(currentChat, sourceSnapshot),
             ...viewportGeometry(),
         })
-        const movedPlace = movedAnchor(keySource, sourceSnapshot, readerAnchor)
-        const isInLiveRow = !!movedPlace?.key.startsWith(LIVE_ROW_KEY) && !!drawnRow(movedPlace.key)
-        const keptAnchor = storedAnchor(movedPlace)
-        // The live row is gone and nothing took its place.
-        if (keptAnchor && keptAnchor !== movedPlace && !isInLiveRow)
-            keptAnchor.relativeOffset = Math.max(keptAnchor.relativeOffset, -(measuredHeights.get(keptAnchor.key) ?? ESTIMATED_MESSAGE_HEIGHT))
+        const keptAnchor = movedAnchor(keySource, sourceSnapshot, readerAnchor)
         let result = viewportAt(keptAnchor)
         let missesRows = missesSourceRow(result, sourceSnapshot, renderedStartOffset)
         if (keptAnchor && !missesRows && keptAnchor.indexHint >= keySource.length && renderedMessageIds.get(keptAnchor.key) !== undefined) {
@@ -1716,12 +1716,13 @@
             missesRows = missesSourceRow(result, sourceSnapshot, renderedStartOffset)
         }
         // Until the new rows are read, the reader has the old ones, and nothing tells where their messages are now.
-        const preservedAnchor = readerAnchor && (missesRows ? readerAnchor : isInLiveRow ? movedPlace : result.anchor)
+        const preservedAnchor = readerAnchor && (missesRows ? readerAnchor : result.anchor)
         viewportAnchor = preservedAnchor ?? result.anchor
         if (heldPlace) heldPlace = viewportAnchor
         if (pendingMissingRowsAnchor) pendingMissingRowsAnchor = viewportAnchor
         // At its end the chat stays there, unless a new message comes.
-        if (preservedAnchor && ((aboveEnd && preservedAnchor.key !== readerAnchor?.key) || (atEnd && newLastMessage))) expectLateHeights()
+        if (preservedAnchor && !followsLiveRow() &&
+            ((aboveEnd && preservedAnchor.key !== readerAnchor?.key) || (atEnd && newLastMessage))) expectLateHeights()
         if (!missesRows) {
             lastMessageId = lastLoadedMessage(sourceSnapshot)?.chatId ?? lastMessageId
             if (initialLatestFollow) initialLatestMessageCount = messageCount
@@ -1741,7 +1742,7 @@
         chatBody.dataset.chatPinOverflow = String(result.pinOverflow?.count ?? 0)
         chatBody.dataset.chatMeasuredHeightCount = String(measuredHeights.size)
         chatBody.dataset.chatKeyLookupScans = String(keyLookupScans)
-        if (staysAtEnd) stayAtReplyEnd()
+        if (keepLivePlace) keepLivePlace()
         else {
             correctDomAnchor(preservedAnchor)
             notePlaceEnd()
@@ -2179,7 +2180,7 @@
                             return
                         }
                         // A message that is drawn again can get its height later still.
-                        if (mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
+                        if (mountInstances.has(key) && !followsLiveRow() && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         releaseRowRuntimeState(key, true)
                         unmountInstance(key)
                         element.replaceChildren()
@@ -2349,7 +2350,10 @@
             if (!currentRenderKeys.has(key)) pendingRowMounts.delete(key)
         }
         startRowMountDrain()
-        if (pendingMissingRowsAnchor && drawnRow(pendingMissingRowsAnchor.key)) {
+        if (
+            pendingMissingRowsAnchor &&
+            mountedElements.has(pendingMissingRowsAnchor.key)
+        ) {
             completePendingMissingRowsAnchor(pendingMissingRowsAnchor.key)
         }
     }
@@ -2432,9 +2436,8 @@
         }
         leaveEndWhenMoved()
         // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
-        const staysAtEnd = goesAlong()
-        const anchor = initialLatestFollow || currentPendingJump() || staysAtEnd ? null
-            : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
+        const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
+        const keepLivePlace = heldPlace ? null : holdLivePlace()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = placedRect(element)
@@ -2442,7 +2445,7 @@
         })
         beginViewportLayoutChange()
         for (const element of elements) clearQueuedRowHeight(element)
-        if (staysAtEnd) stayAtReplyEnd()
+        if (keepLivePlace) keepLivePlace()
         else {
             correctDomAnchor(anchor)
             notePlaceEnd()
@@ -3113,7 +3116,7 @@
         if (pendingReturn) return
         // Another screen takes the list off the page before the chat is told. Nothing can be measured then.
         const isGone = !chatBody.isConnected
-        const anchor = storedAnchor(isGone ? heldPlace ?? viewportAnchor : readingAnchor())
+        const anchor = isGone ? heldPlace ?? viewportAnchor : readingAnchor()
         if (!anchor) return
         chatScreenState.writeAnchor({ characterId: renderedOwnerId, conversationId: renderedConversationId }, {
             index: Math.max(0, anchor.indexHint - renderedStartOffset),
@@ -3665,7 +3668,7 @@
                 overscan: VIEWPORT_OVERSCAN,
                 estimatedMessageHeight: ESTIMATED_MESSAGE_HEIGHT,
                 measuredHeightsByIndex: measuredHeightIndices,
-                anchor: storedAnchor(anchor),
+                anchor,
                 pins: currentPins(currentCharacter.chats[currentCharacter.chatPage], sourceSnapshot),
                 ...viewportGeometry(),
             })
@@ -3784,7 +3787,7 @@
         watchScrollShift(heightChange)
         if (!changed) return
         // A continued reply grows in the row of its message.
-        if (entries.some(({ target }) => target instanceof HTMLElement && target.dataset.nativeLiveReply !== undefined)) keepPlaceBesideReply(true)
+        if (entries.some(({ target }) => target instanceof HTMLElement && target.dataset.nativeLiveReply !== undefined)) stayAboveLiveRow()
         keepHeldPlace()
         pruneMeasuredHeights()
         if (scheduledReconcileFrame !== null) return
@@ -3794,61 +3797,26 @@
         })
     }
 
-    /**
-     * Goes back to the reader's place when a reply that is written has grown, as no commit draws it. The browser keeps a
-     * row above it. Of the reply it keeps nothing, and the next scroll would take what it grew for a move of the reader,
-     * so that a reader who sees only the reply goes back as soon as its text is drawn.
-     */
-    function keepPlaceBesideReply(isLaidOut: boolean): void {
-        const live = liveRowElement(), row = viewportAnchor && drawnRow(viewportAnchor.key)
-        if (!scrollContainer || !live || !row || initialLatestFollow || currentPendingJump() || goesAlong()) return
-        const start = viewportAnchor!.relativeOffset + live.getBoundingClientRect().top - row.getBoundingClientRect().top
-        const isMoved = isScrolled()
-        if (start >= 1 || cameToEnd) {
-            // Chromium keeps what follows the messages instead, once it is in view, as the message field is near the end.
-            const keepsEnd = messagesEnd() <= scrollContainer.clientHeight && performance.now() - readerScrollAt > SCROLL_ANIMATION_GAP_MS
-            if (!isLaidOut || isMoved || !(isDesktopWebKit || holdsPlaces || keepsEnd)) return
-            expectLateHeights()
-            returnToPlace()
-            return
-        }
-        // Nothing holds the text on the way to the end, as a new position would end that scroll in WebKit.
-        if (isMoved ? scrollPosition() > lastScrollTop : performance.now() - readerReturnAt <= SCROLL_ANIMATION_GAP_MS) {
-            takePlace()
-            return
-        }
-        if (isMoved) {
-            // The event of that scroll is still to come.
-            readerScrollAt = performance.now()
-            viewportAnchor = { ...viewportAnchor!, relativeOffset: viewportAnchor!.relativeOffset + lastScrollTop - scrollPosition() }
-        }
+    /** Keeps the place of a reader above a reply that grew. WebKit does not always do that. */
+    function stayAboveLiveRow(): void {
+        if (!scrollContainer || initialLatestFollow || currentPendingJump() || followsLiveRow() || isScrolled()) return
+        // Chromium keeps what follows the messages instead, once it is in view, as the message field is near the end.
+        const keepsEnd = messagesEnd() <= scrollContainer.clientHeight && performance.now() - readerScrollAt > SCROLL_ANIMATION_GAP_MS
+        if (!(isDesktopWebKit || holdsPlaces || keepsEnd)) return
         expectLateHeights()
-        correctDomAnchor(viewportAnchor)
-        notePlaceEnd()
+        returnToPlace()
     }
 
-    /** At the end of a reply that is written the list shows its end, whatever changed above. */
-    function stayAtReplyEnd(): void {
-        if (scrollContainer && scrollContainer.scrollTop !== 0) scrollContainer.scrollTop = 0
-        notePosition()
-        takePlace()
-    }
-
+    // No commit draws a growing reply, so that nothing else notes its height while the list stays where it is.
     $effect(() => {
         const live = liveReplyElement
         if (!live || typeof ResizeObserver === 'undefined') return
-        const drawn = new MutationObserver(() => keepPlaceBesideReply(false))
-        drawn.observe(live, { childList: true, characterData: true, subtree: true })
-        // Images get their heights later. The list can also stay where it is, and then nothing else notes its height.
         const observer = new ResizeObserver(() => {
             if (scrollPosition() === lastScrollTop) notePosition()
-            keepPlaceBesideReply(true)
+            stayAboveLiveRow()
         })
         observer.observe(live)
-        return () => {
-            drawn.disconnect()
-            observer.disconnect()
-        }
+        return () => observer.disconnect()
     })
 
     /** After a jump to the end the chat stays there like one that was opened, while its messages get their heights. */
@@ -3990,7 +3958,6 @@
         }
         // Browser scroll anchoring also moves the position while rows grow.
         readerScrollAt = performance.now()
-        readerReturnAt = movingNewer ? readerScrollAt : Number.NEGATIVE_INFINITY
         if (scrollPointerHeld || readerScrollAt - userScrollIntentAt < USER_SCROLL_INTENT_MS) onScrollMove?.()
         positionGeneration += 1
         pendingSourceHandoffAnchor = null
@@ -4431,7 +4398,7 @@
                 return
             }
             if (lastMessage?.role === 'char' && DBState.db.autoScrollToNewMessage) {
-                // The list goes along with a reply that is still written, unless its reader is above the end.
+                // The list already follows a reply that is still written, unless its reader is above the end.
                 const isWritten = liveId !== undefined || untrack(() => !!currentCharacter?.chats?.[currentCharacter.chatPage]?.isStreaming)
                 if ((wasAtBottom && !isWritten) || DBState.db.alwaysScrollToNewMessage) {
                     if (autoScrollTimer) clearTimeout(autoScrollTimer)
@@ -4439,7 +4406,7 @@
                         autoScrollTimer = null
                         void jumpToLatestMessage()
                     }, 700)
-                } else if (scrollPosition() <= -1) {
+                } else if (!wasAtBottom || !initialLatestFollow) {
                     hasNewUnreadMessage = true
                 }
             }
