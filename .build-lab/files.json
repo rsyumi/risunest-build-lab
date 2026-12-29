@@ -2320,7 +2320,7 @@
       "path": "benchmarks/rust-regex-compat/fixtures.mjs",
       "mode": "100644",
       "bytes": 16486,
-      "sha256": "928296a3a5cdc51983167b839a9893e16e9213e29313a6a78fb4e474a6dc6170"
+      "sha256": "f2c16ee4306b7071457c0dd896986c45fa8297d02ab7bd84b1dbb934738c756a"
     },
     {
       "path": "benchmarks/rust-regex-compat/native/Cargo.lock",
@@ -8673,8 +8673,8 @@
     {
       "path": "crates/regress/src/classicalbacktrack.rs",
       "mode": "100644",
-      "bytes": 53331,
-      "sha256": "c232d592b2845ffd85f8a60c46868ecfc6c80cc1396df8f23e32e5724dd479c1"
+      "bytes": 57022,
+      "sha256": "b06d181e59246909f1cc2df61f8f5b9316a73961a4e411ab9bcbd02aadde705c"
     },
     {
       "path": "crates/regress/src/codepointset.rs",
@@ -8685,8 +8685,8 @@
     {
       "path": "crates/regress/src/control.rs",
       "mode": "100644",
-      "bytes": 18975,
-      "sha256": "77fa36648841929de057516efc6a1a7318cc7ffa7652e32ad80613875ff8458d"
+      "bytes": 19076,
+      "sha256": "5d268c79d8b31fc0b682a807224dd54b863e55c1fb2d8609bfabc55341aa817a"
     },
     {
       "path": "crates/regress/src/cursor.rs",
@@ -8709,8 +8709,8 @@
     {
       "path": "crates/regress/src/hints.rs",
       "mode": "100644",
-      "bytes": 7547,
-      "sha256": "13885ebc7910d71373324f0565d8bed3e844b2b9b69c06f905ed3c83d32a2c60"
+      "bytes": 17711,
+      "sha256": "180879d64a0b8d0d21b2e14c1faba68fb0a36b60319bf4163aaf02e72aff9fe4"
     },
     {
       "path": "crates/regress/src/indexing.rs",
@@ -8853,8 +8853,8 @@
     {
       "path": "crates/regress/tests/tests.rs",
       "mode": "100644",
-      "bytes": 145660,
-      "sha256": "683d0ac6821c2d3dd5cf0e5a918339f4c88e80b78ab4c9149fdfbe78e6983ea9"
+      "bytes": 149165,
+      "sha256": "f4276a899942fbff1b7513431218a2470d944bc3249e971b85c58dbaf36a5eae"
     },
     {
       "path": "crates/regress/tests/unicode_property_escapes.rs",
@@ -35655,14 +35655,14 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 21758,
-      "sha256": "807ba28b2e9b15e0ef0389d80ece68290efd4977dbca14a483ec2510201c03e9"
+      "bytes": 20264,
+      "sha256": "23cb12fb6cbb0b99b52f63da62c0b55602f46df66d5386ea591d2155c102031d"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 12786,
-      "sha256": "15b970f72c7c577dd36724154d798219bb849ed0c29fba8ad63997ce46daa19f"
+      "bytes": 12763,
+      "sha256": "e3eade0341a70e46e6032836f2725a78245ed88a95b88a745c4172ff39e1243a"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -35721,8 +35721,8 @@
     {
       "path": "tests/native/app-run/linux/app.mjs",
       "mode": "100644",
-      "bytes": 10555,
-      "sha256": "89599c4d4439e71ff317946f7a298d7eee76288de60536e22bebc40b6df3fedb"
+      "bytes": 10517,
+      "sha256": "9eb8b5085a64ce880e2b97b0294e41b64e4ae05de430121c3a06bb7d4e71639c"
     },
     {
       "path": "tests/native/app-run/linux/bridge.c",
@@ -35751,20 +35751,8 @@
     {
       "path": "tests/native/app-run/provider.mjs",
       "mode": "100644",
-      "bytes": 10655,
-      "sha256": "e3828244a3314be70038cf71323137881246db2029ab9565d80a2e0458a831f7"
-    },
-    {
-      "path": "tests/native/app-run/regexMeasure.mjs",
-      "mode": "100644",
-      "bytes": 15919,
-      "sha256": "b755be93b63cf895cc949dde4d45ba4efa036a821753fec925e28da08ed7827a"
-    },
-    {
-      "path": "tests/native/app-run/regexScenes.mjs",
-      "mode": "100644",
-      "bytes": 9984,
-      "sha256": "68bea0db04f9d2fa13d50d78c8ef35dc6260f262dc99c798bcf1b81a45d34fee"
+      "bytes": 10585,
+      "sha256": "4e3e61e153e0b24eb42d69f0f493467b33f3108a43ae259e3946b4a3dcca32e2"
     },
     {
       "path": "tests/native/app-run/run.mjs",
@@ -36834,8 +36822,8 @@
     {
       "path": "benchmarks/rust-regex-compat/README.md",
       "mode": "100644",
-      "bytes": 9832,
-      "sha256": "699ea7265273e04961ffacf4d2dc620ef5d5e70de95848e61c18e6a5828b4fde",
+      "bytes": 9954,
+      "sha256": "7954129147437e259c6acd45ae964993e07e0d5c93fae2859fdb7d9dab915599",
       "reason": "explanatory-document"
     },
     {
