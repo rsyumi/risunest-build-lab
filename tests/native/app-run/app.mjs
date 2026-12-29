@@ -32,10 +32,9 @@ export async function until(read, label, timeoutMs = 30_000) {
 /** For a page that holds calls back itself: runs in the first document of a start, before the app's own code. One that loads again has no holds. */
 export const startHolds = commands => commands ? `if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') globalThis.__appRunHolds = ${JSON.stringify(Object.fromEntries(commands.map(command => [command, []])))};` : ''
 
-/** What `holdAt` does in such a page. With `reload` the page holds the calls once it is loaded again, which only the pages of WebKit can do. */
-export async function holdInPage(app, commands, { next = false, reload = false } = {}) {
+/** What `holdAt` does in such a page. */
+export async function holdInPage(app, commands, { next = false } = {}) {
     if (next) app.atStart = commands
-    else if (reload) await app.evaluate(names => sessionStorage.setItem('__appRunHolds', JSON.stringify(names)), commands)
     else await app.evaluate(names => { for (const name of names) (globalThis.__appRunHolds ??= {})[name] = [] }, commands)
     return {
         held: (command, timeoutMs = 60_000) => until(() => app.evaluate(name => globalThis.__appRunHolds?.[name]?.length, command), `the call of ${command}`, timeoutMs),

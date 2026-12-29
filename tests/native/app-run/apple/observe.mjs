@@ -2,12 +2,6 @@
 export function observePage() {
     if (globalThis.__appRunObserved) return
     globalThis.__appRunObserved = true
-    // The holds that the page before this one asked for.
-    try {
-        const names = JSON.parse(sessionStorage.getItem('__appRunHolds') ?? '[]')
-        sessionStorage.removeItem('__appRunHolds')
-        for (const name of names) (globalThis.__appRunHolds ??= {})[name] = []
-    } catch { /* a document without storage has none */ }
     // WebKitGTK has no handler for the driver, which fetches the events instead. In a page that went away
     // globalThis is the next page, so each page keeps the list that it made.
     const events = globalThis.__appRunEvents = []

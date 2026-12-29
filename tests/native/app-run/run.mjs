@@ -173,18 +173,12 @@ function judge(session, exit, directory) {
     // The HTTP plugin also cancels a body that it has read to its end, and drops the answer.
     const written = ({ args }) => JSON.stringify({ ...args?.commit, expectedRevision: null })
     const raced = ({ at, command, result, args }) => (command === 'pds_acquire_revision' && result?.code === 'revision-conflict')
-        || (command === 'pds_read_native_receive_evidence' && result?.code === 'revision-conflict' && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at))
         || (command === 'pds_commit' && result?.code === 'revision-conflict'
             && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at && written(call) === written({ args })))
         // The sweep of the maintenance and a step of the sync find each other busy, and the app takes the next turn.
         || (command === 'pds_message_object_sweep' && result?.code === 'commit-busy')
         || (command.startsWith('server_sync_lww_') && result?.code === 'library-operation-busy' && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.at > at))
-        // The mark of a later revision has overtaken this one.
-        || (command === 'pds_commit_working_set_change_cursor' && result?.message === 'Content index rebuild required'
-            && app.ipc.some(call => call.command === command && call.answer === 'ok' && call.args?.revision > args?.revision && call.at >= at))
         || (command === 'plugin:http|fetch_cancel_body' && /resource id \d+ is invalid/.test(String(result)))
-    // The app writes a nameless error down without a dialog.
-    const nameless = ({ at, text }) => text === 'Script error.' && app.failures.some(failure => failure.kind === 'nameless error' && Math.abs(failure.at - at) < 1_000)
     // On iOS Tauri takes over the output of the app, so there only the app's own log tells of a panic.
     const logs = [...logFiles(directory), ...logFiles(join(app.data, '..'))]
     const own = logs.filter(file => basename(file) === 'risunest.log')
@@ -195,8 +189,8 @@ function judge(session, exit, directory) {
         resizeNotices: app.failures.filter(({ kind }) => kind === 'resize notice').length,
         namelessErrors: app.failures.filter(({ kind }) => kind === 'nameless error').length,
         // After this warning every answer of the core takes a slower way.
-        console: list(unexpected(app.console).filter(entry => ['error', 'exception', 'assert'].includes(entry.type) && !nameless(entry)
-            || entry.text.startsWith('IPC custom protocol failed')), ({ text }) => text),
+        console: list(unexpected(app.console).filter(({ type, text }) => ['error', 'exception', 'assert'].includes(type)
+            || text.startsWith('IPC custom protocol failed')), ({ text }) => text),
         dialogs: list(app.dialogs.filter(({ at, text }) => !expected(at) || lostSave.test(text))
             .filter(({ text }) => !text.includes('To use RisuNest, accept') && !text.includes(hookConsent)), ({ text }) => text),
         refused: list(refused.filter(call => !raced(call)), ({ command, result }) => `${command}: ${JSON.stringify(result)?.slice(0, 300)}`),

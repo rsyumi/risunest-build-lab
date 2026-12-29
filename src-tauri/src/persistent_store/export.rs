@@ -1937,7 +1937,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             exports.push((format!("risu-save omit-account={omit}"), fs::read(&exported.path).unwrap()));
         }
         {
-            let (connection, target) = store.read_view(Some(&lease)).unwrap();
+            let (connection, target) = store.read_view(&lease).unwrap();
             let vault = json!({"id":"vault-account","token":"vault-token"});
             let exported = create(connection, &store.snapshots_dir, &target, &lease, false, Some(&vault)).unwrap();
             exports.push(("risu-save vault-account".to_owned(), fs::read(&exported.path).unwrap()));
@@ -2249,7 +2249,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
     #[test]
     fn native_content_corpus_projects_exact_leased_character_and_root_module_occurrences() {
         let (_directory, store, lease) = native_content_projection_fixture();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
         for fixture in [
             include_str!("../../fixtures/native-content-export-v1/appended-charx-jpeg.json"),
             include_str!("../../fixtures/native-content-export-v1/json-card.json"),
@@ -2708,7 +2708,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             ),
         ]);
         let (source_connection, source_target) =
-            source_store.read_view(Some(&source_lease)).unwrap();
+            source_store.read_view(&source_lease).unwrap();
 
         let actual = create_projected_controlled(
             source_connection,
@@ -2843,7 +2843,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
     #[test]
     fn the_official_account_projection_omits_archived_characters() {
         let (_directory, store, _revision, lease) = archived_fixture();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
         let exported = create_projected_controlled_for_account(
             connection,
             &store.snapshots_dir,
@@ -2880,7 +2880,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
     fn empty_projection_map_is_byte_identical_to_the_ordinary_export() {
         let (_directory, store, _revision, lease) = projection_fixture(false);
         let ordinary = store.export_risu_save(&lease, false).unwrap();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
 
         let projected = create_projected_controlled(
             connection,
@@ -2905,7 +2905,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
     #[test]
     fn projected_publication_validates_the_vault_account_during_root_projection() {
         let (_directory, store, _revision, lease) = fixture();
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
 
         let mismatch = create_projected_controlled_for_account(
             connection,
@@ -2938,7 +2938,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
         store.replace_put_presets(&staging, &[]).unwrap();
         let revision = store.replace_commit(&staging, None).unwrap().revision;
         let lease = store.acquire_revision(revision).unwrap().lease;
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
         let exported = create_projected_controlled_for_account(
             connection,
             &store.snapshots_dir,
@@ -2964,7 +2964,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
         // Use a fresh lease to observe the synthetic pre-existing stored account.
         store.release_revision(&lease).unwrap();
         let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-        let (connection, target) = store.read_view(Some(&lease)).unwrap();
+        let (connection, target) = store.read_view(&lease).unwrap();
         let vault = json!({"id":"local-account", "token":"synthetic-vault-token"});
         for (omit, account) in [(false, None), (false, Some(&vault)), (true, Some(&vault))] {
             let exported = create(connection, &store.snapshots_dir, &target, &lease, omit, account).unwrap();

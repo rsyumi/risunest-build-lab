@@ -362,6 +362,9 @@ impl CheckpointSink {
     }
 }
 
+// A step that gave up because other writers kept the store says so. Any other failure names the step.
+fn interruption(error: &StoreError, step: &'static str) -> &'static str { if error.is_busy() { "store-busy" } else { step } }
+
 async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
     tokio::select! { biased;
         _ = cancel.cancelled() => Err(Failure::Cancelled),
@@ -391,8 +394,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             return execution;
         }
         Ok(_) => {}
-        Err(_) => {
-            let failure = descriptor("interrupted", Some("variables"), Some("preparation"));
+        Err(error) => {
+            let failure = descriptor("interrupted", Some(interruption(&error, "variables")), Some("preparation"));
             execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
@@ -454,7 +457,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         // No HTTP follows a failed or unacknowledged claim.
         Err(error) => {
-            let detail = if is_code(&error, "receive-pending") { "receive-pending" } else { "dispatch-claim" };
+            let detail = if is_code(&error, "receive-pending") { "receive-pending" } else { interruption(&error, "dispatch-claim") };
             let failure = descriptor("interrupted", Some(detail), Some("dispatch"));
             execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
@@ -661,8 +664,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                                 match marked {
                                     Ok(true) => {}
                                     Ok(false) => break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled)),
-                                    Err(_) => break transport::Delivery::new(&context, &mut sink).settle(Err(
-                                        super::provider_http::diagnostic("interrupted", Stage::Request, Some("stream-claim"), None, None))),
+                                    Err(error) => break transport::Delivery::new(&context, &mut sink).settle(Err(super::provider_http::diagnostic(
+                                        "interrupted", Stage::Request, Some(interruption(&error, "stream-claim")), None, None))),
                                 }
                                 // Make Stop durable before granting the plugin its first read credit.
                                 let first = Box::pin(plugin_transport::first_delta(&mut reply, &context)).await;
@@ -795,8 +798,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             }
             Ok(_) => TerminalDecision::Cancelled { reason: lifecycle.reason() },
             // A lost retry acknowledgement is never permission to send another request.
-            Err(_) => {
-                let failure = descriptor("interrupted", Some("retry-claim"), Some("dispatch"));
+            Err(error) => {
+                let failure = descriptor("interrupted", Some(interruption(&error, "retry-claim")), Some("dispatch"));
                 execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
                 TerminalDecision::Failed { failure }
             }
@@ -934,8 +937,8 @@ struct JournalFollowUps {
 impl FollowUps for JournalFollowUps {
     fn claim(&mut self) -> tools::Pending<'_, Result<bool, Failure>> {
         Box::pin(async move {
-            let interrupted = || super::provider_http::diagnostic("interrupted", Stage::Request, Some("follow-up-claim"), None, None);
-            let current = self.dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(interrupted)?;
+            let interrupted = |detail| super::provider_http::diagnostic("interrupted", Stage::Request, Some(detail), None, None);
+            let current = self.dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| interrupted("follow-up-claim"))?;
             let (owner, id, cancel) = (self.owner.clone(), self.lifecycle_id.clone(), self.cancel.clone());
             let claim = joined(self.receive.segment(&self.access, move |store, _| store.waiting_for_admission(|store| {
                 if cancel.is_cancelled() { return Ok(None); }
@@ -949,7 +952,7 @@ impl FollowUps for JournalFollowUps {
                 // A stop or a terminal decision was admitted first.
                 Ok(_) => Ok(false),
                 // A lost acknowledgement is never permission to send the request.
-                Err(_) => Err(interrupted()),
+                Err(error) => Err(interrupted(interruption(&error, "follow-up-claim"))),
             }
         })
     }

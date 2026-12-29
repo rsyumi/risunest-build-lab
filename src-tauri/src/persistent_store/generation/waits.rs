@@ -76,7 +76,7 @@ impl PersistentStore {
         let mut follows = None;
         let waited = self.generation_history_on_lease(target, |store, lease| {
             let written = fences.iter().map(|(unit, known)| {
-                let fence = unit_fence(store.read_view(Some(lease))?.0, unit, &target.character_id, &target.conversation_id)?;
+                let fence = unit_fence(store.read_view(lease)?.0, unit, &target.character_id, &target.conversation_id)?;
                 Ok((fence != *known).then(|| (unit.clone(), fence)))
             }).filter_map(StoreResult::transpose).collect::<StoreResult<Vec<RecordFence>>>()?;
             let (mut character, mut conversation) = (Vec::new(), vec!["scriptstate", "GLGlobalVariables", "note", "authorNotePreset"]);
@@ -104,7 +104,7 @@ impl PersistentStore {
             let foreign = record.joined.is_some() || fence.messages != record.fence.messages || fence.count != record.fence.count;
             let read = MessagesRead { messages: fence.messages, count: fence.count };
             let end = usize::try_from(read.count).map_err(|_| invalid("history-gap"))?;
-            if foreign && messages.is_some() && end > 0 { follows = reroll_read(store.read_view(Some(lease))?.0, &record, read.count)?; }
+            if foreign && messages.is_some() && end > 0 { follows = reroll_read(store.read_view(lease)?.0, &record, read.count)?; }
             let rows = match messages.filter(|wanted| foreign && wanted.start <= end && wanted.known.as_ref() != Some(&read)) {
                 Some(wanted) => match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, wanted.start..end,
                     wanted.whole, MAX_HISTORY_BYTES) {

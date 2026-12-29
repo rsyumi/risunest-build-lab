@@ -2,7 +2,7 @@
 //! large it is.
 
 use super::record_fields::{self, FieldValue};
-use super::{archive, query, PersistentStore, StoreResult};
+use super::{archive, query, PersistentStore, ReadTarget, StoreResult};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
 
@@ -18,9 +18,7 @@ impl PersistentStore {
     /// left out.
     pub(crate) fn read_named_fields(&self, record: FieldRecord<'_>, names: &[&str], lease: Option<&str>)
         -> StoreResult<Option<Map<String, Value>>> {
-        let (connection, target) = self.read_view(lease)?;
-        let generation = &target.generation;
-        query::one_snapshot(connection, || {
+        self.read_at(lease, |connection, ReadTarget { generation, .. }| {
             let owner = match record {
                 FieldRecord::Root => return query::read_root_fields(connection, generation, names).map(Some),
                 FieldRecord::Preset(id) => {
