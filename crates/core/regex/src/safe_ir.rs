@@ -504,7 +504,7 @@ pub struct SafeRegex {
     reader: OnceLock<Option<Reader>>,
     needle: Option<memmem::Finder<'static>>,
     cost: usize,
-    /// Past [`MAX_WIDE`]. The plan only takes over a search that the general engine does not end.
+    /// Past [`MAX_WIDE`]. The plan only takes over a search that the general engine does not end soon.
     slow: bool,
     global: bool,
     /// `^` or `$` under `m`.
@@ -561,6 +561,9 @@ pub enum Replaced {
 impl SafeRegex {
     /// An estimate of the heap that the plan holds once it has searched.
     pub(crate) fn heap_bytes(&self) -> usize { 2 * self.source.len() + program::heap_bytes(self.cost) }
+
+    /// The steps for each unit of a text that the general engine does in the time of a slow search here, `0` when it is not slow.
+    pub(crate) fn patience(&self) -> u64 { if self.slow { self.cost as u64 / 2 } else { 0 } }
 
     fn reader(&self) -> Option<&Reader> { self.reader.get_or_init(|| Reader::new(&self.source)).as_ref() }
 

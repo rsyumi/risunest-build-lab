@@ -4905,8 +4905,8 @@
     {
       "path": "crates/core/regex/src/engine.rs",
       "mode": "100644",
-      "bytes": 30958,
-      "sha256": "c0f87d157496d393ae47e3871ec9a3c0f86d8be5613ea474faa7e95d06b94b7a"
+      "bytes": 31052,
+      "sha256": "da94045cded3f0e819d6dc02a97e679b3f4162deda03dd075c8757a29b613b22"
     },
     {
       "path": "crates/core/regex/src/flags.rs",
@@ -4941,8 +4941,8 @@
     {
       "path": "crates/core/regex/src/safe_ir.rs",
       "mode": "100644",
-      "bytes": 33555,
-      "sha256": "0007333f10f69e9311f8569e632780617194b9eee8fdbb213824eead44666d66"
+      "bytes": 33786,
+      "sha256": "a45aec2b33ea2a5e81c13110315a14fc30bbb3871caa2c687d18cd1754c450a3"
     },
     {
       "path": "crates/core/regex/src/safe_ir/charset.rs",
@@ -4965,8 +4965,8 @@
     {
       "path": "crates/core/regex/src/safe_ir/tests.rs",
       "mode": "100644",
-      "bytes": 17087,
-      "sha256": "54d0cf518988bb5daa61a1469211579369511ece44120ee944e5844a4a4545ae"
+      "bytes": 17418,
+      "sha256": "7afd0c379ebeab8797764c323d032bbad3c52156f28b2d5e08d49279c40cc095"
     },
     {
       "path": "crates/core/regex/src/script.rs",

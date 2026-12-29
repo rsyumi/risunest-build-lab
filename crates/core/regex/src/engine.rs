@@ -49,7 +49,7 @@ const PULSE_STEPS: u64 = 4096;
 const STEPS_PER_WORK: u64 = 64;
 
 /// The steps for each unit of the input, and [`EXTRA_UNITS`] more, that a search takes on the general engine before the
-/// plan of its pattern takes over, which has to read the input as UTF-8 first. An ordinary search takes a few.
+/// plan of its pattern takes over, which has to read the input as UTF-8 first. An ordinary search takes a few. [`SafeRegex::patience`] can ask for more.
 const PATIENCE: u64 = 64;
 const EXTRA_UNITS: u64 = 1024;
 
@@ -221,7 +221,8 @@ impl CompiledPattern {
         // Under `u` an index between the two units of a character stands for that character.
         let last_index = if self.unicode && last_index > 0 && advance(input, last_index - 1, true) > last_index { last_index - 1 } else { last_index };
         if let Some(safe) = &self.safe {
-            let patient = MatchLimits { work_units: limits.work_units.min(PATIENCE * (input.len() as u64 + EXTRA_UNITS)), ..limits };
+            let steps = PATIENCE.max(safe.patience()) * (input.len() as u64 + EXTRA_UNITS);
+            let patient = MatchLimits { work_units: limits.work_units.min(steps), ..limits };
             match self.backtrack(input, last_index, patient, started, budget) {
                 Err(StageError::Limit(name)) if name == OUT_OF_MEMORY || (name == OUT_OF_STEPS && patient.work_units < limits.work_units) => {
                     if let Some(found) = Self::search_plan(safe, input, last_index, budget)? { return Ok(found); }

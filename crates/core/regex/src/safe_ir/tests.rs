@@ -125,6 +125,10 @@ fn a_replacement_that_the_general_engine_does_faster_is_left_to_it() {
     }
     assert_eq!(planned(&compile("[^]{400}", "g"), "ab", "-").as_deref(), Some("ab"));
     assert_eq!(planned(&compile("[^]{800}", "g"), "ab", "-"), None);
+    let limits = MatchLimits { work_units: 500_000, ..DEFAULT_MATCH_LIMITS };
+    let short = units(&"a".repeat(1_400));
+    assert_eq!(compile("[^]{1500}", "g").exec(&short, 0, limits, &budget()), Err(StageError::Limit("regex-work".into())));
+    assert_eq!(compile("(?:a+)+b", "g").exec(&short, 0, limits, &budget()), Ok(None));
     // Groups are read once more, which a long match has no gain from.
     let long = format!("<a>{}</a>", "b".repeat(80_000));
     assert_eq!(planned(&compile("<a>([^]*)</a>", "g"), &long, "-").as_deref(), Some("-"));
