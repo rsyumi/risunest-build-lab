@@ -20,10 +20,11 @@
     import { createNativeSyncBindingBridge } from 'src/ts/storage/sync/bindingNative'
     import { subscribeSyncBindingChanges } from 'src/ts/storage/sync/bindingChanges'
     import { isExternalLwwRunning, requestExternalLwwNow, subscribeExternalLwwCatchUp, subscribeExternalLwwFailures, supportsExternalLwwNewDevice, switchExternalLwwLibraryFormat } from 'src/ts/storage/sync/external/lwwProduction'
+    import { isShownBySyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
     import { externalErrorLabel, externalFormatCode, externalSyncFailureText, externalSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import BindingTargetSwitch from 'src/ts/storage/sync/BindingTargetSwitch.svelte'
-    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED } from 'src/ts/storage/sync/bindingFlow'
+    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED, SERVER_DISCONNECT_REQUIRED } from 'src/ts/storage/sync/bindingFlow'
     import { language } from 'src/lang'
     import { externalJobFixedOn, externalJobIsActive, externalJobIsPaused, externalJobProgress, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection, mergeExternalHistoryItems } from 'src/ts/storage/sync/external/connection'
     import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
@@ -134,7 +135,9 @@
             await refreshExternalStorageProductionState()
             error = ''
         } catch (reason) {
-            error = externalErrorKind(reason) === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected : externalErrorMessage(strings, reason)
+            const kind = externalErrorKind(reason)
+            error = kind === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected
+                : kind === SERVER_DISCONNECT_REQUIRED ? language.lwwSync.disconnectServerFirst : externalErrorMessage(strings, reason)
         }
         finally {
             await refresh(true)
@@ -145,10 +148,13 @@
     async function runSyncAction(connection: ExternalConnectionSummary, action: 'sync' | 'pause' | 'resume'): Promise<void> {
         busy = true
         activeAction = `${action}:${connection.id}`
+        error = ''
         const target = { kind: 'external', connectionId: connection.id } as const
         try { await (action === 'pause' ? pauseSync(target) : action === 'resume' ? resumeSync(target) : requestExternalLwwNow(connection.id)) }
-        // A pause from elsewhere ends a sync running here, which the badge already shows.
-        catch (reason) { if (!isSyncPaused(reason)) error = externalErrorMessage(strings, reason) }
+        catch (reason) {
+            // A pause from elsewhere ends a sync running here, which the badge already shows. The card shows a failed sync.
+            if (!isSyncPaused(reason) && !isShownBySyncStatus(reason)) error = externalErrorMessage(strings, reason)
+        }
         finally {
             await refresh(true)
             busy = false
@@ -160,13 +166,14 @@
         const choice = await alertCheckboxConfirm({ title: lww.formatSwitchTitle, description: lww.formatSwitchDescription, checkboxLabel: lww.formatSwitchAcknowledge, actionLabel: lww.formatSwitch, cancelLabel: strings.cancel, requireChecked: true })
         if (!choice.confirmed) return
         busy = true
+        error = ''
         try {
             // A library already above this app's level stops sync with its own guidance, which the sync attempt records.
             try { await switchExternalLwwLibraryFormat(connection.id) } catch (reason) {
                 if (externalFormatCode(reason) !== 'app-update-required') { error = lww.formatSwitchFailed; return }
             }
             await requestExternalLwwNow(connection.id)
-        } catch (reason) { error = externalErrorMessage(strings, reason) }
+        } catch (reason) { if (!isShownBySyncStatus(reason)) error = externalErrorMessage(strings, reason) }
         finally {
             await refresh(true)
             busy = false

@@ -441,7 +441,7 @@ impl PersistentStore {
         ))
     }
     pub(crate) fn portable_source_generation(&self, lease: &str) -> StoreResult<String> {
-        let (_, target) = self.read_view(Some(lease))?;
+        let (_, target) = self.read_view(lease)?;
         Ok(target.generation.clone())
     }
     pub(crate) fn capture_portable_units(&self, lease: &str, destination: &Connection, probe: &dyn CancellationProbe) -> StoreResult<super::external_capture::BackupDependencyInventory> {
@@ -556,7 +556,7 @@ impl PersistentStore {
         destination: &mut Connection,
         probe: &dyn CancellationProbe,
     ) -> StoreResult<Vec<RawTableDigest>> {
-        let (source, target) = self.read_view(Some(lease))?;
+        let (source, target) = self.read_view(lease)?;
         copy_generation(source, &target.generation, destination, probe)
     }
 
@@ -634,7 +634,7 @@ impl PersistentStore {
         super::portable_validation::validate_records(source, probe)?;
         let stage = self.replace_begin()?;
         let result = (|| -> StoreResult<()> {
-            let transaction = self.connection.transaction()?;
+            let transaction = crate::sqlite_open::write_transaction(&self.connection)?;
             let staging = stage.staging_id.as_str();
             let mut expected = Vec::with_capacity(TABLES.len());
             for table in TABLES {

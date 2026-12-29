@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/memory-embeddings.oracle.test.ts",
+  "fixtureSha256": "e4bc03c9d8062aba9b41adfaf1bbc9591e9f1f085f90a09c6b29c5b54958ad07",
+  "tsSourceSha256": {
+    "src/ts/process/memory/embeddingBatch.ts": "775e1a956541b2cd60e7dc8339ae3da26e9149c2d926b10b5bf164eeb40ef7a7",
+    "src/ts/process/memory/hypamemory.ts": "d57402e49605655f28f77b3b0acfd9ce0936b72f01436c56794d5482bfa58443",
+    "src/ts/process/memory/hypamemoryv2.ts": "10e09886a21da51a3a66254fed845cfb2bd3a3ea70b3bb9e78232215142de90b",
+    "src/ts/process/memory/contextualEmbedding.ts": "f6b32576b014c4648ed908013346c3f41b29cca121bc80e216dab646d085e21f"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "documents-openai3small-small",
+      "result": [
+        50,
+        3
+      ]
+    },
+    {
+      "id": "documents-openai3small-at-the-limit",
+      "result": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "documents-openai3small-multibyte",
+      "result": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": "documents-openai3small-oversized",
+      "result": [
+        1,
+        1,
+        50,
+        10
+      ]
+    },
+    {
+      "id": "documents-openai3small-isolated-surrogates",
+      "result": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "documents-openai3small-decomposed",
+      "result": [
+        18,
+        18,
+        4
+      ]
+    },
+    {
+      "id": "documents-minilm-oversized",
+      "result": [
+        50,
+        12
+      ]
+    },
+    {
+      "id": "documents-minilm-decomposed",
+      "result": [
+        40
+      ]
+    },
+    {
+      "id": "documents-voyagecontext3-multibyte",
+      "result": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": "documents-voyagecontext3-decomposed",
+      "result": [
+        29,
+        11
+      ]
+    },
+    {
+      "id": "documents-voyagecontext4-decomposed",
+      "result": [
+        7,
+        7,
+        7,
+        7,
+        7,
+        5
+      ]
+    },
+    {
+      "id": "chunks-openai3small-small",
+      "result": [
+        50,
+        3
+      ]
+    },
+    {
+      "id": "chunks-openai3small-at-the-limit",
+      "result": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "chunks-openai3small-multibyte",
+      "result": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": "chunks-openai3small-oversized",
+      "result": [
+        1,
+        1,
+        50,
+        10
+      ]
+    },
+    {
+      "id": "chunks-minilm-small",
+      "result": [
+        10,
+        10,
+        10,
+        10,
+        10,
+        3
+      ]
+    },
+    {
+      "id": "chunks-minilm-multibyte",
+      "result": [
+        4
+      ]
+    },
+    {
+      "id": "queries-openai3small-at-the-limit",
+      "result": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "queries-openai3small-oversized",
+      "result": [
+        1,
+        1,
+        50,
+        10
+      ]
+    },
+    {
+      "id": "queries-minilm-multibyte",
+      "result": [
+        4
+      ]
+    },
+    {
+      "id": "queries-voyagecontext3-small",
+      "result": [
+        50,
+        3
+      ]
+    },
+    {
+      "id": "queries-voyagecontext3-multibyte",
+      "result": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": "queries-voyagecontext3-decomposed",
+      "result": [
+        18,
+        18,
+        4
+      ]
+    },
+    {
+      "id": "queries-voyagecontext4-decomposed",
+      "result": [
+        7,
+        7,
+        4,
+        7,
+        7,
+        4,
+        4
+      ]
+    }
+  ]
+}
