@@ -114,7 +114,7 @@ impl PersistentStore {
             crate::asset_repository::coordinator::lock_repository_mutation()?;
         let (_, reader) = super::snapshot::acquire_revision(
             &self.database_path,
-            revision,
+            Some(revision),
             Arc::clone(&self.active_readers),
         )?;
         let inventory = self.active_readers.defer_asset_inventory();
@@ -212,7 +212,7 @@ impl PreparedContentCapture {
             return Err(missing_source("native capture spool path"));
         }
         let fingerprint = catalog.content_fingerprint(scope_id)?;
-        let tx = store.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&store.connection)?;
         let id = super::external_storage_state::register_capture(
             &tx,
             &self.capture_id,

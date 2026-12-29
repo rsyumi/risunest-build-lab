@@ -1,3 +1,5 @@
+import { leaveToSyncStatus } from './syncStatusFailure'
+
 export interface ServerSyncSchedulerDependencies {
     push(): Promise<void>
     pull(completeAvailable?: boolean): Promise<void>
@@ -29,6 +31,9 @@ export function serverSyncErrorCode(error: unknown): string {
     if ('message' in error && typeof error.message === 'string' && integrityCodes.includes(error.message)) return error.message
     return 'code' in error ? String(error.code) : ''
 }
+// A replacement registration or disconnect in Settings can resolve these failures.
+export const isServerSyncCredentialFailure = (error: unknown): boolean =>
+    ['unauthorized', 'invalid-device-token', 'server-epoch-changed', 'device-credential-unavailable'].includes(serverSyncErrorCode(error))
 // A pause stops work without failing it.
 const isCancellation = (error: unknown) => ['cancelled', 'sync-paused'].includes(serverSyncErrorCode(error)) || (typeof error === 'object' && !!error && 'name' in error && error.name === 'AbortError')
 export function isServerSyncUnavailable(error: unknown): boolean {
@@ -109,11 +114,14 @@ export function createServerSyncScheduler(dependencies: ServerSyncSchedulerDepen
     const blocks = (error: unknown) => (typeof error === 'object' && !!error && 'retryable' in error && error.retryable === false) || integrityCodes.includes(code(error))
     const fail = (error: unknown, lane?: Lane, epoch?: number) => {
         if (isCancellation(error)) return
+        leaveToSyncStatus(error)
         if (blocked && !clockCodes.includes(blockedCode) && !formatCodes.includes(blockedCode)) return
         // A check that cannot reach the server keeps the format stop it already reports.
         if (blocked && formatCodes.includes(blockedCode) && !blocks(error)) return
-        if (lane) failedLanes.add(lane)
-        else if (isServerSyncUnavailable(error)) failedLanes.add('pull')
+        // Work outside the lanes, such as the check of a manual sync, is made good by the next receive and send.
+        // A receive alone shows that the server answers again.
+        failedLanes.add(lane ?? 'pull')
+        if (!lane && !isServerSyncUnavailable(error)) failedLanes.add('push')
         // Each outage delay since the last success advanced the epoch, so a request begun in one of them was a retry.
         const retried = epoch !== undefined && epoch > outageEpoch - outageAttempt
         // Concurrent lane failures share one delay. Edits and foreground changes do not bypass it.

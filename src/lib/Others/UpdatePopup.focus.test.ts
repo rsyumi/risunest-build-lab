@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ cancel: vi.fn() }))
 vi.mock('src/ts/update/controller', () => ({ applyAppUpdate: vi.fn(), cancelAppUpdateDownload: mocks.cancel, dismissAppUpdate: vi.fn(), skipAppUpdate: vi.fn() }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => ({ language: 'en' }) }))
 vi.mock('src/ts/globalApi.svelte', () => ({ openURL: vi.fn() }))
+vi.mock('src/ts/text/textService', () => ({ renderReleaseNotes: async () => '' }))
 vi.mock('@tauri-apps/plugin-process', () => ({ exit: vi.fn() }))
 import { language } from 'src/lang'
 import UpdatePopup from './UpdatePopup.svelte'
