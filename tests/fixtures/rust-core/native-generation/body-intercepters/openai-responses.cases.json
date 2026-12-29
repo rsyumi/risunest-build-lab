@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "response-api", "reply": "response" },
+    { "id": "response-api-unchanged", "reply": "response", "chain": ["falsy", "throw"] },
+    { "id": "response-api-streaming", "reply": "stream", "streaming": true }
+  ]
+}

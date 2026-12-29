@@ -2451,7 +2451,9 @@ interface RisuaiPluginAPI {
     onUnload(func: () => void | Promise<void>): Promise<void>;
 
     /**
-     * Gets the fetch logs
+     * Gets the fetch logs. In the app these are the chat requests in the network log,
+     * so the array is empty while the user keeps network recording off.
+     * The bodies of Vertex AI and Amazon Bedrock requests are empty there.
      * @returns Array of fetch log entries or null if consent not given
     */
     getFetchLogs(): Promise<{

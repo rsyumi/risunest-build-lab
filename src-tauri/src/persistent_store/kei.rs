@@ -1141,7 +1141,7 @@ mod tests {
         ]).unwrap();
         let revision = store.replace_commit(&staging, None).unwrap().revision;
         store.archive_character("archived", revision, 1).unwrap();
-        let generation = store.read_view(None).unwrap().1.generation;
+        let generation = store.library_identity().unwrap();
         for (owner, key, value) in [("a", "shared", "left"), ("b", "shared", "right"), ("a", "unique", "kept")] {
             let serialized = serde_json::to_string(value).unwrap();
             store.connection.execute("INSERT INTO plugin_storage(generation,owner,storage_key,value,byte_size,ordinal,assigned_at) VALUES (?1,?2,?3,?4,?5,0,NULL)",
@@ -1617,7 +1617,7 @@ mod tests {
     #[test]
     fn kei_payload_uses_only_the_explicit_vault_account_and_leaves_stored_accounts_inert() {
         let (_directory, mut store, _source_lease) = open_store_with_fixture();
-        let generation = store.read_view(None).unwrap().1.generation;
+        let generation = store.library_identity().unwrap();
         super::super::tests::put_root_field(&mut store, "account", &json!({"id":"foreign-account", "token":"inert-stored-token"}));
         let stored = super::super::query::root_text(&store.connection, &generation).unwrap().unwrap();
 

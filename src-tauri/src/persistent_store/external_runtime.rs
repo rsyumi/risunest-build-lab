@@ -136,7 +136,7 @@ impl PersistentStore {
         &mut self,
         intent: &jobs::PinHistoryIntent<'_>,
     ) -> StoreResult<()> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         jobs::prepare_pin_history(&tx, intent)?;
         tx.commit()?;
         Ok(())
@@ -146,7 +146,7 @@ impl PersistentStore {
         job: &str,
         observation: &str,
     ) -> StoreResult<()> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         jobs::finish_pin_history(&tx, job, observation)?;
         tx.commit()?;
         Ok(())
@@ -170,13 +170,13 @@ impl PersistentStore {
         epoch: &str,
         target: &sync_selection::SyncTarget,
     ) -> StoreResult<sync_selection::Selection> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let selected = sync_selection::select(&tx, epoch, target)?;
         tx.commit()?;
         Ok(selected)
     }
     pub(crate) fn external_set_paused(&mut self, epoch: &str, paused: bool) -> StoreResult<sync_selection::Selection> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let selected = sync_selection::set_paused(&tx, epoch, paused)?;
         tx.commit()?;
         Ok(selected)
@@ -249,7 +249,7 @@ impl PersistentStore {
         capture: &str,
         point: &str,
     ) -> StoreResult<()> {
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         jobs::prepare_backup(&tx, id, connection, repository, capture, point)?;
         tx.commit()?;
         Ok(())
@@ -311,7 +311,7 @@ impl PersistentStore {
         if point.is_empty() || snapshot.is_empty() || observation.is_empty() {
             return Err(invalid("Missing confirmed backup point"));
         }
-        let tx = self.connection.transaction()?;
+        let tx = crate::sqlite_open::write_transaction(&self.connection)?;
         let (connection,repository,identity,expected,phase): (String,String,String,String,String) = tx.query_row(
             "SELECT connection_id,repository_id,identity,commit_id,phase FROM external_storage_jobs WHERE id=?1 AND role='backup'",[job],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
