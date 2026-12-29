@@ -940,6 +940,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         ("plugin", "idle", "One, (edited)", "One, two."),
         ("plugin", "running", "One, (edited)", "One, two."),
         ("plugin", "last", "One, (edited)", "One, two."),
+        ("plugin", "repeated", "One, (edited)", "One, two."),
         ("busy", "beyond", "One, (edited)", "One, two. three. (edited)"),
         ("late", "beyond", "One, (edited)", "One, two. three."),
         ("plugin", "beyond", "One, (edited)", "One, two. three."),
@@ -990,7 +991,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         first.await.unwrap();
         let (seen, _, _) = live.checkpoint_snapshot().unwrap();
         second.notify_one();
-        if at == "running" || beyond { drop(read(1)); } else { live.wait_for_unread().await; }
+        if matches!(at, "running" | "repeated") || beyond { drop(read(1)); } else { live.wait_for_unread().await; }
         if at == "last" { last.notify_one(); }
         if matches!(at, "idle" | "returned" | "ended") {
             // This is also what a restart finds, should the app die here.
@@ -1009,6 +1010,12 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
             "running" | "last" | "beyond" | "saved" if plugin => { next_call(&port, consumer, &mut None).await; }
+            // The end brings no text besides the one that the listener works on.
+            "repeated" => {
+                next_call(&port, consumer, &mut None).await;
+                last.notify_one();
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
             "running" | "last" | "beyond" => live.wait_for_kept().await,
             _ => {}
         }
@@ -1024,7 +1031,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
         });
         let pressed = std::time::Instant::now();
         let stop = tokio::spawn(commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(shown)));
-        if !matches!(at, "last" | "ended") { server.stream_closed().await; }
+        if !matches!(at, "last" | "ended" | "repeated") { server.stream_closed().await; }
         if (handler, at, shown) == ("late", "unread", false) { assert!(!stop.is_finished(), "the provider is left before the listener ends"); }
         stop.await.unwrap().unwrap();
         if plugin {

@@ -8,7 +8,6 @@ pub(crate) mod hypa;
 pub(crate) use hypa::native_cache_tests::{active_cache_segments, allocation_observer, composition_cache};
 
 use super::archive::ArchivePreview;
-use super::conflict_copy::{self, ConflictCopyRequest, ConflictCopyResult, CopyConflict, CopySource};
 use super::asset_alias_orphans::{OrphanAliasScope, OWNED_ASSET_KEY_PREFIX};
 use super::device_store::plugin_values::{
     PluginDeviceHydration, PluginDeviceListItem, PluginDeviceMutation, PluginDeviceRead, PluginDeviceRange,
@@ -1109,7 +1108,7 @@ fn with_store_admission<T>(
             crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
         };
         if admit(store)? {
-            let result = operation(store);
+            let result = store.waiting_for_late_commit(operation);
             observe(store);
             return result;
         }
@@ -2073,7 +2072,7 @@ fn with_store_between_commits<T, E: From<StoreError>>(
     loop {
         check()?;
         match with_store_mutex_admitted(state, permit, &step) {
-            Err(StoreError::CommitBusy) if backoff.pause() => {}
+            Err(error) if error.is_busy() && backoff.pause() => {}
             result => return Ok(result?),
         }
     }
@@ -2209,126 +2208,6 @@ pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<
         message: format!("renderer document mutex poisoned: {error}"),
     })?;
     Ok(documents.current.clone())
-}
-
-fn owns_copy_lease(store: &PersistentStore, document: Option<&str>, lease: &str) -> bool {
-    document.is_some() && store.revision_leases.get(lease).and_then(|reader| reader.owner.as_deref()) == document
-}
-
-fn require_copy_leases(store: &PersistentStore, document: Option<&str>, request: &ConflictCopyRequest) -> StoreResult<()> {
-    if !owns_copy_lease(store, document, &request.source.lease) {
-        return Err(conflict_copy::conflict(CopyConflict::SourceHistory));
-    }
-    let witnesses = request.introduced_asset_bindings.iter().map(|proof| &proof.witness_lease)
-        .chain(request.introduced_owner_head.iter().map(|head| &head.witness_lease));
-    for lease in witnesses {
-        if !owns_copy_lease(store, document, lease) {
-            return Err(conflict_copy::conflict(CopyConflict::AssetBinding));
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub(crate) async fn pds_read_conflict_copy_source(
-    app: AppHandle, lease: String, character_id: String, conversation_id: String,
-) -> Result<CopySource, StoreError> {
-    read_conflict_copy_source(app, lease, character_id, conversation_id).await
-}
-
-pub(super) async fn read_conflict_copy_source<R: tauri::Runtime>(
-    app: AppHandle<R>, lease: String, character_id: String, conversation_id: String,
-) -> Result<CopySource, StoreError> {
-    conflict_copy_read(app, "pds_read_conflict_copy_source", lease, move |store, _, lease| {
-        store.read_conflict_copy_source(lease, &character_id, &conversation_id)
-    }).await
-}
-
-#[tauri::command]
-pub(crate) async fn pds_verify_conflict_copy_target(
-    app: AppHandle, lease: String, request: ConflictCopyRequest,
-) -> Result<(), StoreError> {
-    verify_conflict_copy_target(app, lease, request).await
-}
-
-pub(super) async fn verify_conflict_copy_target<R: tauri::Runtime>(
-    app: AppHandle<R>, lease: String, request: ConflictCopyRequest,
-) -> Result<(), StoreError> {
-    conflict_copy_read(app, "pds_verify_conflict_copy_target", lease, move |store, document, lease| {
-        require_copy_leases(store, document, &request)?;
-        store.verify_conflict_copy_target(lease, &request)
-    }).await
-}
-
-async fn conflict_copy_read<R: tauri::Runtime, T: Send + 'static>(
-    app: AppHandle<R>, command: &'static str, lease: String,
-    read: impl FnOnce(&PersistentStore, Option<&str>, &str) -> StoreResult<T> + Send + 'static,
-) -> Result<T, StoreError> {
-    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch()?;
-    archive_operation(app, command, move |state| {
-        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
-        with_store_mutex_admitted(state, &permit, |store| {
-            let document = copy_document(state)?;
-            if !owns_copy_lease(store, document.as_deref(), &lease) {
-                return Err(StoreError::SnapshotReleased);
-            }
-            read(store, document.as_deref(), &lease)
-        })
-    }).await
-}
-
-async fn conflict_copy_operation<R: tauri::Runtime, T: Send + 'static>(
-    app: AppHandle<R>, command: &'static str, operation_id: String,
-    run: impl FnOnce(&mut PersistentStore, Option<&str>, &dyn Fn() -> bool, &Arc<AtomicBool>) -> StoreResult<T> + Send + 'static,
-) -> Result<T, StoreError> {
-    let state = app.state::<PersistentStoreState>();
-    let epoch = state.renderer_dispatch_epoch()?;
-    // Register before queuing the worker so cancellation also covers the wait.
-    let operation = state.begin_archive_operation(operation_id)?;
-    let cancelled = Arc::clone(&operation.cancelled);
-    archive_operation(app.clone(), command, move |state| {
-        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
-        state.cancel_on_renderer_maintenance(&cancelled)?;
-        // Keep the renderer's readers. Only the copy itself may recover intents, after receipt lookup.
-        with_store_admission(state, &permit, |_| Ok(true), |store| {
-            let document = copy_document(state)?;
-            let check = || cancelled.load(Ordering::Acquire)
-                || document.as_deref().is_some_and(|owner| state.is_replaced_document(owner));
-            run(store, document.as_deref(), &check, &cancelled)
-        })
-    }).await
-}
-
-#[tauri::command]
-pub(crate) async fn pds_hydrate_conflict_copy(
-    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
-) -> Result<(), StoreError> {
-    hydrate_conflict_copy(app, request, operation_id).await
-}
-
-pub(super) async fn hydrate_conflict_copy<R: tauri::Runtime>(
-    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
-) -> Result<(), StoreError> {
-    conflict_copy_operation(app, "pds_hydrate_conflict_copy", operation_id, move |store, document, check, cancelled| {
-        require_copy_leases(store, document, &request)?;
-        store.validate_conflict_copy_hydration(&request, check)?;
-        store.hydrate_conflict_copy(&request, check, Some(Arc::clone(cancelled)))
-    }).await
-}
-
-#[tauri::command]
-pub(crate) async fn pds_copy_conflicted_conversation(
-    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
-) -> Result<ConflictCopyResult, StoreError> {
-    copy_conflicted_conversation(app, request, operation_id).await
-}
-
-pub(super) async fn copy_conflicted_conversation<R: tauri::Runtime>(
-    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
-) -> Result<ConflictCopyResult, StoreError> {
-    conflict_copy_operation(app, "pds_copy_conflicted_conversation", operation_id, move |store, document, check, _| {
-        store.copy_conflicted_conversation_checked(&request, check, |store| require_copy_leases(store, document, &request))
-    }).await
 }
 
 #[tauri::command(async)]
@@ -2974,7 +2853,7 @@ fn delete_preserved_sources(
 ) -> StoreResult<()> {
     // Backups read the preserved sources and restores write them while they hold the library.
     let _permit = admission
-        .map(|admission| admission.file(true).map_err(|_| StoreError::AssetInventoryBusy))
+        .map(|admission| admission.exclusive_after_sweep().map_err(|_| StoreError::AssetInventoryBusy))
         .transpose()?;
     let repository = with_library_root(state, &data_root, |root| Ok(root.to_path_buf()))?;
     crate::portable_backup::remove_set_aside_preserved_sources(&repository)?;
@@ -4035,6 +3914,15 @@ mod tests {
         assert!(waited >= Duration::from_millis(50));
         assert_eq!(committed.unwrap().revision, 1);
 
+        // Another commit that begins once the command was let in ends before the command writes.
+        let state = app.state::<PersistentStoreState>();
+        let committed = with_store_mutex_mut(&state, |store| {
+            let admission = holder.acquire_intent_admission()?;
+            super::super::lww::ON_ADMISSION_CONTENTION.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(admission))));
+            store.commit(&WorkingSetCommit { expected_revision: 1, root: Some(json!({"username": "late"})), ..Default::default() })
+        });
+        assert_eq!(committed.unwrap().revision, 2);
+
         let bounded = PersistentStoreState {
             admission_wait: wait(Duration::from_millis(150)),
             ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
@@ -4044,15 +3932,14 @@ mod tests {
         assert!(matches!(with_store_mutex_mut(&bounded, |store| store.revision()), Err(StoreError::CommitBusy)));
         assert!(started.elapsed() >= Duration::from_millis(150));
         drop(admission);
-        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 1);
+        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 2);
 
-        let state = app.state::<PersistentStoreState>();
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("BEGIN").unwrap();
         let started = Instant::now();
-        assert!(matches!(pds_acquire_revision(app.state(), Some(1), None), Err(StoreError::CommitBusy)));
+        assert!(matches!(pds_acquire_revision(app.state(), Some(2), None), Err(StoreError::CommitBusy)));
         assert!(started.elapsed() < Duration::from_secs(1), "an open transaction on this connection is not waited for");
         state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("ROLLBACK").unwrap();
-        pds_acquire_revision(app.state(), Some(1), None).unwrap();
+        pds_acquire_revision(app.state(), Some(2), None).unwrap();
     }
 
     #[test]
@@ -5747,8 +5634,11 @@ mod tests {
         let job = admission.file(false).unwrap();
         assert_eq!(delete_preserved_sources(Some(&admission), &state, unused), Err(StoreError::AssetInventoryBusy));
         assert_eq!(preserved_sources_usage(&state, unused).unwrap(), 1792);
-        drop(job);
-        delete_preserved_sources(Some(&admission), &state, unused).unwrap();
+        // A sweep of stored messages ends soon.
+        std::thread::scope(|scope| {
+            scope.spawn(move || { std::thread::sleep(std::time::Duration::from_millis(50)); drop(job); });
+            delete_preserved_sources(Some(&admission), &state, unused)
+        }).unwrap();
         assert_eq!(preserved_sources_usage(&state, unused).unwrap(), 0);
         assert!(!directory.path().join("source-preservation").exists());
         assert!(!leftover.exists());

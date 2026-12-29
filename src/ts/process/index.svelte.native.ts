@@ -834,12 +834,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 return true
             }
             // Check the preset on entry to the paused queue. Later edits cannot revoke an executing owner.
-            let entering = true
-            const isPreparationTargetCurrent = () => {
+            const isPreparationTargetCurrent = (entering = false) => {
                 if (nativeReroll?.page?.departure.aborted) return false
-                if (!entering) return arg.preview || arg.previewPrompt ? current() : isTargetCurrent()
-                entering = false
-                return preparedPreset()
+                if (entering) return preparedPreset()
+                return arg.preview || arg.previewPrompt ? current() : isTargetCurrent()
             }
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...admission, fallback: 'native-preset-unavailable' })

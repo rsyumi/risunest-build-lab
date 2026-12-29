@@ -19,11 +19,11 @@ import { createCatalogCharacterStub, createCatalogPresetWorkingSet, isCatalogCha
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import type { Chat, Database, Message, character } from './database.svelte'
 import type { ConversationSummary, LwwApplyResult, LwwStageReceive, PersistentDataStore, PersistentRevisionLease, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
+import { nativeReceiveEvidence } from './nativeReceive.testSupport'
 import { createLeaseStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { planConversationInsertPages } from './conversationInsertPages'
 import { PluginDeviceKeyspace } from '../plugins/pluginDeviceKeyspace'
-import { ActiveConversationSession } from './activeConversationSession'
 
 async function harness() {
     const database = structuredClone(fixtureDatabase)
@@ -139,40 +139,6 @@ describe('LWW renderer save path', () => {
         expect(invalidated).toHaveBeenCalledWith('synthetic')
         expect(await keyspace.getItem('string', 'key')).toBe('received')
         expect(reload).not.toHaveBeenCalled()
-    })
-
-    it('captures only the chosen local conversation and detects later edits without consuming them', async () => {
-        const { database, coordinator } = await harness()
-        const owner = database.characters[0]
-        const chat = owner.chats[0]
-        owner.name = 'Local owner name'
-        chat.note = 'Captured local note'
-        const session = new ActiveConversationSession({ characterId: owner.chaId, conversationId: chat.id!, conversation: chat,
-            storeRevision: coordinator.revision, onMutation: event => coordinator.recordActiveConversationMutation(event) })
-        session.append({ role: 'user', data: 'Captured local message' })
-        const captured = coordinator.captureReceiveConversationEdits(owner.chaId, chat.id!, coordinator.revision)
-        expect(captured.characterFields).toContainEqual({ type: 'set', field: 'name', value: 'Local owner name' })
-        expect(captured.conversationFields).toContainEqual({ type: 'set', field: 'note', value: 'Captured local note' })
-        expect(captured.ranges.flatMap(range => range.messages)).toContainEqual({ role: 'user', data: 'Captured local message' })
-        expect(captured.isCurrent()).toBe(true)
-        const other = { ...structuredClone(chat), id: 'other-local-chat', note: 'Unrelated local edit' }
-        owner.chats.push(other)
-        expect(captured.isCurrent()).toBe(true)
-        const beforeTransient = structuredClone(chat.message)
-        session.append({ role: 'char', data: 'Transient suffix' })
-        session.replaceRange(session.positionAt(chat.message.length - 1), 1, [])
-        expect(chat.message).toEqual(beforeTransient)
-        expect(captured.isCurrent()).toBe(false)
-        expect(() => captured.assertPrefixCurrent()).not.toThrow()
-        chat.note = 'Later local note'
-        session.append({ role: 'char', data: 'Later local message' })
-        expect(captured.isCurrent()).toBe(false)
-        expect(() => captured.assertPrefixCurrent()).not.toThrow()
-        expect(captured.conversationFields).toContainEqual({ type: 'set', field: 'note', value: 'Captured local note' })
-        expect(captured.ranges.flatMap(range => range.messages)).not.toContainEqual({ role: 'char', data: 'Later local message' })
-        expect(owner.chats).toContain(other)
-        expect(chat.note).toBe('Later local note')
-        coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, new Error('Synthetic retained receive conflict'))
     })
 
     it('stores every page of a newly added character with its final conversation order', async () => {
@@ -1169,6 +1135,51 @@ describe('LWW renderer save path', () => {
                 return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
             })
             await expect(h.start()).rejects.toThrow(PersistentMutationFencedError)
+        })
+
+        it('starts beside another failure that needs the refresh, and pauses no longer when the native drain after it takes nothing over', async () => {
+            const h = await startupRuntime(async () => { throw new Error('Unexpected drain in one call') })
+            let failing = true
+            Object.assign(h.store, {
+                readNativeReceiveEvidence: async (lease: PersistentRevisionLease) => nativeReceiveEvidence(lease.revision),
+                nativeReceive: {
+                    recover: async () => {
+                        if (failing) h.runtime.markCommittedWorkingSetRefreshRequired(h.runtime.revision, new Error('synthetic failure beside the drain'))
+                        failing = false
+                        return []
+                    },
+                    prepare: async () => { throw new Error('synthetic drain failure') },
+                },
+            })
+            await expect(h.start()).resolves.toBeUndefined()
+            expect(h.runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+            await expect(h.runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+            expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            expect(() => h.runtime.assertPersistentMutationAllowed()).not.toThrow()
+        })
+
+        it('starts beside a replacement that is asked for meanwhile, and drains once it is done', async () => {
+            const h = await startupRuntime(async () => { throw new Error('Unexpected drain in one call') })
+            let replacement: ReturnType<PersistentDataRuntime['acquireDestructiveReplacementFence']> | undefined
+            const prepare = vi.fn(async () => { throw new Error('synthetic drain failure') })
+            Object.assign(h.store, {
+                readNativeReceiveEvidence: async (lease: PersistentRevisionLease) => nativeReceiveEvidence(lease.revision),
+                nativeReceive: {
+                    recover: async () => {
+                        if (!replacement) {
+                            const token = await h.runtime.capturePersistentMutationToken('replacement')
+                            replacement = h.runtime.acquireDestructiveReplacementFence(token)
+                        }
+                        return []
+                    },
+                    prepare,
+                },
+            })
+            await expect(h.start()).resolves.toBeUndefined()
+            expect(prepare).not.toHaveBeenCalled();
+            (await replacement!).release()
+            await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+            expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
         })
 
         it('requires the refresh again when the retry drain fails', async () => {

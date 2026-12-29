@@ -2678,10 +2678,13 @@ impl NativeFileJobState {
             && matches!(task.kind(), JobKind::RestorePortableBackup | JobKind::RestoreBlockRisuSave
                 | JobKind::RestoreLegacyLocalBackup | JobKind::RestoreOfficialAccountSnapshot
                 | JobKind::RestoreNativeSnapshot);
+        // A sweep refuses only the exclusive claim.
         let admission = if upstream_staging {
             self.admission.staging()
+        } else if exclusive {
+            self.admission.exclusive_after_sweep()
         } else {
-            self.admission.file(exclusive)
+            self.admission.file(false)
         }.map_err(|code| NativeJobError::new(code, "Another library operation is running"))?;
         let admission = Arc::new(Mutex::new(Some(admission)));
         if let NativeFileJobTask::ExportRawRecovery { app, .. } = &task {
@@ -3282,8 +3285,8 @@ impl NativeFileJobState {
         job_id: &str,
         expected_revision: Option<i64>,
     ) -> Result<FinalizeOutcome, NativeJobError> {
-        self.registry
-            .finalize(job_id, expected_revision)
+        // Each attempt asks the job, so a job that ends meanwhile ends the wait.
+        admission::claim_after_sweep(|error: &String| error == "library-operation-busy", || self.registry.finalize(job_id, expected_revision))
             .map_err(|error| {
                 let code = if error == "library-operation-busy" {
                     "library-operation-busy"
@@ -4095,7 +4098,7 @@ pub(crate) fn native_file_job_start(
     state: State<'_, NativeFileJobState>,
     request: NativeFileJobStartRequest,
 ) -> Result<NativeFileJobStarted, NativeJobError> {
-    logged("native_file_job_start", state.start(request, app, &webview))
+    logged("native_file_job_start", crate::async_worker::blocking(|| state.start(request, app, &webview)))
 }
 
 #[tauri::command(async)]
@@ -4392,7 +4395,7 @@ pub(crate) fn native_file_job_finalize(
     job_id: String,
     expected_revision: Option<i64>,
 ) -> Result<FinalizeOutcome, NativeJobError> {
-    logged("native_file_job_finalize", state.finalize(&job_id, expected_revision))
+    logged("native_file_job_finalize", crate::async_worker::blocking(|| state.finalize(&job_id, expected_revision)))
 }
 
 #[tauri::command(async)]
@@ -8813,10 +8816,13 @@ mod tests {
         assert_eq!(job.status().state, JobState::WaitingForInput);
         assert_eq!(job.activation_expected_revision().unwrap(), None);
         drop(receive);
-        assert_eq!(
-            registry.finalize(&job.id(), Some(9)).unwrap(),
-            FinalizeOutcome::Requested
-        );
+        // A sweep of stored messages ends soon, so the finalization waits for it.
+        let sweep = admission.file(false).unwrap();
+        let finalized = std::thread::scope(|scope| {
+            scope.spawn(move || { std::thread::sleep(Duration::from_millis(50)); drop(sweep); });
+            state.finalize(&job.id(), Some(9))
+        });
+        assert_eq!(finalized.unwrap(), FinalizeOutcome::Requested);
         // Losing the renderer's response neither releases admission nor activates twice.
         assert!(admission.server().is_err());
         assert_eq!(
@@ -8883,8 +8889,10 @@ mod tests {
 
     #[test]
     fn upstream_cancelled_staging_releases_worker_permit_without_finalizing() {
-        let registry = Arc::new(JobRegistry::default());
-        let admission = Arc::new(admission::Admission::default());
+        let directory = TempDir::new().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let registry = Arc::clone(&state.registry);
+        let admission = Arc::clone(&state.admission);
         let permit = Arc::new(Mutex::new(Some(admission.staging().unwrap())));
         let job = registry
             .create_with_context(JobKind::RestoreBlockRisuSave, Some(3), Vec::new())
@@ -8897,10 +8905,16 @@ mod tests {
         while job.status().state != JobState::WaitingForInput {
             std::thread::yield_now();
         }
-        assert_eq!(
-            registry.cancel(&job.id()).unwrap(),
-            CancelOutcome::Requested
-        );
+        // A finalization that waits for a sweep ends with the job.
+        let sweep = admission.file(false).unwrap();
+        let finalized = std::thread::scope(|scope| {
+            let finalizing = scope.spawn(|| state.finalize(&job.id(), Some(9)));
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(registry.cancel(&job.id()).unwrap(), CancelOutcome::Requested);
+            finalizing.join().unwrap()
+        });
+        assert_eq!(finalized.unwrap(), FinalizeOutcome::TooEarly);
+        drop(sweep);
         assert!(waited.join().unwrap().is_err());
         job.finish_failure("cancelled", "Synthetic cancellation")
             .unwrap();

@@ -456,6 +456,83 @@ describe('runNativeInput with editinput plugin handlers', () => {
         expect(saved.message.map(message => message.data)).toEqual(['m1 row', 'Edited.', 'hello User'])
     })
 
+    it.each(['refused', 'open'] as const)('runs the trigger and the handlers of a press once beside a writer that outlasts several tries (%s commit)', async left => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        const invoke = native.invoke.getMockImplementation()!
+        const refusals: Record<string, number> = { trigger: 3, chained: 3 }
+        const settled = new Set<string>()
+        const committed: string[] = []
+        native.invoke.mockImplementation(async (command, args) => {
+            const request = args.request as InputRequest | undefined
+            const phase = request?.phase as string
+            if (!request || !(phase in refusals)) return invoke(command, args)
+            // The next call of a request settles that its refused commit stored nothing.
+            if (settled.has(request.requestId)) return { kind: 'stale', reason: 'revision' }
+            if (refusals[phase]-- > 0) {
+                if (left === 'refused') settled.add(request.requestId)
+                throw { code: 'commit-busy', message: 'previous commit is still finishing' }
+            }
+            committed.push(phase)
+            return phase === 'trigger' ? commitTrigger(store, request) : commitInput(store, request)
+        })
+        // The save in front of the handlers is refused as well.
+        const commit = store.commit.bind(store)
+        let saves = 0
+        vi.spyOn(store, 'commit').mockImplementation(async input => {
+            if (saves-- > 0) throw Object.assign(new Error('database is locked'), { code: 'store-error' })
+            return commit(input)
+        })
+        const adopt = runtime.adoptNativeScriptCommitInQueue.bind(runtime)
+        vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue').mockImplementationOnce(async (...commitArgs) => {
+            const revision = await adopt(...commitArgs)
+            getDatabase().globalNote = 'Edited beside the press'
+            runtime.markPersistentDataDirty(1)
+            saves = 2
+            return revision
+        })
+        const handled: string[] = []
+        pluginV2.editinput.add(text => { handled.push(text); return text })
+
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(handled).toEqual(['hello {{user}}'])
+        expect(committed).toEqual(['trigger', 'chained'])
+        for (const phase of ['trigger', 'chained']) {
+            expect(new Set(inputRequests().filter(request => request.phase === phase).map(request => request.requestId)).size).toBe(left === 'open' ? 1 : 4)
+        }
+        const saved = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
+        expect(saved.message.map(message => message.data)).toEqual(['m1 row', 'Edited.', 'hello User'])
+        expect((await store.readRoot()).value.globalNote).toBe('Edited beside the press')
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it.each((['refused', 'open'] as const).flatMap(left => (['Stop', 'the limit'] as const).map(end => ({ left, end }))),
+    )('ends the wait of a question at $end and asks for a refresh only while its commit is $left', async ({ left, end }) => {
+        const { store, runtime } = await inputRuntime()
+        const before = runtime.revision
+        const controller = new AbortController()
+        const settled = new Set<string>()
+        let refusals = 0
+        native.invoke.mockImplementation(async (_command, { request }) => {
+            if (settled.has(request.requestId)) return { kind: 'stale', reason: 'revision' }
+            if (left === 'refused') settled.add(request.requestId)
+            if (++refusals === 3) {
+                if (end === 'Stop') controller.abort()
+                else {
+                    const late = performance.now() + 30_000
+                    vi.spyOn(performance, 'now').mockReturnValue(late)
+                }
+            }
+            throw { code: 'commit-busy', message: 'previous commit is still finishing' }
+        })
+
+        await expect(runNativeInput(runtime, { ...SUBMIT, stopped: () => controller.signal.aborted })).resolves.toEqual({
+            kind: 'ended', stored: false, message: end === 'Stop' ? null : language.risuNest.nativeGeneration.storeBusy })
+        expect(refusals).toBe(3)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBe(left === 'open' ? before : null)
+        expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message).toHaveLength(2)
+    })
+
     it('keeps empty Lua text and reports the listener error before plugins without a trigger commit', async () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)

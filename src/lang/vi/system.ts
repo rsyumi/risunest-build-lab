@@ -178,22 +178,13 @@ export const system = {
         requestHeader: "Không thể gửi tin nhắn vì tiêu đề yêu cầu có tên hoặc giá trị không thể gửi.",
         interaction: "Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.",
         receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
+        storeBusy: "Không thể tạo phản hồi vì dữ liệu khác vẫn đang được lưu. Hãy thử lại sau ít phút. Nếu vẫn không được, vui lòng khởi động lại ứng dụng.",
         replyLimit: "Không thể xử lý hết phản hồi vì phản hồi vượt quá giới hạn mà ứng dụng có thể xử lý.",
         replyNotStored: "Không thể lưu phản hồi. Hãy kiểm tra dung lượng lưu trữ rồi khởi động lại ứng dụng. Phản hồi sẽ được lưu sau khi khởi động lại.",
     },
     displayRecovery: {
         notice: "Đã tắt “Sửa đổi hiển thị” và mở cuộc trò chuyện.",
         turnBackOn: "Bật lại",
-    },
-    receiveConflict: {
-        title: "Thay đổi cuộc trò chuyện chưa được lưu",
-        unsaved: "Các thay đổi của cuộc trò chuyện này chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
-        archived: "Nhân vật này đã được lưu trữ. Các thay đổi của cuộc trò chuyện đang mở chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
-        copyHelp: "Lưu cuộc trò chuyện chưa được lưu thành nhân vật và cuộc trò chuyện mới.",
-        saveCopy: "Lưu thành nhân vật mới",
-        discard: "Bỏ thay đổi",
-        discardConfirm: "Bỏ các thay đổi chưa lưu của cuộc trò chuyện và tải dữ liệu hiện tại?",
-        failed: "Không thể hoàn tất thao tác. Hãy chọn thao tác để thử lại.",
     },
     localSaveFailure: {
         failed: "Không thể lưu thay đổi. Hãy thử lưu lại trước khi thoát ứng dụng.",

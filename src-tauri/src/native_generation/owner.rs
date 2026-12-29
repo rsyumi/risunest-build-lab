@@ -26,7 +26,7 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision, WaitedMessages},
+    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StoreHolder, StreamClosing, TerminalDecision, WaitedMessages},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -96,6 +96,11 @@ const STREAM_DISPLAY_INTERVAL: Duration = Duration::from_millis(125);
 // A receive usually ends within seconds. One that lost its connection lasts until the next one.
 pub(super) const RECEIVE_WAIT: Duration = Duration::from_secs(30);
 const RECEIVE_PAUSE: Duration = Duration::from_millis(100);
+// Any other writer usually ends within milliseconds, so a step waits this long for it and keeps its turn. A step that
+// gives its turn up meanwhile lets the next receive start, and waits for the whole of it.
+pub(super) const WRITER_LOOK: Duration = Duration::from_millis(100);
+// Between two looks, Stop and renderer maintenance get in.
+pub(super) const WRITER_PAUSE: Duration = Duration::from_millis(10);
 
 fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
@@ -161,6 +166,8 @@ pub(crate) struct OwnerHost {
     hypa_progress: Option<HypaProgressSink>,
     #[cfg(test)]
     pub(super) openai_test_url: Option<String>,
+    #[cfg(test)]
+    pub(super) receive_wait: Option<Duration>,
 }
 
 impl OwnerHost {
@@ -227,7 +234,7 @@ impl OwnerHost {
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
             speech: None, regex_limits: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
-            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None })
+            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None, #[cfg(test)] receive_wait: None })
     }
 }
 
@@ -279,30 +286,55 @@ pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult
     handle.await.unwrap_or_else(|_| Err(invalid("segment-failed")))
 }
 
-/// Another device's changes arrive in steps, and the store refuses every other commit until the last one. A commit
-/// waits for it outside its segment, because renderer maintenance waits for admitted segments to end.
-pub(super) struct ReceiveWait { stops: Vec<Cancellation>, limit: Duration, state: Mutex<ReceiveState> }
+/// Another device's changes arrive in steps, and the store refuses every other commit until the last one. Any other
+/// writer holds the store as well while it writes. A commit waits for both outside its segment, because renderer
+/// maintenance waits for admitted segments to end, and Stop for the segment of its send. Once the wait is over, no
+/// receive starts before the segment has ended, and a writer that begins later is waited for within the segment.
+pub(super) struct ReceiveWait { stops: Vec<Cancellation>, limit: Duration, pub(super) look: Duration, state: Mutex<ReceiveState> }
 
 #[derive(Default)]
-struct ReceiveState { waited: bool, outlived: Option<String> }
+struct ReceiveState { waited: bool, outlived: Option<String>, held_out: bool }
+
+#[derive(Clone, PartialEq)]
+enum Blocker {
+    /// None for a receive that is about to start.
+    Receive(Option<String>),
+    Writer(StoreHolder),
+}
 
 impl ReceiveWait {
     pub(super) fn new(stops: Vec<Cancellation>, limit: Duration) -> Arc<Self> {
-        Arc::new(Self { stops, limit, state: Mutex::default() })
+        Arc::new(Self { stops, limit, look: WRITER_LOOK, state: Mutex::default() })
     }
 
     // The commit answers for itself once a Stop, the limit or a failed read ends the wait.
-    fn blocks(&self, store: &PersistentStore, started: Instant) -> bool {
-        let Ok(Some(receive)) = store.generation_blocking_receive() else { return false };
-        if self.stops.iter().any(Cancellation::is_cancelled) { return false; }
+    fn blocker(&self, store: &PersistentStore, started: Instant, starting: bool) -> Option<Blocker> {
+        let blocker = match store.generation_blocking_receive() {
+            Ok(Some(receive)) => Some(Blocker::Receive(Some(receive))),
+            Ok(None) if starting => Some(Blocker::Receive(None)),
+            // A step of a receive takes the admission of commits without waiting, so it is only tried while none runs.
+            Ok(None) => store.generation_store_holder(self.look).ok().flatten().map(Blocker::Writer),
+            Err(_) => None,
+        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.outlived.as_ref() == Some(&receive) { return false; }
+        if !matches!(blocker, Some(Blocker::Writer(_))) { state.held_out = false; }
+        let blocker = blocker?;
+        if self.stops.iter().any(Cancellation::is_cancelled) { return None; }
+        let given_up = match &blocker {
+            Blocker::Receive(receive) => receive.is_some() && state.outlived == *receive,
+            Blocker::Writer(_) => state.held_out,
+        };
+        if given_up { return None; }
         if started.elapsed() >= self.limit {
-            state.outlived = Some(receive);
-            return false;
+            match blocker {
+                Blocker::Receive(Some(receive)) => state.outlived = Some(receive),
+                Blocker::Receive(None) => {}
+                Blocker::Writer(_) => state.held_out = true,
+            }
+            return None;
         }
         state.waited = true;
-        true
+        Some(blocker)
     }
 
     /// `work` runs once, and hears whether a commit of this wait has been held up.
@@ -311,26 +343,36 @@ impl ReceiveWait {
     }
 
     /// A process can end while its commit is held up. `save` keeps what the commit would lose, and runs at each look
-    /// a receive blocks until it answers that it is done.
+    /// that finds the commit held up until it answers that it is done.
     pub(super) fn run_held<T>(&self, access: &dyn OwnerStore, mut save: impl FnMut(&mut PersistentStore) -> bool,
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
-        let mut saved = false;
+        let (mut saved, mut place) = (false, None);
         loop {
-            let (mut output, mut blocked) = (None, false);
+            let (mut output, mut blocked) = (None, None);
             access.segment(&mut |store| {
                 if work.is_none() { return; }
-                blocked = self.blocks(store, started);
-                if blocked {
-                    saved = saved || save(store);
+                let start = store.receive_start();
+                let turn = start.commit_turn(place.as_ref(), false);
+                blocked = self.blocker(store, started, turn.is_none());
+                if let Some(blocker) = &blocked {
+                    if place.is_none() { place = Some(start.wait()); }
+                    // The save itself writes to the device store.
+                    saved = saved || *blocker != Blocker::Writer(StoreHolder::Device) && save(store);
                     return;
                 }
+                let _turn = turn.or_else(|| start.commit_turn(None, true));
+                place = None;
                 let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
-                output = work.take().map(|work| work(store, waited));
+                output = work.take().map(|work| store.waiting_for_admission(|store| work(store, waited)));
             })?;
-            if !blocked { return output.unwrap_or_else(|| Err(invalid("segment-skipped"))); }
-            std::thread::sleep(RECEIVE_PAUSE.min(self.limit));
+            let pause = match blocked {
+                None => return output.unwrap_or_else(|| Err(invalid("segment-skipped"))).map_err(StoreError::or_busy),
+                Some(Blocker::Receive(_)) => RECEIVE_PAUSE,
+                Some(Blocker::Writer(_)) => WRITER_PAUSE,
+            };
+            std::thread::sleep(pause.min(self.limit));
         }
     }
 

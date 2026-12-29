@@ -101,7 +101,7 @@ pub(super) enum OfferState {
 
 pub(super) fn offered(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, written: &StoreResult<Status>) -> StoreResult<Offered> {
     // Nothing refused the output itself, so its owner keeps it for another write.
-    if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Offered::Unresolved); }
+    if written.as_ref().is_err_and(StoreError::is_busy) { return Ok(Offered::Unresolved); }
     let closed = matches!(written, Err(error) if is_code(error, "execution-closed"));
     Ok(match store.generation_resolve_output(owner, sequence, output_hash)? {
         OutputResolution::Committed(receipt) => Offered::Committed(receipt),
@@ -190,7 +190,7 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
         let written = if stopped || cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
-        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || matches!(written, Err(StoreError::CommitBusy)));
+        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || written.as_ref().is_err_and(StoreError::is_busy));
         written
     });
     match (result, choice) {
@@ -856,9 +856,11 @@ impl OutputSink for CheckpointSink {
             return self.observed(observed);
         }
         if let Some(stream) = &self.stream {
-            // The last text can arrive together with the end of its stream.
-            stream.latest.arrived();
-            let ended = if snapshot.terminal_repeat && !stream.kept { self.finish_pass().await } else { self.finish_before(&snapshot.value).await };
+            let ended = if snapshot.terminal_repeat && !stream.kept { self.finish_pass().await } else {
+                // The last text can arrive together with the end of its stream.
+                stream.latest.arrived();
+                self.finish_before(&snapshot.value).await
+            };
             if let Err(error) = ended { return self.refuse(error); }
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };

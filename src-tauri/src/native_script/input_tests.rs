@@ -367,6 +367,38 @@ fn a_replayed_request_returns_its_first_reply_and_commits_once() {
     assert_eq!(rows(&store).len(), 4);
 }
 
+/// Another connection keeps the library before the commit begins, or after it reserved its write.
+#[test]
+fn a_question_that_meets_another_writer_is_stored_by_a_later_call_and_never_twice() {
+    for reserved in [false, true] {
+        let (directory, mut store) = fixture();
+        store.set_writer_wait(std::time::Duration::from_millis(20));
+        let path = directory.path().join("persistent").join(crate::persistent_store::DATABASE_FILE);
+        let writer = Arc::new(Mutex::new(None));
+        let hold = { let writer = Arc::clone(&writer); move || {
+            let other = rusqlite::Connection::open(path).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            *writer.lock().unwrap() = Some(other);
+        } };
+        if reserved { lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(hold))); } else { hold(); }
+        let question = request(&store, "beside a writer");
+        assert!(run(&mut store, &question).unwrap_err().is_busy(), "reserved={reserved}");
+        assert_eq!(rows(&store).len(), 3, "reserved={reserved}");
+        if reserved {
+            // The replay would store it, so only this request may go on.
+            assert!(run(&mut store, &question).unwrap_err().is_busy());
+            drop(writer.lock().unwrap().take());
+        } else {
+            assert_eq!(run(&mut store, &question).unwrap(), stale("revision"));
+            drop(writer.lock().unwrap().take());
+            assert_eq!(rows(&store).len(), 3);
+        }
+        let next = if reserved { question } else { request(&store, "beside a writer") };
+        assert!(matches!(run(&mut store, &next).unwrap(), InputReply::Committed { .. }), "reserved={reserved}");
+        assert_eq!(rows(&store)[3..].iter().map(|row| &row["data"]).collect::<Vec<_>>(), ["beside a writer"], "reserved={reserved}");
+    }
+}
+
 fn lua_card(code: &str) -> (tempfile::TempDir, PersistentStore) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     fixture_with(|database| {

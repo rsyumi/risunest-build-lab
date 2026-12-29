@@ -2,6 +2,12 @@
 export function observePage() {
     if (globalThis.__appRunObserved) return
     globalThis.__appRunObserved = true
+    // The holds that the page before this one asked for.
+    try {
+        const names = JSON.parse(sessionStorage.getItem('__appRunHolds') ?? '[]')
+        sessionStorage.removeItem('__appRunHolds')
+        for (const name of names) (globalThis.__appRunHolds ??= {})[name] = []
+    } catch { /* a document without storage has none */ }
     // WebKitGTK has no handler for the driver, which fetches the events instead. In a page that went away
     // globalThis is the next page, so each page keeps the list that it made.
     const events = globalThis.__appRunEvents = []
@@ -27,8 +33,8 @@ export function observePage() {
         } else if (init?.body) call.raw = init.body.byteLength
         const id = `${prefix}-${++sequence}`
         post({ kind: 'call', id, at: Date.now(), ...call })
-        const hold = globalThis.__appRunHold
-        if (hold?.command === call.command) await new Promise(accept => hold.calls.push(accept))
+        const held = globalThis.__appRunHolds?.[call.command]
+        if (held) await new Promise(accept => held.push(accept))
         const end = globalThis.__appRunEnd
         if (end?.command === call.command) {
             globalThis.__appRunEnd = undefined
@@ -40,9 +46,10 @@ export function observePage() {
         try {
             const response = await original.call(globalThis, input, init)
             const answer = response.headers.get('Tauri-Response') ?? undefined
-            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$)/.test(call.command)
+            const wanted = answer === 'error' || /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$|pds_native_receive_recover$|server_sync_lww_(?:push|pull|pending_count)$)/.test(call.command)
             const text = wanted ? await textOf(response) : undefined
-            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text })
+            // A display with pictures answers with megabytes, and sending those out holds the app up.
+            post({ kind: 'answer', id, at: Date.now(), answer, bytes: Number(response.headers.get('Content-Length') ?? text?.length ?? 0), text: text?.length > 256 * 1024 ? undefined : text })
             return response
         } catch (error) {
             post({ kind: 'answer', id, at: Date.now(), failed: String(error) })

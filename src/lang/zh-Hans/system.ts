@@ -178,22 +178,13 @@ export const system = {
         requestHeader: "请求头中包含无法发送的名称或值，因此无法发送消息。",
         interaction: "由于包含 RisuNest 不支持的内容（{0}），无法运行触发器或按钮。请修改或删除该部分，然后重试。",
         receiveInterrupted: "同步未完成，因此无法发送消息。请稍后重试。如果仍然失败，请重启应用。",
+        storeBusy: "其他数据尚未保存完毕，因此无法生成回复。请稍后重试。如果仍然失败，请重启应用。",
         replyLimit: "回复超出了应用可处理的上限，因此未能处理完毕。",
         replyNotStored: "未能保存回复。请检查存储空间，然后重启应用。重启后回复将会保存。",
     },
     displayRecovery: {
         notice: "已关闭“修改显示”并打开聊天。",
         turnBackOn: "重新开启",
-    },
-    receiveConflict: {
-        title: "未保存的聊天更改",
-        unsaved: "当前聊天的更改尚未保存。请在退出应用前选择处理方式。",
-        archived: "此角色已归档。打开的聊天中的更改尚未保存。请在退出应用前选择处理方式。",
-        copyHelp: "将未保存的聊天保存为新的角色和聊天。",
-        saveCopy: "另存为新角色",
-        discard: "放弃更改",
-        discardConfirm: "要放弃未保存的聊天更改并加载当前数据吗？",
-        failed: "操作未能完成。请选择要重试的操作。",
     },
     localSaveFailure: {
         failed: "无法保存更改。请在退出应用前重试保存。",

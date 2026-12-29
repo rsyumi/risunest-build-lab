@@ -63,6 +63,7 @@
     } from '../../ts/conversationMutations';
     import { appendDefaultChatInput } from './defaultChatInput';
     import { nativeInputAvailable, submitNativeInput } from '../../ts/storage/nativeInput';
+    import { isStoreBusy, onceStoreFree } from '../../ts/storage/storeBusy';
 
     import {
         LatestChatScrollRequestGuard,
@@ -472,7 +473,7 @@
                             if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
                         } finally { controller.release() }
                         chatScreenState.clearSubmittedComposer(submittedComposer)
-                        await persistentRuntime.flushPendingData('generation-input')
+                        if (!await saveQuestion(target, generation)) return
                     }
                     if (!isSelectedConversationTarget(target)) return
                     updateInputSizeAll()
@@ -523,6 +524,19 @@
             generation.release()
             releaseFiles()
             sending = false
+        }
+    }
+
+    // The question is in the chat and out of the input by now, so a send with an empty input asks for its reply again.
+    async function saveQuestion(target: Parameters<typeof isSelectedConversationTarget>[0], generation: ChatGeneration): Promise<boolean> {
+        const goesOn = () => !generation.signal.aborted && isSelectedConversationTarget(target)
+        try {
+            await onceStoreFree(() => persistentRuntime.flushPendingData('generation-input'), goesOn)
+            return true
+        } catch (error) {
+            if (!isStoreBusy(error)) throw error
+            if (goesOn()) alertError(language.risuNest.nativeGeneration.storeBusy)
+            return false
         }
     }
 
@@ -614,7 +628,7 @@
             window.release()
         }
         chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
-        await persistentRuntime.flushPendingData('generation-input')
+        if (!await saveQuestion(target, generation)) return
         await sleep(10)
         if (!isSelectedConversationTarget(target)) return
         updateInputSizeAll()
