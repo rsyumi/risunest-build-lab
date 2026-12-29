@@ -142,6 +142,7 @@ export async function startProvider(answer) {
             response.end(`${choice({}, 'tool_calls')}data: [DONE]\n\n`)
             return
         }
+        record.sentAt = []
         for (let index = 0; index <= parts.length; index++) {
             if (index === reply.holdAfter) await held()
             if (index === reply.cutAfter) { await delay(200); response.destroy(); return }
@@ -150,6 +151,7 @@ export async function startProvider(answer) {
             await delay(reply.delayMs ?? 0)
             response.write(endpoint.event(parts[index]))
             record.sent = index + 1
+            record.sentAt.push(Date.now())
         }
         response.end(endpoint.end(reply))
     })
