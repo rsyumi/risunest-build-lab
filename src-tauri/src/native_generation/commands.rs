@@ -208,6 +208,9 @@ pub(crate) struct RouteStatus {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) regex_timeout_notice: bool,
     pub(crate) streaming: bool,
+    /// Whether the reply comes as a stream, also once it is done. A page can first see it then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) streamed: bool,
     /// Only the active list carries the latest accepted buffered retry rules to a new renderer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) ban_characterset: Vec<String>,
@@ -215,6 +218,9 @@ pub(crate) struct RouteStatus {
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
+    /// What the row of a streamed reply tells about its request while the reply is written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generation_info: Option<Value>,
     /// Names from editprocess belong to preparation, even when no reply commits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) process_emotions: Vec<String>,
@@ -830,11 +836,12 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         output: match output { OutputState::None => RouteOutput::None, OutputState::EmptyChoices => RouteOutput::EmptyChoices,
             OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, error_info, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
-        lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
+        lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming, streamed: status.streaming,
         regex_timeout_notice: lua_notices.regex_timeout,
         defer_streaming_display: streaming && status.defer_streaming_display,
         ban_characterset: Vec::new(),
         message_time: streaming.then_some(status.message_time),
+        generation_info: None,
         process_emotions,
         stream_emotions,
         emotions,
@@ -857,9 +864,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let pending = publishing && evidence.status.phase.terminal();
     let current = (published.is_some() || frozen.is_some()) && store.library_identity()? == target.library_identity;
     let streaming = current && published.is_some() && !evidence.status.phase.terminal();
-    let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
+    let stream_emotions = if current { frozen.or_else(|| published.as_ref()?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
         stream_emotions, tool_alerts, redraw, speech);
+    status.generation_info = published.filter(|_| streaming && status.continued_message_id.is_none())
+        .map(|live| live.generation_info(&status.message_id));
     status.recovering = store.generation_left_open(ticket)?
         || status.pending_commit && !owner::is_live(&scope, ticket) && store.generation_given_up(ticket)?;
     status.reply_kept = status.recovering && store.generation_keeps_reply(ticket)?;

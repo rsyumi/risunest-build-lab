@@ -28,7 +28,7 @@ import { mcpToolsEnabled } from './mcp/toolUse'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
-import { isNativeLiveReplyOnScreen } from './nativeLiveReply.svelte'
+import { isNativeLiveReplyOnScreen, noteStreamedReply } from './nativeLiveReply.svelte'
 import { storeReplyImage } from './nativeReplyImage'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { createScriptErrorWindow } from './scriptErrorWindow'
@@ -493,6 +493,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const receiveStatus = async (current: NativeGenerationStatus, hostSignal?: AbortSignal) => {
         if (unwatchBans && !awaitingReply(current)) stopWatchingBans()
         if (!hasAuthority()) return current
+        // The view shows the stored reply like a streamed one, also when it is adopted before its stream is followed.
+        noteStreamedReply(current)
         // Status reads can overlap. Even Stop keeps matches from preparation, before any reply effects.
         const names = current.processEmotions
         if (names?.length) {

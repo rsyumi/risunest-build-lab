@@ -3635,13 +3635,13 @@ describe('native generation guard in the save path', () => {
             const active: NativeGenerationRouteStatus = {
                 ...routeStatus('running', 'none'),
                 streaming: true, dispatch: 'issued', messageId: NATIVE_ROW.chatId,
-                messageTime: 1_760_000_000_000, deferStreamingDisplay: true,
+                messageTime: 1_760_000_000_000, generationInfo: { model: 'synthetic-model' }, deferStreamingDisplay: true,
             }
             const { runtime, native, store } = await nativeRuntime({ store: first.store, initialSelection: false, active: [active] })
             const reply = () => getNativeLiveReply(TARGET.characterId, TARGET.conversationId)
             try {
                 expect(reply()).toMatchObject({
-                    messageId: NATIVE_ROW.chatId, time: active.messageTime, sequence: '0', deferDisplay: true,
+                    messageId: NATIVE_ROW.chatId, time: active.messageTime, generationInfo: active.generationInfo, sequence: '0', deferDisplay: true,
                 })
                 expect(runtime.captureSelectedConversationTarget()).toBeNull()
             } finally {
