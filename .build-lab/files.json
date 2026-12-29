@@ -17823,8 +17823,8 @@
     {
       "path": "src-tauri/src/persistent_store/tests/stored_conversation_read_tests.rs",
       "mode": "100644",
-      "bytes": 6379,
-      "sha256": "45eee624560f3b6d75b165f18da8a40c1b743384f2b541d87911c20378365756"
+      "bytes": 6492,
+      "sha256": "b1eb88ca6065878f4acbd3220ad595636dac3f483afd4e373212be0bd21e5f8d"
     },
     {
       "path": "src-tauri/src/persistent_store/tests/vault_boundary_tests.rs",

@@ -119,8 +119,9 @@ fn an_unleased_window_is_one_revision_when_another_connection_commits_during_the
         let window = store.read_stored_conversation_window(&query, None).unwrap().unwrap();
         (window.revision, window.value.total_messages)
     };
+    let range = ConversationWindowQuery { start_index: Some(0), limit: Some(10), ..window_query("conv-short") };
     let metadata = |store: &PersistentStore| {
-        let window = store.read_conversation_message_metadata_window(&query, None).unwrap().unwrap();
+        let window = store.read_conversation_message_metadata_window(&range, None).unwrap().unwrap();
         (window.revision, window.value.total_messages)
     };
     for read in [&window as &dyn Fn(&PersistentStore) -> (i64, i64), &metadata] {
