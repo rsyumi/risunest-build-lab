@@ -11,7 +11,6 @@ export function parserStubModule(overrides: { [K in keyof ParserModule]?: unknow
         assetRegex: /$^/g,
         hasher: vi.fn(async () => 'hash'),
         parseMarkdownSafe: (value: string) => value,
-        sanitizeSafeMarkdown: (value: string) => value,
         ParseMarkdown: vi.fn(async (value: string) => value),
         risuChatParser: (value: string) => value,
     } satisfies Partial<ParserModule>
