@@ -134,7 +134,10 @@ class Run {
         this.s = new Session(this.app, line.route)
     }
 
-    note(name, value) { (this.values[name] ??= []).push(value) }
+    note(name, value) {
+        assert.ok(Number.isFinite(value), `${name} is ${value}`)
+        ;(this.values[name] ??= []).push(value)
+    }
 
     async start() {
         const { s, app } = this
@@ -165,10 +168,10 @@ class Run {
             await this.away()
         }
         for (const count of [240, 0]) {
-            await this.app.evaluate(options => __scene.open(options), { card: `rx-single-${count}`, last: `rx-single-${count}-start`, ruled: count > 0, limitMs: 60_000 })
+            await this.app.evaluate(options => __scene.open(options), { card: `rx-single-${count}`, last: `rx-single-${count}-start-1`, ruled: count > 0, limitMs: 60_000 })
             await rest()
             for (const size of sizes) for (const turn of ['first', 'again']) for (const variant of variants)
-                await this.open(`message of ${size}, ${count} rules ${turn}`, { chat: `rx-single-${count} s${size}v${variant}`, last: `rx-single-${count}-s${size}v${variant}`, ruled: count > 0 })
+                await this.open(`message of ${size}, ${count} rules ${turn}`, { chat: `rx-single-${count} s${size}v${variant}`, last: `rx-single-${count}-s${size}v${variant}-1`, ruled: count > 0 })
         }
     }
 
@@ -197,10 +200,14 @@ class Run {
         const request = await this.question(values.part === 'chat' && `send, ${count} rules again`, { parts, delayMs: 20 })
         const seen = await app.evaluate(limit => __scene.watchedReply(limit), 90_000)
         const name = `reply, ${count} rules`, ended = request.sentAt.at(-1)
-        const lag = marks.map((part, index) => seen.marks[index] && seen.marks[index] - request.sentAt[part]).filter(value => value !== null)
-        const during = seen.updates.filter(time => time <= ended), gaps = during.slice(1).map((time, index) => time - during[index])
+        const lag = marks.flatMap((part, index) => seen.marks[index] ? [seen.marks[index] - request.sentAt[part]] : [])
+        assert.equal(lag.length, marks.length, 'every mark of the reply was shown')
+        // The wait before the first update and after the last one counts, so a reply that shows nothing until its end is one long pause.
+        const during = seen.updates.filter(time => time > request.sentAt[0] && time <= ended), stops = [request.sentAt[0], ...during, ended]
+        const gaps = stops.slice(1).map((time, index) => time - stops[index])
         this.note(`${name}, behind the provider`, at(lag, 0.5))
         this.note(`${name}, behind at most`, Math.max(...lag))
+        this.note(`${name}, first text after the first part`, seen.updates.find(time => time > request.sentAt[0]) - request.sentAt[0])
         this.note(`${name}, between updates`, at(gaps, 0.5))
         this.note(`${name}, longest pause`, Math.max(...gaps))
         this.note(`${name}, updates`, during.length)
