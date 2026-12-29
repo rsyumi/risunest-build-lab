@@ -24021,14 +24021,14 @@
     {
       "path": "tests/browser/zzScroll.browser.spec.ts",
       "mode": "100644",
-      "bytes": 4161,
-      "sha256": "3779351ec09651efa651b8618820445cd71d0bfed242d5b002151c354e9b5cf3"
+      "bytes": 4341,
+      "sha256": "458cd53d76a4f4a50436689d1382bf42bbe0c7e27d0f4a32156c841196a87e2e"
     },
     {
       "path": "tests/browser/zzScrollLib.ts",
       "mode": "100644",
-      "bytes": 2845,
-      "sha256": "92729f8b7b9f85d1fb95e21a72cdf019962dcf672fa26a53212713b7e6b3f50d"
+      "bytes": 2846,
+      "sha256": "f80531bf68cf4d77df0befc801ef8affee9c565e22df3c289eb3c18a15fdf5b6"
     },
     {
       "path": "tests/browser/zzSetup.py",

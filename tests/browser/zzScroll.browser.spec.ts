@@ -1,6 +1,6 @@
 import { test } from '@playwright/test'
 import { measure, openPage, rows, settle, z } from './zzLib'
-import { begin, judge, note, seeds, since } from './zzScrollLib'
+import { begin, judge, motion, note, seeds, since } from './zzScrollLib'
 
 for (const start of ['still', 'reopened', 'commit']) for (const seed of seeds) for (const dir of [1, -1]) for (const [steps, step, every] of [[14, 120, 40], [5, 400, 200]] as const) test(`wheel ${start} ${seed} ${dir} ${step}`, async ({ page }) => {
     await begin(page, seed, start)
@@ -35,7 +35,8 @@ test.describe('touch', () => {
         await send('touchEnd')
         const end = await since(page) - t0
         await page.waitForTimeout(fling ? 3500 : 1800)
-        note('touch', { start, seed, dir, fling, asked: dir * 520, ...judge(await z(page, 'stopRecord'), dir, end + (fling ? 2000 : 0)) })
+        const frames: any[] = await z(page, 'stopRecord')
+        note('touch', { start, seed, dir, fling, asked: dir * 520, end, way: motion(frames).moves, tops: frames.map(f => [f[0], f[1]]).filter((f, i, all) => !i || f[1] !== all[i - 1][1]).slice(0, 120), ...judge(frames, dir, end + (fling ? 2000 : 0)) })
     })
 })
 // The phone is turned: every row gets another height.
