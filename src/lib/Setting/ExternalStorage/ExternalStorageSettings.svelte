@@ -23,7 +23,7 @@
     import { externalErrorLabel, externalFormatCode, externalSyncFailureText, externalSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import BindingTargetSwitch from 'src/ts/storage/sync/BindingTargetSwitch.svelte'
-    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED, SERVER_DISCONNECT_REQUIRED } from 'src/ts/storage/sync/bindingFlow'
+    import { isSyncPaused, PREVIOUS_FILES_DOWNLOAD_FAILED } from 'src/ts/storage/sync/bindingFlow'
     import { language } from 'src/lang'
     import { externalJobFixedOn, externalJobIsActive, externalJobIsPaused, externalJobProgress, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection, mergeExternalHistoryItems } from 'src/ts/storage/sync/external/connection'
     import { externalRenewalOpen, externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
@@ -81,8 +81,6 @@
     /** Which action is running, so only the button that started it shows a spinner. */
     let activeAction = $state('')
     let error = $state('')
-    // The text of a failed manual sync while the sync reports that failure as well.
-    let syncError: { connectionId: string, text: string } | undefined
     /** A failed background refresh, which the next successful refresh clears. */
     let pollError = $state('')
     /** The details tab picked on each card. A card shows its history until another tab is picked. */
@@ -136,9 +134,7 @@
             await refreshExternalStorageProductionState()
             error = ''
         } catch (reason) {
-            const kind = externalErrorKind(reason)
-            error = kind === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected
-                : kind === SERVER_DISCONNECT_REQUIRED ? language.lwwSync.disconnectServerFirst : externalErrorMessage(strings, reason)
+            error = externalErrorKind(reason) === PREVIOUS_FILES_DOWNLOAD_FAILED ? language.lwwSync.downloadFailedNotConnected : externalErrorMessage(strings, reason)
         }
         finally {
             await refresh(true)
@@ -151,13 +147,8 @@
         activeAction = `${action}:${connection.id}`
         const target = { kind: 'external', connectionId: connection.id } as const
         try { await (action === 'pause' ? pauseSync(target) : action === 'resume' ? resumeSync(target) : requestExternalLwwNow(connection.id)) }
-        catch (reason) {
-            // A pause from elsewhere ends a sync running here, which the badge already shows.
-            if (!isSyncPaused(reason)) {
-                error = externalErrorMessage(strings, reason)
-                syncError = syncFailures.has(connection.id) ? { connectionId: connection.id, text: error } : undefined
-            }
-        }
+        // A pause from elsewhere ends a sync running here, which the badge already shows.
+        catch (reason) { if (!isSyncPaused(reason)) error = externalErrorMessage(strings, reason) }
         finally {
             await refresh(true)
             busy = false
@@ -946,13 +937,7 @@
     })
 
     onMount(async () => {
-        stopSyncFailures = subscribeExternalLwwFailures(value => {
-            syncFailures = value
-            // A later sync that clears the failure ends its text too.
-            if (!syncError || value.has(syncError.connectionId)) return
-            if (error === syncError.text) error = ''
-            syncError = undefined
-        })
+        stopSyncFailures = subscribeExternalLwwFailures(value => syncFailures = value)
         stopSyncCatchUp = subscribeExternalLwwCatchUp(value => syncCatchingUp = value)
         stopProgress = subscribeExternalProgress(value => {
             const completed = [...value].some(([key, operation]) => operation.visible && operation.state === 'complete' && progress.get(key)?.state === 'running')

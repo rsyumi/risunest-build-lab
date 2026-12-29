@@ -1,21 +1,11 @@
-pub(crate) mod conversation_rebase;
-pub(crate) mod receive_evidence;
-pub(crate) mod receive_batches;
 pub(crate) mod archive;
-pub(crate) mod archive_reconcile;
 mod archive_asset_names;
 pub(crate) mod author_note;
 mod asset_alias_orphans;
-pub(crate) mod asset_lists;
 pub(crate) mod gallery;
-pub(crate) mod generation;
-mod reroll;
-pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
 pub(crate) mod asset_residency;
 pub(crate) mod commands;
-pub(crate) mod all_chats_import;
-pub(crate) mod duplicate_chat;
 pub(crate) mod commit;
 pub(crate) mod compaction;
 pub(crate) mod content_capture;
@@ -23,7 +13,6 @@ pub(crate) mod held_binary;
 mod message_pages;
 #[cfg(test)]
 mod message_pages_copied_database_tests;
-pub(crate) mod named_fields;
 #[cfg(test)]
 pub(crate) mod hash_work;
 pub(crate) mod content_change_index;
@@ -407,18 +396,6 @@ impl crate::native_log::CommandFailure for StoreError {
 }
 
 impl StoreError {
-    /// Whether another connection only held the store up, so the same work can succeed later. The text is the one
-    /// of SQLite for a lock that outlasted the wait of a statement.
-    pub(crate) fn is_busy(&self) -> bool {
-        matches!(self, Self::CommitBusy)
-            || matches!(self, Self::Store { message } if matches!(message.as_str(), "database is locked" | "database table is locked"))
-    }
-
-    /// The one name of every busy store, for a caller that reports why it gave up.
-    pub(crate) fn or_busy(self) -> Self {
-        if self.is_busy() { Self::CommitBusy } else { self }
-    }
-
     fn disk_full(message: String) -> Self {
         Self::DiskFull { message, kind: "localStorageFull" }
     }
@@ -1216,7 +1193,6 @@ pub(crate) enum RootMutation {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LeaseResult {
     pub(crate) lease: String,
-    pub(crate) revision: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1272,10 +1248,9 @@ pub(crate) struct PersistentStore {
     message_object_roots: MessageObjectRootsCache,
     status_library_roots: Arc<StatusLibraryRoots>,
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
-    asset_lists: Arc<crate::asset_lists::KnownLists>,
-    // The bound `waiting_for_admission` applies, and the one in force while it runs.
-    admission_wait: lww::AdmissionWait,
-    waiting_admission: Option<lww::AdmissionWait>,
+    /// The library as the last receive left it, when every row it left held still waits for its parent.
+    /// While the library stays the same, only rows that arrive later can make such a row ready.
+    held_rows_waiting: Option<sync_selection::CaptureIdentity>,
 }
 
 /// Disk-backed roots each sweep target last read, kept while neither
@@ -1589,7 +1564,6 @@ std::thread_local! {
     static ASSET_GC_ROOT_COLLECTIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     pub(crate) static ASSET_GC_LIBRARY_ROOT_COLLECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ASSET_GC_FINAL_MARKINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static AFTER_READ_TARGET: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The library's own asset roots from one cleanup run, reused by its later pages while the
@@ -2132,11 +2106,8 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
-            asset_lists: Arc::default(),
-            admission_wait: lww::AdmissionWait::DEFAULT,
-            waiting_admission: None,
+            held_rows_waiting: None,
         };
-        if store.device_store.is_ok() { store.initialize_receive_history()?; }
         store.note_lww_connection()?;
         // A pending intent may still need its staging generation, so the sweep waits until
         // every intent recovery still runs has settled.
@@ -2265,9 +2236,7 @@ impl PersistentStore {
             message_object_roots: MessageObjectRootsCache::default(),
             status_library_roots: Arc::clone(&self.status_library_roots),
             checked_representative_images: Arc::clone(&self.checked_representative_images),
-            asset_lists: Arc::default(),
-            admission_wait: self.admission_wait,
-            waiting_admission: None,
+            held_rows_waiting: None,
         })
     }
 
@@ -2294,14 +2263,10 @@ impl PersistentStore {
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
-    /// Names this opening of the store. A store opened again can hold another library at the same revision.
-    pub(crate) fn instance(&self) -> &str { &self.gc_instance }
-
-    /// The asset lists that were looked up in this opening of the store.
-    pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
-
+    #[cfg(test)]
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
-        self.read_at(lease, |connection, target| query::read_root(connection, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_root(connection, &target)
     }
 
     pub(crate) fn read_root_selection(
@@ -2309,20 +2274,22 @@ impl PersistentStore {
         selection: &RootSelection,
         lease: Option<&str>,
     ) -> StoreResult<RootSelectionResult> {
-        self.read_at(lease, |connection, target| query::read_root_selection(connection, target, selection))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_root_selection(connection, &target, selection)
     }
 
     /// One page of the root that `lease` pins, from the cursor text of the page before, framed
     /// for the renderer. The `account` field never leaves the store.
     pub(crate) fn read_root_page(&self, lease: &str, cursor: Option<&str>, budget: usize) -> StoreResult<Vec<u8>> {
-        let (connection, target) = self.read_view(lease)?;
+        let (connection, target) = self.read_view(Some(lease))?;
         let cursor = cursor.map(root_store::RootCursor::parse).transpose()?.unwrap_or_default();
         root_store::read_root_page(connection, &target.generation, &["account"], cursor, budget)?
             .into_frame(target.revision)
     }
 
     pub(crate) fn query_presets(&self, lease: Option<&str>) -> StoreResult<PresetCatalog> {
-        self.read_at(lease, |connection, target| query::query_presets(connection, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::query_presets(connection, &target)
     }
 
     pub(crate) fn read_preset(
@@ -2330,7 +2297,8 @@ impl PersistentStore {
         id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_preset(connection, id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_preset(connection, id, &target)
     }
 
     pub(crate) fn query_characters(
@@ -2338,7 +2306,8 @@ impl PersistentStore {
         query: &CharacterQuery,
         lease: Option<&str>,
     ) -> StoreResult<CharacterPage> {
-        self.read_at(lease, |connection, target| query::query_characters(connection, query, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::query_characters(connection, query, &target)
     }
 
     pub(crate) fn read_character(
@@ -2346,7 +2315,8 @@ impl PersistentStore {
         id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_character(connection, id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_character(connection, id, &target)
     }
 
     pub(crate) fn read_character_summary(
@@ -2354,7 +2324,8 @@ impl PersistentStore {
         id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<CharacterSummary>> {
-        self.read_at(lease, |connection, target| query::read_character_summary(connection, id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_character_summary(connection, id, &target)
     }
 
     pub(crate) fn query_conversations(
@@ -2362,14 +2333,16 @@ impl PersistentStore {
         query: &ConversationQuery,
         lease: Option<&str>,
     ) -> StoreResult<ConversationPage> {
-        self.read_at(lease, |connection, target| query::query_conversations(connection, query, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::query_conversations(connection, query, &target)
     }
 
     pub(crate) fn query_author_note_preset_usage(
         &self,
         preset_id: &str,
     ) -> StoreResult<Vec<AuthorNotePresetUsage>> {
-        self.read_at(None, |connection, target| query::query_author_note_preset_usage(connection, preset_id, target))
+        let (connection, target) = self.read_view(None)?;
+        query::query_author_note_preset_usage(connection, preset_id, &target)
     }
 
     pub(crate) fn read_conversation(
@@ -2378,7 +2351,8 @@ impl PersistentStore {
         conversation_id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_conversation(connection, character_id, conversation_id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation(connection, character_id, conversation_id, &target)
     }
 
     /// `read_conversation` for the renderer, which receives the messages as stored.
@@ -2388,7 +2362,8 @@ impl PersistentStore {
         conversation_id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<StoredConversation>>> {
-        self.read_at(lease, |connection, target| query::read_stored_conversation(connection, character_id, conversation_id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_stored_conversation(connection, character_id, conversation_id, &target)
     }
 
     pub(crate) fn read_conversation_selection(
@@ -2399,7 +2374,8 @@ impl PersistentStore {
         scriptstate_keys: &[String],
         lease: Option<&str>,
     ) -> StoreResult<Option<ConversationSelection>> {
-        self.read_at(lease, |connection, target| query::read_conversation_selection(connection, character_id, conversation_id, target, fields, scriptstate_keys))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_selection(connection, character_id, conversation_id, &target, fields, scriptstate_keys)
     }
 
     pub(crate) fn read_conversation_metadata(
@@ -2408,7 +2384,8 @@ impl PersistentStore {
         conversation_id: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<PersistentConversationMetadata>>> {
-        self.read_at(lease, |connection, target| query::read_conversation_metadata(connection, character_id, conversation_id, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_metadata(connection, character_id, conversation_id, &target)
     }
 
     pub(crate) fn read_conversation_window(
@@ -2416,7 +2393,8 @@ impl PersistentStore {
         query: &ConversationWindowQuery,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<ConversationWindow>>> {
-        self.read_at(lease, |connection, target| query::read_conversation_window(connection, query, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_window(connection, query, &target)
     }
 
     /// `read_conversation_window` for the renderer, which receives the messages as stored.
@@ -2425,7 +2403,8 @@ impl PersistentStore {
         query: &ConversationWindowQuery,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<ConversationWindow<StoredJson>>>> {
-        self.read_at(lease, |connection, target| query::read_stored_conversation_window(connection, query, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_stored_conversation_window(connection, query, &target)
     }
 
     pub(crate) fn read_conversation_message_metadata_window(
@@ -2433,7 +2412,8 @@ impl PersistentStore {
         query: &ConversationWindowQuery,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<ConversationMessageMetadataWindow>>> {
-        self.read_at(lease, |connection, target| query::read_conversation_message_metadata_window(connection, query, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_message_metadata_window(connection, query, &target)
     }
 
     pub(crate) fn query_plugin_storage(
@@ -2448,7 +2428,8 @@ impl PersistentStore {
         lease: Option<&str>,
         owner: Option<&str>,
     ) -> StoreResult<PluginStorageCatalog> {
-        self.read_at(lease, |connection, target| query::query_plugin_storage(connection, target, owner))
+        let (connection, target) = self.read_view(lease)?;
+        query::query_plugin_storage(connection, &target, owner)
     }
 
     pub(crate) fn read_plugin_storage_page(
@@ -2456,14 +2437,16 @@ impl PersistentStore {
         input: &PluginStorageValueQuery,
         lease: Option<&str>,
     ) -> StoreResult<PluginStorageValuePage> {
-        self.read_at(lease, |connection, target| query::read_plugin_storage_page(connection, target, input))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_plugin_storage_page(connection, &target, input)
     }
 
     pub(crate) fn list_plugin_storage(
         &self,
         lease: Option<&str>,
     ) -> StoreResult<Vec<PluginStorageListItem>> {
-        self.read_at(lease, |connection, target| query::list_plugin_storage(connection, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::list_plugin_storage(connection, &target)
     }
 
     /// Opens this plugin's one chance to take values an upstream save left
@@ -2563,7 +2546,8 @@ impl PersistentStore {
         key: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_plugin_storage(connection, owner, key, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_plugin_storage(connection, owner, key, &target)
     }
 
     pub(crate) fn read_asset_alias(
@@ -2572,7 +2556,8 @@ impl PersistentStore {
         key: &str,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<AssetAlias>>> {
-        self.read_at(lease, |connection, target| query::read_asset_alias(connection, kind, key, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_asset_alias(connection, kind, key, &target)
     }
 
     pub(crate) fn read_asset_aliases_by_keys(
@@ -2581,7 +2566,8 @@ impl PersistentStore {
         keys: &[String],
         lease: Option<&str>,
     ) -> StoreResult<Versioned<Vec<AssetAlias>>> {
-        self.read_at(lease, |connection, target| query::read_asset_aliases_by_keys(connection, kind, keys, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_asset_aliases_by_keys(connection, kind, keys, &target)
     }
 
     pub(crate) fn list_asset_alias_page(
@@ -2589,7 +2575,8 @@ impl PersistentStore {
         query_input: &AssetAliasListQuery,
         lease: Option<&str>,
     ) -> StoreResult<AssetAliasPage> {
-        self.read_at(lease, |connection, target| query::list_asset_alias_page(connection, query_input, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::list_asset_alias_page(connection, query_input, &target)
     }
 
     pub(crate) fn read_asset_owner_head(
@@ -2597,21 +2584,24 @@ impl PersistentStore {
         owner: &AssetOwnerLocator,
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<AssetOwnerHead>>> {
-        self.read_at(lease, |connection, target| query::read_asset_owner_head(connection, owner, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::read_asset_owner_head(connection, owner, &target)
     }
 
     pub(crate) fn list_asset_aliases(
         &self,
         lease: Option<&str>,
     ) -> StoreResult<Versioned<Vec<AssetAlias>>> {
-        self.read_at(lease, |connection, target| query::list_asset_aliases(connection, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::list_asset_aliases(connection, &target)
     }
 
     pub(crate) fn list_asset_owner_heads(
         &self,
         lease: Option<&str>,
     ) -> StoreResult<Versioned<Vec<AssetOwnerHead>>> {
-        self.read_at(lease, |connection, target| query::list_asset_owner_heads(connection, target))
+        let (connection, target) = self.read_view(lease)?;
+        query::list_asset_owner_heads(connection, &target)
     }
 
     pub(crate) fn materialize(&self, revision: Option<i64>) -> StoreResult<Value> {
@@ -2642,7 +2632,7 @@ impl PersistentStore {
     }
 
     pub(crate) fn materialize_lease(&self, lease: &str) -> StoreResult<Value> {
-        let (connection, target) = self.read_view(lease)?;
+        let (connection, target) = self.read_view(Some(lease))?;
         let mut database = query::materialize_target(connection, &target)?;
         owner_projection::OwnerManifestProjector::from_snapshots_dir(
             connection,
@@ -2679,29 +2669,9 @@ impl PersistentStore {
         commit: &WorkingSetCommit,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, None, None, hold)
-    }
-
-    pub(crate) fn commit_holding_checked<G>(
-        &mut self,
-        commit: &WorkingSetCommit,
-        before_reserve: impl Fn() -> StoreResult<()>,
-        hold: impl FnOnce(&Self) -> StoreResult<G>,
-    ) -> StoreResult<RevisionResult> {
-        self.commit_holding_inner(commit, Some(&before_reserve), None, hold)
-    }
-
-    /// `on_reserve` writes in the device transaction that reserves the commit's intent.
-    fn commit_holding_inner<G>(
-        &mut self,
-        commit: &WorkingSetCommit,
-        before_reserve: Option<&dyn Fn() -> StoreResult<()>>,
-        on_reserve: Option<&dyn Fn(&rusqlite::Connection) -> StoreResult<()>>,
-        hold: impl FnOnce(&Self) -> StoreResult<G>,
-    ) -> StoreResult<RevisionResult> {
         let document = crate::generation_diagnostics::commit_document();
         let mut committed_revision = None;
-        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, before_reserve, on_reserve, hold);
+        let result = self.lww_commit_holding(commit, &[], &mut committed_revision, hold);
         crate::generation_diagnostics::commit_finished(document, commit.expected_revision, &result, committed_revision);
         result
     }
@@ -2728,7 +2698,8 @@ impl PersistentStore {
         character_id: &str,
         lease: Option<&str>,
     ) -> StoreResult<archive::ArchivePreview> {
-        self.read_at(lease, |connection, target| archive::preview(connection, &target.generation, character_id))
+        let (connection, target) = self.read_view(lease)?;
+        archive::preview(connection, &target.generation, character_id)
     }
 
     pub(crate) fn archive_character(&mut self,character_id:&str,expected_revision:i64,now_ms:i64)->StoreResult<RevisionResult> {self.lww_archive(character_id,expected_revision,now_ms,false,&||false,None)}
@@ -3008,18 +2979,13 @@ impl PersistentStore {
     }
 
     pub(crate) fn acquire_revision(&mut self, revision: i64) -> StoreResult<LeaseResult> {
-        self.pin_revision(Some(revision))
-    }
-
-    pub(crate) fn pin_revision(&mut self, expected: Option<i64>) -> StoreResult<LeaseResult> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            expected,
+            revision,
             Arc::clone(&self.active_readers),
         )?;
-        let revision = reader.target.revision;
         self.revision_leases.insert(lease.clone(), reader);
-        Ok(LeaseResult { lease, revision })
+        Ok(LeaseResult { lease })
     }
 
     pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> {
@@ -3089,7 +3055,7 @@ impl PersistentStore {
         lease: &str,
         omit_account: bool,
     ) -> StoreResult<export::ExportedRisuSave> {
-        let (connection, target) = self.read_view(lease)?;
+        let (connection, target) = self.read_view(Some(lease))?;
         export::create(
             connection,
             &self.snapshots_dir,
@@ -3104,57 +3070,35 @@ impl PersistentStore {
         &mut self,
         revision: i64,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        self.pin_risu_save_export(Some(revision))
+        let (lease, reader) = snapshot::acquire_revision(
+            &self.database_path,
+            revision,
+            Arc::clone(&self.active_readers),
+        )?;
+        reader.publish_detached_asset_roots()?;
+        Ok(PreparedRisuSaveExport {
+            revision,
+            lease,
+            snapshots_dir: self.snapshots_dir.clone(),
+            database_path: self.database_path.clone(),
+            reader: Some(reader),
+        })
     }
 
-    /// Pins what the export of one record reads: the revision that the page pinned as `lease`, which then belongs to
-    /// the export, or else the current one.
-    pub(crate) fn prepare_record_export(
-        &mut self,
-        lease: Option<&str>,
-    ) -> StoreResult<PreparedRisuSaveExport> {
-        match lease {
-            Some(lease) => self.detach_risu_save_export(lease),
-            None => self.pin_risu_save_export(None),
-        }
-    }
-
-    fn pin_risu_save_export(&mut self, expected: Option<i64>) -> StoreResult<PreparedRisuSaveExport> {
-        self.pin_export(expected, |reader| reader.publish_detached_asset_roots())
-    }
-
-    /// Pins the current revision for the export of chats, which reads no assets.
-    pub(crate) fn prepare_all_chats_export(&mut self) -> StoreResult<PreparedRisuSaveExport> {
-        self.pin_export(None, |_| Ok(()))
-    }
-
-    /// Pins what the download of one gallery file reads, as `prepare_record_export` does, and keeps only its asset.
     pub(crate) fn prepare_gallery_file_export(
         &mut self,
-        lease: Option<&str>,
+        revision: i64,
         kind: &str,
         key: &str,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        let publish = |reader: &snapshot::RevisionReadLease| reader.publish_detached_gallery_file_root(kind, key);
-        match lease {
-            Some(lease) => self.detach_export(lease, publish),
-            None => self.pin_export(None, publish),
-        }
-    }
-
-    fn pin_export(
-        &mut self,
-        expected: Option<i64>,
-        publish: impl FnOnce(&snapshot::RevisionReadLease) -> StoreResult<()>,
-    ) -> StoreResult<PreparedRisuSaveExport> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
-            expected,
+            revision,
             Arc::clone(&self.active_readers),
         )?;
-        publish(&reader)?;
+        reader.publish_detached_gallery_file_root(kind, key)?;
         Ok(PreparedRisuSaveExport {
-            revision: reader.target.revision,
+            revision,
             lease,
             snapshots_dir: self.snapshots_dir.clone(),
             database_path: self.database_path.clone(),
@@ -3166,14 +3110,6 @@ impl PersistentStore {
         &mut self,
         lease: &str,
     ) -> StoreResult<PreparedRisuSaveExport> {
-        self.detach_export(lease, |reader| reader.publish_detached_asset_roots())
-    }
-
-    fn detach_export(
-        &mut self,
-        lease: &str,
-        publish: impl FnOnce(&snapshot::RevisionReadLease) -> StoreResult<()>,
-    ) -> StoreResult<PreparedRisuSaveExport> {
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3183,7 +3119,7 @@ impl PersistentStore {
             .revision_leases
             .get(lease)
             .ok_or(StoreError::SnapshotReleased)?;
-        publish(reader)?;
+        reader.publish_detached_asset_roots()?;
         let reader = self
             .revision_leases
             .remove(lease)
@@ -3347,7 +3283,7 @@ impl PersistentStore {
         path: &Path,
     ) -> StoreResult<(std::fs::File, u64)> {
         let (source, bytes, lease) = export::open_for_upload(&self.snapshots_dir, path)?;
-        self.read_view(&lease)?;
+        self.read_view(Some(&lease))?;
         Ok((source, bytes))
     }
 
@@ -4483,7 +4419,7 @@ impl PersistentStore {
     /// generation against collection, and the caller compares its revision again before applying
     /// any repair.
     pub(crate) fn data_health_reader(&self, lease: &str) -> StoreResult<DataHealthReader> {
-        let (_, target) = self.read_view(lease)?;
+        let (_, target) = self.read_view(Some(lease))?;
         Ok(DataHealthReader {
             connection: snapshot::open_generation_reader(&self.database_path, &target.generation)?,
             cas: crate::asset_repository::PayloadCas::new(self.repository_root())?,
@@ -4495,30 +4431,23 @@ impl PersistentStore {
         })
     }
 
-    fn read_view(&self, lease: &str) -> StoreResult<(&Connection, ReadTarget)> {
-        let reader = self
-            .revision_leases
-            .get(lease)
-            .ok_or(StoreError::SnapshotReleased)?;
-        Ok((&reader.connection, reader.target.clone()))
-    }
-
-    /// Reads at the leased revision, or at the current one. Without a lease the revision and the rows come
-    /// from one snapshot, since a native job commits on its own connection between any two statements.
-    fn read_at<T>(&self, lease: Option<&str>, read: impl FnOnce(&Connection, &ReadTarget) -> StoreResult<T>) -> StoreResult<T> {
-        if let Some(lease) = lease {
-            let (connection, target) = self.read_view(lease)?;
-            return read(connection, &target);
+    fn read_view(&self, lease: Option<&str>) -> StoreResult<(&Connection, ReadTarget)> {
+        match lease {
+            None => Ok((
+                &self.connection,
+                ReadTarget {
+                    revision: current_revision(&self.connection)?,
+                    generation: active_generation(&self.connection)?,
+                },
+            )),
+            Some(lease) => {
+                let reader = self
+                    .revision_leases
+                    .get(lease)
+                    .ok_or(StoreError::SnapshotReleased)?;
+                Ok((&reader.connection, reader.target.clone()))
+            }
         }
-        query::one_snapshot(&self.connection, || {
-            let target = ReadTarget {
-                revision: current_revision(&self.connection)?,
-                generation: active_generation(&self.connection)?,
-            };
-            #[cfg(test)]
-            AFTER_READ_TARGET.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-            read(&self.connection, &target)
-        })
     }
 
     fn checkpoint_after_release(&self) -> StoreResult<()> {
@@ -4705,25 +4634,13 @@ pub(super) fn checkpoint_after_detached_release(
     }
 }
 
-/// Whether another connection still writes to this database after `wait`.
-fn has_other_writer(connection: &Connection, wait: Duration) -> StoreResult<bool> {
-    waiting_for_locks(connection, wait, || match connection.execute_batch("BEGIN IMMEDIATE") {
-        Ok(()) => { connection.execute_batch("ROLLBACK")?; Ok(false) }
-        Err(error) => { let error = StoreError::from(error); if error.is_busy() { Ok(true) } else { Err(error) } }
-    })
-}
-
-/// Runs `work` so that a lock in its way fails it at once. A truncating checkpoint would wait with the
+/// Runs a truncating checkpoint that gives up at once when a reader is in its way. It would wait with the
 /// writer lock held, and a reader that took its lease after the registry was read may ask for that lock next.
-fn without_waiting<T>(connection: &Connection, work: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
-    waiting_for_locks(connection, Duration::ZERO, work)
-}
-
-fn waiting_for_locks<T>(connection: &Connection, wait: Duration, work: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
-    let usual: i64 = connection.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
-    connection.busy_timeout(wait)?;
-    let result = work();
-    connection.busy_timeout(Duration::from_millis(usual.max(0) as u64))?;
+fn without_waiting<T>(connection: &Connection, checkpoint: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+    let wait: i64 = connection.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+    connection.busy_timeout(Duration::ZERO)?;
+    let result = checkpoint();
+    connection.busy_timeout(Duration::from_millis(wait.max(0) as u64))?;
     result
 }
 
