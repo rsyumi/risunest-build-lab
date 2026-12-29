@@ -163,7 +163,6 @@ describe('ChatConversationStart', () => {
             runtime: {
                 store: { readConversationWindow } as any,
                 captureSelectedConversationTarget: () => ({ characterId: 'character-id', conversationId: 'chat-id', navigationGeneration: 0, storeRevision: revision }) as any,
-                getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
                 captureSelectedConversationAuthority: () => ({ storeRevision: revision, totalMessages: 1 }) as any,
                 getActiveConversationViewportSource: () => source,
                 acquireCompleteConversation: async () => { throw new Error('Unexpected promotion') },

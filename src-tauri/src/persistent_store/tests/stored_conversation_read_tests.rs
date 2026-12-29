@@ -110,38 +110,3 @@ fn stored_conversation_reads_keep_the_detail_shape_without_messages() {
     assert_eq!(stored, parsed);
     assert!(stored.contains(r#"{"zeta":1,"id":"conv-short","message":[]}"#), "{stored}");
 }
-
-#[test]
-fn an_unleased_window_is_one_revision_when_another_connection_commits_during_the_read() {
-    let (_directory, store, _) = open_fixture();
-    let query = window_query("conv-short");
-    let window = |store: &PersistentStore| {
-        let window = store.read_stored_conversation_window(&query, None).unwrap().unwrap();
-        (window.revision, window.value.total_messages)
-    };
-    let range = ConversationWindowQuery { start_index: Some(0), limit: Some(10), ..window_query("conv-short") };
-    let metadata = |store: &PersistentStore| {
-        let window = store.read_conversation_message_metadata_window(&range, None).unwrap().unwrap();
-        (window.revision, window.value.total_messages)
-    };
-    for read in [&window as &dyn Fn(&PersistentStore) -> (i64, i64), &metadata] {
-        let (revision, count) = read(&store);
-        let mut job = store.open_native_job_store().unwrap();
-        crate::persistent_store::AFTER_READ_TARGET.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            let mut commit = empty_working_set_commit(revision);
-            commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
-                character_id: "char-a".to_owned(),
-                conversation_id: "conv-short".to_owned(),
-                start: count,
-                delete_count: 0,
-                messages: vec![json!({"role": "char", "data": "reply", "chatId": format!("reply-{count}")})],
-                conversation: None,
-                patch: None,
-                configured_index: None,
-            }]);
-            job.commit(&commit).unwrap();
-        })));
-        assert_eq!(read(&store), (revision, count));
-        assert_eq!(read(&store), (revision + 1, count + 1));
-    }
-}

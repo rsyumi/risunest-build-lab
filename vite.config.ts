@@ -5,7 +5,6 @@ import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import wasm from "vite-plugin-wasm";
 import strip from '@rollup/plugin-strip';
 import tailwindcss from '@tailwindcss/vite'
-import { nativeSiblingPlugin, usesNativeSiblings } from './scripts/nativeSiblings.mjs'
 // Swaps the RisuRealm endpoint module for an unresolvable-address version, only
 // under `--mode agent`.
 //
@@ -67,7 +66,6 @@ export default defineConfig(({command, mode}) => {
   // `.env.desktop` nor `.env.android`, so `.env.agent` has to carry what those
   // two files carry. Change them together.
   const blockRealmEndpoints = mode === 'agent'
-  const nativeSiblings = usesNativeSiblings()
   const stripBuildOutput = () => strip({
     include: '**/*.(mjs|js|svelte|ts)',
     functions: [
@@ -85,7 +83,6 @@ export default defineConfig(({command, mode}) => {
   return {
     plugins: [
       blockRealmEndpoints ? realmEndpointBlockPlugin : null,
-      nativeSiblings ? nativeSiblingPlugin() : null,
       startupAppearancePlugin,
       svelte({
         preprocess: vitePreprocess(),
@@ -164,10 +161,7 @@ export default defineConfig(({command, mode}) => {
     },
     worker: {
       format: 'es',
-      plugins: () => [
-        nativeSiblings ? nativeSiblingPlugin() : null,
-        command === 'build' ? stripBuildOutput() : null,
-      ],
+      plugins: () => command === 'build' ? [stripBuildOutput()] : [],
     }
 }
 });
