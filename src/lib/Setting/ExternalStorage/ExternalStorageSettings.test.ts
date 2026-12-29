@@ -1375,11 +1375,14 @@ describe('a sync library below this app data format', () => {
     })
 })
 
-it('explains a connection not made because the files could not be downloaded first', async () => {
+it.each([
+    { code: 'previous-files-download-failed', text: language.lwwSync.downloadFailedNotConnected },
+    { code: 'server-disconnect-required', text: language.lwwSync.disconnectServerFirst },
+])('explains a connection not made because of $code', async ({ code, text }) => {
     state.getState.mockResolvedValue({ supported: true, selection: { kind: 'none', selectionEpoch: '0', paused: false },
         connections: [{ ...connection(10, 30), purpose: 'sync', strategy: 'sequential' }], jobs: [] })
     state.listHistory.mockResolvedValue({ items: [] })
-    state.bind.mockRejectedValue(Object.assign(new Error('download failed'), { code: 'previous-files-download-failed' }))
+    state.bind.mockRejectedValue(Object.assign(new Error(code), { code }))
     target = document.createElement('div')
     document.body.append(target)
     component = mount(ExternalStorageSettings, { target }); await settle()
@@ -1387,7 +1390,7 @@ it('explains a connection not made because the files could not be downloaded fir
     expect(toggle).toBeDefined()
     toggle!.click(); await settle()
     expect(state.bind).toHaveBeenCalledWith({ kind: 'external', connectionId: 'connection-1' })
-    expect(target.querySelector('[role="alert"]')?.textContent).toBe(language.lwwSync.downloadFailedNotConnected)
+    expect(target.querySelector('[role="alert"]')?.textContent).toBe(text)
     unmount(component); component = undefined; target.remove()
 })
 

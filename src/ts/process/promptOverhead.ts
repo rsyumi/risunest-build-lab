@@ -1,9 +1,9 @@
 import { effectiveAuthorNote } from '../authorNotePresets'
 import { CbsHistoryDependencies, createCbsHistoryAccess, type CbsHistoryAccess } from '../cbsHistoryAccess'
 import { getModelInfo, LLMTokenizer } from '../model/modellist'
-import { parseChatML } from '../parser/chatML'
-import { risuChatParser } from '../parser/parser.svelte'
+import { splitChatML } from '../parser/chatMLSplit'
 import { replaceThoughtBlocks } from '../parser/thoughts'
+import { isTauri } from '../platform'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import { ConversationRevisionChangedError } from '../projectedConversationWindowReader'
 import type { character, Chat, Database, Message } from '../storage/database.svelte'
@@ -11,10 +11,11 @@ import { getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelt
 import { RevisionConflictError } from '../storage/persistentDataStore'
 import { withPersistentRevisionLease } from '../storage/persistentRecordIterator'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
+import { evaluateTexts, selectedTextTarget, type TextInput } from '../text/textService'
 import { encodeWithTokenizer, tokenize } from '../tokenizer'
 import { yieldToMainThread } from '../ui/yieldToUi'
-import { findCharacterbyId, getPersonaPrompt, getUserName, prebuiltAssetCommand } from '../util'
-import { exampleMessage } from './exampleMessages'
+import { findCharacterbyId, getPersonaPrompt, prebuiltAssetCommand } from '../util'
+import { splitExampleMessages } from './exampleMessageSplit'
 import { selectHistoryWindow, type HistoryWindowReader } from './historyWindowSelection'
 import { getModuleLorebooks } from './modules'
 import type { PromptItem } from './prompt'
@@ -35,6 +36,9 @@ export interface HypaV3RatioEstimate {
 type PromptText = { content: string, name?: string }
 
 type Parse = (text: string | undefined, role?: string) => string
+
+/** Evaluates the texts a reader parses, for as many readers as possible at a time. */
+type ParseAll = <T>(readers: ((parse: Parse) => T)[]) => Promise<T[]>
 
 interface PromptSource {
     bucket: Exclude<OverheadKey, 'slack' | 'recentChats'>
@@ -72,6 +76,9 @@ const defaultUtilityTemplate: PromptItem[] = [
 
 // Long prompts are counted in slices, so input stays responsive and an abort takes effect between them.
 const COUNT_SLICE_MS = 12
+
+/** How many parts of the prompt are evaluated and counted together. */
+const SOURCE_BATCH = 64
 
 const REVISION_ATTEMPTS = 3
 
@@ -210,7 +217,10 @@ function collectPromptSources(db: Database, chara: character, chat: Chat): Promp
     }
 
     if (chara.exampleMessage) {
-        sources.push({ bucket: 'exampleMessages', read: () => exampleMessage(chara, getUserName()) })
+        sources.push({
+            bucket: 'exampleMessages',
+            read: (parse) => splitExampleMessages(chara).map(({ content, name }) => ({ content: parse(content), name })),
+        })
     }
 
     const usingPromptTemplate = !!db.promptTemplate
@@ -252,7 +262,10 @@ function collectPromptSources(db: Database, chara: character, chat: Chat): Promp
                 }
                 case 'chatML': {
                     const text = card.text ?? ''
-                    sources.push({ bucket: 'promptTemplate', read: (parse) => parseChatML(parse(text)) ?? [] })
+                    sources.push({
+                        bucket: 'promptTemplate',
+                        read: (parse) => splitChatML(parse(text))?.map((message) => ({ ...message, content: parse(message.content) })) ?? [],
+                    })
                     break
                 }
             }
@@ -287,26 +300,54 @@ function collectPromptSources(db: Database, chara: character, chat: Chat): Promp
     return sources
 }
 
+/**
+ * Runs each reader with a parser that knows the texts evaluated so far, and again after the ones it did not know, so
+ * that readers can stay synchronous and their texts go out together.
+ */
+function createParser(db: Database, chara: character, historyAccess: CbsHistoryAccess | undefined): ParseAll {
+    const target = { ...selectedTextTarget(db), currentTime: Date.now() }
+    return async (readers) => {
+        const evaluated = new Map<string, string>()
+        for (;;) {
+            const missing = new Map<string, TextInput>()
+            const parse: Parse = (text, role) => {
+                const source = (text ?? '').replace(positionRegex, '')
+                const key = `${role ?? ''}\n${source}`
+                if (!evaluated.has(key)) missing.set(key, { text: source, role, web: { chara, db, historyAccess } })
+                return evaluated.get(key) ?? source
+            }
+            const results = readers.map((read) => read(parse))
+            if (!missing.size) return results
+            const texts = await evaluateTexts([...missing.values()], target)
+            for (const [index, key] of [...missing.keys()].entries()) evaluated.set(key, texts[index].text)
+        }
+    }
+}
+
 /** The newest `count` entries of the history a request holds, which HypaV3 never summarizes. */
-function collectRecentChats(db: Database, chara: character, chat: Chat, history: RecentHistory, count: number, parse: Parse): string[] {
+async function collectRecentChats(
+    db: Database, chara: character, chat: Chat, history: RecentHistory, count: number, parseAll: ParseAll,
+): Promise<string[]> {
     if (count === 0) return []
     const sendName = !!db.promptTemplate && !!db.promptSettings?.sendName
     const entries: string[] = []
     if (!db.aiModel.startsWith('novelai') && !db.promptSettings?.trimStartNewChat) {
         entries.push('[Start a new chat]')
     }
+    const messages = history.rows.filter((row) => !row.disabled).slice(-count)
     if (!history.reset) {
-        const greeting = parse(chat.fmIndex === -1 ? chara.firstMessage : chara.alternateGreetings[chat.fmIndex!])
+        const [greeting] = await parseAll([(parse) => parse(chat.fmIndex === -1 ? chara.firstMessage : chara.alternateGreetings[chat.fmIndex!])])
         entries.push(sendName ? `${chara.name}: ${greeting}` : greeting)
     }
-    for (const message of history.rows.filter((row) => !row.disabled).slice(-count)) {
-        let content = parse(message.data, message.role).replace(inlayRegex, '')
-        if (sendName) {
-            const form = risuChatParser(db.messageNameTemplate || defaultMessageNameTemplate, {
-                chara: findCharacterbyId(message.saying!).name, db,
-            })
-            content = form.replace('{{slot}}', () => content)
-        }
+    const contents = await parseAll(messages.map(({ data, role }) => (parse) => parse(data, role).replace(inlayRegex, '')))
+    if (sendName) {
+        const forms = await evaluateTexts(messages.map(({ saying }) => {
+            const { name } = findCharacterbyId(saying!)
+            return { text: db.messageNameTemplate || defaultMessageNameTemplate, charaName: name, web: { chara: name, db } }
+        }), { ...selectedTextTarget(db), characterId: undefined, conversationId: undefined })
+        forms.forEach(({ text }, index) => { contents[index] = text.replace('{{slot}}', () => contents[index]) })
+    }
+    for (const content of contents) {
         entries.push(replaceThoughtBlocks(content, () => '', { stripTrailingNewlines: true }).replace(assetPromptRegex, ''))
     }
     return entries.slice(-count)
@@ -342,31 +383,47 @@ export function prepareHypaV3RatioEstimate(
             recentChats: 0,
         }
         let sliceStart = performance.now()
-        const count = async ({ content, name }: PromptText): Promise<number> => {
-            const tokens = await countText(content) + messageTokens
-                + (name && countsNames ? await countText(name) + 1 : 0)
-            if (performance.now() - sliceStart > COUNT_SLICE_MS) {
-                await yieldToMainThread()
-                sliceStart = performance.now()
+        const countOne = async ({ content, name }: PromptText): Promise<number> => await countText(content) + messageTokens
+            + (name && countsNames ? await countText(name) + 1 : 0)
+        const count = async (texts: PromptText[]): Promise<number[]> => {
+            // Native counts that start together go out in one request.
+            if (isTauri) {
+                const tokens = await Promise.all(texts.map(countOne))
+                signal.throwIfAborted()
+                return tokens
             }
-            signal.throwIfAborted()
+            const tokens: number[] = []
+            for (const text of texts) {
+                tokens.push(await countOne(text))
+                if (performance.now() - sliceStart > COUNT_SLICE_MS) {
+                    await yieldToMainThread()
+                    sliceStart = performance.now()
+                }
+                signal.throwIfAborted()
+            }
             return tokens
         }
 
         const history = await readRecentHistory(chara, chat, recentChatCount, signal)
         const historyAccess = isMetadataOnlySelectedConversation(chat) ? createRecentHistoryAccess(history) : undefined
-        // Without `runVar` the parser writes no chat variables.
-        const parse: Parse = (text, role) =>
-            risuChatParser((text ?? '').replace(positionRegex, ''), { chara, db, role, historyAccess })
+        // Without `runVar` the evaluation writes no chat variables.
+        const parseAll = createParser(db, chara, historyAccess)
 
-        for (const { bucket, read, repeat = 1 } of sources) {
-            if (bucket === 'lorebook' && counts.lorebook >= loreBudget) continue
-            for (const text of read(parse)) counts[bucket] += await count(text) * repeat
+        for (let start = 0; start < sources.length; start += SOURCE_BATCH) {
+            const batch = sources.slice(start, start + SOURCE_BATCH)
+                .filter(({ bucket }) => bucket !== 'lorebook' || counts.lorebook < loreBudget)
+            const texts = await parseAll(batch.map(({ read }) => read))
+            signal.throwIfAborted()
+            const tokens = await count(texts.flat())
+            let next = 0
+            batch.forEach(({ bucket, repeat = 1 }, index) => {
+                for (const _text of texts[index]) counts[bucket] += tokens[next++] * repeat
+            })
         }
         counts.lorebook = Math.min(counts.lorebook, loreBudget)
 
-        const recentChats = collectRecentChats(db, chara, chat, history, recentChatCount, parse)
-        for (const content of recentChats) counts.recentChats += await count({ content })
+        const recentChats = await collectRecentChats(db, chara, chat, history, recentChatCount, parseAll)
+        for (const tokens of await count(recentChats.map((content) => ({ content })))) counts.recentChats += tokens
         // Messages the chat does not hold yet can each be as long as a response.
         counts.recentChats += (recentChatCount - recentChats.length) * maxResponse
 
