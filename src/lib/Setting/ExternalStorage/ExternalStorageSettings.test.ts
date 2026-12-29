@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { beginExternalProgress, clearExternalProgress } from 'src/ts/storage/sync/external/progress'
-import { leaveToSyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
 
 const state = vi.hoisted(() => ({
     getState: vi.fn(),
@@ -1365,10 +1364,8 @@ describe('a sync library below this app data format', () => {
         expect(state.syncNow).not.toHaveBeenCalled()
         // A library already above this app is left to the sync attempt, which reports it.
         state.switchFormat.mockRejectedValueOnce({ kind: 'appUpdateRequired' })
-        state.syncNow.mockImplementationOnce(async () => { const failure = { kind: 'transient' }; leaveToSyncStatus(failure); throw failure })
         button(lww.formatSwitch)!.click(); await settle()
         expect(state.syncNow).toHaveBeenCalledExactlyOnceWith('connection-1')
-        expect(target.querySelector('[role="alert"]')).toBeNull()
     })
     it('offers no switch while a newer library stops sync', async () => {
         await open('appUpdateRequired')
@@ -1378,11 +1375,14 @@ describe('a sync library below this app data format', () => {
     })
 })
 
-it('explains a connection not made because the files could not be downloaded first', async () => {
+it.each([
+    { code: 'previous-files-download-failed', text: language.lwwSync.downloadFailedNotConnected },
+    { code: 'server-disconnect-required', text: language.lwwSync.disconnectServerFirst },
+])('explains a connection not made because of $code', async ({ code, text }) => {
     state.getState.mockResolvedValue({ supported: true, selection: { kind: 'none', selectionEpoch: '0', paused: false },
         connections: [{ ...connection(10, 30), purpose: 'sync', strategy: 'sequential' }], jobs: [] })
     state.listHistory.mockResolvedValue({ items: [] })
-    state.bind.mockRejectedValue(Object.assign(new Error('download failed'), { code: 'previous-files-download-failed' }))
+    state.bind.mockRejectedValue(Object.assign(new Error(code), { code }))
     target = document.createElement('div')
     document.body.append(target)
     component = mount(ExternalStorageSettings, { target }); await settle()
@@ -1390,7 +1390,7 @@ it('explains a connection not made because the files could not be downloaded fir
     expect(toggle).toBeDefined()
     toggle!.click(); await settle()
     expect(state.bind).toHaveBeenCalledWith({ kind: 'external', connectionId: 'connection-1' })
-    expect(target.querySelector('[role="alert"]')?.textContent).toBe(language.lwwSync.downloadFailedNotConnected)
+    expect(target.querySelector('[role="alert"]')?.textContent).toBe(text)
     unmount(component); component = undefined; target.remove()
 })
 
@@ -1525,34 +1525,15 @@ describe('the sync switch', () => {
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusReady)
     })
 
-    it.each(['runSync', 'resumeSync'] as const)('leaves a failure of %s to the card, and shows one the sync did not report until the next action', async action => {
+    it('shows a failed manual sync only until a later sync clears it', async () => {
         state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
-        if (action === 'resumeSync') state.stopped.add('connection-1')
         await show(selection('external', 'connection-1'))
-        const request = action === 'resumeSync' ? state.resumeSync : state.syncNow
-        const click = async () => { [...target.querySelectorAll('button')].find(item => item.textContent?.trim() === strings[action])!.click(); await settle() }
-        const alert = () => target.querySelector('.group-alert')?.textContent
-        const text = externalErrorMessage(strings, { kind: 'localFailure' })
-        const report = (failure?: unknown) => { if (failure) state.failures.set('connection-1', failure); else state.failures.clear(); state.reportFailures() }
-        const reported = () => { const failure = { kind: 'localFailure' }; leaveToSyncStatus(failure); report(failure); return failure }
-
-        request.mockImplementationOnce(async () => { throw reported() })
-        await click()
-        expect([alert(), target.textContent!.split(text).length - 1]).toEqual([undefined, 1])
-        report(); await settle()
-        expect(target.textContent).not.toContain(text)
-        // Sync works again before the request answers.
-        request.mockImplementationOnce(async () => { const failure = reported(); report(); throw failure })
-        await click()
-        expect(target.textContent).not.toContain(text)
-
-        request.mockRejectedValueOnce({ kind: 'localFailure' })
-        await click()
-        expect(alert()).toContain(text)
-        reported(); await settle(); report(); await settle()
-        expect(alert()).toContain(text)
-        await click()
-        expect(target.textContent).not.toContain(text)
+        const failure = { kind: 'localFailure' }
+        state.syncNow.mockImplementationOnce(async () => { state.failures.set('connection-1', failure); state.reportFailures(); throw failure })
+        ;[...target.querySelectorAll('button')].find(item => item.textContent?.trim() === strings.runSync)!.click(); await settle()
+        expect(target.querySelector('.group-alert')?.textContent).toContain(externalErrorMessage(strings, failure))
+        state.failures.clear(); state.reportFailures(); await settle()
+        expect(target.querySelector('.group-alert')).toBeNull()
     })
 
     it('pauses this sync target, keeps its switch on, and offers only resume until the pause clears', async () => {
