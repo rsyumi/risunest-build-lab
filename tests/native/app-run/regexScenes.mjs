@@ -68,7 +68,7 @@ const matching = [
     rule('%user%', '{{user}}'),
 ]
 const ended = rule('\\[\\[end:(\\d+)\\]\\]', '«$1»')
-/** Shapes that cards use, each made for a name that no text has. Two of the fourteen look around. */
+/** Shapes that cards use, each made for a name that no text has. One of the fourteen looks around. */
 const missing = [
     n => rule(`\\[img:item_${n}\\]`, `<img alt=${n}>`),
     n => rule(`<tag${n}>([\\s\\S]*?)</tag${n}>`, '<div>$1</div>'),
@@ -82,7 +82,7 @@ const missing = [
     n => rule(`(?<!\\\\)\\$item${n}\\$`, '<i>item</i>'),
     n => rule(`^<page${n}>\\n([\\s\\S]+)\\n</page${n}>$`, '$1'),
     n => rule(`(\\w+)_${n}\\((.*?)\\)`, '$1: $2'),
-    n => rule(`(?<=<note${n}>[\\s\\S]*)\\n(?=[\\s\\S]*</note${n}>)`, '<br>'),
+    n => rule(`<note${n}>\\n?([\\s\\S]*?)\\n?</note${n}>`, '<aside>$1</aside>'),
     n => rule(`\\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)${n}\\b`, '<b>$1</b>', 'gi'),
 ]
 const unmatched = (count, shapes = missing.length) => Array.from({ length: count }, (_, index) => missing[index % shapes](100 + index))
@@ -119,6 +119,8 @@ const lines = ['The harbour lamps went out one after another while the tide kept
 /** One badly written rule, or none, on ordinary messages. */
 const badly = (name, bad, texts) => card(`rx-bad-${name}`, [...(bad ? [bad] : []), ended], [chat(`rx-bad-${name}-chat`, texts.map((value, index) => message(`rx-bad-${name}`, index, `${value} [[end:${index}]]`)))])
 const nested = rule('^(\\w+\\s?)+$', '<b>$&</b>'), unclosed = rule('<status>(.|\\n)*?</status>', '')
+// Looks at the whole text before and after every line break. Some engines of the page need a thousand times longer for it than for the 240 rules above.
+const around = rule('(?<=<note>[\\s\\S]*)\\n(?=[\\s\\S]*</note>)', '<br>')
 const open = `<status>${text(8000, 3).replaceAll(/<\/?status>|\[\[end:\d+\]\]/g, '')}`
 export const bad = {
     plain: { rows: lines.length, card: badly('plain', undefined, lines) },
@@ -126,6 +128,7 @@ export const bad = {
     clause: { rows: 1, card: badly('clause', nested, ['Nobody answered the old keeper today, so she knocked again.']) },
     nested: { rows: lines.length, card: badly('nested', nested, lines) },
     unclosed: { rows: 1, card: badly('unclosed', unclosed, [open]) },
+    around: { rows: 1, card: badly('around', around, [text(8000, 2).replace(/\[\[end:\d+\]\]/, '')]) },
 }
 
 const counts = [240, 20, 0]
