@@ -6,11 +6,11 @@ import { chatScreenState } from '../../src/ts/ui/chatScreenState.svelte'
 import { extra, host } from './zzState.svelte'
 import { PersistentConversationViewportSource, SynchronousSessionConversationViewportSource } from '../../src/ts/conversationViewportSource'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
-import { startNativeLiveReply } from '../../src/ts/process/nativeLiveReply.svelte'
+import { WindowedConversationOverlay } from '../../src/ts/storage/windowedConversationOverlay'
 import { DBState } from '../../src/ts/stores.svelte'
 
 type Row = { id: string; height: number; role?: string; kind?: string; ms?: number }
-type Chat = { id: string; rows: any[]; revision: number; source: any }
+type Chat = { id: string; rows: any[]; revision: number; source: any; overlay?: any; shown: any[]; epoch: number }
 const toMessage = ({ id, height, role = 'char', kind = '', ms = 0 }: Row) => ({ role, data: `${id}|${height}|${kind}|${ms}`, chatId: id })
 let list = document.createElement('div')
 list.className = 'h-full w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen'
@@ -23,22 +23,34 @@ db.alwaysScrollToNewMessage = false
 let readDelay = 0
 const chats = new Map<string, Chat>()
 function addChat(id: string, rows: Row[]) {
-    const chat: Chat = { id, rows: rows.map(toMessage), revision: 1, source: null }
+    const chat: Chat = { id, rows: rows.map(toMessage), revision: 1, source: null, shown: [], epoch: 0 }
     chats.set(id, chat)
     open(chat)
     return chat
 }
 /** The product makes a source each time a chat is opened. */
+let paged = false
+const reader = (chat: Chat) => ({ revision: chat.revision, readConversationWindow: async ({ characterId, conversationId, startIndex, limit, anchorMessageId, anchorOccurrence }: any) => {
+    const revision = chat.revision, rows = chat.rows
+    if (readDelay) await new Promise(done => setTimeout(done, readDelay))
+    if (anchorMessageId) {
+        const is = (row: any) => row.chatId === anchorMessageId
+        startIndex = anchorOccurrence === 'last' ? rows.findLastIndex(is) : rows.findIndex(is)
+        limit = 1
+        if (startIndex < 0) return null
+    }
+    return { revision, value: {
+        characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit), totalMessages: rows.length,
+        messages: rows.slice(startIndex, startIndex + limit), hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
+    } }
+} })
 function open(chat: Chat) {
+    chat.shown = chat.rows.slice()
+    // The app keeps edits that are not saved yet in an overlay.
+    chat.overlay = paged ? new WindowedConversationOverlay('synthetic-character', chat.id, chat.revision as any, chat.rows.length) : undefined
+    chat.epoch = chat.overlay?.epoch ?? 0
     chat.source = new PersistentConversationViewportSource({
-        reader: { readConversationWindow: async ({ characterId, conversationId, startIndex, limit }: any) => {
-            const revision = chat.revision, rows = chat.rows
-            if (readDelay) await new Promise(done => setTimeout(done, readDelay))
-            return { revision, value: {
-                characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit), totalMessages: rows.length,
-                messages: rows.slice(startIndex, startIndex + limit), hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
-            } }
-        } },
+        ...(paged ? { overlay: chat.overlay } : {}), reader: reader(chat),
         characterId: 'synthetic-character', conversationId: chat.id, revision: chat.revision, totalMessages: chat.rows.length, rowBudget: 64,
     } as any)
 }
@@ -105,23 +117,22 @@ function stopTrace() {
 const found = () => { zz.list = list = document.querySelector<HTMLDivElement>('[data-zz-list]') ?? list }
 let recorder: { frames: any[]; on: boolean } | null = null
 let wholeWrite: (height: number) => void = () => {}
-let live: { id: string; sequence: number; text: string; wake: (() => void)[]; release: () => void; continued: boolean } | null = null
-let tickets = 0
+let whole: { conversation: any; session: any } | null = null
+let sessionVersion = 0
 const zz: any = {
     list, measure, settle, startTrace, stopTrace, extra, host,
-    options(values: any) { Object.assign(db, values.db ?? {}); readDelay = values.readDelay ?? readDelay; if (values.order) zz.order(values.order) },
-    /** The text of each row is prepared apart, as in the product, so rows are drawn in several frames and in any order. */
-    order({ mode, seed = 1, spread = 120 }: any) {
-        let a = seed >>> 0
-        const random = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
-        host.resolver = { resolve: async ({ row, totalMessages }: any) => {
-            const last = row.absoluteIndex === totalMessages - 1
-            const ms = mode === 'last late' ? (last ? spread : 10) : mode === 'last first' ? (last ? 10 : spread) : mode === 'upwards' ? 10 + Math.min(20, totalMessages - 1 - row.absoluteIndex) * 15
-                : mode === 'downwards' ? 10 + Math.max(0, 20 - (totalMessages - 1 - row.absoluteIndex)) * 15 : random() * spread
-            await new Promise(done => setTimeout(done, ms))
-            return { kind: 'bounded' }
+    options(values: any) {
+        Object.assign(db, values.db ?? {}); readDelay = values.readDelay ?? readDelay; paged = values.paged ?? paged
+        if (values.draw) host.resolver = { resolve: async ({ row, totalMessages }: any) => {
+            const back = totalMessages - 1 - row.absoluteIndex
+            const wait = values.draw === 'last first' ? Math.min(150, back * 50) : values.draw === 'last last' ? Math.max(0, 150 - back * 50) : 0
+            if (wait && zz.slow) await new Promise(done => setTimeout(done, wait))
+            return { kind: 'bounded', release() {} }
         } }
     },
+    /** Whether the rows wait to be drawn, one after another. */
+    slow: false,
+    setSlow(slow: boolean) { zz.slow = slow },
     setup(rowsByChat: Record<string, Row[]>, first: string, screen = false) {
         for (const [id, rows] of Object.entries(rowsByChat)) addChat(id, rows)
         current = chats.get(first)!
@@ -211,7 +222,7 @@ const zz: any = {
     },
     /** Another chat with the first messages of this one, as a branch. */
     branch(id: string, count: number) {
-        const chat: Chat = { id, rows: current.rows.slice(0, count).map((row: any) => ({ ...row })), revision: 1, source: null }
+        const chat: Chat = { id, rows: current.rows.slice(0, count).map((row: any) => ({ ...row })), revision: 1, source: null, shown: [], epoch: 0 }
         chats.set(id, chat)
         host.owner.chats.push({ id, message: [], note: '', name: '', localLore: [] })
         zz.switchTo(id)
@@ -241,7 +252,7 @@ const zz: any = {
         const frame = () => {
             if (!mine.on) return
             const m = measure()
-            frames.push([Math.round(performance.now() - start), Math.round(m.scrollTop * 10) / 10, m.holes, m.visible.map(v => [v.id, Math.round(v.top * 10) / 10, Math.round(v.h)]), zz.seams(), zz.reading()])
+            frames.push([Math.round(performance.now() - start), Math.round(m.scrollTop * 10) / 10, m.holes, m.visible.map(v => [v.id, Math.round(v.top * 10) / 10, Math.round(v.h)]), 0, zz.reading()])
             requestAnimationFrame(frame)
         }
         frame()
@@ -267,51 +278,74 @@ const zz: any = {
         current = chat
         flushSync(() => { host.owner.chatPage = [...chats.keys()].indexOf(id); host.source = chat.source })
     },
-    startLive(id: string, height: number, continued = false) {
-        const state = live = { id, sequence: 1, text: '', wake: [] as (() => void)[], release: () => {}, continued }
-        state.text = `${id}|${height}|${(zz as any).kind ?? ''}|0`
+    /** A change on the screen that is not saved yet, in a chat that is held in pages or as a whole. */
+    put(start: number, remove: number, rows: Row[]) {
+        const messages = rows.map(toMessage)
+        if (whole) { whole.session.replaceRange(whole.session.positionAt(start), remove, messages); return }
+        const { overlay, source, shown } = current, previousCount = overlay.count, epoch = overlay.epoch
+        overlay.applyRange(start, shown.slice(start, start + remove), messages, ++sessionVersion, {})
+        shown.splice(start, remove, ...messages)
+        current.epoch = overlay.epoch
+        source.refreshProjections([{ start, end: start + messages.length, previousCount, nextCount: overlay.count, structureChanged: overlay.epoch !== epoch, pairChanged: remove !== messages.length }])
+    },
+    async save() {
         const chat = current
-        state.release = startNativeLiveReply({ characterId: 'synthetic-character', conversationId: chat.id, messageId: id, ...(continued ? { continuedMessageId: id } : {}),
-            time: 1, deferDisplay: false, ticket: { epoch: 'zz', sequence: String(++tickets) } } as any, 'off', (async (_ticket: any, have: string | undefined, wait: number) => {
-            if (have === String(state.sequence)) await new Promise<void>(done => { state.wake.push(done); setTimeout(done, Math.min(wait, 500)) })
-            return { sequence: String(state.sequence), keep: 0, append: state.text, closed: false }
-        }) as any)
+        if (whole) { chat.revision++; return }
+        const prefix = chat.overlay.freeze(), rows = chat.shown.slice()
+        const plan = await chat.overlay.plan(prefix, reader(chat), chat.rows.length)
+        chat.rows = rows
+        chat.overlay.acknowledge(plan, ++chat.revision)
+        const structural = chat.epoch !== chat.overlay.epoch
+        chat.epoch = chat.overlay.epoch
+        chat.source.installProjection(chat.revision, chat.overlay.storedCount, structural, [])
     },
-    grow(height: number) {
-        if (!live) return
-        live.sequence++
-        live.text = `${live.id}|${height}|${(zz as any).kind ?? ''}|0`
-        for (const wake of live.wake.splice(0)) wake()
+    /** The page takes the whole chat for a change, and gives it back after. */
+    promote() {
+        host.owner.chats[host.owner.chatPage].message = current.shown.map((message: any) => ({ ...message }))
+        const conversation = host.owner.chats[host.owner.chatPage]
+        const session = new ActiveConversationSession({ characterId: 'synthetic-character', conversationId: current.id, conversation, storeRevision: current.revision, measureMessage: () => 1 } as any)
+        whole = { conversation, session }
+        const source = new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character: host.owner, conversation }) } as any)
+        flushSync(() => { host.source = source })
     },
-    async eachGrow(from: number, to: number, step: number, every: number) {
-        for (let height = from; height <= to; height += step) { zz.grow(height); await new Promise(done => setTimeout(done, every)) }
+    demote() {
+        const page = host.owner.chatPage, shell = JSON.parse(JSON.stringify({ ...whole!.conversation, message: [] }))
+        current.rows = JSON.parse(JSON.stringify(whole!.conversation.message))
+        current.revision++
+        open(current)
+        whole = null
+        flushSync(() => { host.owner.chats[page] = shell; host.source = current.source })
     },
-    /** The stored row comes first, then the reply is let go. */
-    async finishLive(height: number, kind = '', ms = 0, gap = 20) {
-        const state = live!
-        live = null
-        const message = toMessage({ id: state.id, height, kind, ms })
-        const index = current.rows.findIndex((row: any) => row.chatId === state.id)
-        current.rows = index < 0 ? [...current.rows, message] : current.rows.with(index, message)
-        commit(current)
-        await new Promise(done => setTimeout(done, gap))
-        state.release()
+    shown: () => whole ? whole.conversation.message.length : current.shown.length,
+    lastShown: () => (whole ? whole.conversation.message : current.shown).at(-1).chatId,
+    streaming(on: boolean) { host.owner.chats[host.owner.chatPage].isStreaming = on },
+    /** An empty reply comes and is marked as being written in the same task. */
+    beginReply(id: string) { zz.put(zz.shown(), 0, [{ id, height: 24 }]); zz.streaming(true) },
+    last(id: string, height: number, kind = '', ms = 0) { zz.put(zz.shown() - 1, 1, [{ id, height, kind, ms }]) },
+    async stream(id: string, from: number, to: number, step: number, every: number) {
+        for (let height = from; height <= to; height += step) { zz.last(id, height); await new Promise(done => setTimeout(done, every)) }
     },
-    /** Something keeps the list busy: heights that change, a reply that grows, or messages that are drawn again. */
+    async jump(kind: string, index = 0, options: any = {}, limit = 8000) {
+        const start = performance.now()
+        const call = kind === 'to' ? host.instance.jumpTo(index, options) : kind === 'latest' ? host.instance.jumpToLatestMessage()
+            : kind === 'bottom' ? host.instance.jumpToBottom() : kind === 'top' ? host.instance.jumpToTop() : host.instance.navigateMessage(kind, options.bottomInset ?? 0)
+        const result = await Promise.race([call.then((value: any) => String(value), (error: any) => `error ${error}`), new Promise(done => setTimeout(() => done('hangs'), limit))])
+        return { result, ms: Math.round(performance.now() - start) }
+    },
+    /** Something keeps the list busy: heights that change, or a reply that grows. */
     busy(kind: string, id = '', every = 80, step = 20) {
         zz.idle()
         if (kind === 'quiet') return
-        if (kind === 'reply') zz.startLive('r', 30)
+        if (kind === 'reply') zz.beginReply('r')
         let count = 0
         zz.timer = setInterval(() => {
             count++
-            if (kind === 'reply') zz.grow(30 + count * step)
-            else if (kind === 'heights') extra.set(id, 200 + (count % 2) * step)
+            if (kind === 'reply') zz.last('r', 30 + count * step, (zz as any).kind ?? '')
             else if (kind === 'grows') extra.set(id, 200 + count * step)
-            else commit(current)
+            else if (kind === 'commits') commit(current)
+            else extra.set(id, 200 + (count % 2) * step)
         }, every)
     },
-    idle() { clearInterval(zz.timer) },
     /** A page that is hidden: nothing is painted, so no animation frame comes. */
     hide() {
         const real = window.requestAnimationFrame, cancel = window.cancelAnimationFrame, held = new Map<number, FrameRequestCallback>()
@@ -322,16 +356,10 @@ const zz: any = {
             real.call(window, now => { const n = held.size, t = performance.now(); for (const f of [...held.values()]) f(now); done([n, Math.round(performance.now() - t)]) }) })
     },
     show: () => 0,
+    timer: undefined as any,
+    idle() { clearInterval(zz.timer) },
     /** What a screen reader, a plugin and the search of the browser do. */
     reveal(id: string, behavior: ScrollBehavior = 'instant', block: ScrollLogicalPosition = 'center') { list.querySelector(`[data-zz-id="${id}"]`)?.scrollIntoView({ behavior, block }) },
-    mounted: () => [...list.querySelectorAll<HTMLElement>('[data-zz-id]')].map(e => e.dataset.zzId),
-    async jump(kind: string, index = 0, options: any = {}, limit = 8000) {
-        const start = performance.now()
-        const call = kind === 'to' ? host.instance.jumpTo(index, options) : kind === 'latest' ? host.instance.jumpToLatestMessage()
-            : kind === 'bottom' ? host.instance.jumpToBottom() : kind === 'top' ? host.instance.jumpToTop() : host.instance.navigateMessage(kind, options.bottomInset ?? 0)
-        const result = await Promise.race([call.then((value: any) => String(value), (error: any) => `error ${error}`), new Promise(done => setTimeout(() => done('hangs'), limit))])
-        return { result, ms: Math.round(performance.now() - start) }
-    },
     /** Commits that leave the rows as they are, every `every` ms. */
     async storm(every: number, forMs: number, change = false) {
         const start = performance.now()

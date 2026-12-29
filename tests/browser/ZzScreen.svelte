@@ -10,8 +10,8 @@
         <div style="flex: 1 1 0" class="min-h-0 w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen" data-zz-list
             onscroll={() => { if (host.instance?.isAtBottom() ?? true) host.unread = false }}>
             <div class="mt-2 mb-2 flex items-stretch w-full"><div style="height:44px;width:100%" data-zz-composer></div></div>
-            <Chats bind:this={chats} currentCharacter={host.owner} viewportSource={host.source} parserProjectionResolver={host.resolver} bind:hasNewUnreadMessage={host.unread}
-                onReroll={() => {}} unReroll={() => {}} currentUsername="User" userIcon="" />
+            <Chats bind:this={chats} currentCharacter={host.owner} viewportSource={host.source} bind:hasNewUnreadMessage={host.unread}
+                parserProjectionResolver={host.resolver} onReroll={() => {}} unReroll={() => {}} currentUsername="User" userIcon="" />
         </div>
     </div>
 {/if}

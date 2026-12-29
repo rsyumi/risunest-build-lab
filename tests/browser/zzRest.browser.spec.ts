@@ -1,28 +1,44 @@
-import { test } from '@playwright/test'
-import { measure, openPage, rng, settle, z } from './zzLib'
-import { at, heightOf, many, note, other, shift } from './zzNewLib'
-// Rows are drawn again while the wheel turns and get their heights before it has rested. What is left to correct, and when does it come?
-const CHANGE: Record<string, any[]> = { remove: ['remove', 5], insert: ['insert', 5, { id: 'n', height: 300 }] }
-for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) for (const change of Object.keys(CHANGE)) for (const [ms, more] of [[120, 1], [120, 3], [300, 0], [300, 2], [600, 0]] as const) test(`rest ${seed} ${change} ${ms} ${more}`, async ({ page }) => {
-    const next = rng(seed * 31), int = (a: number, b: number) => a + Math.floor(next() * (b - a + 1))
-    await openPage(page, { a: many(200, 'late', ms, () => int(60, 700)), b: other }, 'a')
-    await z(page, 'jump', 'to', int(60, 140)); await settle(page, 900)
-    await page.mouse.wheel(0, -int(20, 300)); await settle(page, 900)
-    await z(page, 'record')
-    for (let i = 0; i < 3; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(50) }
-    await z(page, ...(CHANGE[change] as [string]))
-    // The turn goes on, or has ended with the step before the change.
-    for (let i = 0; i < more; i++) { await page.waitForTimeout(50); await page.mouse.wheel(0, -60) }
-    const wheeled = await at(page)
-    await page.waitForTimeout(ms + 250)
-    const drawn = await at(page)
-    await settle(page, 2500)
-    const rested = await at(page), left = await shift(page, drawn), own = await shift(page, wheeled)
-    const frames: any[] = await z(page, 'stopRecord')
-    // Something small far below gets another height much later.
-    const m = await measure(page), index = Math.min(198, Number(m.visible.at(-1).id.slice(1)) + 2)
-    await z(page, 'toggle', `m${index}`, 90); await settle(page, 800)
-    const later = await shift(page, rested), then = await at(page)
-    await z(page, 'touch'); await settle(page, 1500)
-    note('rest', { seed, change, ms, more, own, left, later, commit: await shift(page, then), tops: [wheeled.top, drawn.top, rested.top, then.top], holes: rested.holes, seams: Math.max(...frames.map(f => Math.abs(f[4]))) })
+import { test, type Page } from '@playwright/test'
+import { log, measure, openPage, rows, settle, touchEnd, z } from './zzLib'
+
+// The reader is at the end after the chat was opened again or a reply came, and has not scrolled since.
+const full = { width: 800, height: 700 }
+const note = (value: any) => log({ kind: 'mine', engine: test.info().project.name, scene: 'after', ...value })
+const N = 60, last = N - 1
+async function state(page: Page) {
+    const m = await measure(page), id = (await z(page, 'ids')).at(-1)
+    const below = await page.evaluate(id => {
+        const row = document.querySelector(`[data-zz-id="${id}"]`), box = window.zz.list.getBoundingClientRect()
+        return row ? Math.round(row.getBoundingClientRect().bottom - box.bottom) : null
+    }, id)
+    return { top: Math.round(m.scrollTop), below, last: id, read: m.read && [m.read.id, Math.round(m.read.top)] }
+}
+const PRIOR: Record<string, (page: Page) => Promise<any>> = {
+    scrolled: async () => {},
+    reopened: async page => { await z(page, 'switchTo', 'b'); await settle(page, 300); await z(page, 'switchTo', 'a') },
+    replied: async page => { await z(page, 'append', [{ id: 'u', height: 60, role: 'user', kind: 'text' }]); await settle(page, 400); await z(page, 'append', [{ id: 'n', height: 150, kind: 'text' }]) },
+    rerolled: async page => { await z(page, 'remove', last); await settle(page, 400); await z(page, 'append', [{ id: 'n', height: 150, kind: 'text' }]) },
+    swiped: page => z(page, 'replace', last, { id: 'n', height: 150, kind: 'text' }),
+}
+const EVENTS: Record<string, (page: Page, at: any) => Promise<any>> = {
+    'side bar': async page => { await page.setViewportSize({ width: 520, height: 700 }) },
+    'side bar slides': async page => { for (let w = 780; w >= 520; w -= 20) { await page.setViewportSize({ width: w, height: 700 }); await page.waitForTimeout(16) } },
+    'grow last': (page, at) => z(page, 'toggle', at.last, 300),
+    'grow in': (page, at) => z(page, 'toggle', `m${last - 2}`, 300),
+    keyboard: page => page.setViewportSize({ width: 800, height: 380 }),
+    input: page => z(page, 'composer', 160),
+}
+for (const up of [0]) for (const wait of [700, 1200, 1700, 2500]) for (const turn of [1, 2, 3]) for (const prior of ['rerolled', 'swiped']) for (const event of ['grow last', 'grow in']) test(`after ${prior} ${up} ${event} ${wait} ${turn}`, async ({ page }) => {
+    await page.setViewportSize(full)
+    await openPage(page, { a: rows(N, i => 80 + (i * 97) % 400).map(row => ({ ...row, kind: 'text' })), b: rows(30, () => 150, 'b') }, 'a')
+    await touchEnd(page)
+    if (up) { await page.mouse.wheel(0, -up); await settle(page, 450) }
+    await PRIOR[prior](page); await settle(page, wait)
+    const before = await state(page)
+    await EVENTS[event](page, before); await settle(page, 900)
+    const after = await state(page)
+    if (event !== 'input' && !event.startsWith('grow')) { await page.setViewportSize(full); await settle(page, 700) }
+    const back = await state(page)
+    await z(page, 'touch'); await settle(page, 450)
+    note({ wait, turn, up, prior, event, before, after, back, touched: await state(page) })
 })
