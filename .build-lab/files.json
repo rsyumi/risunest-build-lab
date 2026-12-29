@@ -24097,6 +24097,12 @@
       "sha256": "8eeebba769a1ad41ee60d2fb062d68618ab64ddfc5e208edf2e6d388578a967c"
     },
     {
+      "path": "tests/browser/zzv/k7.txt",
+      "mode": "100644",
+      "bytes": 185644,
+      "sha256": "f7925ed376f8c89b423483d89167a44a70a3c712ea51643468c234de8840cfbd"
+    },
+    {
       "path": "tests/browser/zzv/keya.txt",
       "mode": "100644",
       "bytes": 185552,
