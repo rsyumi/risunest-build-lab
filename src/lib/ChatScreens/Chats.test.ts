@@ -3701,7 +3701,7 @@ describe('Chats imperative mount lifecycle', () => {
                     expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
                 })
             }
-            return { scrollParent, row, settle, scroll, grow, growReply, commit, place, offset: () => top(row(at)!) }
+            return { scrollParent, row, settle, scroll, grow, growReply, commit, messages, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -3763,6 +3763,21 @@ describe('Chats imperative mount lifecycle', () => {
             await scroll(-900)
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(-900)
+        })
+
+        test.each(['ios', 'windows'] as const)('stays above a message that is drawn again and gets its height later on %s', async (os) => {
+            const { row, settle, scroll, grow, messages } = await reopen({ os, at: 195, place: 0 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-300)
+            const place = row(195)!.getBoundingClientRect().top, drawn = chatMountProbe.mounts.length
+            chatMountProbe.holdDisplay = false
+            ;(mounted as HarnessInstance).setMessages(messages.with(199, { ...messages[199], disabled: true }))
+            await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn))
+            await nextFrame()
+            grow(199, 900)
+            await nextFrame()
+            await nextFrame()
+            expect(row(195)!.getBoundingClientRect().top).toBe(place)
         })
 
         test('stays above a reply while a commit draws messages that get their heights later', async () => {
