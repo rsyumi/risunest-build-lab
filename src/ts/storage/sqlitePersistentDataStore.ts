@@ -23,6 +23,9 @@ import {
     type PluginStorageValuePage,
     type ArchivePreview,
     type ArchiveHistoryWitness,
+    type NativeConflictCopyRequest,
+    type NativeConflictCopyResult,
+    type NativeConflictCopySource,
     type NativeReceiveEvidence,
     type NativeReceiveStore,
     type ArchiveReconcileRequest,
@@ -121,7 +124,8 @@ async function invokeStore<T>(command: string, args?: Record<string, unknown>): 
 }
 
 async function invokeArchiveOperation<T>(
-    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character',
+    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character'
+        | 'pds_hydrate_conflict_copy' | 'pds_copy_conflicted_conversation',
     args: Record<string, unknown>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -136,7 +140,8 @@ async function invokeArchiveOperation<T>(
     try {
         return await invokeStore<T>(command, { ...args, operationId })
     } catch (error) {
-        if (signal?.aborted) {
+        // A lost copy response can hide a commit even when cancellation was requested.
+        if (signal?.aborted && command !== 'pds_copy_conflicted_conversation') {
             throw new DOMException('Character archive operation was cancelled', 'AbortError')
         }
         throw error
@@ -556,6 +561,26 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
     readNativeReceiveEvidence(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence> {
         if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Receive evidence requires a native revision lease'))
         return invokeStore('pds_read_native_receive_evidence', { lease: lease[nativePersistentRevisionLease] })
+    }
+
+    readConflictCopySource(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
+        return invokeStore('pds_read_conflict_copy_source', { lease: lease[nativePersistentRevisionLease], characterId, conversationId })
+    }
+
+    verifyConflictCopyTarget(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
+        return invokeStore('pds_verify_conflict_copy_target', {
+            lease: lease[nativePersistentRevisionLease], request: prepareNativePersistenceValue(request, 'commit'),
+        })
+    }
+
+    hydrateConflictCopy(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void> {
+        return invokeArchiveOperation('pds_hydrate_conflict_copy', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
+    }
+
+    copyConflictedConversation(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult> {
+        return invokeArchiveOperation('pds_copy_conflicted_conversation', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
     }
 
     archiveReconcileHistories(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]> {
