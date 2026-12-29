@@ -3968,7 +3968,7 @@ fn reconciled_archive_units_restore_on_a_peer_using_the_existing_receive_path() 
 
 
 #[test]
-fn receive_evidence_keeps_decimal_device_revision_and_outlasts_a_later_commit_until_its_lease_is_released() {
+fn receive_evidence_keeps_decimal_device_revision_and_rejects_stale_or_released_library_lease() {
     let (_dir, mut store) = store();
     store.device_store().unwrap().connection().execute("UPDATE plugin_gc_state SET revision=9007199254740993 WHERE singleton=1", []).unwrap();
     store.device_store().unwrap().connection().execute("UPDATE device_meta SET revision=9007199254740995 WHERE singleton=1", []).unwrap();
@@ -3977,8 +3977,7 @@ fn receive_evidence_keeps_decimal_device_revision_and_outlasts_a_later_commit_un
     assert_eq!(serde_json::to_value(&evidence).unwrap()["devicePlugins"]["revision"], "9007199254740993");
     assert_eq!(serde_json::to_value(&evidence).unwrap()["deviceRevision"], "9007199254740995");
     receive(&mut store, "evidence-library-write", vec![change(&["plugin", "native", "key"], 10, serde_json::json!("new"))], vec![]);
-    assert!(store.revision().unwrap() > evidence.identity.revision);
-    assert_eq!(store.read_native_receive_evidence(&lease).unwrap().identity, evidence.identity);
+    assert!(matches!(store.read_native_receive_evidence(&lease), Err(StoreError::RevisionConflict { .. })));
     store.release_revision(&lease).unwrap();
     assert!(matches!(store.read_native_receive_evidence(&lease), Err(StoreError::SnapshotReleased)));
 }

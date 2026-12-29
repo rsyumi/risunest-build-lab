@@ -353,12 +353,7 @@ export class WindowedConversationOverlay {
             }
             return bindings
         }
-        // An open editor follows its message by ID where the history does not carry the row.
-        const carried = mapBindings()
-        if ([...this.held.keys()].some(target => this.bindings.has(target) && !carried.has(target))) {
-            throw new ConversationJournalConflictError('overlapping-history')
-        }
-        const projected = evaluate(storedCount, carried, this.entries)
+        const projected = evaluate(storedCount, mapBindings(), this.entries)
         const after = projected.view.mutations(storedCount, this.characterId, this.conversationId)
         if (this.entries.some(entry => !projected.kept.has(entry.sequence)) || after.length !== ranges.length ||
             after.some((range, index) => range.start !== positions[index].start || range.deleteCount !== positions[index].deleteCount ||

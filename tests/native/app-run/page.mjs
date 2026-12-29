@@ -23,10 +23,9 @@ export function installPageTools() {
         text: String(reason?.stack ?? reason?.message ?? reason).slice(0, 1500) })
     // The app leaves these two notices of a browser out as well, by the same rule.
     const notices = ['ResizeObserver loop completed with undelivered notifications.', 'ResizeObserver loop limit exceeded']
-    // WebKit reports the errors of its own media controls like this. Only a dialog about one is a fault of the app.
-    const nameless = ({ message, filename, lineno }) => message === 'Script error.' && !filename && !lineno
-    const kindOf = event => event.error != null ? 'error' : notices.includes(event.message) ? 'resize notice' : nameless(event) ? 'nameless error' : 'error'
-    addEventListener('error', event => { if (event instanceof ErrorEvent) failure(kindOf(event), event.error ?? event.message) }, true)
+    addEventListener('error', event => {
+        if (event instanceof ErrorEvent) failure(event.error == null && notices.includes(event.message) ? 'resize notice' : 'error', event.error ?? event.message)
+    }, true)
     addEventListener('unhandledrejection', event => failure('unhandledrejection', event.reason), true)
 
     const press = element => { element.scrollIntoView({ block: 'nearest' }); element.click() }

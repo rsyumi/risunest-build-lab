@@ -17,6 +17,7 @@ pub(crate) mod commands;
 pub(crate) mod all_chats_import;
 pub(crate) mod duplicate_chat;
 pub(crate) mod commit;
+pub(crate) mod conflict_copy;
 pub(crate) mod compaction;
 pub(crate) mod content_capture;
 pub(crate) mod held_binary;

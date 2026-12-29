@@ -218,7 +218,7 @@ impl ContentStore {
             }
         }
         let group = &self.staged;
-        let tx = crate::sqlite_open::write_transaction(&self.db)?;
+        let tx = self.db.transaction()?;
         small_object_store::insert_batch(
             &tx,
             &group
