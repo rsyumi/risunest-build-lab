@@ -44,7 +44,7 @@ const above = (page: any) => page.evaluate(() => {
     return (over[1] ?? over[0])?.dataset.zzId
 })
 for (const round of [1]) for (const busy of ['quiet', 'reply', 'heights', 'whole']) for (const start of Object.keys(START)) for (const move of Object.keys(MOVE)) test(`move ${round} ${busy} ${start} ${move}`, async ({ page }) => {
-    const errors = await openPage(page, { a: many(60, 'text'), b: other }, 'a', { paged: true, db: { autoScrollToNewMessage: start !== 'at the end' } })
+    const errors = await openPage(page, { a: many(60, 'text'), b: other }, 'a', { screen: true, paged: true, db: { autoScrollToNewMessage: start !== 'at the end' } })
     await z(page, 'header', 80); await settle(page)
     await page.mouse.move(400, 400); await START[start](page); await settle(page, 1500)
     // The keys go to what was pressed last.

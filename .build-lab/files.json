@@ -23991,8 +23991,8 @@
     {
       "path": "tests/browser/zzMoved.browser.spec.ts",
       "mode": "100644",
-      "bytes": 5950,
-      "sha256": "c7ffa724dcfe06f7c4bf340791d26bd85874a426893a9f7feb6f42507059bb20"
+      "bytes": 5964,
+      "sha256": "8a751da7db605ced6fc7020e5481129f1da276461ed9a87bab6bb5c20c0f0b55"
     },
     {
       "path": "tests/browser/zzMovedLib.ts",
