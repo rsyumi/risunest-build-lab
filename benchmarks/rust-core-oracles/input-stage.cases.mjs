@@ -82,8 +82,8 @@ const cases = [
     { id: 'directives', text: 'say top inj back', character: { customscript: [
         script('top', '@@move_top moved'), script('inj', '@@inject'), script('back', '@@repeat_back'),
     ] } },
-    // A pattern that backtracks past the native work limit: TS finds no match, and the native run skips the rule.
-    { id: 'limit-skip', text: `${'a'.repeat(27)}!`, character: { customscript: [script('(?:a+)+$', 'X')] } },
+    // A search past the native memory limit, on any machine: TS finds no match, and the native run skips the rule.
+    { id: 'limit-skip', text: `${'a'.repeat(3000)}!`, character: { customscript: [script(`^(?:${'()'.repeat(2000)}a)*[b-z]`, 'X')] } },
     { id: 'history-option-off', text: historyText, messages: history },
     { id: 'history-option-on', text: historyText, messages: history, preset: { maxContext: 100 }, window: { multiplier: 1 } },
     // The `input` trigger runs before the script step, which reads its writes; its note is stored with them.

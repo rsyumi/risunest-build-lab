@@ -178,7 +178,8 @@ mod tests {
     #[test]
     fn pattern_cache_counts_compiled_bytes_and_refuses_past_the_compile_limits() {
         let budget = crate::engine::tests::budget();
-        let words = (0..400).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|");
+        // The lookahead keeps the words from a plan.
+        let words = format!("(?=w)(?:{})", (0..400).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|"));
         let compiled = CompiledPattern::compile(&units(&words), "g").unwrap().compiled_bytes();
         let source = 2 * units(&words).len() + 1;
         assert!(compiled > source, "{compiled} {source}");
@@ -193,6 +194,12 @@ mod tests {
         let limits = CompileLimits { max_pattern_units: 1 << 20, ..limits };
         assert_eq!(CompiledPattern::compile_bounded(&units(&words), "g", limits).unwrap_err(), CompileError::Unsupported("regex-compiled-bytes"));
         assert!(CompiledPattern::compile_bounded(&units("a"), "g", limits).is_ok());
+        // A pattern past the size limit gives up its plan first.
+        let words_alone = units(words.strip_prefix("(?=w)").unwrap());
+        let planned = CompiledPattern::compile(&words_alone, "g").unwrap();
+        assert!(planned.has_safe_plan());
+        let limits = CompileLimits { max_compiled_bytes: planned.without_plan().compiled_bytes(), ..limits };
+        assert!(!CompiledPattern::compile_bounded(&words_alone, "g", limits).unwrap().has_safe_plan());
         let limits = CompileLimits { max_alternation_depth: 8, ..DEFAULT_COMPILE_LIMITS };
         assert_eq!(CompiledPattern::compile_bounded(&units(&words), "g", limits).unwrap_err(), CompileError::Unsupported("regex-alternation-depth"));
         // The branches of a group add to the depth of the group around it; classes, escapes and sibling groups do not.
