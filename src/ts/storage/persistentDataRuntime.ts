@@ -1496,7 +1496,6 @@ export function createPersistentDataRuntime(
             ...record.target, ticket: status.ticket, messageId: status.messageId,
             ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
             time: status.messageTime ?? dependencies.now?.() ?? Date.now(),
-            ...(status.generationInfo && { generationInfo: status.generationInfo }),
             deferDisplay: status.deferStreamingDisplay === true,
         },
             (...args) => port.stream(...args), onEmotions)

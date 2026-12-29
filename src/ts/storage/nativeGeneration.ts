@@ -9,7 +9,7 @@ import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
 import type { NAICharacterPrompt } from '../process/naiCharacterPrompts'
 import type { LLMModel } from '../model/types'
-import type { MessageGenerationInfo, PromptTokenBreakdown } from './database.svelte'
+import type { PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
@@ -222,8 +222,6 @@ export interface NativeGenerationStatus {
     continuedMessageId?: string
     /** The reserved timestamp shared by the preview and the stored reply. */
     messageTime?: number
-    /** What a reply that is still written tells about its request. A Continue keeps what its row tells. */
-    generationInfo?: MessageGenerationInfo
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
@@ -235,7 +233,6 @@ export interface NativeGenerationStatus {
     /** Only the active list identifies an abandoned renderer. */
     rerollDetached?: true
     streaming: boolean
-    streamed?: true
     /** Only the active list returns a running ticket's buffered retry rules. */
     banCharacterset?: string[]
     /** An issued stream keeps the deferral setting captured at reservation. */

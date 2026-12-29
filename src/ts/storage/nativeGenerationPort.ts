@@ -3,7 +3,6 @@ import type {
     NativeGenerationDecimal, NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult,
     NativeGenerationStreamUpdate,
 } from './nativeGeneration'
-import type { MessageGenerationInfo } from './database.svelte'
 import type { DataRevision } from './persistentDataStore'
 import type {
     NativeGenerationGuardPhase,
@@ -23,8 +22,6 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly characterId: string
     readonly conversationId: string
     readonly streaming: boolean
-    /** The reply comes as a stream, also once it is done. */
-    readonly streamed?: true
     readonly recovering?: true
     /** A reply of the recovering send is kept, and native stores it in a later process at the latest. */
     readonly replyKept?: true
@@ -36,7 +33,6 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly messageId?: string
     readonly continuedMessageId?: string
     readonly messageTime?: number
-    readonly generationInfo?: MessageGenerationInfo
     readonly outputRecordKeys?: readonly string[]
     readonly dispatch?: 'none' | 'issued' | 'uncertain'
     readonly toolAlerts?: readonly string[]
@@ -49,7 +45,6 @@ export interface NativeGenerationLiveReplyStatus extends NativeGenerationGuardTa
     readonly messageId: string
     readonly continuedMessageId?: string
     readonly time: number
-    readonly generationInfo?: MessageGenerationInfo
     readonly deferDisplay: boolean
 }
 

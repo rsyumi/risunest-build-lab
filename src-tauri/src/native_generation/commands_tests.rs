@@ -1261,7 +1261,7 @@ async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_e
     assert!(!harness.status(&ticket).await.streaming);
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
-    assert_eq!((status.phase.clone(), status.output, status.streaming, status.streamed), (Phase::Completed, RouteOutput::Committed, false, false));
+    assert_eq!((status.phase.clone(), status.output, status.streaming), (Phase::Completed, RouteOutput::Committed, false));
     let bodies = server.bodies();
     assert_eq!(bodies.len(), 1);
     assert_eq!(serde_json::from_slice::<Value>(&bodies[0]).unwrap()["stream"], false);
@@ -1579,7 +1579,6 @@ async fn custom_api_streamed_continue_keeps_the_user_target_across_an_automatic_
             assert!(issued.streaming);
             assert_eq!(issued.message_id, "target");
             assert_eq!(issued.continued_message_id.as_deref(), Some("target"));
-            assert_eq!(issued.generation_info, None);
             server.release();
         }
         let status = harness.settled(&ticket).await;
@@ -2405,16 +2404,10 @@ async fn display_listeners_leave_an_ordinary_send_native() {
         let status = harness.status(&ticket).await;
         assert!(status.defer_streaming_display);
         assert_eq!(status.message_time, Some(time));
-        let shown = wire["generationInfo"].clone();
         server.requested(1).await;
         server.release();
-        let settled = harness.settled(&ticket).await;
-        assert_eq!((settled.phase, settled.generation_info), (Phase::Completed, None));
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
         let messages = harness.messages();
-        let mut stored = messages.last().unwrap()["generationInfo"].clone();
-        stored.as_object_mut().unwrap().retain(|name, _| shown.get(name).is_some());
-        assert!(shown["model"].as_str().is_some_and(|model| !model.is_empty()), "{shown}");
-        assert_eq!(stored, shown);
         assert_eq!(messages.last().unwrap()["data"], "Synthetic stream reply.");
         assert_eq!(messages.last().unwrap()["time"], time);
         assert_eq!(server.requests(), 1);
@@ -2930,8 +2923,7 @@ async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchang
         assert_eq!(request["stream"], true);
         server.release();
         assert!(matches!(exchange(Some(25_000)).await.unwrap(), HostExchange::Closed));
-        let status = harness.settled(&ticket).await;
-        assert_eq!((status.phase, status.streaming, status.streamed), (Phase::Completed, false, true));
+        assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
         assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic stream reply.");
         assert_eq!(server.requests(), 1);
     }

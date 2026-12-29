@@ -509,8 +509,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     // A start trigger's stop keeps its writes and ends the send before dispatch, with no cancel reason.
                     if (options.triggerStop) return status = { ...status, phase: 'cancelled', stopped: true }
                     status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
-                        streaming: !!options.onStream, ...(options.onStream && { streamed: true }),
-                        deferStreamingDisplay: !!options.onStream && database.streamingDeferDisplayProcessing,
+                        streaming: !!options.onStream, deferStreamingDisplay: !!options.onStream && database.streamingDeferDisplayProcessing,
                         luaRequestNotice: options.luaRequestNotice,
                         processEmotions: options.processEmotions,
                         ...(continuedMessageId !== undefined && { continuedMessageId }),
@@ -1833,16 +1832,6 @@ describe('ordinary native Send', () => {
             if (h.status().phase === 'running') await h.finish(false, false)
             await sending?.catch(() => {})
         }
-    })
-
-    it('tells the view that a reply was streamed which is done before its stream can be read', async () => {
-        const h = await fixture()
-        h.options.onStream = () => new Promise(() => {})
-        h.options.onIssued = () => h.finish()
-        await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
-        expect(h.commands).not.toContain('native_generation_stream')
-        const { isStreamedReply } = await import('./nativeLiveReply.svelte')
-        expect(isStreamedReply(characterId, conversationId, 'native-answer')).toBe(true)
     })
 
     it('resumes the visible preview from the last applied cursor and keeps it until the reply projects', async () => {
