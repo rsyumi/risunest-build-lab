@@ -1,0 +1,36 @@
+<script lang="ts">
+    import { flushSync, onMount, tick, untrack } from 'svelte'
+    import { extra } from './zzState.svelte'
+    // id|height|kind|ms. slow: shown after ms. late: 60 px at first, its height after ms, as a picture.
+    let { message, idx, onDisplaySettled, liveReplyMessage }: any = $props()
+    let refreshed: string | null = $state(null)
+    const text: string = $derived(liveReplyMessage ? message : refreshed ?? message)
+    const parts = $derived(text.split('|'))
+    let done = $state(untrack(() => !['slow', 'late'].includes(message.split('|')[2])))
+    const height = $derived(extra.get(parts[0]) ?? (parts[2] === 'late' && !done ? Math.min(60, Number(parts[1])) : Number(parts[1])))
+    onMount(() => {
+        if (untrack(() => liveReplyMessage)) return
+        const kind = untrack(() => parts[2]), ms = untrack(() => Number(parts[3]))
+        const first = setTimeout(() => {
+            if (kind === 'slow') flushSync(() => { done = true })
+            onDisplaySettled?.()
+        }, kind === 'slow' ? ms : 0)
+        const later = kind === 'late' ? setTimeout(() => { done = true }, ms) : undefined
+        return () => { clearTimeout(first); clearTimeout(later) }
+    })
+    $effect(() => {
+        if (!liveReplyMessage) return
+        void message
+        const settled = onDisplaySettled
+        void tick().then(() => settled?.())
+    })
+    export function updateStreamingDisplay(state: any) { if (state.isStreaming) refreshed = state.rawStreamingText }
+    export function refreshMessageDisplay(state: any) {
+        const [, , kind, ms] = state.message.split('|')
+        const show = () => { flushSync(() => { refreshed = state.message; done = true }); state.onDisplaySettled?.() }
+        if (kind === 'slow') setTimeout(show, Number(ms))
+        else show()
+    }
+</script>
+
+{#if parts[2] === 'flow'}<div data-zz-id={parts[0]} data-zz-index={idx} style="aspect-ratio: {800 / Number(parts[1])}">{parts[0]}</div>{:else if parts[2] === 'text'}<div data-zz-id={parts[0]} data-zz-index={idx} style="font: 16px/24px sans-serif">{'message text '.repeat(Math.round(Number(parts[1]) / 3))}<div style:height="{extra.get(parts[0]) ?? 0}px"></div></div>{:else if done || parts[2] !== 'slow'}<div data-zz-id={parts[0]} data-zz-index={idx} data-zz-live={liveReplyMessage ? '' : undefined} style:height="{height}px">{parts[0]}</div>{/if}
