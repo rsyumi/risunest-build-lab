@@ -35655,14 +35655,14 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 20264,
-      "sha256": "23cb12fb6cbb0b99b52f63da62c0b55602f46df66d5386ea591d2155c102031d"
+      "bytes": 21758,
+      "sha256": "807ba28b2e9b15e0ef0389d80ece68290efd4977dbca14a483ec2510201c03e9"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 12763,
-      "sha256": "e3eade0341a70e46e6032836f2725a78245ed88a95b88a745c4172ff39e1243a"
+      "bytes": 12786,
+      "sha256": "15b970f72c7c577dd36724154d798219bb849ed0c29fba8ad63997ce46daa19f"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -35721,8 +35721,8 @@
     {
       "path": "tests/native/app-run/linux/app.mjs",
       "mode": "100644",
-      "bytes": 10517,
-      "sha256": "9eb8b5085a64ce880e2b97b0294e41b64e4ae05de430121c3a06bb7d4e71639c"
+      "bytes": 10555,
+      "sha256": "89599c4d4439e71ff317946f7a298d7eee76288de60536e22bebc40b6df3fedb"
     },
     {
       "path": "tests/native/app-run/linux/bridge.c",
@@ -35751,8 +35751,20 @@
     {
       "path": "tests/native/app-run/provider.mjs",
       "mode": "100644",
-      "bytes": 10585,
-      "sha256": "4e3e61e153e0b24eb42d69f0f493467b33f3108a43ae259e3946b4a3dcca32e2"
+      "bytes": 10655,
+      "sha256": "e3828244a3314be70038cf71323137881246db2029ab9565d80a2e0458a831f7"
+    },
+    {
+      "path": "tests/native/app-run/regexMeasure.mjs",
+      "mode": "100644",
+      "bytes": 14947,
+      "sha256": "097f45415e14679acf9a0bd52636d2e9d163f3cbb85e72f80bf6204222abee21"
+    },
+    {
+      "path": "tests/native/app-run/regexScenes.mjs",
+      "mode": "100644",
+      "bytes": 9439,
+      "sha256": "3c62d2bb31215f94bc9733da7eea083171db35e8ad5ee9eac4a4e1f69af574ae"
     },
     {
       "path": "tests/native/app-run/run.mjs",
