@@ -10,6 +10,7 @@ export function clearStreamingConversation(id: string): void {
     streaming.delete(id)
 }
 
+/** True while this document writes a streamed reply into the conversation. A native reply is written by the store. */
 export function isConversationStreaming(id?: string): boolean {
     return id !== undefined && streaming.has(id)
 }

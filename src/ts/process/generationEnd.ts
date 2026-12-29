@@ -78,9 +78,16 @@ export function beginGenerationEndRun(
     }
 }
 
-export function noteGenerationStarted(target: GenerationEndTarget | undefined): void {
+/** Whether the generation that now runs on `target` belongs to a run that reports its end. */
+export const reportsGenerationEnd = (target: GenerationEndTarget | undefined): boolean => capturing(target) !== null
+
+/** Returns a function that puts the mark back as it was, for a step that turns out not to have entered generation. */
+export function noteGenerationStarted(target: GenerationEndTarget | undefined): () => void {
     const run = capturing(target)
-    if (run) run.started = true
+    if (!run) return () => {}
+    const started = run.started
+    run.started = true
+    return () => { run.started = started }
 }
 
 export function noteGenerationMessage(target: GenerationEndTarget | undefined, messageId: string | undefined): void {
