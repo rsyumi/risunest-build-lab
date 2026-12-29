@@ -65,6 +65,7 @@ export class AIAccessClient extends MCPClientLike {
                     content: msg.content
                 })),
                 bias: {},
+                nativeAux: true,
                 noMultiGen: true,
                 pluginDispatch: dispatch
             }, model === 'lite' ? 'otherAx' : 'model')

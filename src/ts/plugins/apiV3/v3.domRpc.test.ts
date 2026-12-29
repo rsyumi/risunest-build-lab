@@ -17,7 +17,7 @@ import {
     waitForV3PluginStartup,
 } from './v3.svelte'
 import { registerOwnedPluginMCP } from '../hostToolHost'
-import { requestChatDataMain } from '../../process/request/request'
+import { requestPluginModel } from '../../process/request/request'
 import { getInlayAsset, getInlayAssetMetadata } from '../../process/files/inlays'
 import { doingChat } from '../../process/index.svelte'
 import { additionalMessageButtons } from '../messageButtons.svelte'
@@ -586,7 +586,7 @@ function __postToParent(message) {
 
     it('aborts a running model request when its sandbox unloads', async () => {
         let signal: AbortSignal | undefined
-        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+        vi.mocked(requestPluginModel).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
             signal = abortSignal
             signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
         }))
@@ -602,7 +602,7 @@ function __postToParent(message) {
 
     it('cancels a running model request through the abortSignal the plugin passed', async () => {
         let signal: AbortSignal | undefined
-        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+        vi.mocked(requestPluginModel).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
             signal = abortSignal
             signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
         }))

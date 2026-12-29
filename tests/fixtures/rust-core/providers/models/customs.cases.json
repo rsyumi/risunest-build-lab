@@ -1,0 +1,1048 @@
+{
+  "schema": 1,
+  "registry": {
+    "google": [
+      {
+        "name": "models/gemini-9-synthetic",
+        "displayName": "Gemini 9 Synthetic",
+        "supportedGenerationMethods": [
+          "generateContent"
+        ]
+      },
+      {
+        "name": "models/gemini-9-unnamed",
+        "supportedGenerationMethods": [
+          "generateContent",
+          "countTokens"
+        ]
+      },
+      {
+        "name": "models/gemini-2.5-pro",
+        "displayName": "Listed",
+        "supportedGenerationMethods": [
+          "generateContent"
+        ]
+      },
+      {
+        "name": "models/embedding-9",
+        "displayName": "Embedding",
+        "supportedGenerationMethods": [
+          "embedContent"
+        ]
+      }
+    ],
+    "anthropic": [
+      {
+        "id": "claude-synthetic-9-20300101",
+        "display_name": "Claude Synthetic 9"
+      },
+      {
+        "id": "claude-synthetic-unnamed"
+      }
+    ],
+    "openai": [
+      {
+        "id": "gpt-9-synthetic"
+      },
+      {
+        "id": "gpt-4o"
+      },
+      {
+        "id": "o9-synthetic"
+      }
+    ]
+  },
+  "baseDb": {
+    "usePlainFetch": true,
+    "openAIKey": "sk-synthetic-openai",
+    "claudeAPIKey": "sk-synthetic-claude",
+    "google": {
+      "accessToken": "synthetic-google",
+      "projectId": "synthetic-project"
+    },
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "thinkingType": "budget",
+    "adaptiveThinkingEffort": "high",
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "user",
+    "generationSeed": -1,
+    "newOAIHandle": true,
+    "gptVisionQuality": "low",
+    "autofillRequestUrl": true,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "openAIFlexProcessing": false,
+    "localNetworkMode": false,
+    "genTime": 1,
+    "username": "Mina",
+    "novelai": {
+      "token": "sk-synthetic-novelai",
+      "model": ""
+    },
+    "NAIsettings": {
+      "topK": 12,
+      "topP": 0.85,
+      "topA": 0.1,
+      "tailFreeSampling": 0.915,
+      "repetitionPenalty": 2.8,
+      "repetitionPenaltyRange": 2048,
+      "repetitionPenaltySlope": 0.02,
+      "repostitionPenaltyPresence": 0,
+      "seperator": "",
+      "frequencyPenalty": 0.03,
+      "presencePenalty": 0,
+      "typicalp": 1,
+      "starter": "",
+      "cfg_scale": 1,
+      "mirostat_tau": 0,
+      "mirostat_lr": 1
+    },
+    "NAIadventure": false,
+    "NAIappendName": true,
+    "novellistAPI": "sk-synthetic-novellist",
+    "ainconfig": {
+      "top_p": 0.7,
+      "rep_pen": 1.0625,
+      "top_a": 0.08,
+      "rep_pen_slope": 1.7,
+      "rep_pen_range": 1024,
+      "typical_p": 1,
+      "badwords": "",
+      "stoptokens": "",
+      "top_k": 140
+    },
+    "koboldURL": "http://kobold.example.test:5001",
+    "textgenWebUIBlockingURL": "https://ooba.example.test/api/",
+    "textgenWebUIStreamURL": "wss://ooba.example.test/api/",
+    "mancerHeader": "sk-synthetic-mancer",
+    "instructChatTemplate": "chatml",
+    "ooba": {
+      "max_new_tokens": 180,
+      "do_sample": true,
+      "temperature": 0.7,
+      "top_p": 0.9,
+      "typical_p": 1,
+      "repetition_penalty": 1.15,
+      "encoder_repetition_penalty": 1,
+      "top_k": 20,
+      "min_length": 0,
+      "no_repeat_ngram_size": 0,
+      "num_beams": 1,
+      "penalty_alpha": 0,
+      "length_penalty": 1,
+      "early_stopping": false,
+      "seed": -1,
+      "add_bos_token": true,
+      "truncation_length": 4096,
+      "ban_eos_token": false,
+      "skip_special_tokens": true,
+      "top_a": 0,
+      "tfs": 1,
+      "epsilon_cutoff": 0,
+      "eta_cutoff": 0,
+      "formating": {
+        "header": "Header.",
+        "systemPrefix": "### Instruction:",
+        "userPrefix": "### Input:",
+        "assistantPrefix": "### Response:",
+        "seperator": "",
+        "useName": false
+      }
+    },
+    "reverseProxyOobaArgs": {
+      "mode": "instruct"
+    },
+    "maxContext": 4000,
+    "vertexRegion": "us-central1",
+    "vertexClientEmail": "synthetic@synthetic-project.iam.gserviceaccount.com",
+    "vertexPrivateKey": "synthetic-vertex-key"
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a narrator."
+    },
+    {
+      "role": "user",
+      "content": "Open the door."
+    },
+    {
+      "role": "assistant",
+      "content": "The door creaks open."
+    },
+    {
+      "role": "system",
+      "content": "Stay brief."
+    },
+    {
+      "role": "user",
+      "content": "Walk in."
+    }
+  ],
+  "cases": [
+    {
+      "id": "legacy-instruct",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 1,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "legacy-instruct-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 1,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "legacy-instruct-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 1,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "legacy-instruct-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 1,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "legacy-instruct-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 1,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "novellist",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 7,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novellist-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 7,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novellist-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 7,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novellist-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 7,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novellist-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 7,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "novelai",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novelai-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novelai-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novelai-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "novelai-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "ooba-legacy",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-legacy-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-legacy-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-legacy-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-legacy-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "ooba",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 13,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 13,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 13,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 13,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 13,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "kobold",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 14,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "kobold-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 14,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "kobold-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 14,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "kobold-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 14,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "kobold-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 14,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "novelai-empty-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 9,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "ooba-legacy-empty-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 11,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "sends": true
+    },
+    {
+      "id": "anthropic-legacy",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 3,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "anthropic-legacy-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 3,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "bedrock",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "AKIDSYNTHETIC:synthetic-secret:us-west-2",
+          "params": "",
+          "format": 17,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "bedrock-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "anthropic.claude-3-5-haiku-20241022-v1:0",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "AKIDSYNTHETIC:synthetic-secret:us-west-2",
+          "params": "",
+          "format": 17,
+          "tokenizer": 0,
+          "flags": [
+            8,
+            21
+          ]
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "bedrock-parameters",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "AKIDSYNTHETIC:synthetic-secret:us-west-2",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 17,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "vertex",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "vertex-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": [
+            8
+          ]
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "vertex-no-key",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "",
+          "params": "",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "vertex-no-address",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "vertex-empty-address-stream",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "",
+          "key": "sk-synthetic-custom",
+          "params": "top_k=7\nheader::X-Synthetic=yes",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": [
+            8
+          ]
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "vertex-global-only",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "gemini-3-pro-preview",
+          "url": "",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 6,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "google-image-output",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 5,
+          "tokenizer": 0,
+          "flags": [
+            1,
+            8
+          ]
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "google-sound-output",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 5,
+          "tokenizer": 0,
+          "flags": [
+            3,
+            8
+          ]
+        }
+      ],
+      "stream": true
+    },
+    {
+      "id": "google-no-model",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "url": "https://custom.example.test/synthetic/generate",
+          "key": "sk-synthetic-custom",
+          "params": "",
+          "format": 5,
+          "tokenizer": 0,
+          "flags": []
+        }
+      ]
+    },
+    {
+      "id": "listed-google-image-flag",
+      "model": "gemini-2.5-pro",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          1,
+          8
+        ]
+      },
+      "stream": true
+    },
+    {
+      "id": "listed-google-sound-flag",
+      "model": "gemini-2.5-pro",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          3,
+          8
+        ]
+      },
+      "stream": true
+    }
+  ]
+}

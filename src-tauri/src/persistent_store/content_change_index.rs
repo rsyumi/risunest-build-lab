@@ -478,7 +478,7 @@ impl PersistentStore {
 
     /// Called only once the renderer has installed the projection for `revision`.
     pub(crate) fn commit_working_set_change_cursor(&mut self, revision: i64) -> StoreResult<()> {
-        let transaction = self.connection.transaction()?;
+        let transaction = crate::sqlite_open::write_transaction(&self.connection)?;
         let generation = active_generation(&transaction)?;
         commit_cursor(&transaction, WORKING_SET_CONSUMER, &generation, revision)?;
         prune(&transaction)?;

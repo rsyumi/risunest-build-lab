@@ -275,7 +275,7 @@ impl PartUploads {
         let upload = self.uploads.remove(id).unwrap();
         if upload.bytes.len() != upload.expected { return Err(invalid("plugin structure part is incomplete")); }
         let hash = risunest_sync_wire::hash(&upload.bytes);
-        let transaction = db.transaction()?;
+        let transaction = crate::sqlite_open::write_transaction(db)?;
         message_pages::put_object(&transaction, &hash, &upload.bytes)?;
         transaction.commit()?;
         Ok(hash)
@@ -515,6 +515,15 @@ mod tests {
         set(&mut store, "json", "value", retyped.clone()).unwrap();
         assert_eq!(read(&store, "value"), Some(retyped));
         assert!(!object(&store, "message_page_object_marks", &third_hash), "a part the new value names was marked");
+    }
+
+    #[test]
+    fn a_part_is_stored_while_another_connection_saves() {
+        let (_directory, mut store) = store();
+        let reached = crate::sqlite_open::save_beside_next_write(store.device_store().unwrap().connection());
+        let hash = upload(&mut store, b"synthetic part");
+        assert!(reached.load(std::sync::atomic::Ordering::Acquire));
+        assert!(object(&store, "message_page_objects", &hash));
     }
 
     fn missing_hash() -> String { "c".repeat(64) }
