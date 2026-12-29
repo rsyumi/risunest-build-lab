@@ -178,13 +178,22 @@ export const system = {
         requestHeader: "The message could not be sent because a request header has a name or value that cannot be sent.",
         interaction: "The trigger or button could not run because of content that RisuNest does not support ({0}). Change or remove it, then try again.",
         receiveInterrupted: "The message could not be sent because syncing did not finish. Try again in a moment. If it keeps failing, restart the app.",
-        storeBusy: "The reply could not be generated because other data was still being saved. Try again in a moment. If it keeps failing, restart the app.",
         replyLimit: "The reply could not be processed to the end because it went over the limit the app can process.",
         replyNotStored: "The reply could not be saved. Check your storage space, then restart the app. The reply is saved after the restart.",
     },
     displayRecovery: {
         notice: "Opened this chat with Modify Display turned off.",
         turnBackOn: "Turn back on",
+    },
+    receiveConflict: {
+        title: "Unsaved chat changes",
+        unsaved: "Changes to this chat have not been saved. Choose how to handle them before closing the app.",
+        archived: "This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.",
+        copyHelp: "Save the unsaved chat as a new character and chat.",
+        saveCopy: "Save as new character",
+        discard: "Discard unsaved changes",
+        discardConfirm: "Discard these unsaved chat changes and load the current data?",
+        failed: "The action could not finish. Choose an action to try again.",
     },
     localSaveFailure: {
         failed: "Changes could not be saved. Retry saving before closing the app.",

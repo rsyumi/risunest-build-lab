@@ -5,7 +5,7 @@ use super::record_fields::{self, FieldValue};
 use super::root_store::{self, RootFieldKind, RootFieldValue};
 use super::stored_json::{self, Depth};
 use super::named_fields::FieldRecord;
-use super::{query, ConversationSelection, PersistentStore, ReadTarget, StoreError, StoreResult};
+use super::{query, ConversationSelection, PersistentStore, StoreError, StoreResult};
 use crate::asset_lists::{AssetOwner, INLINE_BYTES};
 use rusqlite::Connection;
 use serde_json::{value::RawValue, Map, Value};
@@ -79,7 +79,9 @@ impl PersistentStore {
     /// As [`Self::read_named_fields`], with a reference in place of each long list.
     pub(crate) fn read_fields_beside_lists(&self, record: FieldRecord<'_>, names: &[&str], lease: Option<&str>)
         -> StoreResult<Option<Map<String, Value>>> {
-        self.read_at(lease, |connection, ReadTarget { generation, .. }| match record {
+        let (connection, target) = self.read_view(lease)?;
+        let generation = &target.generation;
+        query::one_snapshot(connection, || match record {
             FieldRecord::Character(id) => {
                 let lists = CHARACTER_LISTS.map(|(name, _)| name);
                 // A character the store lacks, or keeps in an archive, is reported by the read of its other fields.
@@ -110,7 +112,8 @@ impl PersistentStore {
     /// As [`Self::read_conversation_selection`] without chat variables, with a reference in place of a long lorebook.
     pub(crate) fn read_conversation_beside_lists(&self, character_id: &str, conversation_id: &str, names: &[&str], lease: Option<&str>)
         -> StoreResult<Option<ConversationSelection>> {
-        self.read_at(lease, |connection, target| {
+        let (connection, target) = self.read_view(lease)?;
+        query::one_snapshot(connection, || {
             let owner = query::conversation_owner(character_id, conversation_id);
             let size = record_fields::field_sizes(connection, &target.generation, owner, &[LOCAL_LORE])?.map_or(0, |sizes| sizes[0]);
             let long = size > INLINE_BYTES as u64 && names.contains(&LOCAL_LORE);
@@ -124,7 +127,9 @@ impl PersistentStore {
     /// The JSON of the stored list that a reference in the fields of this character, or of this chat of it, stands for.
     pub(crate) fn read_long_list(&self, character_id: Option<&str>, conversation_id: Option<&str>, owner: AssetOwner, lease: Option<&str>)
         -> StoreResult<Option<String>> {
-        self.read_at(lease, |connection, ReadTarget { generation, .. }| {
+        let (connection, target) = self.read_view(lease)?;
+        let generation = &target.generation;
+        query::one_snapshot(connection, || {
             if let Some((position, field)) = match owner {
                 AssetOwner::Module(position) => Some((position, "assets")),
                 AssetOwner::ModuleLore(position) => Some((position, "lorebook")),

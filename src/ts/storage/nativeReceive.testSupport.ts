@@ -88,12 +88,10 @@ export function nativeReceiveIpc(options: {
             if (state) return { status: 'existing', state }
             source = begin.source
             finished = false
-            const revision = await options.revision()
             state = {
                 capability: begin.candidate, progressToken: '4'.repeat(64), phase: 'producing',
-                revision, outcome: null, roots: null, devicePlugins, deviceRevision: '1',
-                foreign: { library: begin.nativeBaseline !== undefined && begin.nativeBaseline.identity.revision !== revision,
-                    device: false, plugins: false, scope: false },
+                revision: await options.revision(), outcome: null, roots: null, devicePlugins, deviceRevision: '1',
+                foreign: { library: false, device: false, plugins: false, scope: false },
             }
             return { status: 'admitted', state }
         }

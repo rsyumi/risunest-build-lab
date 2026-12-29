@@ -1972,10 +1972,6 @@ fn segment_gate(ticket: &Ticket) -> StoreResult<Arc<Mutex<()>>> {
 
 struct DeviceBarrier { _connection: Connection }
 
-/// What another connection writes to or keeps for its commit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StoreHolder { Device, Library }
-
 // The blocking encoder prepares the CAS object without a store segment. Keep its pin until
 // activation, including when a stopped owner never enters the publication segment.
 pub(crate) struct PreparedInlay {
@@ -2157,7 +2153,7 @@ impl PersistentStore {
 
     fn generation_projection_rows(&self, target: &Target, lease: &GenerationLease, start: usize, count: usize,
         max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
-        if self.read_view(&lease.token)?.1.revision != lease.revision { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
+        if self.read_view(Some(&lease.token))?.1.revision != lease.revision { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
         let Some(end) = start.checked_add(count) else { return Ok(Err(ProjectionUnavailable::Limit)) };
         match self.generation_message_range(&target.character_id, &target.conversation_id, &lease.token, start..end, max_bytes) {
             Ok(rows) => Ok(Ok(rows)),
@@ -2193,7 +2189,7 @@ impl PersistentStore {
         if record.preparation.is_none() { return Err(invalid("preparation-required")); }
         if indices.len() > limits.resident_rows { return Err(invalid("projection-limit")); }
         if !self.revision_leases.contains_key(&original.token) { return Err(invalid("projection-lease-unavailable")); }
-        let (db, read) = self.read_view(&original.token)?;
+        let (db, read) = self.read_view(Some(&original.token))?;
         if read.revision != original.revision || original.revision != record.target.expected_revision { return Err(invalid("projection-stale-lease")); }
         let identity = projection_identity(db)?;
         if identity != projection_identity(&self.connection)? || identity.generation != record.target.library_identity
@@ -2271,8 +2267,8 @@ impl PersistentStore {
         if witness.rows.iter().any(|row| row.original_index >= witness.original_count || !digest(&row.row_hash))
             || witness.rows.windows(2).any(|pair| pair[0].original_index >= pair[1].original_index) { return Ok(unavailable(U::InvalidWitness)); }
         if !self.revision_leases.contains_key(&original.token) || !self.revision_leases.contains_key(&current.token) { return Ok(unavailable(U::LeaseUnavailable)); }
-        let (old_db, old_read) = self.read_view(&original.token)?;
-        let (new_db, new_read) = self.read_view(&current.token)?;
+        let (old_db, old_read) = self.read_view(Some(&original.token))?;
+        let (new_db, new_read) = self.read_view(Some(&current.token))?;
         if old_read.revision != original.revision || original.revision != record.target.expected_revision || new_read.revision != current.revision
             || current.revision < original.revision { return Ok(unavailable(U::StaleLease)); }
         let identity = projection_identity(old_db)?;
@@ -2604,7 +2600,7 @@ impl PersistentStore {
             }
             snapshot.streaming = Some(preparation.streaming);
             snapshot.defer_streaming_display = Some(preparation.defer_streaming_display);
-            let (db, read) = store.read_view(lease)?;
+            let (db, read) = store.read_view(Some(lease))?;
             if !include_chat { return Ok(Some((snapshot, String::new()))); }
             let start = preparation.window.map_or(0, |window| window.start as i64);
             if start < 0 || start > slot { return Ok(None); }
@@ -3798,29 +3794,14 @@ impl PersistentStore {
             .and_then(|state| state.active_producer).map(|receive| receive.nonce))
     }
 
-    /// What another connection still holds of this store after `wait`, so that a commit would have to wait for it.
-    pub(crate) fn generation_store_holder(&self, wait: Duration) -> StoreResult<Option<StoreHolder>> {
-        let started = std::time::Instant::now();
-        let left = || wait.saturating_sub(started.elapsed());
-        if self.generation_device_held(wait)? { return Ok(Some(StoreHolder::Device)); }
-        let mut admission = super::lww::AdmissionWait { deadline: left(), first_pause: Duration::from_millis(1), max_pause: Duration::from_millis(10) }.start();
-        while super::lww::IntentAdmissionGuard::try_acquire(self.device_store()?.connection(), &self.connection)?.is_none() {
-            if !admission.pause() { return Ok(Some(StoreHolder::Library)); }
-        }
-        Ok(super::has_other_writer(&self.connection, left())?.then_some(StoreHolder::Library))
-    }
-
-    /// Whether another connection still writes to the device store after `wait`.
-    pub(crate) fn generation_device_held(&self, wait: Duration) -> StoreResult<bool> {
-        super::has_other_writer(self.device_store()?.connection(), wait)
-    }
-
     fn generation_device_lock(&self) -> StoreResult<Connection> {
         let path = self.device_store()?.connection().path().filter(|path| !path.is_empty()).ok_or_else(|| invalid("device-path"))?;
         let db = crate::sqlite_open::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        // A receive that stages its page holds the device store without the admission of commits.
-        db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("BEGIN IMMEDIATE").map_err(|error| StoreError::from(error).or_busy())?;
+        db.busy_timeout(Duration::ZERO)?;
+        db.execute_batch("BEGIN IMMEDIATE").map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
+            error => error.into(),
+        })?;
         Ok(db)
     }
 
@@ -4194,7 +4175,7 @@ impl PersistentStore {
             if snapshot.revision != commit.expected_revision {
                 return Err(StoreError::RevisionConflict { expected: commit.expected_revision, actual: snapshot.revision });
             }
-            let (db, _) = store.read_view(lease)?;
+            let (db, _) = store.read_view(Some(lease))?;
             let request_patch::Validated { mut units, changed_tail, graph_changed } = request_patch::validate(db, &previous.target, &commit,
                 &snapshot.conversation, previous.fence.count, if continues(&previous) { output_index(&previous) } else { previous.fence.count - 1 },
                 script.is_some().then_some(&mut delta))?;

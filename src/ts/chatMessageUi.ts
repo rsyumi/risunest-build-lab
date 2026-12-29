@@ -622,10 +622,8 @@ function setCapturedBookmark(
         const chat = current.controller.chat
         const id = current.message.chatId ?? messageId
         if (!id) return false
-        // Other bookmarks can change while the name is asked.
-        const { bookmarks, bookmarkNames } = current.conversation
-        chat.bookmarks = (bookmarks ?? []).filter((entry) => entry !== id)
-        chat.bookmarkNames = { ...bookmarkNames }
+        chat.bookmarks = [...(chat.bookmarks ?? []).filter((entry) => entry !== id)]
+        chat.bookmarkNames = { ...chat.bookmarkNames }
         if (bookmarked) {
             chat.bookmarks.push(id)
             if (name !== undefined) chat.bookmarkNames[id] = name

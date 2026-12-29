@@ -178,13 +178,22 @@ export const system = {
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
         interaction: "No se pudo ejecutar el activador o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
-        storeBusy: "No se pudo generar la respuesta porque todavía se estaban guardando otros datos. Inténtalo de nuevo en unos instantes. Si sigue fallando, reinicia la aplicación.",
         replyLimit: "La respuesta no se pudo procesar por completo porque superó el límite que la aplicación puede procesar.",
         replyNotStored: "No se pudo guardar la respuesta. Comprueba el espacio de almacenamiento y reinicia la aplicación. La respuesta se guardará tras el reinicio.",
     },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",
         turnBackOn: "Volver a activar",
+    },
+    receiveConflict: {
+        title: "Cambios del chat sin guardar",
+        unsaved: "Los cambios de este chat no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        archived: "Este personaje está archivado. Los cambios del chat abierto no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        copyHelp: "Guarda el chat sin guardar como un personaje y un chat nuevos.",
+        saveCopy: "Guardar como personaje nuevo",
+        discard: "Descartar cambios",
+        discardConfirm: "¿Quieres descartar los cambios del chat sin guardar y cargar los datos actuales?",
+        failed: "No se pudo completar la acción. Elige la acción que quieres volver a intentar.",
     },
     localSaveFailure: {
         failed: "No se pudieron guardar los cambios. Vuelve a intentar guardarlos antes de cerrar la aplicación.",

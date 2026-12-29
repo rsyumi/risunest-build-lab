@@ -95,7 +95,7 @@ pub(super) async fn prepare(app: &AppHandle) -> Result<(), String> {
         app.state::<crate::device_backup::DeviceBackupState>()
             .release_cleanup_gates()
             .map_err(|error| refused("cleanup-device-backup-busy", &error))?;
-        let native_permit = crate::async_worker::blocking(|| native.admission.exclusive_after_sweep()).map_err(str::to_owned)?;
+        let native_permit = native.admission.file(true).map_err(str::to_owned)?;
         let handle = app.clone();
         let renderer = tauri::async_runtime::spawn_blocking(move || {
             handle

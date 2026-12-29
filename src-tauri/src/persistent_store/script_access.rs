@@ -439,7 +439,7 @@ impl PersistentStore {
             let quarantined: bool = device.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lww_intent_failures WHERE request_id=?1 AND quarantined=1)", [request], |row| row.get(0))?;
             return Ok(Resolution::Unresolved(if quarantined { RecoveryIssue::Quarantined }
-                else if recovered.is_err_and(|error| error.is_busy() || matches!(error, StoreError::SnapshotReleased)) { RecoveryIssue::Busy }
+                else if matches!(recovered, Err(StoreError::CommitBusy | StoreError::SnapshotReleased)) { RecoveryIssue::Busy }
                 else { RecoveryIssue::Failed }));
         }
         if self.lww_request_unreserved(request)? { return Ok(Resolution::NotCommitted); }

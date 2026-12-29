@@ -494,8 +494,8 @@ async fn a_summary_and_its_send_outlive_an_edit() {
 
 // The write follows a receive, a driver that is gone and a restart, and happens once.
 #[tokio::test]
-async fn a_kept_summary_is_stored_once_after_a_receive_another_writer_a_lost_driver_or_a_restart() {
-    for case in ["receive", "writer", "driver", "restart"] {
+async fn a_kept_summary_is_stored_once_after_a_receive_a_lost_driver_or_a_restart() {
+    for case in ["receive", "driver", "restart"] {
         let mut run = summarized("hypav3-partial-summary-retained", &["hypaV3Data"]).await;
         let before = run.harness.conversation();
         let ticket = run.ticket.clone();
@@ -507,16 +507,6 @@ async fn a_kept_summary_is_stored_once_after_a_receive_another_writer_a_lost_dri
                 assert!(matches!(service::resolve_owner(&mut run.harness.store, &ticket), Err(StoreError::CommitBusy)));
                 assert_eq!(run.harness.conversation(), before, "nothing is written during the receive");
                 finish_receive(&run.harness.store, &receive);
-            }
-            "writer" => {
-                for store in [&run.harness.store, &*run.harness.access.store.lock().unwrap()] { store.set_writer_wait(Duration::from_millis(20)); }
-                let (free, held) = hold_store(run.harness.directory.path(), "library");
-                run.cancel();
-                run.ended().await.unwrap_err();
-                assert!(service::resolve_owner(&mut run.harness.store, &ticket).unwrap_err().is_busy());
-                assert_eq!(run.harness.conversation(), before, "nothing is written beside the other writer");
-                free.send(()).unwrap();
-                held.join().unwrap();
             }
             "driver" => run.abandon().await,
             _ => {
@@ -537,7 +527,7 @@ async fn a_kept_summary_is_stored_once_after_a_receive_another_writer_a_lost_dri
             restart_owner(&run.harness.store, &ticket);
             run.harness.store.generation_recover(&ticket).unwrap()
         } else { service::resolve_owner(&mut run.harness.store, &ticket).unwrap() };
-        assert_eq!(status.phase, if matches!(case, "receive" | "writer") { Phase::Cancelled } else { Phase::Interrupted }, "{case}");
+        assert_eq!(status.phase, if case == "receive" { Phase::Cancelled } else { Phase::Interrupted }, "{case}");
         if case != "restart" { assert_eq!(service::resolve_owner(&mut run.harness.store, &ticket).unwrap().phase, status.phase, "{case}"); }
         assert_eq!(run.harness.store.revision().unwrap(), revision + i64::from(case != "restart"), "{case}");
         run.assert_stored(case);

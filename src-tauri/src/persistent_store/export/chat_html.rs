@@ -220,10 +220,11 @@ mod tests {
         messages.push(json!({"role":"char","data":"x".repeat(PAGE_BYTES + 1)}));
         let (directory, store) = fixture(messages);
         let snapshot = store.read_conversation("lead", "chat", None).unwrap().unwrap().value;
+        let (connection, target) = store.read_view(None).unwrap();
         let total_rows = snapshot["message"].as_array().unwrap().len();
         let mut output = Vec::new();
         let mut next = 0;
-        store.read_at(None, |connection, target| write_chat_html(connection, target, "lead", "chat", "U<1>", directory.path(), &mut output, &|| false,
+        write_chat_html(connection, &target, "lead", "chat", "U<1>", directory.path(), &mut output, &|| false,
             |name, texts, start, total| {
                 assert_eq!(name, "A<&>");
                 assert_eq!((start, total), (next, total_rows));
@@ -239,7 +240,7 @@ mod tests {
                 }
                 Ok((start..next).map(|index| format!("<i>{index}</i>")).collect())
             },
-        )).unwrap();
+        ).unwrap();
         let html = String::from_utf8(output).unwrap();
         let (visible, tail) = html.split_once("<div class=\"idat\">").unwrap();
         assert!(visible.contains("<title>A&lt;&amp;&gt; Chat</title>"));
@@ -260,10 +261,11 @@ mod tests {
     fn chat_html_aborts_incomplete_render_before_publication() {
         let (_directory, store) = fixture(vec![json!({"role":"char","data":"first"})]);
         let staging = TempDir::new().unwrap();
+        let (connection, target) = store.read_view(None).unwrap();
         let mut output = Vec::new();
-        let result = store.read_at(None, |connection, target| write_chat_html(connection, target, "lead", "chat", "U", staging.path(), &mut output, &|| false,
+        let result = write_chat_html(connection, &target, "lead", "chat", "U", staging.path(), &mut output, &|| false,
             |_, _, start, total| Ok(if start == total { vec!["hello".to_owned()] } else { vec![] }),
-        ));
+        );
         assert!(result.is_err(), "an incomplete render must fail");
         assert!(output.is_empty());
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);

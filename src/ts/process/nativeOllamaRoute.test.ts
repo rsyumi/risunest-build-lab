@@ -232,7 +232,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const sent = new Map<string, () => void>()
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
-    const inputRequests: Record<string, any>[] = []
     const previewRequests: Record<string, any>[] = []
     const previewPorts: Record<string, any>[] = []
     const wake: (() => void)[] = []
@@ -248,7 +247,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         banCharacterset: undefined as string[] | undefined,
         preparationOnlyBans: false,
         replyAccepted: false,
-        onInput: undefined as undefined | (() => void),
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onPreview: undefined as undefined | (() => Promise<void | NativeGenerationPreviewReply>),
         onPreviewClose: undefined as undefined | (() => void),
@@ -581,16 +579,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             // Without a script or a macro the input stage stores the submitted text as it is.
             case 'native_script_input': {
-                // A commit that was refused is settled by the next call of its request.
-                const refused = inputRequests.some(request => request.requestId === args.request.requestId)
-                inputRequests.push(args.request)
-                if (refused) return { kind: 'stale', reason: 'revision' } satisfies NativeInputReply
-                options.onInput?.()
                 const { expectedRevision, text } = args.request
-                const start = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-                const last = start && !text ? await current.raw.readConversationWindow({ characterId, conversationId, startIndex: start - 1, limit: 1 }) : null
-                const data = text || (database.useSayNothing && last?.value.messages[0]?.role !== 'user' ? '*says nothing*' : '')
+                const data = text || (database.useSayNothing ? '*says nothing*' : '')
                 if (!data) return { kind: 'unchanged', revision: expectedRevision } satisfies NativeInputReply
+                const start = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
                 const { revision } = await current.raw.commit({ expectedRevision, conversations: [{ type: 'replace-range', characterId, conversationId,
                     start, deleteCount: 0, messages: [{ role: 'user', data, chatId: `native-input-${start}` }] }] })
                 return { kind: 'committed', revision, affectedUnitKeys: [JSON.stringify(['messages', characterId, conversationId])],
@@ -602,7 +594,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
-        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, inputRequests, previewRequests, previewPorts, options, ticket,
+        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         /** How often the page said that it can no longer serve the reply. */
         releases: () => releases,
@@ -4029,8 +4021,8 @@ describe('ordinary native Send', () => {
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         part?: 'Lua' | 'MCP' | 'triggerScript' | 'tokenizer' | 'modules'
-        execution?: string; ran?: boolean; interrupted?: boolean; busy?: 'begin' | 'preparation'
-        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'storeBusy' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
+        execution?: string; ran?: boolean; interrupted?: boolean
+        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' }, part: 'Lua' },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' }, part: 'triggerScript' },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' }, part: 'tokenizer' },
@@ -4051,16 +4043,13 @@ describe('ordinary native Send', () => {
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, part: 'modules', ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
         { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
-        { name: 'another writer that outlasts the wait of a request', failure: { category: 'interrupted', stage: 'dispatch', field: 'store-busy' }, ran: true, message: 'storeBusy' },
-        { name: 'another writer that outlasts the wait of the start', busy: 'begin', message: 'storeBusy' },
-        { name: 'another writer that outlasts the wait of the preparation', busy: 'preparation', message: 'storeBusy' },
         { name: 'an invalid reservation', reservation: 'invalid:effect', part: 'triggerScript' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer', part: 'tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
         { name: 'a chat whose last send could not be settled', execution: 'target-active', message: 'stalledRecovery' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, part, ran, interrupted, busy, message }) => {
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, execution, part, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
@@ -4073,11 +4062,6 @@ describe('ordinary native Send', () => {
                 part === 'Lua' || part === 'MCP' ? part : part ? language[part] : language.risuNest.nativeGeneration.anyPart)
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (execution) h.options.onExecute = () => { throw { code: 'validation', message: `native-generation:${execution}` } }
-        if (busy) h.options.onPreparation = async () => {
-            if (busy === 'begin') h.options.onStatus = () => ({ ...h.status(), phase: 'reserved' })
-            else await h.finish('interrupted', false)
-            throw { code: 'commit-busy', message: 'previous commit is still finishing' }
-        }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
         if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
@@ -4095,258 +4079,12 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure || execution || busy ? 1 : 0)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure || execution ? 1 : 0)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
-    })
-
-    const admissionBusy = () => ({ code: 'commit-busy', message: 'previous commit is still finishing' })
-    // A save tells of a lock that outlasted the wait of SQLite as the store restores it.
-    const libraryLocked = () => Object.assign(new Error('database is locked'), { code: 'store-error' })
-
-    it.each([false, true])('waits for another writer of the store before it accepts a send (stopped=%s)', async stopped => {
-        const h = await fixture({ messageCount: 2 })
-        const controller = new AbortController()
-        let refusals = 0
-        let accepted: { edited: unknown; revision: number } | undefined
-        h.options.onReserve = async () => {
-            if (stopped && refusals === 2) controller.abort()
-            if (!stopped && refusals === 3) {
-                const root = await h.current.raw.readRoot()
-                accepted = { edited: root.value.globalNote, revision: root.revision }
-                return
-            }
-            if (refusals++ === 0) {
-                h.database.globalNote = 'Edited while the send waited'
-                h.runtime.markPersistentDataDirty(1)
-            }
-            throw admissionBusy()
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
-        if (!stopped) {
-            await h.pending()
-            // The edit does not wait for the send, and the send is accepted on what the edit left.
-            expect(accepted).toEqual({ edited: 'Edited while the send waited', revision: h.reserveRequests.at(-1)!.expectedRevision })
-            await h.finish()
-        }
-        await expect(sending).resolves.toBe(!stopped)
-        expect(refusals).toBe(3)
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(stopped ? 0 : 1)
-        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-    })
-
-    it.each(['reservation', 'save'] as const)('goes on with the preset of its press when another one is chosen while its %s waits', async place => {
-        const h = await fixture({ messageCount: 2 })
-        const { pluginV2 } = await import('../plugins/plugins.svelte')
-        const { addPresetFrom, changeToPresetById, getDatabase, getEffectivePresetId } = h.current.database
-        const plain = getDatabase().aiModel
-        const pressed = getDatabase().botPresets[getDatabase().botPresetsId].id!
-        const chosen = await addPresetFrom(pressed, preset => { preset.name = 'Chosen while it waits' })
-        h.options.onHostExchange = () => ({ state: 'closed' })
-        pluginV2.providers.set('synthetic-pressed', async () => ({ success: true, content: 'Synthetic' }))
-        onTestFinished(() => { pluginV2.providers.delete('synthetic-pressed') })
-        Object.assign(h.database, { aiModel: 'custom', currentPluginProvider: 'synthetic-pressed' })
-        let choosing: Promise<void> | undefined
-        let refusals = 0
-        const refuse = () => {
-            if (place === 'save' ? refusals === 2 : getEffectivePresetId() === chosen) return
-            // The choice is saved itself, so it begins with the last refusal of the save.
-            if (++refusals === 2) choosing = changeToPresetById(chosen)
-            throw admissionBusy()
-        }
-        if (place === 'reservation') h.options.onReserve = refuse
-        else {
-            h.database.globalNote = 'Edited before the send'
-            h.runtime.markPersistentDataDirty(1)
-            const store = h.runtime.store.commit.bind(h.runtime.store)
-            vi.spyOn(h.runtime.store, 'commit').mockImplementation(async input => { refuse(); return store(input) })
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await Promise.race([h.pending(), sending])
-        await choosing
-        expect(getEffectivePresetId()).toBe(chosen)
-        expect(getDatabase().aiModel).toBe(plain)
-        const { effectivePresetId, host } = h.reserveRequests.at(-1)!
-        expect(effectivePresetId).toBe(pressed)
-        expect(host.plugins?.provider).toMatchObject({ name: 'synthetic-pressed', registered: true })
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-    })
-
-    it('takes the model that its own preset has when the store is free again', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { pluginV2 } = await import('../plugins/plugins.svelte')
-        h.options.onHostExchange = () => ({ state: 'closed' })
-        pluginV2.providers.set('synthetic-edited', async () => ({ success: true, content: 'Synthetic' }))
-        onTestFinished(() => { pluginV2.providers.delete('synthetic-edited') })
-        h.options.onReserve = () => {
-            if (h.database.aiModel === 'custom') return
-            Object.assign(h.database, { aiModel: 'custom', currentPluginProvider: 'synthetic-edited' })
-            throw admissionBusy()
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await Promise.race([h.pending(), sending])
-        expect(h.reserveRequests.map(request => request.host.plugins?.provider?.name)).toEqual([undefined, 'synthetic-edited'])
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-    })
-
-    it('is accepted on the revision of a commit that came between its pause and its reservation', async () => {
-        const h = await fixture({ messageCount: 2 })
-        let left: number | undefined
-        h.options.onReserve = async () => {
-            const expected = h.reserveRequests.at(-1)!.expectedRevision
-            if (left === undefined) {
-                left = (await h.current.raw.commit({ expectedRevision: expected, unitMutations: [
-                    { type: 'set', key: '["root","statics"]', value: { ...h.database.statics, messages: 41 } }] })).revision
-            }
-            if (expected !== left) throw { code: 'revision-conflict', message: 'revision conflict', expected, actual: left }
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(h.reserveRequests.map(request => request.expectedRevision)).toEqual([left! - 1, left])
-    })
-
-    it.each([
-        { name: 'a commit that is still finishing', refusal: admissionBusy, waits: true },
-        { name: 'a locked library', refusal: libraryLocked, waits: true },
-        { name: 'a full disk', refusal: () => Object.assign(new Error('database or disk is full'), { code: 'store-error', kind: 'localStorageFull' }), waits: false },
-        { name: 'a newer change of the same data', refusal: undefined, waits: false },
-    ])('waits with the save in front of a send only for another writer ($name)', async ({ refusal, waits }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { RevisionConflictError } = await import('../storage/persistentDataStore')
-        h.database.globalNote = 'Edited before the send'
-        h.runtime.markPersistentDataDirty(1)
-        const error = refusal?.() ?? new RevisionConflictError(h.runtime.revision, h.runtime.revision)
-        const store = h.runtime.store.commit.bind(h.runtime.store)
-        let refused = 0
-        vi.spyOn(h.runtime.store, 'commit').mockImplementation(async input => {
-            if (waits && refused === 3) return store(input)
-            refused++
-            throw error
-        })
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        if (waits) {
-            await h.pending()
-            expect((await h.current.raw.readRoot()).value.globalNote).toBe('Edited before the send')
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-        } else {
-            await expect(sending).rejects.toBe(error)
-            expect(refused).toBe(1)
-        }
-        expect(h.reserveRequests).toHaveLength(waits ? 1 : 0)
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(waits ? 1 : 0)
-    })
-
-    it.each(['reservation', 'save'] as const)('ends the wait of a refused %s when the person leaves the chat', async kind => {
-        const h = await fixture({ messageCount: 2 })
-        const { doingChat } = await import('./generationState')
-        const refused = deferred<void>()
-        let tries = 0
-        const refuse = () => {
-            if (++tries === 2) refused.resolve()
-            throw admissionBusy()
-        }
-        if (kind === 'reservation') h.options.onReserve = refuse
-        else {
-            h.database.globalNote = 'Edited before the send'
-            h.runtime.markPersistentDataDirty(1)
-            vi.spyOn(h.runtime.store, 'commit').mockImplementation(async () => refuse())
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        const ended = expect(sending).rejects.toMatchObject({ name: 'PersistentMutationFencedError' })
-        await refused.promise
-        h.current.stores.selectedCharID.set(-1)
-        await ended
-        expect(get(doingChat)).toBe(false)
-        expect(h.commands).not.toContain('native_generation_execute')
-        h.current.stores.selectedCharID.set(0)
-        vi.mocked(h.runtime.store.commit).mockRestore?.()
-    })
-
-    it.each((['its own save', 'the input stage', 'the reservation'] as const).flatMap(place =>
-        (['the store is free', 'Stop', 'the limit'] as const).map(until => ({ place, until }))),
-    )('keeps one question of a press while $place is refused, until $until', async ({ place, until }) => {
-        const h = await fixture({ messageCount: 2, ...(place === 'the input stage' && {
-            customscript: [{ comment: '', in: 'never written', out: '', type: 'editinput', ableFlag: false }] }) })
-        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
-        const { doingChat } = await import('./generationState')
-        const { language } = await import('../../lang')
-        const alerts = h.current.stores.alertStore
-        alerts.set({ type: 'none', msg: '' })
-        const screen = document.createElement('div')
-        document.body.append(screen)
-        mounted = h.current.svelte.mount(DefaultChatScreen, { target: screen })
-        const field = () => screen.querySelector<HTMLTextAreaElement>('textarea.input-text')!
-        const type = async (text: string) => {
-            field().value = text
-            field().dispatchEvent(new Event('input', { bubbles: true }))
-            await h.current.svelte.tick()
-        }
-        let refusing = true
-        let tries = 0
-        const elapsed = vi.spyOn(performance, 'now')
-        const refuse = () => {
-            if (!refusing) return
-            tries++
-            if (tries === 3) {
-                if (until === 'the store is free') refusing = false
-                if (until === 'Stop') screen.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
-                if (until === 'the limit') {
-                    const now = performance.now.bind(performance)
-                    const late = now() + 30_000
-                    elapsed.mockImplementation(() => late)
-                }
-            }
-            throw place === 'its own save' ? libraryLocked() : admissionBusy()
-        }
-        if (place === 'its own save') {
-            const store = h.runtime.store.commit.bind(h.runtime.store)
-            vi.spyOn(h.runtime.store, 'commit').mockImplementation(async input => { refuse(); return store(input) })
-        } else if (place === 'the input stage') h.options.onInput = refuse
-        else h.options.onReserve = refuse
-        const question = 'Synthetic question beside a writer'
-        await type(question)
-        screen.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
-        const kept = place === 'the input stage' && until !== 'the store is free'
-        if (!kept) {
-            await vi.waitFor(() => expect(field().value).toBe(''))
-            await type('Synthetic text typed while it waits')
-        }
-        if (until === 'the store is free') {
-            await h.pending()
-            await h.finish()
-        }
-        await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-        elapsed.mockRestore()
-        refusing = false
-        expect(tries).toBe(3)
-        expect(get(alerts)).toMatchObject(until === 'the limit'
-            ? { type: 'error', msg: language.risuNest.nativeGeneration.storeBusy } : { type: 'none' })
-        expect(field().value).toBe(kept ? question : 'Synthetic text typed while it waits')
-        const stored = async () => (await h.current.raw.readConversation(characterId, conversationId))!.value.message.slice(2)
-        if (!kept) {
-            await h.runtime.flushPendingDataLocally('test-question')
-            expect((await stored()).map(row => [row.role, row.data])).toEqual([['user', question],
-                ...until === 'the store is free' ? [['char', 'Synthetic native reply']] : []])
-        }
-        if (until === 'the store is free') return
-        // The next press asks for the reply. The question is not typed again.
-        alerts.set({ type: 'none', msg: '' })
-        if (!kept) await type('')
-        await vi.waitFor(() => expect(screen.querySelector<HTMLButtonElement>('.button-icon-send')).toMatchObject({ disabled: false }))
-        screen.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
-        await h.pending()
-        await h.finish()
-        await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-        expect((await stored()).map(row => [row.role, row.data])).toEqual([['user', question], ['char', 'Synthetic native reply']])
-        expect(new Set((await stored()).map(row => row.chatId)).size).toBe(2)
     })
 
     it.each((['complete', 'limited', 'windowed'] as const).flatMap(history => (['ordinary', 'continue'] as const).map(intent => ({ history, intent }))),
@@ -6007,34 +5745,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' },
                 { kind: 'continue', usedContinueTokens: 8, parentTicket: { epoch: '1', sequence: '1' } }])
             await h.finish(false, true, 'Added by the trigger and continued.')
-            await expect(sending).resolves.toBe(true)
-        } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    it('goes on with an unfinished reply when a commit comes between the pause and the look at its message', async () => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.autoContinueChat = true
-        const read = h.runtime.store.readConversationWindow.bind(h.runtime.store)
-        let left: number | undefined
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            vi.spyOn(h.runtime.store, 'readConversationWindow').mockImplementation(async input => {
-                if (left === undefined && input.limit === 1 && input.before === 0 && input.after === 0) {
-                    left = (await h.current.raw.commit({ expectedRevision: h.runtime.revision, unitMutations: [
-                        { type: 'set', key: '["root","statics"]', value: { ...h.database.statics, messages: 41 } }] })).revision
-                }
-                return read(input)
-            })
-            await h.finish(false, true, 'Synthetic unfinished reply', { kind: 'continue', usedContinueTokens: 8, unfinished: true })
-            await Promise.race([h.pending(), sending])
-            expect(left).toBeDefined()
-            expect(h.reserveRequests.map(request => request.intent.kind)).toEqual(['ordinary', 'continue'])
-            expect(h.reserveRequests[1].expectedRevision).toBe(left)
-            await h.finish(false, true, 'Synthetic unfinished reply that goes on.')
             await expect(sending).resolves.toBe(true)
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)

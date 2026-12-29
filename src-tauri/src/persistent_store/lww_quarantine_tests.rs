@@ -44,30 +44,6 @@ fn partial_switch(retain: bool) -> (tempfile::TempDir, PersistentStore, SwitchBi
 }
 
 #[test]
-fn a_lock_of_another_writer_neither_sets_a_change_aside_nor_drops_one_that_is() {
-    let locked = || StoreError::from(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), Some("database is locked".into())));
-    let fail = |failure: Box<dyn FnOnce() -> StoreError>| FAIL_INTENT_COMMIT.with(|hook| *hook.borrow_mut() = Some(failure));
-    for aside in [false, true] {
-        let (_dir, mut store) = store();
-        let request = "held-up-commit";
-        let commit = WorkingSetCommit { expected_revision: store.revision().unwrap(), request_id: Some(request.into()),
-            binding_authority: Some(store.lww_binding_authority().unwrap()),
-            unit_mutations: Some(vec![mutation(&["root", "language"], serde_json::json!("held-up"))]), ..Default::default() };
-        fail(Box::new(locked));
-        assert!(store.commit(&commit).unwrap_err().is_busy());
-        if aside { quarantine(&mut store, request); }
-        for _ in 0..4 {
-            fail(Box::new(locked));
-            let refused = if aside { store.lww_retry_set_aside(request).map(drop) } else { store.lww_recover_intents().map(drop) };
-            assert!(refused.unwrap_err().is_busy());
-        }
-        assert_eq!(store.lww_quarantined_intents().unwrap().len(), usize::from(aside));
-        if aside { assert_eq!(store.lww_retry_set_aside(request).unwrap(), Some(true)); } else { store.lww_recover_intents().unwrap(); }
-        assert_eq!(store.read_root(None).unwrap().value["language"], "held-up");
-    }
-}
-
-#[test]
 fn quarantined_switch_reopens_and_completes_once_without_resetting_later_library_edits() {
     for retain in [false, true] {
         let (dir, mut store, request) = partial_switch(retain);

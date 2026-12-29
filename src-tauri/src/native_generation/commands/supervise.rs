@@ -38,7 +38,7 @@ async fn settle_later<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, lifecycle
             Ok(status) if status.phase.terminal() => return,
             Err(error) if ticket_gone(&error) => return,
             // A receive without its connection lasts until the next one, and the reply waits for it here.
-            Err(error) if error.is_busy() => {}
+            Err(StoreError::CommitBusy) => {}
             _ => attempts += 1,
         }
         tokio::time::sleep(delay).await;

@@ -10,7 +10,6 @@ import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
-import { isStoreBusy, onceStoreFree } from '../storage/storeBusy'
 import { releasePersistentRevisionLease } from '../storage/persistentRecordIterator'
 import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from '../storage/nativePersistentExport'
 import {
@@ -71,15 +70,8 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
     }
     return null
 }
-/** The revision of a commit that came between the pause of a try and its reservation. */
-function newerRevision(error: unknown): number | undefined {
-    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'revision-conflict') return undefined
-    const { expected, actual } = error as { expected?: number; actual?: number }
-    return expected !== undefined && actual !== undefined && actual > expected ? actual : undefined
-}
-function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>, storeBusy = false): string {
+function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>): string {
     if (status.phase === 'stale') return language.generationConversationChanged
-    if (storeBusy && status.phase === 'interrupted') return language.risuNest.nativeGeneration.storeBusy
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
         const message = nativeGenerationFailureMessage(status.failure)
@@ -95,7 +87,6 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
             return language.risuNest.plugins.generationFailure
         }
         if (status.failure.category === 'interrupted' && status.failure.field === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
-        if (status.failure.category === 'interrupted' && status.failure.field === 'store-busy') return language.risuNest.nativeGeneration.storeBusy
         const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
         if (unsupported !== null) return unsupported
         return interruptedMessage(`${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`)
@@ -231,8 +222,7 @@ export interface NativeOllamaRouteOptions {
     authorityEpoch: number
     signal?: AbortSignal
     /** Navigation after dispatch ends patch admission without revoking the executing owner. */
-    /** `entering` checks what a try to have the run accepted starts from as well. An accepted run outlives a change of it. */
-    isPreparationTargetCurrent(entering?: boolean): boolean
+    isPreparationTargetCurrent(): boolean
     /** Reads resident rows only and never materializes history. */
     residentNullishIndices(): readonly number[]
     onProgress?(completed: number): void
@@ -331,7 +321,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const target = Object.freeze({ characterId: options.target.characterId, conversationId: options.target.conversationId })
     const store = runtime.store
     let refused: string | undefined
-    let storeBusy = false
     let ticket: NativeGenerationTicket | undefined
     let status: NativeGenerationStatus | undefined
     let guarded = false
@@ -708,9 +697,30 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
         await waitForPluginStart(signal)
         noteNativeSend(target)
-        const captureHost = () => {
+        await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
+            assertAuthority()
+            if (signal?.aborted) return
+            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            if (options.continuedMessageId !== undefined) {
+                const tail = await store.readConversationWindow({
+                    ...target, anchorMessageId: options.continuedMessageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1,
+                })
+                if (tail?.revision !== token.revision || tail.value.hasMoreAfter
+                    || tail.value.messages[0]?.chatId !== options.continuedMessageId) return
+            }
+            if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
+            const libraryIdentity = await store.readLibraryIdentity()
+            const binding = await store.lwwBindingState()
+            await initializeHost()
+            runtime.assertNativeGenerationPreparationCurrent(token)
+            if (signal?.aborted) return
+            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
+                ? options.captureSummaryAwareTotal?.(token.revision) : undefined
+            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
             const host = {
                 ...captureStartedHost(undefined, 'send', true),
+                ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
                 hanuraiContextLimitError: language.errors.toomuchtoken,
@@ -732,41 +742,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             providerPins = pinNativeProviders(host.plugins)
-            return host
-        }
-        // Each try takes its own pause, so edits are saved in between and a try starts from what the writer left.
-        // A preset that is chosen meanwhile is for the next send, so the page is read only while the own one is selected.
-        // The first pause can already wait for the writer.
-        let host = options.isPreparationTargetCurrent(true) ? captureHost() : undefined
-        let waited = false
-        await onceStoreFree(() => runtime.withPausedPersistentWrites('native-ollama-send', async token => {
-            assertAuthority()
-            if (signal?.aborted) return
-            if (!options.isPreparationTargetCurrent(!waited)) throw new PersistentMutationFencedError()
-            if (options.continuedMessageId !== undefined) {
-                const tail = await store.readConversationWindow({
-                    ...target, anchorMessageId: options.continuedMessageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1,
-                })
-                if (tail && tail.revision !== token.revision) throw { code: 'revision-conflict', expected: token.revision, actual: tail.revision }
-                if (!tail || tail.value.hasMoreAfter
-                    || tail.value.messages[0]?.chatId !== options.continuedMessageId) return
-            }
-            if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
-            const libraryIdentity = await store.readLibraryIdentity()
-            const binding = await store.lwwBindingState()
-            await initializeHost()
-            runtime.assertNativeGenerationPreparationCurrent(token)
-            if (signal?.aborted) return
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
-                ? options.captureSummaryAwareTotal?.(token.revision) : undefined
-            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
-            if (options.isPreparationTargetCurrent(true)) host = captureHost()
-            if (!host) throw new PersistentMutationFencedError()
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
-                intent: options.intent, host: { ...host, ...(summaryAwareTotal !== undefined && { summaryAwareTotal }) },
+                intent: options.intent, host,
                 ...(options.historyWindow && { historyWindow: options.historyWindow }),
             })
             if ('unsupported' in reservation) {
@@ -830,16 +809,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     })
                 }
             }
-        }).catch(async error => {
-            const newer = ticket ? undefined : newerRevision(error)
-            if (newer === undefined) throw error
-            await runtime.adoptObservedRevision(newer)
-            throw { code: 'commit-busy', message: 'Another writer committed before the reservation' }
-        }), () => {
-            if (ticket || signal?.aborted) return false
-            waited = true
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            return true
         })
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
@@ -877,7 +846,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             catch (error) {
                 status = await readStatus()
                 if (status.phase === 'reserved') throw error
-                storeBusy = isStoreBusy(error)
             }
             finally { pin?.release() }
         }
@@ -981,7 +949,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 } }),
             }
         }
-        if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status, storeBusy))
+        if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
             if (hostFailure) return { completed: false, error: lostExchangeMessage(hostFailure.error) }
             // Native gave the reply up by itself, such as when it held this page for gone.
@@ -1042,7 +1010,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     output: 'unavailable', committedRevision: status?.committedRevision })
             }
         }
-        if (isStoreBusy(error)) throw new Error(language.risuNest.nativeGeneration.storeBusy)
         if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error) {
             if (!ticket && options.intent.kind === 'continue' && options.intent.parentTicket
                 && error.message === 'native-generation:auto-continue-parent') return { completed: false }
@@ -1079,8 +1046,7 @@ export interface NativeOllamaPreviewOptions {
     intent: NativeSendIntent
     kind: 'prompt' | 'body'
     authorityEpoch: number
-    /** `entering` checks what a try to have the run accepted starts from as well. An accepted run outlives a change of it. */
-    isPreparationTargetCurrent(entering?: boolean): boolean
+    isPreparationTargetCurrent(): boolean
 }
 
 /**
@@ -1094,13 +1060,13 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
     const store = runtime.store
     let reply: NativeGenerationPreview
     try {
-        const assertTarget = (entering?: boolean) => {
+        const assertTarget = () => {
             runtime.assertPersistentMutationAllowed(options.authorityEpoch)
-            if (!options.isPreparationTargetCurrent(entering)) throw new PersistentMutationFencedError()
+            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
         }
         await waitForPluginStart()
         const preview = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
-            assertTarget(true)
+            assertTarget()
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
             const libraryIdentity = await store.readLibraryIdentity()
             const binding = await store.lwwBindingState()

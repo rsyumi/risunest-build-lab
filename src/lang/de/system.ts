@@ -178,13 +178,22 @@ export const system = {
         requestHeader: "Die Nachricht konnte nicht gesendet werden, da ein Anfrage-Header einen Namen oder Wert enthält, der nicht gesendet werden kann.",
         interaction: "Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Versuchen Sie es in Kürze noch einmal. Wenn es weiterhin fehlschlägt, starten Sie die App neu.",
-        storeBusy: "Die Antwort konnte nicht erstellt werden, da andere Daten noch gespeichert wurden. Versuchen Sie es in Kürze noch einmal. Wenn es weiterhin fehlschlägt, starten Sie die App neu.",
         replyLimit: "Die Antwort konnte nicht vollständig verarbeitet werden, weil sie das Limit überschritten hat, das die App verarbeiten kann.",
         replyNotStored: "Die Antwort konnte nicht gespeichert werden. Prüfen Sie den Speicherplatz und starten Sie die App neu. Nach dem Neustart wird die Antwort gespeichert.",
     },
     displayRecovery: {
         notice: "Der Chat wurde geöffnet, ohne „Anzeige bearbeiten“ anzuwenden.",
         turnBackOn: "Wieder aktivieren",
+    },
+    receiveConflict: {
+        title: "Nicht gespeicherte Chat-Änderungen",
+        unsaved: "Die Änderungen an diesem Chat wurden nicht gespeichert. Wählen Sie vor dem Beenden der App aus, wie damit verfahren werden soll.",
+        archived: "Dieser Charakter ist archiviert. Die Änderungen am geöffneten Chat wurden nicht gespeichert. Wählen Sie vor dem Beenden der App aus, wie damit verfahren werden soll.",
+        copyHelp: "Speichert den nicht gespeicherten Chat als neuen Charakter mit neuem Chat.",
+        saveCopy: "Als neuen Charakter speichern",
+        discard: "Änderungen verwerfen",
+        discardConfirm: "Nicht gespeicherte Chat-Änderungen verwerfen und die aktuellen Daten laden?",
+        failed: "Der Vorgang konnte nicht abgeschlossen werden. Wählen Sie aus, was Sie erneut versuchen möchten.",
     },
     localSaveFailure: {
         failed: "Die Änderungen konnten nicht gespeichert werden. Versuchen Sie vor dem Beenden der App erneut, sie zu speichern.",

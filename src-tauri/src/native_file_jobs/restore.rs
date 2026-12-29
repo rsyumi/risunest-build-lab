@@ -6545,8 +6545,9 @@ pub(super) mod tests {
         let jobs_root = directory.path().join("native-file-jobs");
         let state = NativeFileJobState::initialize(jobs_root.clone());
         let sink = Arc::new(sink);
-        let start = || {
-            state.start_with_sink(
+
+        let started = state
+            .start_with_sink(
                 NativeFileJobStartRequest::RestoreBlockRisuSave {
                     source: JobSource::DesktopPath {
                         path: source.to_string_lossy().into_owned(),
@@ -6555,19 +6556,7 @@ pub(super) mod tests {
                 },
                 sink.clone(),
             )
-        };
-
-        let other = state.admission.file(false).unwrap();
-        assert_eq!(start().unwrap_err().code, "library-operation-busy");
-        // A sweep of stored messages ends soon, so the start waits for it.
-        let started = thread::scope(|scope| {
-            scope.spawn(move || {
-                thread::sleep(Duration::from_millis(50));
-                drop(other);
-            });
-            start()
-        })
-        .unwrap();
+            .unwrap();
 
         let status = loop {
             let status = state.status(&started.job_id).unwrap();

@@ -387,7 +387,7 @@ pub(super) fn passes(error: &StoreError) -> bool { matches!(refusal(error), Some
 fn refusal(error: &StoreError) -> Option<Refusal> {
     match error {
         StoreError::RevisionConflict { .. } => Some(Refusal::Retry("revision".into())),
-        error if error.is_busy() => Some(Refusal::Retry("busy".into())),
+        StoreError::CommitBusy => Some(Refusal::Retry("busy".into())),
         StoreError::Validation { message } => match message.strip_prefix("native-script:")? {
             code @ ("stale-messages" | "protected-target" | "history-gap") => Some(Refusal::Retry(code.into())),
             "stale-authority" | "stale-owner" | "missing-conversation" | "missing-character" | "unsupported-character" => Some(Refusal::Gone),
@@ -506,7 +506,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
         Ok(Resolution::Unresolved(_)) => Err(error("unresolved-commit")),
         Err(error) => {
             // A busy store may not even say whether it holds the commit, so the next try settles that first.
-            if refusal(&error).is_some() && !error.is_busy() { segment.attempt = None; }
+            if refusal(&error).is_some() && !matches!(error, StoreError::CommitBusy) { segment.attempt = None; }
             Err(error)
         }
     }

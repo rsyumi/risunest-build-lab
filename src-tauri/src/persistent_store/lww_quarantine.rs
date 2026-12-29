@@ -139,7 +139,7 @@ impl PersistentStore {
         if let Some((expected, stamp, body, digest)) = row {
             match self.recover_intent(self.lww_binding_authority()?, request_id, expected, &stamp, &body, &digest) {
                 Ok(()) => self.invalidate_message_object_roots(),
-                Err(failure) if failure.is_busy() || matches!(failure, StoreError::SnapshotReleased) => return Err(failure),
+                Err(failure @ (StoreError::CommitBusy | StoreError::SnapshotReleased)) => return Err(failure),
                 Err(failure) if admission_failure(&failure) => return Err(failure),
                 Err(failure) => {
                     crate::nlog!("warn", "intent {} that was set aside failed again: {}", request_id, failure);

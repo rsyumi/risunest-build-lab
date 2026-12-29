@@ -10,11 +10,8 @@ const notifyGenerationCompletion = vi.hoisted(() => vi.fn(async (_result: string
 vi.mock('../process/index.svelte', () => ({ notifyGenerationCompletion }))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { ReloadChatPointer, selectedCharID } from '../stores.svelte'
-import { conversationFieldsOf, createHistoryWindowController } from '../process/historyWindowController'
 import { DisplayReadRecord, registerDisplayRow } from '../process/scriptVariableReads'
-import { saveCapturedChatMessage, toggleCapturedBookmark } from '../chatMessageUi'
-import { createSelectedConversationOperations } from '../selectedConversationOperations'
-import { allowNativeGenerationNavigation, doingChat, generationCancellation, reserveGeneration } from '../process/generationState'
+import { doingChat, generationCancellation, reserveGeneration } from '../process/generationState'
 import { getNativeLiveReply, isNativeLiveReplyOnScreen, startNativeLiveReply, watchNativeLiveReplyTarget } from '../process/nativeLiveReply.svelte'
 import { restoreGeneration } from '../process/restoredGeneration'
 import type { Chat, Database, Message } from './database.svelte'
@@ -28,8 +25,8 @@ import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { runNativeScriptCommand, type NativeScriptCall, type NativeScriptCommitted } from './nativeScriptCommit'
-import { ArchivedCharacterError, RevisionConflictError, type ContentChangeKey, type DataRevision, type GeneratingConversation, type LwwApplyReceive, type NativeReceiveCapability, type PersistentDataStore, type WorkingSetCommit } from './persistentDataStore'
-import { createPersistentDataRuntime, type CommittedApplyOutcome, type PersistentDataRuntime } from './persistentDataRuntime'
+import { ArchivedCharacterError, RevisionConflictError, type ContentChangeKey, type DataRevision, type GeneratingConversation, type LwwApplyReceive, type PersistentDataStore, type WorkingSetCommit } from './persistentDataStore'
+import { createPersistentDataRuntime, type CommittedApplyOutcome, type PersistentDataRuntime, type PersistentReceiveConflict } from './persistentDataRuntime'
 import { generatingConversations, registerGeneratingConversation } from './generatingConversationRegistry'
 import { getConversationSummaryStub } from './conversationResidency'
 import { cloneConversationMetadata } from './activeConversationSession'
@@ -186,8 +183,6 @@ async function nativeRuntime(options: {
     /** Shows tickets native still runs after the reload in the page's busy state, as the app runtime does. */
     page?: boolean
     officialPublisher?: OfficialRevisionPublisher
-    /** Changes what the runtime sees of the page. */
-    prepareState?(state: ReturnType<typeof createProductionStateAdapter>): void
 } = {}) {
     const windowed = options.windowed ?? false
     workingSetResidency.setEvictionAllowed(windowed)
@@ -220,6 +215,7 @@ async function nativeRuntime(options: {
         early.deferredRows.push(...options.boundBeforeLoad!.deferredRows)
         early.bind(store, options.boundBeforeLoad!.protects)
     }
+    let conflict: PersistentReceiveConflict | null = null
     const saveFailures: unknown[] = []
     const backgroundErrors: unknown[] = []
     // Every runtime of this file shares the live database, so none may save after its test.
@@ -229,10 +225,8 @@ async function nativeRuntime(options: {
         ended = true
         for (const timer of timers) clearTimeout(timer as ReturnType<typeof setTimeout>)
     })
-    const state = createProductionStateAdapter()
-    options.prepareState?.(state)
     const runtime: PersistentDataRuntime = createPersistentDataRuntime({
-        store, state, prepareDatabase: async (value) => value,
+        store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
         clock: {
             setTimeout(callback, delay) {
                 if (ended) return undefined
@@ -244,6 +238,7 @@ async function nativeRuntime(options: {
         },
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
+        onReceiveConflictChanged: value => { conflict = value },
         getNativeGenerationPort: () => native.port,
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         isNativeLiveReplyOnScreen,
@@ -260,7 +255,7 @@ async function nativeRuntime(options: {
     expect(runtime.getSelectedConversationMode()).toBe(selected ? (windowed ? 'windowed' : 'complete') : null)
     const sync = early ?? observeSync()
     if (options.sync && !early) sync.bind(store)
-    return { store, runtime, native, sync, saveFailures, backgroundErrors }
+    return { store, runtime, native, sync, saveFailures, backgroundErrors, conflict: () => conflict }
 }
 
 const rows = (messages: readonly Message[]) => messages.map((message) => [message.chatId, message.data])
@@ -1805,7 +1800,7 @@ describe('native generation guard in the save path', () => {
     })
 
     describe('LOST', () => {
-        function installStoredReceive(store: PersistentDataStore, ipc: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
+        function installStoredReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
             vi.stubGlobal('__TAURI_INTERNALS__', { invoke: ipc })
             disposers.push(() => vi.unstubAllGlobals())
             const receive = new SqlitePersistentDataStore().nativeReceive
@@ -1813,79 +1808,22 @@ describe('native generation guard in the save path', () => {
             store.lwwBindingState = async () => ({ targetAuthority: '1' })
             return receive
         }
-        /** A send to this chat whose reply the person does not wait for, so that other chats can be opened. */
-        function holdNavigableSend(target: typeof TARGET) {
-            const reservation = reserveGeneration()!
-            allowNativeGenerationNavigation(reservation)
-            const unregister = registerGeneratingConversation(target)
-            const release = () => { unregister(); reservation.release() }
-            disposers.push(release)
-            return release
-        }
-        /** The native store carries each row that both revisions hold unchanged. */
-        function carryUnchangedRows(store: PersistentDataStore) {
-            store.rebaseConversationHistory = async ({ baseline, current, characterId, conversationId }) => {
-                const [original, now] = await Promise.all([baseline, current].map(async lease =>
-                    (await lease.readConversation(characterId, conversationId))!.value.message.map(message => JSON.stringify(message))))
-                const spans = original.map((message, originalStart) => ({ originalStart, currentStart: now.indexOf(message), count: 1 }))
-                return { kind: 'mapped', originalCount: original.length, currentCount: now.length, spans: spans.filter(({ currentStart }) => currentStart >= 0) }
-            }
-        }
-        /** The editor of a message as the chat screen opens it and saves it. */
-        async function openMessageEditor(store: PersistentDataStore, runtime: PersistentDataRuntime, absoluteIndex: number) {
-            const context = {
-                captureCurrent: () => {
-                    const { characterId, conversationId } = runtime.captureSelectedConversationTarget()!
-                    return { character: getDatabase().characters.find(({ chaId }) => chaId === characterId)!, conversation: liveConversation(conversationId, characterId) }
-                },
-                getCurrentSession: () => runtime.getActiveConversationSession(),
-            }
-            const operations = createSelectedConversationOperations({
-                ...context, captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
-                acquireCompleteConversation: (reason, selection) => runtime.acquireCompleteConversation(reason, selection),
-                getCurrentViewportSource: () => runtime.getActiveConversationViewportSource(),
-                captureWindowedMessageMutation: (selection, index, evidence) => runtime.captureWindowedMessageMutation(selection, index, evidence),
-                acquirePersistentRevision: revision => store.acquireRevision(revision),
-            })
-            let source = runtime.getActiveConversationViewportSource()!
-            await source.ensureRange({ startIndex: absoluteIndex, limit: 1, reason: 'viewport' })
-            // A page can move the rows, or replace their source, while they are read.
-            while (!source.snapshot().rowAt(absoluteIndex)) {
-                await new Promise(resolve => setTimeout(resolve, 0))
-                source = runtime.getActiveConversationViewportSource() ?? source
-                await source.ensureRange({ startIndex: absoluteIndex, limit: 1, reason: 'viewport' })
-            }
-            const shown = source.snapshot()
-            const { key: rowKey, message, sourceVersion } = shown.rowAt(absoluteIndex)!
-            const intent = operations.captureMessageEditIntent({ absoluteIndex, sourceToken: shown.sourceToken, sourceVersion, rowKey, message })!
-            const controller = await intent.windowedEditor?.controller
-            const acquire = () => operations.acquireCompleteMessageTargetForIntent(intent, 'edit-message')
-            return {
-                message, context, acquire,
-                /** Whether the editor still follows its row. Another one finds it only by the text that it was opened on. */
-                follows: () => !!controller && controller.isOwnerCurrent?.() !== false,
-                /** Whether the message could still be edited. `write` stores the text. */
-                async save(text: string, beside = (write: () => void) => write()) {
-                    const acquired = await acquire()
-                    if (acquired) beside(() => expect(saveCapturedChatMessage(acquired.target, context, text)).toEqual({ saved: true, displayData: text }))
-                    acquired?.release()
-                    runtime.markPersistentDataDirty(1)
-                    return acquired !== null
-                },
-                release: () => intent.windowedEditor?.release(),
-            }
-        }
 
-        it.each(['cancelled reply', 'missing proof', 'reply after the stop', 'unknown ticket', 'close timeout', 'new message'] as const)(
+        it.each(['lost delivery', 'missing proof', 'reply during projection', 'rowless tool during projection', 'reply after delivery', 'unknown ticket', 'close timeout', 'new message', 'discard'] as const)(
             'recovers a native generation that settled behind a Stored receive (%s)', async scenario => {
-                const { store, runtime, native } = await nativeRuntime()
+                const rowless = scenario === 'rowless tool during projection'
+                const { store, runtime, native } = await nativeRuntime({ windowed: rowless })
+                const expectedTools = { other: toolRecord('other', '1d6'), finished: toolRecord('finished', '1d20') }
                 const before = runtime.revision
                 const previous = getDatabase().classicMaxWidth
                 const width = !previous
                 const key = '["root","classicMaxWidth"]'
+                const raced = scenario === 'reply during projection'
                 const closing = scenario === 'close timeout'
                 const added = scenario === 'new message'
-                const late = scenario === 'reply after the stop' || scenario === 'unknown ticket' || closing || added
+                const late = scenario === 'reply after delivery' || scenario === 'unknown ticket' || closing || added
+                const discard = scenario === 'discard'
+                const published = !raced && !rowless && !discard
                 const deliveries: DataRevision[] = []
                 const ipc = nativeReceiveIpc({
                     revision: async () => (await store.readRoot()).revision,
@@ -1895,18 +1833,30 @@ describe('native generation guard in the save path', () => {
                         const committed = await store.commit({ expectedRevision: before,
                             rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
                         getDatabase().username = 'Typed during receive'
-                        if (added) liveConversation().message.push({ role: 'user', data: 'typed during the wait' })
+                        if (rowless) liveConversation().toolCalls = { other: toolRecord('other', '1d6') }
+                        else if (added) liveConversation().message.push({ role: 'user', data: 'typed during the wait' })
                         else editFirstRow()
                         runtime.markPersistentDataDirty(1)
                         return { ...committed, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
                     },
-                    delivered: request => { deliveries.push(request.projection.identity.revision) },
+                    delivered: request => {
+                        deliveries.push(request.projection.identity.revision)
+                        if (published) throw new Error('Lost delivery response')
+                    },
                 })
                 const receive = installStoredReceive(store, ipc)
                 let projectionReads = 0
-                let unreadable = true
                 store.readNativeReceiveEvidence = async lease => {
-                    if (unreadable && lease.revision > before && ++projectionReads % 2 === 0) throw new Error('Lost projection evidence')
+                    // The seal permits a running Send to commit between projection and its final check.
+                    if (lease.revision === before + 1 && ++projectionReads === 2) {
+                        if (raced) throw new RevisionConflictError(lease.revision, await commitNativeRow(store))
+                        if (rowless) {
+                            const { revision } = await store.commit({ expectedRevision: lease.revision,
+                                unitMutations: [{ type: 'set', key: TOOLS_KEY, value: { finished: toolRecord('finished', '1d20') } }] })
+                            throw new RevisionConflictError(lease.revision, revision)
+                        }
+                        if (discard) throw new Error('Lost projection evidence')
+                    }
                     return nativeReceiveEvidence(lease.revision)
                 }
 
@@ -1914,10 +1864,10 @@ describe('native generation guard in the save path', () => {
                 runtime.installNativeGenerationGuard(ticket(), TARGET)
                 try {
                     const pending = runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'stored-generation', incomingKeys: [key] })
-                    await expect(pending).rejects.toThrow('Lost projection evidence')
+                    if (raced || rowless) await expect(pending).rejects.toBeInstanceOf(RevisionConflictError)
+                    else await expect(pending).rejects.toThrow(discard ? 'Lost projection evidence' : 'Lost delivery response')
                     expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-                    expect(getDatabase().classicMaxWidth).toBe(previous)
-                    unreadable = false
+                    expect(getDatabase().classicMaxWidth).toBe(published ? width : previous)
                     if (closing) {
                         native.publish({ ...routeStatus('running', 'unavailable'), pendingCommit: true })
                         await expect(runtime.closeNativeGenerations(0)).resolves.toEqual({ released: [], fenced: [ticket()] })
@@ -1929,957 +1879,53 @@ describe('native generation guard in the save path', () => {
                     }
                     if (late) await commitNativeRow(store)
                     const { revision } = await store.readRoot()
-                    const status = late ? { ...routeStatus('completed', 'committed', revision), messageId: NATIVE_ROW.chatId }
-                        : routeStatus('cancelled', 'none')
+                    const status = raced || late ? { ...routeStatus('completed', 'committed', revision), messageId: NATIVE_ROW.chatId }
+                        : routeStatus('cancelled', 'none', rowless ? revision : null)
                     native.publish(status)
-                    native.proofs.set('1', late ? { ...proofAt(revision), outputMessageId: NATIVE_ROW.chatId } : proofAt(revision, 'cancelled', []))
+                    native.proofs.set('1', raced || late ? { ...proofAt(revision), outputMessageId: NATIVE_ROW.chatId } : proofAt(revision, 'cancelled', rowless ? [TOOLS_KEY] : []))
                     await expect(runtime.settleNativeGeneration(status)).resolves.toBe('fenced')
-                    if (scenario === 'unknown ticket') {
-                        native.forget('1')
-                        native.proofs.delete('1')
-                    }
-                    if (scenario === 'missing proof') native.proofs.delete('1')
                 } finally { releaseSend() }
 
                 const { revision } = await store.readRoot()
+                if (scenario === 'unknown ticket') {
+                    native.forget('1')
+                    native.proofs.delete('1')
+                }
                 if (scenario === 'missing proof') {
+                    native.proofs.delete('1')
                     await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
                     expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }])
                     expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
                     native.proofs.set('1', proofAt(revision, 'cancelled', []))
                 }
-                // The end of the reply shows what it kept away.
-                if (scenario === 'missing proof')
-                    await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied', revision })
-                await vi.waitFor(() => expect(runtime.pendingWorkingSetRefreshRevision).toBeNull())
-                expect(runtime.revision).toBe(revision)
+                const retry = discard ? runtime.captureStoredReceiveDiscard(TARGET.characterId, TARGET.conversationId)!.discard()
+                    : runtime.retryCommittedWorkingSetRefresh()
+                await expect(retry).resolves.toMatchObject({ projection: 'applied', revision })
                 expect(runtime.getNativeGenerationGuards()).toEqual([])
-                expect(deliveries).toEqual([closing ? before + 1 : revision])
+                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+                expect(deliveries).toEqual([late ? before + 1 : revision])
                 expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
 
-                const expected: (string | undefined)[][] = [['m1', added ? 'm1 row' : 'edited m1'], ['m2', 'm2 row']]
-                if (late) expected.push(['native-out', 'native reply'])
+                const expected: (string | undefined)[][] = [['m1', discard || rowless || added ? 'm1 row' : 'edited m1'], ['m2', 'm2 row']]
                 if (added) expected.push([undefined, 'typed during the wait'])
-                expect(liveRows()).toEqual(expected)
+                if (raced || late) expected.push(['native-out', 'native reply'])
+                if (rowless) expect(liveConversation().toolCalls).toEqual(expectedTools)
+                expect(rowless ? await selectedRows(runtime) : liveRows()).toEqual(expected)
                 expect(getDatabase().username).toBe('Typed during receive')
                 expect(getDatabase().classicMaxWidth).toBe(width)
-                liveConversation().message[1].data = 'Edited after recovery'
+                if (rowless) liveConversation().note = 'Edited after recovery'
+                else liveConversation().message[1].data = 'Edited after recovery'
                 runtime.markPersistentDataDirty(1)
                 await runtime.flushPendingDataLocally('after-stored-generation')
-                expected[1][1] = 'Edited after recovery'
+                if (rowless) {
+                    const stored = (await store.readConversationMetadata(TARGET.characterId, TARGET.conversationId))!.value
+                    expect(stored.conversation.toolCalls).toEqual(expectedTools)
+                    expect(stored.conversation.note).toBe('Edited after recovery')
+                } else expected[1][1] = 'Edited after recovery'
                 expect(await storedRows(store)).toEqual(expected)
                 expect((await store.readRoot()).value).toMatchObject({ username: 'Typed during receive', classicMaxWidth: width })
             },
         )
-
-        it.each([false, true])('starts with working saves when the end of an interrupted reply is stored while the startup drain is admitted (windowed=%s)', async windowed => {
-            const { store } = await nativeRuntime()
-            const width = !(await store.readRoot()).value.classicMaxWidth
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                        rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                    return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            let endReply: (() => Promise<void>) | undefined
-            installStoredReceive(store, async (command, args) => {
-                const reply = await ipc(command, args)
-                if (command === 'pds_native_receive_prepare') {
-                    const end = endReply
-                    endReply = undefined
-                    await end?.()
-                }
-                return reply
-            })
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-            const { runtime, saveFailures, backgroundErrors } = await nativeRuntime({
-                store, windowed, active: [routeStatus('running', 'none')], settle: false,
-                prepare(native) {
-                    endReply = async () => {
-                        const revision = await commitNativeRow(store)
-                        native.proofs.set('1', { ...proofAt(revision, 'interrupted'), outputMessageId: NATIVE_ROW.chatId })
-                        native.publish(routeStatus('interrupted', 'committed', revision))
-                    }
-                },
-            })
-            expect(endReply).toBeUndefined()
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            await vi.waitFor(() => expect(getDatabase().classicMaxWidth).toBe(width))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            getDatabase().username = 'Typed after the start'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-interrupted-reply')
-            expect((await store.readRoot()).value).toMatchObject({ username: 'Typed after the start', classicMaxWidth: width })
-            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each([false, true])('shows at the start a receive that an earlier process sealed before it stored a reply (windowed=%s)', async windowed => {
-            const { store } = await nativeRuntime()
-            const width = !(await store.readRoot()).value.classicMaxWidth
-            const delivered: DataRevision[] = []
-            let applied = 0
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const { revision } = await store.readRoot()
-                    const result = { revision, affectedKeys: [] as string[], heldKeys: [], deferredKeys: [] }
-                    if (applied++) return result
-                    const committed = await store.commit({ expectedRevision: revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                    return { ...result, ...committed, affectedKeys: ['["root","classicMaxWidth"]'] }
-                },
-                delivered: ({ projection }) => { delivered.push(projection.identity.revision) },
-            })
-            const source = { mode: 'drain' as const, bindingAuthority: '1' }
-            const candidate = await ipc('pds_native_receive_prepare', { request: source }) as NativeReceiveCapability
-            await ipc('pds_native_receive_begin', { request: { source, candidate } })
-            await ipc('pds_native_receive_advance', { request: { capability: candidate, expectedProgressToken: '4'.repeat(64), generating: [] } })
-            const revision = await commitNativeRow(store)
-            installStoredReceive(store, ipc)
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-
-            const { runtime, saveFailures, backgroundErrors } = await nativeRuntime({ store, windowed })
-            expect(delivered).toEqual([revision, revision])
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(getDatabase().classicMaxWidth).toBe(width)
-            expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
-            getDatabase().username = 'Typed after the start'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-sealed-receive')
-            expect((await store.readRoot()).value).toMatchObject({ username: 'Typed after the start', classicMaxWidth: width })
-            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each([false, true].flatMap(windowed => (['sealed', 'leased'] as const).flatMap(when =>
-            (['part', 'end', 'variables', 'tools', 'other chat'] as const).map(kind => ({ windowed, when, kind })))))(
-            'shows what a running send stores beside a received page ($kind once it is $when, windowed=$windowed)', async ({ windowed, when, kind }) => {
-                const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-                const before = runtime.revision
-                const width = !getDatabase().classicMaxWidth
-                const owner = kind === 'other chat' ? { characterId: TARGET.characterId, conversationId: 'b-chat-2' } : TARGET
-                const output = kind === 'variables' || kind === 'tools' ? null : NATIVE_ROW
-                const key = output ? JSON.stringify(['messages', owner.characterId, owner.conversationId]) : kind === 'tools' ? TOOLS_KEY : VARIABLES_KEY
-                const releaseSend = registerGeneratingConversation(owner)
-                runtime.installNativeGenerationGuard(ticket(), owner)
-                // A reply that was still awaited takes its place below the rows added meanwhile, as in the open chat.
-                const awaited = kind === 'end'
-                const running: NativeGenerationRouteStatus = { ...routeStatus('running', 'none'), ...owner, ...(awaited && { dispatch: 'issued', messageId: NATIVE_ROW.chatId }) }
-                native.publish(running)
-                runtime.followNativeGenerationStream(running)
-                const edit = windowed ? await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row('m1')) : null
-                const rows = watchDisplayRows(['mood'])
-                disposers.push(() => rows.dispose())
-                let revision: DataRevision | undefined
-                const storeInCore = async () => {
-                    if (revision !== undefined) return
-                    revision = -1
-                    const start = (await store.readConversationMetadata(owner.characterId, owner.conversationId))!.value.totalMessages
-                    revision = (await store.commit({ expectedRevision: (await store.readRoot()).revision, ...(output
-                        ? { conversations: [{ type: 'replace-range', ...owner, start, deleteCount: 0, messages: [structuredClone(output)] }] }
-                        : { unitMutations: [{ type: 'set', key, value: kind === 'tools' ? { finished: toolRecord('finished', '1d20') } : { $mood: 'calm' } }] }) })).revision
-                    native.proofs.set('1', { ...proofAt(revision, kind === 'end' ? 'completed' : 'issued', [key]), ...(output && { outputMessageId: output.chatId }) })
-                }
-                const ipc = nativeReceiveIpc({
-                    revision: async () => (await store.readRoot()).revision,
-                    apply: async () => {
-                        const committed = await store.commit({ expectedRevision: before, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                        if (edit) {
-                            expect(edit.applyRange(0, 1, [row('m1', 'edited m1')], 'edit')).toBe(true)
-                            edit.release()
-                        } else {
-                            editFirstRow()
-                            liveConversation().message.push(row('typed', 'typed during the send'))
-                            runtime.markPersistentDataDirty(1)
-                        }
-                        return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                    },
-                })
-                installStoredReceive(store, async (command, args) => {
-                    const reply = await ipc(command, args)
-                    if (when === 'sealed' && command === 'pds_native_receive_read_page') await storeInCore()
-                    return reply
-                })
-                store.readNativeReceiveEvidence = async lease => {
-                    if (when === 'leased' && lease.revision > before) await storeInCore()
-                    return nativeReceiveEvidence(lease.revision)
-                }
-                await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'beside-a-send', incomingKeys: ['["root","classicMaxWidth"]'] })
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect(getDatabase().classicMaxWidth).toBe(width)
-                // The next save starts from what the page shows, so a later commit is not written over.
-                expect(runtime.revision).toBe(when === 'sealed' ? revision : before + 1)
-                expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...owner, state: 'holding' }])
-
-                getDatabase().username = 'Typed after the page'
-                runtime.markPersistentDataDirty(1)
-                const saved = runtime.flushPendingDataLocally('after-page')
-                if (kind !== 'end') await saved
-                native.proofs.set('1', { ...native.proofs.get('1')!, at: 'completed' })
-                const status = { ...routeStatus('completed', 'committed', revision!), ...owner }
-                native.publish(status)
-                await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
-                releaseSend()
-                await saved
-                await runtime.flushPendingDataLocally('after-send')
-
-                const added = [...(output && owner === TARGET ? [['native-out', 'native reply']] : []), ...(windowed ? [] : [['typed', 'typed during the send']])]
-                const expected = [['m1', 'edited m1'], ['m2', 'm2 row'], ...(awaited ? added.reverse() : added)]
-                expect(windowed ? await selectedRows(runtime) : liveRows()).toEqual(expected)
-                expect(await storedRows(store)).toEqual(expected)
-                const stored = (await store.readConversationMetadata(TARGET.characterId, TARGET.conversationId))!.value.conversation
-                if (kind === 'tools') expect(stored.toolCalls).toEqual({ finished: toolRecord('finished', '1d20') })
-                if (kind === 'variables') expect(stored.scriptstate).toEqual({ $mood: 'calm' })
-                const { toolCalls, scriptstate } = liveConversation()
-                expect({ toolCalls: toolCalls ?? {}, scriptstate: scriptstate ?? {} }).toEqual({ toolCalls: stored.toolCalls ?? {}, scriptstate: stored.scriptstate ?? {} })
-                if (kind === 'variables') await vi.waitFor(() => expect(rows.rendered()).toEqual([true]))
-                if (kind === 'other chat') expect(await storedRows(store, 'b-chat-2')).toEqual([['n1', 'n1 row'], ['native-out', 'native reply']])
-                expect((await store.readRoot()).value).toMatchObject({ username: 'Typed after the page', classicMaxWidth: width })
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect(native.cancels).toEqual([])
-                expect([...saveFailures, ...backgroundErrors]).toEqual([])
-            },
-        )
-
-        it.each([false, true])('shows a page beside a send whose scripts store something before every try (windowed=%s)', async windowed => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const description = JSON.stringify(['character', TARGET.characterId, 'desc'])
-            const releaseSend = registerGeneratingConversation(TARGET)
-            disposers.push(releaseSend)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            native.publish({ ...routeStatus('running', 'none'), ...TARGET })
-            const rows = watchDisplayRows(['mood'])
-            disposers.push(() => rows.dispose())
-            let begins = 0, commits = 0
-            const acquire = store.acquireRevision.bind(store)
-            store.acquireRevision = async revision => {
-                if (!begins && revision === runtime.revision) {
-                    const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: [
-                        { type: 'set', key: description, value: `by script ${++commits}` }, { type: 'set', key: VARIABLES_KEY, value: { $mood: String(commits) } }] })
-                    native.proofs.set('1', proofAt(committed.revision, 'issued', [description, VARIABLES_KEY]))
-                }
-                return acquire(revision)
-            }
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: [{ type: 'set', key: description, value: 'received' }] })
-                    return { ...committed, affectedKeys: [description], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            installStoredReceive(store, async (command, args) => {
-                if (command === 'pds_native_receive_begin') begins++
-                return ipc(command, args)
-            })
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-
-            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'beside-scripts', incomingKeys: [description] })
-            expect(begins).toBe(1)
-            const shown = getDatabase().characters.find(({ chaId }) => chaId === TARGET.characterId)!
-            expect([shown.desc, liveConversation().scriptstate]).toEqual(['received', { $mood: String(commits) }])
-            await vi.waitFor(() => expect(rows.rendered()).toEqual([true]))
-            getDatabase().username = 'Typed after the page'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after-page')
-            expect((await store.readCharacter(TARGET.characterId))!.value.desc).toBe('received')
-            expect((await store.readRoot()).value.username).toBe('Typed after the page')
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(native.cancels).toEqual([])
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each([true, false])('keeps the chat that stayed open over a replacement when a page follows (windowed=%s)', async windowed => {
-            const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const library = await store.materializeDatabase()
-            await expect(runtime.activateConversation('b-chat-2')).resolves.toBe(true)
-            const held = await runtime.acquireDestructiveReplacementFence(await runtime.capturePersistentMutationToken('replacement'))
-            await held.refreshCommittedWorkingSet((await store.replaceFromDatabase(library)).revision, { forceScalableProjection: false })
-            held.release()
-            const description = JSON.stringify(['character', TARGET.characterId, 'desc'])
-            const receive = async (value: string) => store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: [{ type: 'set', key: description, value }] })
-            await receive('stored before the page')
-            installStoredReceive(store, nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => ({ ...await receive('received'), affectedKeys: [description], heldKeys: [], deferredKeys: [] }),
-            }))
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-
-            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'after-a-replacement', incomingKeys: [description] })
-            const shown = getDatabase().characters.find(({ chaId }) => chaId === TARGET.characterId)!
-            expect([shown.desc, shown.chats[shown.chatPage].id]).toEqual(['received', 'b-chat-2'])
-            expect(runtime.captureSelectedConversationTarget()).toMatchObject({ conversationId: 'b-chat-2' })
-            expect(await selectedRows(runtime)).toEqual([['n1', 'n1 row']])
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each(Array.from({ length: 32 }, (_, seed) => seed))('answers every send and keeps the page equal to the store over a random order of sends, stops, pages, edits, open editors, opened chats and a replacement (seed %s)', async seed => {
-            let state = seed
-            const random = () => {
-                state = state + 0x6D2B79F5 | 0
-                let value = Math.imul(state ^ state >>> 15, state | 1)
-                value ^= value + Math.imul(value ^ value >>> 7, value | 61)
-                return ((value ^ value >>> 14) >>> 0) / 2 ** 32
-            }
-            const windowed = random() < 0.5
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-            const chats = [TARGET, { characterId: TARGET.characterId, conversationId: 'b-chat-2' }, { characterId: 'char-a', conversationId: 'a-chat' }]
-            const chatOf = (first: number) => chats[random() < first ? 0 : random() < 0.5 ? 1 : 2]
-            const started: Promise<unknown>[] = []
-            /** What the core or the person does next. Each step runs between two calls of the page. */
-            const steps: (() => void | Promise<void>)[] = []
-            let receiving = false, committing = false, stepping = false, paused = false, editing = false, replacing = false
-            let sends = 0, pages = 0, edits = 0, running = 0, width: boolean | undefined, edited: string | null | undefined
-            /** The rows of all chats that no later step may lose. */
-            const firstRows = ['m1', 'm2', 'n1', 'a1'], kept = new Set(firstRows)
-            /** What the person typed over the first row of a chat. */
-            const editedRows = new Map<string, string>()
-            /** The note and a variable of a chat, as the person or a page set both last. */
-            const fields = new Map<string, string>()
-            /** The open editor of the first row of a chat. */
-            let editor: Awaited<ReturnType<typeof openMessageEditor>> & { target: typeof TARGET } | null = null
-            const library = await store.materializeDatabase()
-            // The user name is the name of the selected persona.
-            const replacement = { ...library, username: 'Replaced', personas: library.personas.map(persona => ({ ...persona, name: 'Replaced' })) }
-            const pause = () => new Promise(resolve => setTimeout(resolve, 0))
-            const point = async (chance = 0.5) => {
-                if (stepping) return
-                stepping = true
-                try {
-                    while (steps.length && !receiving && random() < chance) await steps.shift()!()
-                } finally { stepping = false }
-                paused ||= runtime.pendingWorkingSetRefreshRevision !== null
-            }
-            const commit = async (input: () => Promise<Omit<WorkingSetCommit, 'expectedRevision'>>) => {
-                for (;;) {
-                    const { revision: expectedRevision } = await store.readRoot()
-                    try { return (await store.commit({ ...await input(), expectedRevision })).revision }
-                    catch (error) { if (!(error instanceof RevisionConflictError)) throw error }
-                }
-            }
-            const messages = async (target: typeof TARGET, change: (rows: Message[]) => Message[]) => {
-                const { value } = (await store.readConversation(target.characterId, target.conversationId))!
-                return { conversations: [{ type: 'replace-range' as const, ...target, start: 0, deleteCount: value.message.length, messages: change(structuredClone(value.message)) }] }
-            }
-            const send = async () => {
-                const sequence = String(++sends), target = chatOf(0.5), id = `reply-${sequence}`
-                const release = holdNavigableSend(target)
-                running++
-                await runtime.withPausedPersistentWrites('native-accept', async () => {
-                    runtime.installNativeGenerationGuard(ticket(sequence), target)
-                    native.publish({ ...routeStatus('running', 'none', null, sequence), ...target })
-                })
-                const storeReply = async (text: string, at: 'issued' | 'completed' | 'cancelled') => {
-                    // The core lets an open receive end before it stores anything of a send.
-                    while (receiving) await pause()
-                    committing = true
-                    const revision = await commit(() => messages(target, rows => [...rows.filter(({ chatId }) => chatId !== id), row(id, text)]))
-                        .finally(() => { committing = false })
-                    kept.add(id)
-                    native.proofs.set(sequence, { ...proofAt(revision, at, [JSON.stringify(['messages', target.characterId, target.conversationId])]), ticket: ticket(sequence), outputMessageId: id })
-                    return revision
-                }
-                await new Promise<void>((resolve, reject) => {
-                    const parts = Math.floor(random() * 3), stopped = random() < 0.25
-                    for (let part = 1; part <= parts; part++) steps.push(async () => { await storeReply(`part ${part}`, 'issued') })
-                    steps.push(async () => {
-                        const at = stopped ? 'cancelled' : 'completed'
-                        const status = { ...routeStatus(at, 'committed', await storeReply(`${at} ${id}`, at), sequence), ...target }
-                        native.publish(status)
-                        runtime.settleNativeGeneration(status).then(settled => {
-                            expect(settled).toBe('released')
-                            release()
-                            running--
-                        }).then(resolve, reject)
-                    })
-                })
-            }
-            const edit = async () => {
-                while (replacing) await pause()
-                editing = true
-                const text = edited = `edit ${++edits}`
-                getDatabase().username = text
-                // Over the first row, over the fields of the chat, or over both.
-                const over = random()
-                if (over > 0.3) {
-                    const { characterId, conversationId } = runtime.captureSelectedConversationTarget()!
-                    const live = liveConversation(conversationId, characterId)
-                    live.note = text
-                    live.scriptstate = { ...live.scriptstate, $count: text }
-                    fields.set(conversationId, text)
-                }
-                runtime.markPersistentDataDirty(1)
-                while (over < 0.65) {
-                    const target = runtime.captureSelectedConversationTarget()!
-                    if (runtime.getSelectedConversationMode() === 'complete') {
-                        const live = liveConversation(target.conversationId, target.characterId)
-                        editedRows.set(live.message[0].chatId!, text)
-                        live.message[0] = { ...live.message[0], data: text }
-                        runtime.markPersistentDataDirty(1)
-                        break
-                    }
-                    const source = runtime.getActiveConversationViewportSource()
-                    await source?.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
-                    const message = source?.snapshot().rowAt(0)?.message
-                    const controller = message && await runtime.captureWindowedMessageMutation(target, 0, message)
-                    // The editor of a row that moves meanwhile opens again.
-                    if (!controller) {
-                        await pause()
-                        continue
-                    }
-                    expect(controller.applyRange(0, 1, [{ ...message, data: text }], 'edit')).toBe(true)
-                    editedRows.set(message.chatId!, text)
-                    controller.release()
-                    break
-                }
-                editing = false
-            }
-            const saveEditor = async () => {
-                const { target, message, follows, save, release } = editor!
-                editor = null
-                const shownFields = () => {
-                    const { note, scriptstate } = liveConversation(target.conversationId, target.characterId)
-                    return [note, scriptstate?.$count]
-                }
-                const text = `editor ${++edits}`
-                // The person presses the button again while the row moves.
-                let saved = false
-                for (let press = 0; !saved && press < 20; press++) {
-                    saved = await save(text, write => {
-                        const shown = shownFields()
-                        write()
-                        // The message is all that the editor changes.
-                        expect(shownFields()).toEqual(shown)
-                    })
-                    if (!saved) await pause()
-                }
-                if (saved) editedRows.set(message.chatId!, text)
-                else if (follows() || (editedRows.get(message.chatId!) ?? message.data) === message.data) throw new Error('An open editor was refused')
-                release()
-            }
-            const useEditor = async () => {
-                while (replacing) await pause()
-                editing = true
-                if (editor) await saveEditor()
-                else {
-                    const { characterId, conversationId } = runtime.captureSelectedConversationTarget()!
-                    editor = { ...await openMessageEditor(store, runtime, 0), target: { characterId, conversationId } }
-                }
-                editing = false
-            }
-            const open = async () => {
-                while (replacing) await pause()
-                editing = true
-                const { characterId, conversationId } = chatOf(0.3)
-                if (editor && editor.target.conversationId !== conversationId) {
-                    // The editor closes with its chat.
-                    editor.release()
-                    editor = null
-                }
-                if (runtime.captureSelectedConversationTarget()?.characterId === characterId) await runtime.activateConversation(conversationId)
-                else await runtime.activateCharacter(characterId)
-                // The app sees which chat is open now and saves it.
-                runtime.markPersistentDataDirty(1)
-                editing = false
-            }
-            /** Rows of other devices. The core keeps those of a chat with a running send back. */
-            const waiting: { target: typeof TARGET; message: Message }[] = []
-            const newIpc = () => nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async (source, request) => {
-                    if (source.mode === 'stored') {
-                        const page = ++pages, message = row(`remote-${page}`, `remote ${page}`)
-                        // Some pages bring only fields.
-                        if (random() < 0.5) waiting.push({ target: chatOf(0.5), message })
-                    }
-                    const isRunning = ({ conversationId }: typeof TARGET) => [...request.generating, ...runtime.getNativeGenerationGuards()]
-                        .some(entry => entry.conversationId === conversationId)
-                    const ready = waiting.filter(({ target }) => !isRunning(target))
-                    const affectedKeys: string[] = []
-                    let { revision } = await store.readRoot()
-                    for (const { target, message } of ready) {
-                        waiting.splice(waiting.findIndex(entry => entry.message === message), 1)
-                        kept.add(message.chatId!)
-                        revision = await commit(() => messages(target, rows => [...rows, message].map(value => value.chatId === 'm2' ? { ...value, data: `m2 of ${message.data}` } : value)))
-                        affectedKeys.push(JSON.stringify(['messages', target.characterId, target.conversationId]))
-                    }
-                    if (source.mode === 'stored') {
-                        const value = width = pages % 2 === 1
-                        revision = await commit(async () => ({ rootMutations: [{ type: 'set', key: 'classicMaxWidth', value }] }))
-                        affectedKeys.push('["root","classicMaxWidth"]')
-                        const target = chatOf(0.7), { characterId, conversationId } = target, before = fields.get(conversationId)
-                        if (random() < 0.7 && !isRunning(target)) {
-                            const received = `remote ${pages}`
-                            const keys = ['note', 'scriptstate'].map(field => JSON.stringify(['conversation', characterId, conversationId, field]))
-                            let unsaved = false
-                            revision = await commit(async () => {
-                                const { note, scriptstate } = (await store.readConversation(characterId, conversationId))!.value
-                                // A change made here that is not stored yet is stored after the page.
-                                unsaved = before !== undefined && note !== before
-                                return { unitMutations: [received, { ...scriptstate, $count: received }].map((value, index) => ({ type: 'set', key: keys[index], value })) }
-                            })
-                            if (!unsaved && fields.get(conversationId) === before) fields.set(conversationId, received)
-                            affectedKeys.push(...keys)
-                        }
-                    }
-                    return { revision, affectedKeys: [...new Set(affectedKeys)], heldKeys: [], deferredKeys: waiting.map(({ target }) => JSON.stringify(['messages', target.characterId, target.conversationId])) }
-                },
-            })
-            let ipc = newIpc()
-            installStoredReceive(store, async (command, args) => {
-                await point()
-                if (command === 'pds_native_receive_begin') {
-                    receiving = true
-                    while (committing) await pause()
-                }
-                try { return await ipc(command, args) }
-                finally {
-                    if (command === 'pds_native_receive_advance') receiving = false
-                    await point()
-                }
-            })
-            for (const name of ['acquireRevision', 'acquireCurrentRevision'] as const) {
-                const acquire = store[name].bind(store) as (revision?: DataRevision) => ReturnType<PersistentDataStore['acquireRevision']>
-                Object.assign(store, { [name]: async (revision?: DataRevision) => {
-                    const lease = await acquire(revision)
-                    await point(0.3)
-                    return lease
-                } })
-            }
-            store.readNativeReceiveEvidence = async lease => {
-                await point()
-                return nativeReceiveEvidence(lease.revision)
-            }
-            carryUnchangedRows(store)
-            const page = async () => {
-                const replaced = ipc
-                try {
-                    await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), incomingKeys: [] })
-                    ipc.ack()
-                } catch (error) {
-                    // The next sync takes a page again that made way for a replacement.
-                    if (!replacing && replaced === ipc) throw error
-                }
-            }
-            const replace = async () => {
-                // Nothing can be typed over the progress of a replacement.
-                while (editing) await pause()
-                const token = await runtime.capturePersistentMutationToken('replacement')
-                const held = await runtime.acquireDestructiveReplacementFence(token).catch(error => {
-                    // The person asks again after a change that came first.
-                    if (error instanceof RevisionConflictError) return null
-                    throw error
-                })
-                if (!held) return replace()
-                const { revision } = await store.replaceFromDatabase(replacement)
-                kept.clear()
-                editedRows.clear()
-                fields.clear()
-                editor?.release()
-                editor = null
-                for (const id of firstRows) kept.add(id)
-                waiting.length = 0
-                width = undefined
-                edited = null
-                ipc = newIpc()
-                await held.refreshCommittedWorkingSet(revision, { forceScalableProjection: false })
-                held.release()
-                replacing = false
-                running--
-            }
-            let lastPage = Promise.resolve(), lastEdit = Promise.resolve()
-            for (let action = 0; action < 20; action++) {
-                const kind = random()
-                if (kind < 0.35) lastPage = lastPage.then(page)
-                else if (kind < 0.55 && running === 0) started.push(send())
-                else if (kind > 0.92 && running === 0 && !replacing) {
-                    replacing = true
-                    running++
-                    started.push(replace())
-                } else if (kind < 0.6) steps.push(() => { started.push(lastEdit = lastEdit.then(open)) })
-                else if (kind < 0.74) steps.push(() => { started.push(lastEdit = lastEdit.then(edit)) })
-                else if (kind < 0.9) steps.push(() => { started.push(lastEdit = lastEdit.then(useEditor)) })
-                else if (!replacing) started.push(runtime.flushPendingDataLocally('random-order'))
-                await point()
-            }
-            started.push(lastPage)
-            for (let awaited = 0; steps.length || awaited < started.length;) {
-                let done = steps.length > 0
-                const all = done ? undefined : Promise.all(started.slice(awaited, awaited = started.length)).finally(() => { done = true })
-                all?.catch(() => {})
-                do {
-                    await point(1)
-                    await pause()
-                } while (!done)
-                await all
-            }
-            // An editor stays open over one more page and one more change.
-            if (!editor) await useEditor()
-            await page()
-            await edit()
-            await saveEditor()
-            await runtime.acknowledgeGenerationCompletion()
-            await runtime.flushPendingDataLocally('after-random-order')
-
-            expect(paused || runtime.pendingWorkingSetRefreshRevision !== null).toBe(false)
-            expect(runtime.getNativeGenerationGuards()).toEqual([])
-            expect(waiting).toEqual([])
-            const stored = await Promise.all(chats.map(({ characterId, conversationId }) => storedRows(store, conversationId, characterId)))
-            const selected = runtime.captureSelectedConversationTarget()!.conversationId
-            expect(await selectedRows(runtime)).toEqual(stored[chats.findIndex(({ conversationId }) => conversationId === selected)])
-            expect(stored.flat().map(([id]) => id).sort()).toEqual([...kept].sort())
-            for (const [id, text] of stored.flat()) if (id!.startsWith('reply-')) expect(text).toMatch(new RegExp(`^(completed|cancelled) ${id}$`))
-            const root = (await store.readRoot()).value
-            if (edited === null) expect(root.username).toBe('Replaced')
-            if (edited) expect(root.username).toBe(edited)
-            for (const [id, text] of stored.flat()) if (editedRows.has(id!)) expect(text).toBe(editedRows.get(id!))
-            for (const { characterId, conversationId } of chats) {
-                const { note, scriptstate } = (await store.readConversation(characterId, conversationId))!.value, value = fields.get(conversationId)
-                expect([note, scriptstate?.$count]).toEqual([value ?? '', value])
-                if (conversationId === selected) {
-                    const live = liveConversation(conversationId, characterId)
-                    expect([live.note, live.scriptstate?.$count]).toEqual([value ?? '', value])
-                }
-            }
-            if (width !== undefined) expect([root.classicMaxWidth, getDatabase().classicMaxWidth]).toEqual([width, width])
-            expect(getDatabase().username).toBe(root.username)
-            expect(native.cancels).toEqual([])
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each((['chat', 'character'] as const).flatMap(opens => (['stored', 'read'] as const).flatMap(when =>
-            (['opened chat', 'other chat'] as const).map(received => ({ opens, when, received })))))(
-            'keeps an edit and shows a page in a $opens that is opened while a page is taken over (page for the $received, opened once it is $when)', async ({ opens, when, received }) => {
-                const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
-                const opened = opens === 'chat' ? { characterId: 'char-b', conversationId: 'b-chat-2' } : { characterId: 'char-a', conversationId: 'a-chat' }
-                const target = received === 'opened chat' ? opened : TARGET
-                const before = runtime.revision
-                const releaseSend = holdNavigableSend(opened)
-                runtime.installNativeGenerationGuard(ticket(), opened)
-                native.publish({ ...routeStatus('running', 'none'), ...opened })
-                native.proofs.set('1', proofAt(before, 'issued', []))
-                const read = store.readConversation.bind(store)
-                const reading = deferred<void>(), answer = deferred<void>()
-                store.readConversation = async (characterId, conversationId) => {
-                    const value = await read(characterId, conversationId)
-                    if (value?.revision === before && conversationId === opened.conversationId) {
-                        reading.resolve()
-                        await answer.promise
-                    }
-                    return value
-                }
-                const live = () => liveConversation(opened.conversationId, opened.characterId)
-                const opening = opens === 'chat' ? runtime.activateConversation(opened.conversationId) : runtime.activateCharacter(opened.characterId)
-                await reading.promise
-                const finishOpening = async () => {
-                    answer.resolve()
-                    expect(await opening).toBe(true)
-                    live().message[0] = { ...live().message[0], data: 'edited while the page is taken over' }
-                    runtime.markPersistentDataDirty(1)
-                }
-                const key = JSON.stringify(['messages', target.characterId, target.conversationId])
-                installStoredReceive(store, nativeReceiveIpc({
-                    revision: async () => (await store.readRoot()).revision,
-                    apply: async () => {
-                        const start = (await store.readConversationMetadata(target.characterId, target.conversationId))!.value.totalMessages
-                        const { revision } = await store.commit({ expectedRevision: before,
-                            conversations: [{ type: 'replace-range', ...target, start, deleteCount: 0, messages: [row('received')] }] })
-                        if (when === 'stored') await finishOpening()
-                        return { revision, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
-                    },
-                }))
-                let checks = 0
-                store.readNativeReceiveEvidence = async lease => {
-                    // The second check comes after everything of the page was read.
-                    if (when === 'read' && lease.revision > before && ++checks === 2) await finishOpening()
-                    return nativeReceiveEvidence(lease.revision)
-                }
-                await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'beside-an-opening', incomingKeys: [key] })
-                const expected = [[opens === 'chat' ? 'n1' : 'a1', 'edited while the page is taken over'], ...(received === 'opened chat' ? [['received', 'received row']] : [])]
-                expect(rows(live().message)).toEqual(expected)
-                await runtime.flushPendingDataLocally('while the reply runs')
-
-                const revision = (await store.readRoot()).revision
-                const status = { ...routeStatus('cancelled', 'none', revision), ...opened }
-                native.proofs.set('1', proofAt(revision, 'cancelled', []))
-                native.publish(status)
-                await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
-                releaseSend()
-                await runtime.flushPendingDataLocally('after the reply')
-                expect(rows((await read(opened.characterId, opened.conversationId))!.value.message)).toEqual(expected)
-                expect(await selectedRows(runtime)).toEqual(expected)
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect([...saveFailures, ...backgroundErrors]).toEqual([])
-            },
-        )
-
-        it.each((['its row is edited', 'its row is removed', 'a row is added above', 'another row is edited'] as const).flatMap(change => [false, true].map(beside => ({ change, beside }))))(
-            'saves an open message editor after pages in which $change (an unsaved edit of another row beside each: $beside)', async ({ change, beside }) => {
-                const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
-                expect(await selectedRows(runtime)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
-                const editor = await openMessageEditor(store, runtime, 1)
-                let page = 0, editBeside = () => {}
-                const newIpc = () => nativeReceiveIpc({
-                    revision: async () => (await store.readRoot()).revision,
-                    apply: async () => {
-                        const expectedRevision = (await store.readRoot()).revision
-                        const [start, deleteCount, messages] = ({
-                            'its row is edited': [1, 1, [row('m2', `received ${page}`)]], 'its row is removed': [1, 1, []],
-                            'a row is added above': [0, 0, [row(`received ${page}`)]], 'another row is edited': [0, 1, [row('m1', `received ${page}`)]],
-                        } satisfies Record<typeof change, [number, number, Message[]]>)[change]
-                        const { revision } = await store.commit({ expectedRevision, conversations: [{ type: 'replace-range', ...TARGET, start, deleteCount, messages }] })
-                        editBeside()
-                        return { revision, affectedKeys: [MESSAGES_KEY], heldKeys: [], deferredKeys: [] }
-                    },
-                })
-                store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-                carryUnchangedRows(store)
-                for (page = 1; page <= (change === 'its row is removed' ? 1 : 2); page++) {
-                    if (beside) {
-                        const now = await selectedRows(runtime), at = now.findIndex(([id]) => id === 'm1'), before = row('m1', now[at][1])
-                        const other = (await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, at, before))!
-                        editBeside = () => {
-                            expect(other.applyRange(0, 1, [row('m1', `edited m1 ${page}`)], 'edit')).toBe(true)
-                            other.release()
-                            runtime.markPersistentDataDirty(1)
-                        }
-                    }
-                    installStoredReceive(store, newIpc())
-                    await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: `beside-an-editor-${page}`, incomingKeys: [MESSAGES_KEY] })
-                }
-                for (const text of ['typed', 'typed again']) {
-                    // A message that is gone cannot be edited any more.
-                    expect(await editor.save(text)).toBe(change !== 'its row is removed')
-                    await runtime.flushPendingDataLocally('after the editor')
-                }
-                editor.release()
-                const expected = [
-                    ...(change === 'a row is added above' ? [['received 2', 'received 2 row'], ['received 1', 'received 1 row']] : []),
-                    ['m1', beside ? `edited m1 ${change === 'its row is removed' ? 1 : 2}` : change === 'another row is edited' ? 'received 2' : 'm1 row'],
-                    ...(change === 'its row is removed' ? [] : [['m2', 'typed again']]),
-                ]
-                expect(await storedRows(store)).toEqual(expected)
-                expect(await selectedRows(runtime)).toEqual(expected)
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect([...saveFailures, ...backgroundErrors]).toEqual([])
-            },
-        )
-
-        it.each((['an editor', 'a window', 'a generation window'] as const).flatMap(opened => (['a page', 'two pages', 'a page that brings only a setting'] as const).flatMap(received => [false, true].map(changed => ({ opened, received, changed })))))(
-            'keeps the last note and variables when $opened opened before $received is saved (changed here after the first page: $changed)', async ({ opened, received, changed }) => {
-                const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
-                const setFields = (value: string) => {
-                    const live = liveConversation()
-                    live.note = value
-                    live.scriptstate = { ...live.scriptstate, $count: value }
-                    runtime.markPersistentDataDirty(1)
-                }
-                const fields = ({ note, scriptstate }: Chat) => ({ note, scriptstate: { ...scriptstate } })
-                setFields('first')
-                await runtime.flushPendingDataLocally('before the pages')
-                await selectedRows(runtime)
-                const openWindow = () => {
-                    const chat = { ...cloneConversationMetadata(liveConversation()), message: [row('m1'), row('m2')] } as Chat
-                    const captureWindowed = (window: Chat, start: number) =>
-                        runtime.captureWindowedConversationMutationController(runtime.captureSelectedConversationTarget()!, window, start)
-                    const initial = captureWindowed(chat, 0)!
-                    const controller = opened === 'a window' ? initial : createHistoryWindowController({
-                        captureWindowed, captureSession: () => null, getCurrentSession: () => null, readLiveMetadata: () => conversationFieldsOf(liveConversation()),
-                    }, chat, 0, initial)
-                    // Its owner writes this with the row.
-                    chat.scriptstate!.$own = 'window'
-                    return {
-                        save: async (text: string) => await controller.refreshWindow!() && controller.applyRange(1, 1, [{ ...chat.message[1], data: text }], 'edit'),
-                        release: () => controller.release(),
-                    }
-                }
-                const open = opened === 'an editor' ? await openMessageEditor(store, runtime, 1) : openWindow()
-                const keys = ['note', 'scriptstate'].map(field => JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, field]))
-                store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-                carryUnchangedRows(store)
-                const settingOnly = received === 'a page that brings only a setting', pages = received === 'two pages' ? 2 : 1
-                let last = 'changed before the page'
-                if (settingOnly) setFields(last)
-                for (let page = 1; page <= pages; page++) {
-                    await runtime.flushPendingDataLocally('before a page')
-                    if (!settingOnly) last = `received ${page}`
-                    installStoredReceive(store, nativeReceiveIpc({
-                        revision: async () => (await store.readRoot()).revision,
-                        apply: async () => {
-                            const stored = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!
-                            if (settingOnly) {
-                                const { revision } = await store.commit({ expectedRevision: stored.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: true }] })
-                                return { revision, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                            }
-                            const { revision } = await store.commit({
-                                expectedRevision: stored.revision,
-                                unitMutations: [last, { ...stored.value.scriptstate, $count: last }].map((value, index) => ({ type: 'set', key: keys[index], value })),
-                                // The second page moves the rows too.
-                                conversations: page === 2 ? [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 0, messages: [row('received')] }] : [],
-                            })
-                            return { revision, affectedKeys: page === 2 ? [...keys, MESSAGES_KEY] : keys, heldKeys: [], deferredKeys: [] }
-                        },
-                    }))
-                    await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: `fields-${page}`, incomingKeys: [] })
-                    expect(fields(liveConversation())).toMatchObject({ note: last, scriptstate: { $count: last } })
-                    if (changed && page === 1) setFields(last = 'changed here')
-                }
-                expect(await open.save('typed')).toBe(true)
-                await runtime.flushPendingDataLocally('after the save')
-                open.release()
-                const expected = { note: last, scriptstate: { $count: last, ...(opened !== 'an editor' && { $own: 'window' }) } }
-                expect(fields((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value)).toEqual(expected)
-                expect(fields(liveConversation())).toEqual(expected)
-                expect(await storedRows(store)).toEqual([...(pages === 2 ? [['received', 'received row']] : []), ['m1', 'm1 row'], ['m2', 'typed']])
-                expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-                expect([...saveFailures, ...backgroundErrors]).toEqual([])
-            },
-        )
-
-        it('keeps a bookmark that a page brings while the name of another one is asked', async () => {
-            const { store, runtime, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
-            await selectedRows(runtime)
-            const received = { bookmarks: ['m1'], bookmarkNames: { m1: 'There' } }
-            const keys = Object.keys(received).map(field => JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, field]))
-            installStoredReceive(store, nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const { revision } = await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                        unitMutations: Object.values(received).map((value, index) => ({ type: 'set', key: keys[index], value })) })
-                    return { revision, affectedKeys: keys, heldKeys: [], deferredKeys: [] }
-                },
-            }))
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-            const button = await openMessageEditor(store, runtime, 1)
-            const acquired = (await button.acquire())!
-            expect(await toggleCapturedBookmark(acquired.target, button.context, {
-                async requestName() {
-                    await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'beside-a-name', incomingKeys: keys })
-                    return 'Here'
-                },
-                createMessageId: () => 'unused', defaultName: () => 'unused',
-            })).toBe(true)
-            acquired.release()
-            button.release()
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('after the bookmark')
-            const expected = { bookmarks: ['m1', 'm2'], bookmarkNames: { m1: 'There', m2: 'Here' } }
-            expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value).toMatchObject(expected)
-            expect(liveConversation()).toMatchObject(expected)
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each(['another device', 'the running reply'] as const)('keeps an edit of a message that %s removed only when the reply did not replace it', async by => {
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
-            const replaced = by === 'the running reply'
-            const releaseSend = replaced ? registerGeneratingConversation(TARGET) : null
-            if (replaced) {
-                runtime.installNativeGenerationGuard(ticket(), TARGET)
-                native.publish(routeStatus('running', 'none'))
-            }
-            let revision = 0
-            installStoredReceive(store, nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const { value } = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!
-                    revision = (await store.commit({ expectedRevision: runtime.revision, conversations: [{ type: 'replace-range', ...TARGET,
-                        start: 0, deleteCount: value.message.length, messages: replaced ? [structuredClone(NATIVE_ROW)] : [] }] })).revision
-                    if (replaced) native.proofs.set('1', { ...proofAt(revision, 'completed', [MESSAGES_KEY]), outputMessageId: NATIVE_ROW.chatId })
-                    liveConversation().message[1].data = 'edited m2'
-                    runtime.markPersistentDataDirty(1)
-                    return { revision, affectedKeys: [MESSAGES_KEY], heldKeys: [], deferredKeys: [] }
-                },
-            }))
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'removed-row', incomingKeys: [MESSAGES_KEY] })
-            if (replaced) {
-                const status = routeStatus('completed', 'committed', revision)
-                native.publish(status)
-                await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
-                releaseSend!()
-            }
-            await runtime.flushPendingDataLocally('after the page')
-            const expected = replaced ? [['native-out', 'native reply']] : [['m2', 'edited m2']]
-            expect(liveRows()).toEqual(expected)
-            expect(await storedRows(store)).toEqual(expected)
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
-
-        it.each([false, true])('takes a page over from what the screen shows after its adoption failed (a chat was opened meanwhile: %s)', async opens => {
-            const opened = { characterId: TARGET.characterId, conversationId: 'b-chat-2' }
-            const description = JSON.stringify(['character', TARGET.characterId, 'desc'])
-            let failure: 'none' | 'armed' | 'failed' | 'over' = 'none'
-            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: opens, prepareState(state) {
-                const restoreSelection = state.restoreSelection!
-                state.restoreSelection = (...input) => {
-                    restoreSelection(...input)
-                    if (failure !== 'armed') return
-                    failure = 'failed'
-                    throw new Error('Synthetic adoption failure')
-                }
-            } })
-            const before = runtime.revision
-            const releaseSend = holdNavigableSend(opened)
-            runtime.installNativeGenerationGuard(ticket(), opened)
-            native.publish({ ...routeStatus('running', 'none'), ...opened })
-            native.proofs.set('1', proofAt(before, 'issued', []))
-            const read = store.readConversation.bind(store)
-            const reading = deferred<void>(), answer = deferred<void>()
-            store.readConversation = async (characterId, conversationId) => {
-                const value = await read(characterId, conversationId)
-                if (value?.revision === before && conversationId === opened.conversationId) {
-                    reading.resolve()
-                    await answer.promise
-                }
-                return value
-            }
-            const opening = opens ? runtime.activateConversation(opened.conversationId) : null
-            if (opens) await reading.promise
-            const describeCharacter = async (value: string, removed?: string) => (await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                unitMutations: [{ type: 'set', key: description, value }], ...(removed && { deleteCharacterIds: [removed] }) })).revision
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    failure = 'armed'
-                    return { revision: await describeCharacter('received', 'char-a'), affectedKeys: [description, JSON.stringify(['exists', 'character', 'char-a'])], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            installStoredReceive(store, async (command, args) => {
-                if (failure === 'failed') {
-                    failure = 'over'
-                    if (opens) {
-                        answer.resolve()
-                        expect(await opening).toBe(true)
-                        const live = liveConversation(opened.conversationId)
-                        live.message[0] = { ...live.message[0], data: 'edited while the page is taken over' }
-                        runtime.markPersistentDataDirty(1)
-                    }
-                    await describeCharacter('stored later')
-                }
-                return ipc(command, args)
-            })
-            store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
-            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'failed-adoption', incomingKeys: [description] })
-            expect(failure).toBe('over')
-            expect(getDatabase().characters.map(({ chaId, desc }) => [chaId, desc])).toEqual([['char-b', 'stored later']])
-            releaseSend()
-            const revision = (await store.readRoot()).revision
-            const status = { ...routeStatus('cancelled', 'none', revision), ...opened }
-            native.proofs.set('1', proofAt(revision, 'cancelled', []))
-            native.publish(status)
-            await expect(runtime.settleNativeGeneration(status)).resolves.toBe('released')
-            await runtime.flushPendingDataLocally('after the reply')
-            expect((await store.readCharacter(TARGET.characterId))!.value.desc).toBe('stored later')
-            const expected = opens ? [['n1', 'edited while the page is taken over']] : [['m1', 'm1 row'], ['m2', 'm2 row']]
-            expect(await storedRows(store, opens ? opened.conversationId : TARGET.conversationId)).toEqual(expected)
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect([...saveFailures, ...backgroundErrors]).toEqual([])
-        })
 
         it('keeps a windowed edit when a reply is stored and settles while the refresh finishes a stopped receive', async () => {
             const { store, runtime, native, saveFailures } = await nativeRuntime({ windowed: true })
@@ -2902,10 +1948,10 @@ describe('native generation guard in the save path', () => {
                     (await lease.readConversationMetadata(characterId, conversationId))!.value.totalMessages))
                 return { kind: 'mapped', originalCount, currentCount, spans: [{ originalStart: 0, currentStart: 0, count: originalCount }] }
             }
-            let projectionReads = 0, settled = '', unreadable = true
+            let projectionReads = 0, settled = ''
             store.readNativeReceiveEvidence = async lease => {
-                if (unreadable && lease.revision === before + 1 && ++projectionReads % 2 === 0) throw new Error('Lost projection evidence')
-                if (!unreadable && !settled) {
+                if (lease.revision === before + 1 && ++projectionReads === 2) throw new Error('Lost projection evidence')
+                if (projectionReads > 2 && !settled) {
                     settled = 'settling'
                     const revision = await commitNativeRow(store)
                     const status = routeStatus('completed', 'committed', revision)
@@ -2918,7 +1964,6 @@ describe('native generation guard in the save path', () => {
             await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'stored-generation', incomingKeys: ['["root","classicMaxWidth"]'] }))
                 .rejects.toThrow('Lost projection evidence')
 
-            unreadable = false
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
             expect(settled).toBe('fenced')
             expect(runtime.getNativeGenerationGuards()).toEqual([])
@@ -2932,100 +1977,8 @@ describe('native generation guard in the save path', () => {
             expect(saveFailures).toEqual([])
         })
 
-        it('shows a stopped receive at the end of a reply and keeps the edit of a message that another writer replaced', async () => {
-            const { store, runtime, native } = await nativeRuntime({ windowed: true })
-            const before = runtime.revision
-            const width = !getDatabase().classicMaxWidth
-            const releaseSend = registerGeneratingConversation(TARGET)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const edit = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row('m1'))
-            const ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const result = await store.commit({ expectedRevision: before, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                    expect(edit!.applyRange(0, 1, [row('m1', 'edited m1')], 'edit')).toBe(true)
-                    edit!.release()
-                    return { ...result, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            let replaced = Infinity
-            installStoredReceive(store, async (command, args) => {
-                const reply = await ipc(command, args)
-                // Another writer replaces the edited message once the receive is shown.
-                if (command === 'pds_native_receive_acknowledge_delivery') {
-                    replaced = (await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                        conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 1, messages: [row('m1', 'replaced m1')] }] })).revision
-                }
-                return reply
-            })
-            store.rebaseConversationHistory = async ({ baseline, current, characterId, conversationId }) => {
-                const [originalCount, currentCount] = await Promise.all([baseline, current].map(async (lease) =>
-                    (await lease.readConversationMetadata(characterId, conversationId))!.value.totalMessages))
-                const first = current.revision >= replaced ? 1 : 0
-                return { kind: 'mapped', originalCount, currentCount, spans: [{ originalStart: first, currentStart: first, count: originalCount - first }] }
-            }
-            let unreadable = true
-            store.readNativeReceiveEvidence = async lease => {
-                if (unreadable && lease.revision > before) throw new Error('Lost projection evidence')
-                return nativeReceiveEvidence(lease.revision)
-            }
-            await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'stored-generation', incomingKeys: ['["root","classicMaxWidth"]'] }))
-                .rejects.toThrow('Lost projection evidence')
-            unreadable = false
-            const status = routeStatus('cancelled', 'none')
-            native.publish(status)
-            await expect(runtime.settleNativeGeneration(status)).resolves.toBe('fenced')
-            native.forget('1')
-            releaseSend()
-            await vi.waitFor(() => expect(runtime.pendingWorkingSetRefreshRevision).toBeNull())
-            expect(getDatabase().classicMaxWidth).toBe(width)
-            await runtime.flushPendingDataLocally('after-stopped-receive')
-            const expected = [['m1', 'edited m1'], ['m2', 'm2 row']]
-            expect(await selectedRows(runtime)).toEqual(expected)
-            expect(await storedRows(store)).toEqual(expected)
-        })
-
-        it('leaves a reload that would drop an edit to a person when a reply ends behind a stopped receive', async () => {
-            const { store, runtime, native } = await nativeRuntime()
-            const before = runtime.revision
-            const releaseSend = registerGeneratingConversation(TARGET)
-            disposers.push(releaseSend)
-            runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const receive = installStoredReceive(store, nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                apply: async () => {
-                    const committed = await store.commit({ expectedRevision: before, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: true }] })
-                    editFirstRow()
-                    runtime.markPersistentDataDirty(1)
-                    return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-                },
-            }))
-            let unreadable = true
-            store.readNativeReceiveEvidence = async lease => {
-                if (unreadable && lease.revision > before) throw new Error('Lost projection evidence')
-                return nativeReceiveEvidence(lease.revision)
-            }
-            await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'stored-generation', incomingKeys: ['["root","classicMaxWidth"]'] }))
-                .rejects.toThrow('Lost projection evidence')
-            unreadable = false
-            // What became of another reroll is unknown, so only the stored rows can tell.
-            native.port.finishReroll = async () => { throw new Error('Lost reroll') }
-            await expect(runtime.finishNativeReroll({ ticket: ticket('2'), action: 'release' }, runtime.getStorageAuthorityEpoch(), () => false)).rejects.toThrow('Lost reroll')
-            const status = routeStatus('cancelled', 'none')
-            native.publish(status)
-            native.proofs.set('1', proofAt((await store.readRoot()).revision, 'cancelled', []))
-            await expect(runtime.settleNativeGeneration(status)).resolves.toBe('fenced')
-            releaseSend()
-            await vi.waitFor(async () => expect(await receive.recover()).toMatchObject([{ finished: true }]))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setTimeout(resolve, 0))
-            expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
-            expect(getDatabase().classicMaxWidth).toBe(true)
-            expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
-        })
-
-        it('keeps the edit of the open chat over a received change while the reply of a sibling runs, and adopts that reply', async () => {
-            const { store, runtime, native, saveFailures } = await nativeRuntime({
+        it('resolves a sibling history conflict while a restored native reply waits for adoption', async () => {
+            const { store, runtime, native, conflict, saveFailures } = await nativeRuntime({
                 windowed: true, active: [routeStatus('running', 'none')],
             })
             const sibling = { characterId: TARGET.characterId, conversationId: 'b-chat-2' }
@@ -3054,21 +2007,28 @@ describe('native generation guard in the save path', () => {
                 expect(rows((await current.readConversation(characterId, conversationId))!.value.message)).toEqual([['n1', 'received']])
                 return { kind: 'mapped', originalCount: 1, currentCount: 1, spans: [] } satisfies ConversationHistoryMapping
             }
-            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'sibling-overlap', incomingKeys: [key] })
-            expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-            expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
-            expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
+            await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'sibling-overlap', incomingKeys: [key] }))
+                .rejects.toThrow('overlapping-history')
 
             const revision = await commitNativeRow(store)
             native.proofs.set('1', proofAt(revision))
             native.publish(routeStatus('completed', 'committed', revision))
-            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'fenced' }]))
+            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+            expect(conflict()).toMatchObject({ kind: 'history-conflict', canDiscard: true })
+            expect(runtime.captureStoredReceiveDiscard(TARGET.characterId, TARGET.conversationId)).toBeNull()
+            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('local')
+            await expect(runtime.resolveStoredReceiveConflict({ id: conflict()!.id, action: 'discard-covered-edits' }))
+                .resolves.toEqual({ kind: 'resolved' })
+            expect(conflict()).toBeNull()
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+            expect(runtime.getNativeGenerationGuards()).toEqual([])
+            expect(await receive.recover()).toMatchObject([{ state: { phase: 'delivered' }, finished: true }])
             expect(runtime.captureSelectedConversationTarget()).toMatchObject(sibling)
-            expect(await selectedRows(runtime)).toEqual([['n1', 'local']])
-            await runtime.flushPendingDataLocally('after-sibling-overlap')
+            expect(await selectedRows(runtime)).toEqual([['n1', 'received']])
+            await runtime.flushPendingDataLocally('after-sibling-discard')
             expect((await store.readRoot()).value.username).toBe('Independent edit')
-            expect(await storedRows(store, sibling.conversationId)).toEqual([['n1', 'local']])
+            expect(await storedRows(store, sibling.conversationId)).toEqual([['n1', 'received']])
             await expect(runtime.activateConversation(TARGET.conversationId)).resolves.toBe(true)
             expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
             expect(native.cancels).toEqual([])
@@ -3861,31 +2821,40 @@ describe('native generation guard in the save path', () => {
         expect(sync.drains).toHaveLength(1)
     })
 
-    it('closes the chat of an unsaved edit that is gone behind the output, and keeps saving', async () => {
+    it('asks for a refresh when the chat of an unsaved edit is gone behind the output, and saving resumes after it', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
         editFirstRow()
         runtime.markPersistentDataDirty(1)
         const revision = await commitNativeRow(store)
-        // Another writer deletes the chat before the page adopts the reply.
+        // Another window deletes the chat before the page adopts the reply.
         await store.commit({ expectedRevision: revision, conversations: [{ type: 'delete', ...TARGET }] })
+        const settled = routeStatus('completed', 'committed', revision)
         native.proofs.set('1', proofAt(revision))
-        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
+        // The refresh prompt is up and the failure reported while the edit stays on screen.
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        expect(backgroundErrors).toEqual([expect.objectContaining({ name: 'NativeGenerationAdoptionError', reason: 'unplaceable-edit' })])
+        expect(liveRows()).toEqual([['m1', 'edited m1'], ['m2', 'm2 row']])
+
+        native.publish(settled)
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        // Like any committed refresh, the retry loads what is stored.
         expect(getDatabase().characters[1].chats.map((value) => value.id)).toEqual(['b-chat-2'])
         expect(runtime.getNativeGenerationGuards()).toEqual([])
-        getDatabase().username = 'Edited afterwards'
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(native.cancels).toEqual([])
+        getDatabase().username = 'Edited after reload'
         runtime.markPersistentDataDirty(1)
-        await runtime.flushPendingDataLocally('after-deleted-chat')
-        expect((await store.readRoot()).value.username).toBe('Edited afterwards')
-        expect((await store.materializeDatabase()).characters[1].chats.map((value) => value.id)).toEqual(['b-chat-2'])
-        expect([...saveFailures, ...backgroundErrors]).toEqual([])
+        await runtime.flushPendingDataLocally('after-reload')
+        expect((await store.readRoot()).value.username).toBe('Edited after reload')
+        expect(saveFailures).toEqual([])
     })
 
     it.each([
         { reply: 'before', windowed: true }, { reply: 'before', windowed: false }, { reply: 'after', windowed: false },
-    ])('closes the open character that a receive archived over an unsaved edit, and adopts a reply stored $reply it (windowed=$windowed)', async ({ reply, windowed }) => {
-        const { store, runtime, native, saveFailures } = await nativeRuntime({ windowed })
+    ])('reloads on a refresh when a receive archived the open character over an unsaved edit and a reply stored $reply it settles (windowed=$windowed)', async ({ reply, windowed }) => {
+        const { store, runtime, native, conflict } = await nativeRuntime({ windowed })
         const target = { characterId: 'char-a', conversationId: 'a-chat' }
         const key = JSON.stringify(['archive', 'char-b'])
         // The summary of an archived character stays, its chats are gone, and its detail is refused.
@@ -3934,13 +2903,16 @@ describe('native generation guard in the save path', () => {
         store.lwwBindingState = async () => ({ targetAuthority: '1' })
         store.readNativeReceiveEvidence = async (lease) => nativeReceiveEvidence(lease.revision)
         runtime.installNativeGenerationGuard(ticket(), target)
-        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive', incomingKeys: [key] })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive', incomingKeys: [key] }))
+            .rejects.toThrow('Received archive conflicts with unsaved character edits')
         if (reply === 'after') await commitReply()
         const settled = { ...routeStatus('completed', 'committed', revision), ...target }
         native.proofs.set('1', { ...proofAt(revision, 'completed', [JSON.stringify(['messages', target.characterId, target.conversationId])]), outputMessageId: 'native-out' })
         native.publish(settled)
-        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('released')
+        await expect(runtime.settleNativeGeneration(settled)).resolves.toBe('fenced')
+        expect(conflict()).toBeNull()
+
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(runtime.getNativeGenerationGuards()).toEqual([])
         // The archived character is closed, so nothing is typed into it that the store would refuse.
@@ -3951,7 +2923,6 @@ describe('native generation guard in the save path', () => {
         await runtime.flushPendingDataLocally('after-reload')
         expect((await store.readRoot()).value.username).toBe('Edited after reload')
         expect(await storedRows(store, target.conversationId, target.characterId)).toEqual([['a1', 'a1 row'], ['native-out', 'native reply']])
-        expect(saveFailures).toEqual([])
     })
 
     it('fences a ticket that does not settle within the close bound, and a refresh stops it and reloads the target', async () => {

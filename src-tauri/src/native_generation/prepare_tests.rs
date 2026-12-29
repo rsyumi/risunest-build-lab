@@ -38,7 +38,8 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
 
 // `rows` of the fixture conversation as the send stores them, with the fields it did not read.
 fn completed(store: &PersistentStore, mut rows: Vec<Value>) -> Vec<Value> {
-    store.read_at(None, |db, read| super::partial_rows::complete_rows(db, &read.generation, "character", "conversation", &mut rows)).unwrap();
+    let (db, read) = store.read_view(None).unwrap();
+    super::partial_rows::complete_rows(db, &read.generation, "character", "conversation", &mut rows).unwrap();
     rows
 }
 

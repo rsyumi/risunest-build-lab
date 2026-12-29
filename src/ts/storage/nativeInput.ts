@@ -21,7 +21,6 @@ import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
-import { isStoreBusy, onceStoreFree } from './storeBusy'
 
 /** The WebView state the native input stage reads. */
 export interface NativeInputHost {
@@ -125,14 +124,9 @@ function recordEmotions(character: NativeInputSubmit['character'], emotions: rea
 export async function runNativeInput(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome> {
     const blocked = await untilWritable(runtime, submit)
     if (blocked) return blocked
-    try {
-        // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
-        if (submit.host.plugins.editInput > 0 && submit.text !== '') return await runStage(runtime, submit, submit.text, 'trigger')
-        return await runStage(runtime, submit, submit.text)
-    } catch (error) {
-        if (!isStoreBusy(error)) throw error
-        return ended(stopped(submit) ? null : language.risuNest.nativeGeneration.storeBusy)
-    }
+    // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
+    if (submit.host.plugins.editInput > 0 && submit.text !== '') return runStage(runtime, submit, submit.text, 'trigger')
+    return runStage(runtime, submit, submit.text)
 }
 
 const stopped = (submit: NativeInputSubmit) => submit.generation?.signal.aborted || submit.stopped?.()
@@ -168,40 +162,32 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
     phase?: 'trigger' | 'chained' | 'stopped'): Promise<NativeInputOutcome> {
     const { characterId, conversationId } = submit.target
     for (let attempt = 1; ; attempt++) {
-        // The revision of a request whose end is open, or null while nothing can have been stored.
+        const requestId = crypto.randomUUID()
         let expectedRevision: number | null = null
         let authorityEpoch: number | undefined
         let result
         try {
-            result = await onceStoreFree(() => runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
+            result = await runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
                 if (phase === 'trigger' && stopped(submit)) return { kind: 'cancelled', emotions: [] }
                 if (phase === 'chained' && stopped(submit)) phase = 'stopped'
                 expectedRevision = call.expectedRevision
                 authorityEpoch = call.authorityEpoch
                 const request = {
-                    requestId: crypto.randomUUID(), characterId, conversationId, expectedRevision: call.expectedRevision,
+                    requestId, characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
                     effectivePresetId: submit.effectivePresetId, text, historyWindow: submit.historyWindow,
                     host: submit.host, ...(phase && { phase }),
                 }
-                const ask = () => invoke<NativeInputReply>(COMMAND, { request })
                 try {
-                    return await ask()
-                } catch (error) {
-                    // The same request settles a commit of the first call before it stores anything.
-                    const settled = await onceStoreFree(ask, () => !stopped(submit))
-                    if (isStoreBusy(error) && settled.kind === 'stale' && settled.reason === 'revision') {
-                        expectedRevision = null
-                        throw error
-                    }
-                    return settled
+                    return await invoke<NativeInputReply>(COMMAND, { request })
+                } catch {
+                    return await invoke<NativeInputReply>(COMMAND, { request })
                 }
-            }), () => expectedRevision === null && !stopped(submit))
+            })
         } catch (error) {
             if (expectedRevision === null) throw error
             // Whether the request committed is unknown, so a refresh loads what the store holds.
             if (phase !== 'stopped') runtime.markCommittedWorkingSetRefreshRequired(expectedRevision, error)
-            if (isStoreBusy(error)) throw error
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
@@ -285,7 +271,7 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
         if (stopped(submit)) return ended(null)
         const operation = crypto.randomUUID()
         let handlers: Promise<NativeInputReply> | undefined
-        await onceStoreFree(() => runNativeScriptCommand<{ readonly kind: 'started' | 'cancelled' }>(runtime, submit.target, async (call) => {
+        await runNativeScriptCommand<{ readonly kind: 'started' | 'cancelled' }>(runtime, submit.target, async (call) => {
             if (stopped(submit)) return { kind: 'cancelled' }
             handlers = invoke<NativeInputReply>(COMMAND, { request: {
                 requestId: operation, characterId, conversationId, expectedRevision: call.expectedRevision,
@@ -296,7 +282,7 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
             // Awaited once the pause ends.
             handlers.catch(() => {})
             return { kind: 'started' }
-        }), () => !handlers && !stopped(submit))
+        })
         if (!handlers) return ended(null)
         let reply: NativeInputReply
         try {

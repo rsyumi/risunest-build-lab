@@ -177,8 +177,6 @@ impl AdmissionWait {
     }
 }
 
-const LATE_COMMIT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-
 pub(crate) struct AdmissionBackoff {
     wait: AdmissionWait,
     started: std::time::Instant,
@@ -1682,18 +1680,9 @@ impl PersistentStore {
 
     /// Runs `work` with each device admission it takes waiting, up to `admission_wait`, for a commit on
     /// another connection to end instead of failing at once. Only work on a thread that holds no store
-    /// mutex may wait that long.
+    /// mutex may wait.
     pub(crate) fn waiting_for_admission<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-        self.waiting_up_to(self.admission_wait, work)
-    }
-    /// `waiting_for_admission` for a command that holds the store mutex and was let in already. Only a
-    /// commit that began since then can be in its way.
-    pub(super) fn waiting_for_late_commit<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-        let deadline = self.admission_wait.deadline.min(LATE_COMMIT_WAIT);
-        self.waiting_up_to(AdmissionWait { deadline, ..self.admission_wait }, work)
-    }
-    fn waiting_up_to<T>(&mut self, wait: AdmissionWait, work: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.waiting_admission.replace(wait);
+        let outer = self.waiting_admission.replace(self.admission_wait);
         let result = work(self);
         self.waiting_admission = outer;
         result
@@ -1702,13 +1691,6 @@ impl PersistentStore {
     #[cfg(test)]
     pub(crate) fn set_admission_wait(&mut self, wait: AdmissionWait) {
         self.admission_wait = wait;
-    }
-
-    /// How long this connection waits for another writer of the library or of the device store.
-    #[cfg(test)]
-    pub(crate) fn set_writer_wait(&self, wait: std::time::Duration) {
-        self.connection.busy_timeout(wait).unwrap();
-        self.device_store().unwrap().connection().busy_timeout(wait).unwrap();
     }
 
     /// Holds device admission while `work` runs, as a commit on this connection does.
@@ -2120,7 +2102,7 @@ impl PersistentStore {
     }
     fn recover_intents(&mut self, opening: bool) -> StoreResult<bool> {
         let admission = match self.acquire_intent_admission() {
-            Err(failure) if opening && failure.is_busy() => return Ok(false),
+            Err(StoreError::CommitBusy) if opening => return Ok(false),
             result => result?,
         };
         self.recover_intents_holding(opening, &admission)
@@ -2136,8 +2118,7 @@ impl PersistentStore {
         if opening && pending && super::receive_batches::read_coordinator(self.device_store()?.connection())?
             .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) {
             return match self.recover_receive_switch_holding(admission) {
-                Ok(()) => Ok(false),
-                Err(failure) if failure.is_busy() => Ok(false),
+                Ok(()) | Err(StoreError::CommitBusy) => Ok(false),
                 Err(StoreError::Validation { .. }) if super::receive_batches::damaged_history_kept(
                     self.device_store()?.connection(), &self.connection)? => Ok(false),
                 Err(failure) => Err(failure),
@@ -2147,7 +2128,7 @@ impl PersistentStore {
         // that another connection may hold for a long write.
         let custody = if settled || pending { self.require_unowned_intent_admission(admission) } else { self.observe_unowned_intent_admission(admission) };
         match custody {
-            Err(failure) if opening && failure.is_busy() => return Ok(false),
+            Err(StoreError::CommitBusy) if opening => return Ok(false),
             // The page gives up a receive history that cannot be read once the library is open.
             Err(StoreError::Validation { .. }) if opening && super::receive_batches::damaged_history_kept(
                 self.device_store()?.connection(), &self.connection)? => return Ok(false),
@@ -2170,14 +2151,14 @@ impl PersistentStore {
         };
         for (request_id, expected, stamp, body, digest) in rows {
             match self.require_unowned_intent_admission(admission) {
-                Err(failure) if opening && failure.is_busy() => return Ok(false),
+                Err(StoreError::CommitBusy) if opening => return Ok(false),
                 result => result?,
             }
             let authority = self.lww_binding_authority()?;
             match self.recover_intent_admitted(admission, authority, &request_id, expected, &stamp, &body, &digest) {
                 Ok(()) => {}
                 // These pass on their own, so they do not count toward setting the intent aside.
-                Err(failure) if failure.is_busy() || matches!(failure, StoreError::SnapshotReleased) => {
+                Err(failure @ (StoreError::CommitBusy | StoreError::SnapshotReleased)) => {
                     if opening {
                         return Ok(false);
                     }
@@ -4459,7 +4440,7 @@ pub(super) fn copy_device_unit_body(library: &Connection, device: &Connection, c
             > device_store::plugin_values::text_value::PART_BYTES as u64 {
         let info = device_store::plugin_values::text_value::inspect_object(library, &descriptor.object_hash)?;
         if device.is_autocommit() {
-            let tx = crate::sqlite_open::write_transaction(device)?;
+            let tx = device.unchecked_transaction()?;
             device_store::plugin_values::text_value::copy_object(library, &tx, &info)?;
             tx.commit()?;
         } else {
@@ -5076,7 +5057,7 @@ impl PersistentStore {
             let device = db
                 .path()
                 .is_some_and(|p| p.ends_with(device_store::DEVICE_DATABASE_FILE));
-            let tx = crate::sqlite_open::write_transaction(db)?;
+            let tx = db.transaction()?;
             for entry in &page.entries {
                 if projection::is_device(&entry.key) == device {
                     enqueue_existing(&tx, &entry.key, header.binding_authority)?;
