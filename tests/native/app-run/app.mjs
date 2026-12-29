@@ -103,14 +103,12 @@ export async function freePort() {
 
 /** The agent app on its own synthetic profile, driven over the WebView2 debugging port. */
 export class App {
-    /** `quiet` leaves the calls of commands out, so that a measured page does nothing for the driver. */
-    constructor({ binary, profile, output, quiet = false, data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data') }) {
+    constructor({ binary, profile, output, data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data') }) {
         assert.match(profile, /^agent-[a-z0-9-]{1,24}$/)
         this.binary = binary
         this.profile = profile
         this.output = output
         this.data = data
-        this.quiet = quiet
         this.ipc = []
         this.console = []
         this.dialogs = []
@@ -173,8 +171,7 @@ export class App {
 
     /** Records the calls of commands and keeps the page off RisuRealm. */
     async observe() {
-        await this.send('Network.enable', this.quiet ? { maxPostDataSize: 1, maxTotalBufferSize: 1, maxResourceBufferSize: 1 }
-            : { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
+        await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
         await this.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
     }
 
@@ -198,7 +195,6 @@ export class App {
             return
         }
         const { method, params } = message
-        if (this.quiet && method.startsWith('Network.')) return
         if (method === 'Fetch.requestPaused') {
             if (params.request.method === 'OPTIONS') this.send('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {})
             else this.paused?.(params.requestId, ipcUrl.exec(params.request.url)?.[1])
@@ -383,18 +379,6 @@ export class App {
         finally { this.socket.onmessage = listen }
         await this.send('HeapProfiler.disable')
         return { usedSize, found, retainers: (token, limit) => retainers(JSON.parse(chunks.join('')), token, limit) }
-    }
-
-    /** Private bytes of the app process and of the processes that draw its pages. */
-    async memory() {
-        const { stdout } = spawnSync('powershell', ['-NoProfile', '-Command',
-            'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,PrivatePageCount,PeakPageFileUsage | ConvertTo-Json -Compress'], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
-        const all = JSON.parse(stdout), family = [this.child.pid]
-        for (const member of family) family.push(...all.filter(({ ParentProcessId, ProcessId }) => ParentProcessId === member && ProcessId !== member).map(({ ProcessId }) => ProcessId))
-        const own = all.filter(({ ProcessId }) => family.includes(ProcessId)), app = own.find(({ ProcessId }) => ProcessId === this.child.pid)
-        const pages = own.filter(({ CommandLine }) => CommandLine?.includes('--type=renderer'))
-        return { app: { mb: Math.round(app.PrivatePageCount / 1e6), peakMb: Math.round(app.PeakPageFileUsage * 1024 / 1e6) },
-            page: { mb: Math.round(pages.reduce((sum, { PrivatePageCount }) => sum + PrivatePageCount, 0) / 1e6), processes: pages.length } }
     }
 
     profileExists() { return existsSync(dirname(this.data)) }

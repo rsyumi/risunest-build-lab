@@ -65,7 +65,7 @@ export class AppleApp extends App {
             for (const line of lines) this.received(JSON.parse(line))
         })
         await until(() => this.act('info'), 'the page of the app', 60_000)
-        const source = `${this.quiet ? '' : `(${observePage})();`}(${installPageTools})()`
+        const source = `(${observePage})();(${installPageTools})()`
         await this.act('observe', { source })
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
         await this.evaluate(`(() => { ${startHolds(this.atStart)}${source} })()`)

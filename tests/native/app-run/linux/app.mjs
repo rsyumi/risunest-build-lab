@@ -38,7 +38,7 @@ export class LinuxApp extends AppleApp {
         this.launches += 1
         mkdirSync(this.output, { recursive: true })
         const script = join(this.output, 'page.js'), end = join(this.output, `exit-${this.launches}`), input = join(this.output, `input-${this.launches}`)
-        writeFileSync(script, `${startHolds(this.atStart)}${this.quiet ? '' : `(${observePage})();`}(${installPageTools})()`)
+        writeFileSync(script, `${startHolds(this.atStart)}(${observePage})();(${installPageTools})()`)
         this.atStart = undefined
         execFileSync('mkfifo', [input])
         this.port = await freePort()
@@ -101,7 +101,7 @@ export class LinuxApp extends AppleApp {
 
     async listen(driver) {
         while (this.driver === driver && this.child) {
-            if (!this.reloading && !this.quiet) await this.step('send({})').catch(() => {})
+            if (!this.reloading) await this.step('send({})').catch(() => {})
             await delay(100)
         }
     }
