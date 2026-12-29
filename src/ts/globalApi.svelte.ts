@@ -1,6 +1,5 @@
 import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { attachFetchLogToResponse } from './fetchLogPipe'
-import { FetchBodyPreview, previewFetchRequest } from './network/boundedFetchPreview'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
     writeFile,
@@ -27,7 +26,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { doingChat } from "./process/generationState";
+import { isNavigationClosedByGeneration, isNavigationRefusedByGeneration, navigationReopened, watchForSend } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -113,6 +112,7 @@ interface fetchLog {
     status?: number
 }
 
+// Only the web build fills this log. The app records its requests in the network log.
 let fetchLog: fetchLog[] = []
 const FETCH_LOG_ENTRIES = 20
 const FETCH_LOG_CHARACTERS = 8_000_000
@@ -635,7 +635,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
         const urlHost = new URL(url).hostname
         const useLocalNetworkRoute = isLocalNetworkUrl(url)
             && (arg.networkRoute === 'local_network' || !isTauri)
-        const forcePlainFetch = ((knownHostes.includes(urlHost) && !isTauri) || db.usePlainFetch || arg.plainFetchForce) && !arg.plainFetchDeforce && !useLocalNetworkRoute
+        const forcePlainFetch = ((!isTauri && (knownHostes.includes(urlHost) || db.usePlainFetch)) || arg.plainFetchForce) && !arg.plainFetchDeforce && !useLocalNetworkRoute
 
         if(arg.interceptor){
             for (const interceptor of bodyIntercepterStore) {
@@ -692,6 +692,7 @@ async function performGlobalFetch(url: string, arg: GlobalFetchArgs): Promise<Gl
  * @param {GlobalFetchArgs} arg - The arguments for the fetch request.
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
+    if (isTauri) return
     try {
         rememberFetch({
             body: JSON.stringify(arg.body, null, 2),
@@ -1367,11 +1368,11 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
     if (textBody !== undefined && route !== 'tauri') realBody = new TextEncoder().encode(textBody)
     const timeoutSignal = route === 'tauri' ? null : buildTimeoutSignal(arg.signal, arg.requestTimeoutMs)
     const requestSignal = timeoutSignal?.signal ?? arg.signal
-    const shouldLogFetch = arg.logFetch ?? true
+    const shouldLogFetch = !isTauri && (arg.logFetch ?? true)
     let fetchLogEntry: fetchLog | null = null
     if (shouldLogFetch) {
         const fetchLogIndex = addFetchLog({
-            body: route === 'tauri' ? previewFetchRequest(textBody, realBody) : (textBody ?? new TextDecoder().decode(realBody)),
+            body: textBody ?? new TextDecoder().decode(realBody),
             headers: arg.headers,
             response: 'Streamed Fetch',
             success: true,
@@ -1392,8 +1393,7 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
             return attachFetchLogToResponse(fetchLogEntry, r)
         }
         else if (route === 'tauri') {
-            const preview = fetchLogEntry ? new FetchBodyPreview() : null
-            const r = await fetchTauriHttpStream({
+            return await fetchTauriHttpStream({
                 url,
                 method: arg.method,
                 headers,
@@ -1402,16 +1402,7 @@ async function performNativeFetch(url: string, arg: NonNullable<Parameters<typeo
                 // The native route enforces the budget as an inactivity window, so a
                 // long running generation keeps going while a silent one is released.
                 idleTimeoutMs: arg.requestTimeoutMs,
-                onChunk: preview ? chunk => preview.append(chunk) : undefined,
-                onFinish: preview ? () => {
-                    fetchLogEntry.response = preview.finish()
-                } : undefined,
             })
-            if (fetchLogEntry) {
-                fetchLogEntry.status = r.status
-                fetchLogEntry.success = r.ok
-            }
-            return r
         }
     else if (route === 'proxy') {
         const r = await fetch(getProxy2Url(), {
@@ -1836,7 +1827,8 @@ export async function foldChatToMessage(targetMessageIdOrIndex: string | number)
     return target !== null
 }
 
-export async function changeChatTo(IdOrIndex: string | number): Promise<boolean> {
+/** Opens a chat of the selected character. An action that opens one as its last step passes the watch it began with. */
+export async function changeChatTo(IdOrIndex: string | number, sendStarted = watchForSend()): Promise<boolean> {
     const characterId = DBState.db.characters[selIdState.selId]?.chaId
     if(!characterId) return false
     const character = DBState.db.characters.find((value) => value.chaId === characterId)
@@ -1852,29 +1844,36 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
     ) {
-        takeBackNavigation('conversation', () => { if (!get(doingChat)) fencePersistentNavigation() })
+        takeBackNavigation('conversation', () => { if (!isNavigationClosedByGeneration()) fencePersistentNavigation() })
         return true
     }
-    // The navigation fence would orphan the running response, so refuse first.
-    if(get(doingChat)){
+    // JS response application still belongs to the selected conversation.
+    if(isNavigationRefusedByGeneration() || sendStarted()){
         alertToast(language.navigationBlockedWhileGenerating)
         return false
     }
 
     fencePersistentNavigation()
     const activity = beginNavigationActivity('conversation')
+    const isCurrent = () => activity.isCurrent() && !sendStarted()
     try {
         await yieldToUi()
-        if (!activity.isCurrent()) return false
-        const currentCharacter = DBState.db.characters[selIdState.selId]
-        if (
-            currentCharacter?.chaId !== characterId ||
-            !Array.isArray(currentCharacter.chats) ||
-            !currentCharacter.chats.some((chat) => chat.id === chatId)
-        )
-            return false
-        const activated = await activateConversation(chatId)
-        return activity.isCurrent() ? activated : false
+        for (let attempt = 0; ; attempt++) {
+            if (!await navigationReopened(isCurrent)) {
+                if (isCurrent()) alertToast(language.navigationBlockedWhileGenerating)
+                return false
+            }
+            const currentCharacter = DBState.db.characters[selIdState.selId]
+            if (
+                currentCharacter?.chaId !== characterId ||
+                !Array.isArray(currentCharacter.chats) ||
+                !currentCharacter.chats.some((chat) => chat.id === chatId)
+            )
+                return false
+            const activated = await activateConversation(chatId, { sendStarted })
+            if (!activity.isCurrent()) return false
+            if (activated || attempt > 0 || !isNavigationClosedByGeneration()) return activated
+        }
     } catch (error) {
         // A replacement or refresh holding storage refuses the switch like a stale click.
         if (error instanceof PersistentMutationFencedError) return false

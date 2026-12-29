@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import versionData from '../../../../version.json'
+import type { PlatformShape } from 'src/ts/platform.testSupport'
 
 const mocks = vi.hoisted(() => ({
     api: null as any,
+    platform: { runtime: 'web', os: 'windows' } as PlatformShape,
+    allowed: true,
+    chatFetchLogs: vi.fn(),
+    getFetchLogs: vi.fn(),
     nativeFetch: vi.fn(),
     risuFetch: vi.fn(),
     database: null as any,
@@ -34,15 +39,18 @@ vi.mock('src/ts/stores.svelte', async () => (await import('./v3Host.testSupport'
     write: (database) => { mocks.database = database },
     selectedIndex: () => mocks.selectedId,
 }))
-vi.mock('src/ts/alert', async () => (await import('./v3Host.testSupport')).alertModule())
+vi.mock('src/ts/alert', async () => (await import('./v3Host.testSupport')).alertModule({
+    alertConfirm: async () => mocks.allowed,
+}))
 vi.mock('src/ts/util', async () => (await import('./v3Host.testSupport')).utilModule())
 vi.mock('src/ts/globalApi.svelte', () => ({
     checkCharOrder: vi.fn(),
     forageStorage: {},
-    getFetchLogs: vi.fn(),
+    getFetchLogs: mocks.getFetchLogs,
 }))
+vi.mock('src/ts/network/networkLog', () => ({ chatFetchLogs: mocks.chatFetchLogs }) satisfies Partial<typeof import('src/ts/network/networkLog')>)
 vi.mock('src/ts/gui/colorscheme', async () => (await import('./v3Host.testSupport')).colorschemeModule())
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => mocks.platform))
 vi.mock('src/ts/process/mcp/pluginmcp', async () => (await import('./v3Host.testSupport')).pluginMcpModule())
 vi.mock('src/ts/process/files/inlays', async () => (await import('./v3Host.testSupport')).inlaysModule())
 vi.mock('src/ts/translator/translator', async () => (await import('./v3Host.testSupport')).translatorModule())
@@ -112,6 +120,36 @@ describe('Plugin v3 runtime information', () => {
             postMessage.mockRestore()
             host.terminate()
         }
+    })
+})
+
+describe('Plugin v3 fetch logs', () => {
+    const load = () => executePluginV3({ name: `fetch-log-fixture-${crypto.randomUUID()}`, script: `// ${crypto.randomUUID()}` } as any)
+    beforeEach(() => {
+        vi.clearAllMocks()
+        mocks.database = { plugins: [], characters: [] }
+        mocks.getFetchLogs.mockReturnValue([
+            { url: 'https://web.example/v1?key=synthetic', body: 'web body', status: 200, response: 'web response', header: 'hidden' },
+        ])
+        mocks.chatFetchLogs.mockResolvedValue([{ url: 'https://app.example/v1', body: 'app body', status: 200, response: 'app response', timestamp: 1 }])
+        return () => { mocks.platform = { runtime: 'web', os: 'windows' }; mocks.allowed = true }
+    })
+
+    it.each([
+        ['web', [{ url: 'https://web.example/v1', body: 'web body', status: 200, response: 'web response' }]],
+        ['tauri', [{ url: 'https://app.example/v1', body: 'app body', status: 200, response: 'app response', timestamp: 1 }]],
+    ] as const)('returns the log of the %s build once the user allows it', async (runtime, expected) => {
+        mocks.platform = { runtime, os: 'windows' }
+        await load()
+        await expect(mocks.api.getFetchLogs()).resolves.toEqual(expected)
+    })
+
+    it('returns null in the app when the user refuses, without reading the network log', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'windows' }
+        mocks.allowed = false
+        await load()
+        await expect(mocks.api.getFetchLogs()).resolves.toBeNull()
+        expect(mocks.chatFetchLogs).not.toHaveBeenCalled()
     })
 })
 
