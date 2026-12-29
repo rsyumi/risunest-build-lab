@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
     database: null as Database | null,
     session: null as ActiveConversationSession | null,
     selectedCharacterIndex: 0,
-    sendChat: vi.fn(async () => undefined),
+    sendChat: vi.fn(async () => true),
+    navigation: 1,
     alertError: vi.fn(),
     setDatabase: vi.fn(),
 }))
@@ -58,6 +59,8 @@ vi.mock('./tts', () => ({ sayTTS: vi.fn() }))
 vi.mock('../storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
     peekActiveConversationSession: () => mocks.session,
+    getPersistentNavigationGeneration: () => mocks.navigation,
+    getPersistentStorageAuthorityEpoch: () => 1,
 }))
 
 import { processMultiCommand } from './command'
@@ -193,7 +196,7 @@ describe('processMultiCommand conversation mutations', () => {
         expect(conversation.scriptstate).toEqual({ $score: '5' })
     })
 
-    it('passes the parent operation through a nested trigger command', async () => {
+    it('passes the parent reservation to a nested trigger without composer admission', async () => {
         const character = mocks.database!.characters[0]
         const chat = character.chats[0]
         const session = new ActiveConversationSession({
@@ -206,17 +209,19 @@ describe('processMultiCommand conversation mutations', () => {
         const operation = createConversationOperationContext(session, chat)
         const generation = { signal: new AbortController().signal, reservation: { isCurrent: () => true, release: vi.fn() } }
         vi.mocked(setCurrentChat).mockClear()
-        vi.mocked(runTrigger).mockResolvedValueOnce({
-            chat: operation.chat,
-        } as never)
+        vi.mocked(runTrigger).mockImplementationOnce(async (_character, _mode, context) => {
+            await processMultiCommand('/multisend child', operation, context.generation)
+            return { chat: operation.chat } as never
+        })
         try {
-            await processMultiCommand('/trigger inner', operation, generation)
+            await processMultiCommand('/trigger inner', operation, generation, undefined, 'composer')
             expect(runTrigger).toHaveBeenLastCalledWith(character, 'manual', {
                 chat: operation.chat,
                 manualName: 'inner',
                 conversationOperation: operation,
                 generation,
             })
+            expect(mocks.sendChat).toHaveBeenCalledExactlyOnceWith({ signal: generation.signal }, generation.reservation)
             expect(setCurrentChat).not.toHaveBeenCalled()
         } finally {
             operation.release()
@@ -255,6 +260,7 @@ describe('processMultiCommand conversation mutations', () => {
         }
         mocks.sendChat.mockImplementationOnce(async () => {
             mocks.selectedCharacterIndex = 1
+            return true
         })
 
         await expect(processMultiCommand('/multisend first|||second')).resolves.toBe(false)
@@ -289,16 +295,45 @@ describe('processMultiCommand conversation mutations', () => {
         expect(mocks.sendChat).toHaveBeenCalledTimes(2)
     })
 
+    it.each([false, true])('follows a published session only when navigation is unchanged (%s)', async moved => {
+        const character = mocks.database!.characters[0]
+        const chat = character.chats[0]
+        const session = new ActiveConversationSession({
+            characterId: character.chaId, conversationId: chat.id!, conversation: chat, storeRevision: 1,
+        })
+        mocks.session = session
+        const generation = { signal: new AbortController().signal, reservation: { isCurrent: () => true, release: vi.fn() } }
+        mocks.sendChat.mockImplementationOnce(async () => {
+            const adopted: Chat = { ...chat, message: [...chat.message, { role: 'char', data: 'first response' }] }
+            session.invalidate()
+            character.chats[0] = adopted
+            mocks.session = new ActiveConversationSession({
+                characterId: character.chaId, conversationId: chat.id!, conversation: adopted, storeRevision: 2,
+            })
+            if (moved) mocks.navigation++
+            return true
+        })
+        await expect(processMultiCommand('/multisend "first|||second"', undefined, generation, undefined, 'composer'))
+            .resolves.toBe(moved ? false : '')
+        expect(character.chats[0].message.map(message => message.data)).toEqual(
+            ['before', '"first', 'first response', ...(moved ? [] : ['second"'])],
+        )
+        expect(mocks.session.pinCount('compatibility')).toBe(0)
+    })
+
     it('inherits the chat-screen reservation and stops multisend before the next input', async () => {
         const controller = new AbortController()
         const reservation = { isCurrent: () => true, release: vi.fn() }
-        mocks.sendChat.mockImplementationOnce(async () => { controller.abort() })
+        mocks.sendChat.mockImplementationOnce(async () => {
+            controller.abort()
+            return false
+        })
 
         await processMultiCommand('/multisend "first|||second"', undefined, {
             signal: controller.signal, reservation,
-        })
+        }, undefined, 'composer')
 
-        expect(mocks.sendChat).toHaveBeenCalledExactlyOnceWith({ signal: controller.signal }, reservation)
+        expect(mocks.sendChat).toHaveBeenCalledExactlyOnceWith({ signal: controller.signal, nativeIntent: 'ordinary' }, reservation)
         expect(mocks.database!.characters[0].chats[0].message.map(message => message.data)).toEqual(['before', '"first'])
         expect(reservation.release).not.toHaveBeenCalled()
     })

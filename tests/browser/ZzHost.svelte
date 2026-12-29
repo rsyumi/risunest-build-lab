@@ -5,4 +5,4 @@
     $effect(() => { host.instance = chats })
 </script>
 <Chats bind:this={chats} currentCharacter={host.owner} viewportSource={host.source} bind:hasNewUnreadMessage={host.unread}
-    parserProjectionResolver={host.resolver} onReroll={() => {}} unReroll={() => {}} currentUsername="User" userIcon="" />
+    onReroll={() => {}} unReroll={() => {}} currentUsername="User" userIcon="" />
