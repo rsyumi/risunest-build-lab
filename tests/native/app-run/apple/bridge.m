@@ -75,7 +75,7 @@ static UIScrollView *scrollerAt(UIView *view, CGPoint point) {
         if (found) return found;
     }
     UIScrollView *scroller = [view isKindOfClass:UIScrollView.class] ? (UIScrollView *)view : nil;
-    return CGRectContainsPoint(view.bounds, point) && scroller.contentSize.height > scroller.bounds.size.height + 1 ? scroller : nil;
+    return [view pointInside:point withEvent:nil] && scroller.contentSize.height > scroller.bounds.size.height + 1 ? scroller : nil;
 }
 #endif
 

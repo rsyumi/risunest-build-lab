@@ -35667,8 +35667,8 @@
     {
       "path": "tests/native/app-run/apple/bridge.m",
       "mode": "100644",
-      "bytes": 13576,
-      "sha256": "ffea69e01d9b91044deecf5a9fa365864f57a3f8492b8a873d8d7048c616f552"
+      "bytes": 13575,
+      "sha256": "92176585528476177a89ba1b0ea3d657a113fe93059e6b53165b2302156cb063"
     },
     {
       "path": "tests/native/app-run/apple/lua.mjs",
