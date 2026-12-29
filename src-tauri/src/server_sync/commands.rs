@@ -57,6 +57,8 @@ struct TransportJobs {
     receive: Option<Arc<AtomicBool>>,
     hydrate: Option<Arc<AtomicBool>>,
 }
+/// About a second. A file job that runs longer refuses the step, and the sync tries it again later.
+const LIBRARY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 struct TransportJob<'a> { state: &'a ServerSyncCommandState, lane: &'static str }
 impl Drop for TransportJob<'_> {
     fn drop(&mut self) {if let Ok(mut jobs)=self.state.transports.lock(){match self.lane {"send"=>jobs.send=None,"receive"=>jobs.receive=None,_=>jobs.hydrate=None}if jobs.send.is_none()&&jobs.receive.is_none()&&jobs.hydrate.is_none(){jobs.permit=None;}}}
@@ -126,13 +128,18 @@ impl ServerSyncCommandState {
         if epoch != self.receive_epoch() { return Err(SyncError::new("cancelled", 409)); }
         Ok(job)
     }
-    /// Whether a sync cancel came since this was asked for.
-    fn stops(&self) -> impl Fn() -> bool + '_ {
-        let epoch = self.receive_epoch();
-        move || epoch != self.receive_epoch()
-    }
+    /// The sweep of stored messages holds the library only for a moment, so a sync step waits for it.
     fn claim_transport(&self, admission: &Arc<crate::native_file_jobs::admission::Admission>, lane: &'static str)->Result<(TransportJob<'_>,Arc<AtomicBool>)> {
-        claim_unless_stopped(self.stops(), || self.try_claim_transport(admission, lane))
+        let (epoch, deadline) = (self.receive_epoch(), std::time::Instant::now() + LIBRARY_WAIT);
+        loop {
+            match self.try_claim_transport(admission, lane) {
+                Err(error) if error.code == "library-operation-busy" && std::time::Instant::now() < deadline => {
+                    if epoch != self.receive_epoch() { return Err(SyncError::new("cancelled", 409)); }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
     }
     fn try_claim_transport(&self, admission: &Arc<crate::native_file_jobs::admission::Admission>, lane: &'static str)->Result<(TransportJob<'_>,Arc<AtomicBool>)> {
         let mut jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;
@@ -191,16 +198,11 @@ impl ServerSyncCommandState {
         *self.cancelled.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?=flag.clone(); Ok((running,flag))
     }
 }
-fn claim_unless_stopped<T>(stopped: impl Fn() -> bool, mut claim: impl FnMut() -> Result<T>) -> Result<T> {
-    crate::native_file_jobs::admission::claim_after_sweep(|error: &SyncError| error.code == "library-operation-busy", || {
-        if stopped() { return Err(SyncError::new("cancelled", 409)); }
-        claim()
-    })
-}
-/// The library for a command outside the transport lanes.
-fn claim_library<R: tauri::Runtime>(app: &AppHandle<R>, stopped: impl Fn() -> bool) -> Result<crate::native_file_jobs::admission::Permit> {
-    let files = app.state::<crate::native_file_jobs::NativeFileJobState>();
-    claim_unless_stopped(stopped, || files.admission.server().map_err(|code| SyncError::new(code, 409)))
+fn claim_library<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<crate::native_file_jobs::admission::Permit> {
+    app.state::<crate::native_file_jobs::NativeFileJobState>()
+        .admission
+        .server()
+        .map_err(|code| SyncError::new(code, 409))
 }
 #[track_caller]
 fn with_status_store<R: tauri::Runtime, T>(app: &AppHandle<R>, operation: impl FnOnce(&PersistentStore) -> Result<T>) -> Result<T> {
@@ -316,8 +318,8 @@ pub(crate) async fn server_sync_asset_policy(
 }
 
 fn server_sync_asset_policy_operation<R: tauri::Runtime>(app: &AppHandle<R>, policy: super::residency::AssetPolicy, selected_character_id: Option<&str>) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
+    let _admission = claim_library(&app)?;
     let state = app.state::<ServerSyncCommandState>();
-    let _admission = claim_library(app, state.stops())?;
     let (_running, cancelled) = state.claim_preparation()?;
     job_store(&app)?.asset_residency_set_policy_prioritized(policy, Some(cancelled.clone()), selected_character_id, || {
         if cancelled.load(Ordering::Acquire) {
@@ -345,7 +347,7 @@ pub(crate) async fn asset_residency_download_remote(
     let operation = recorded("asset-download", app.state::<ServerSyncCommandState>().claim_asset_operation(operation_id))?;
     logged_blocking("asset-download", move || within(&LANES.assets, || {
         let _operation = operation;
-        let _admission = claim_library(&app, || _operation.cancelled.load(Ordering::Acquire))?;
+        let _admission = claim_library(&app)?;
         let state = app.state::<ServerSyncCommandState>();
         let _running = state.claim()?;
         let cancelled = _operation.cancelled.clone();
@@ -386,7 +388,7 @@ pub(crate) async fn server_sync_asset_evict(
 
 fn server_sync_asset_evict_operation<R: tauri::Runtime>(app: &AppHandle<R>, operation: AssetOperation, progress: &mut super::asset_cleanup_progress::Progress) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
     let _operation = operation;
-    let _admission = claim_library(app, || _operation.cancelled.load(Ordering::Acquire))?;
+    let _admission = claim_library(&app)?;
     let state = app.state::<ServerSyncCommandState>();
     let _running = state.claim()?;
     let cancelled = _operation.cancelled.clone();
@@ -413,7 +415,7 @@ pub(crate) async fn server_sync_cache_cleanup(
 }
 fn manage_cache(app: &AppHandle, clean: bool) -> Result<super::management::CacheUsage> {
     let state=app.state::<ServerSyncCommandState>();
-    let _admission=if clean { Some(claim_library(app, || false)?) } else { None };
+    let _admission=if clean { Some(claim_library(app)?) } else { None };
     let _running=if clean { Some(state.claim()?) } else { None };
     let store=job_store(app)?;
     let blocked=if !clean && state.running.load(Ordering::Acquire) { Some("server-sync-busy") } else { None };
@@ -447,9 +449,8 @@ pub(crate) async fn server_sync_status(app:AppHandle)->Result<LwwStatus> {
 #[tauri::command]
 pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::ServerConfig)->Result<()> {
     receive_command(app, "configure", move |app, store, renderer| {
-        let cancelled = super::binding::maintenance_flag(renderer)?;
-        let _permit = claim_library(app, || cancelled.load(Ordering::Acquire))?;
-        super::binding::configure_with_cancellation(store, config, Some(cancelled))
+        let _permit = claim_library(app)?;
+        super::binding::configure_with_cancellation(store, config, Some(super::binding::maintenance_flag(renderer)?))
     }).await
 }
 #[tauri::command]
@@ -571,9 +572,7 @@ pub(crate) async fn server_sync_lww_inspect(app:AppHandle,request:crate::persist
 #[tauri::command]
 pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<super::binding::StagedTarget> {
     receive_command(app, "stage-target", move |app, store, renderer| within(&LANES.binding, || {
-        // A sync cancel does not stop the stage, and so not its wait either.
-        let reloaded = super::binding::maintenance_flag(renderer)?;
-        let _permit = claim_library(app, || reloaded.load(Ordering::Acquire))?;
+        let _permit = claim_library(app)?;
         let state = app.state::<ServerSyncCommandState>();
         let (_stage, cancelled) = state.claim_stage()?;
         renderer.state.cancel_on_renderer_maintenance(&cancelled)?;
@@ -581,9 +580,9 @@ pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::pe
     })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_prepare_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,staging_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-new-device",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_new_device(&mut job_store(&app)?,&request,&staging_id)})).await}
+pub(crate) async fn server_sync_lww_prepare_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,staging_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-new-device",move||within(&LANES.binding,|| {let _permit=claim_library(&app)?;super::binding::prepare_new_device(&mut job_store(&app)?,&request,&staging_id)})).await}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_prepare_fresh_writer(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-fresh-writer",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_fresh_writer(&mut job_store(&app)?,&request,&inspection_id)})).await}
+pub(crate) async fn server_sync_lww_prepare_fresh_writer(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-fresh-writer",move||within(&LANES.binding,|| {let _permit=claim_library(&app)?;super::binding::prepare_fresh_writer(&mut job_store(&app)?,&request,&inspection_id)})).await}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,authorization_id:String,writer_id:String)->Result<()> {
     receive_command(app,"activate-new-device",move|_,store,renderer| within(&LANES.binding,||
@@ -593,7 +592,7 @@ pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:cr
 pub(crate) async fn server_sync_lww_retry(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {logged_blocking("retry",move||retry_unpublished(&app,request)).await}
 fn retry_unpublished<R: tauri::Runtime>(app:&AppHandle<R>,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {
     // A manual sync waits on this check, so a stopped server fails it at once instead of after the retry budget.
-    within(&LANES.send,|| {let _permit=claim_library(app,app.state::<ServerSyncCommandState>().stops())?;let mut store=job_store(app)?;with_lww_client(&mut store,None,|core,store|{core.client.retry_transient=false;core.retry_unpublished(store,&request)})})
+    within(&LANES.send,|| {let _permit=claim_library(app)?;let mut store=job_store(app)?;with_lww_client(&mut store,None,|core,store|{core.client.retry_transient=false;core.retry_unpublished(store,&request)})})
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_check_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
@@ -939,43 +938,6 @@ mod tests {
         assert_eq!((error.code.as_str(), error.retryable), ("server-not-bound", false));
         assert_eq!(policy(&app), AssetPolicy::Full);
         assert_released(&app);
-    }
-    #[test]
-    fn a_command_that_a_person_waits_for_outlasts_a_sweep_and_ends_when_it_is_stopped() {
-        let (_root, store) = super::super::lww_tests::local();
-        let request = super::super::lww_tests::header(&store);
-        let app = mock_app(store);
-        let admission = app.state::<crate::native_file_jobs::NativeFileJobState>().admission.clone();
-        let state = app.state::<ServerSyncCommandState>();
-        let retry = |app: &AppHandle<MockRuntime>| retry_unpublished(app, request.clone()).err();
-        let policy = |app: &AppHandle<MockRuntime>| server_sync_asset_policy_operation(app, AssetPolicy::Remote, None).err();
-        let evict = |app: &AppHandle<MockRuntime>| {
-            let (state, id) = (app.state::<ServerSyncCommandState>(), uuid::Uuid::new_v4().to_string());
-            state.prepare_asset_operation(id.clone()).unwrap();
-            server_sync_asset_evict_operation(app, state.claim_asset_operation(id).unwrap(), &mut super::super::asset_cleanup_progress::Progress::new(|_| {})).err()
-        };
-        // Without a server, each is refused only once it has the library.
-        let steps: [(&(dyn Fn(&AppHandle<MockRuntime>) -> Option<SyncError> + Sync), &str); 3] =
-            [(&retry, "server-unconfigured"), (&policy, "server-not-bound"), (&evict, "remote-asset-policy-required")];
-        for (step, answer) in steps {
-            for stopped in [false, true] {
-                let mut sweep = Some(admission.file(false).unwrap());
-                let handle = app.handle().clone();
-                let error = std::thread::scope(|scope| {
-                    let running = scope.spawn(move || step(&handle));
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    if !stopped { sweep.take(); }
-                    while stopped && !running.is_finished() {
-                        state.cancel().unwrap();
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    running.join().unwrap()
-                });
-                assert_eq!(error.unwrap().code, if stopped { "cancelled" } else { answer });
-            }
-        }
-        let _export = admission.file(false).unwrap();
-        assert_eq!(retry(app.handle()).unwrap().code, "library-operation-busy");
     }
     #[test]
     fn a_command_of_sync_waits_for_the_page_that_is_being_stored() {

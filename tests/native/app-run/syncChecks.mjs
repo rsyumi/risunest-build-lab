@@ -364,7 +364,15 @@ const receives = [
 async function says(s, place, name, plan) {
     // Only the app under test has its dialogs in the evidence of a check.
     try { await said(s, place, name, plan) }
-    catch (error) { throw new Error(`${error.message}; dialogs of that app: ${JSON.stringify(await s.app.evaluate(() => __appRun.modals().map(__appRun.text)))}`) }
+    catch (error) {
+        const seen = await s.app.evaluate(() => ({
+            dialogs: __appRun.modals().map(__appRun.text),
+            loading: __appRun.all('[data-chat-load-error]').map(__appRun.text),
+            composer: document.querySelector('.text-input-area')?.value,
+        }))
+        const rows = (await s.rows()).sort((a, b) => b.index - a.index).slice(0, 3).map(({ index, text }) => [index, text.slice(0, 60)])
+        throw new Error(`${error.message}; that app shows ${JSON.stringify({ ...seen, rows })}`)
+    }
 }
 async function said(s, [character, chat], name, plan = {}) {
     const { message: before } = await s.conversation(character, chat)
@@ -401,6 +409,7 @@ async function storedOnScreen(s, place, ...texts) {
     }))
 }
 const mine = ['long', 'long-b'], theirs = ['second', 'second-c']
+const reloads = Number(process.env.APP_RUN_RELOADS ?? 3)
 const conflicts = (s, mark) => s.app.ipc.slice(mark).filter(({ answer, result }) => answer === 'error' && result?.code === 'revision-conflict').map(({ command }) => command)
 
 /** A message without a reply. */
@@ -543,6 +552,10 @@ const pages = [
         await Promise.all([each(s, mine, ['SHORTA', 'SHORTB', 'SHORTC', 'SHORTD', 'SHORTE']), each(s.peer, theirs, ['PAGEF', 'PAGEG', 'PAGEH', 'PAGEI', 'PAGEJ'])])
         await s.noDialog()
         await s.peer.noDialog()
+        // The bar over a chat whose rows did not come stays until its button is pressed.
+        for (const [name, { app }] of [['first', s], ['second', s.peer]]) {
+            await until(() => app.evaluate(() => __appRun.all('[data-chat-load-error]').length === 0), `a loaded chat in the ${name} app`, 5_000)
+        }
         await same(s)
         await shows(s, ...mine, 4)
         await shows(s, ...theirs, 4)
@@ -615,6 +628,107 @@ const pages = [
         await storedOnScreen(s, place, text)
         await same(s, place)
         return { from: index, at }
+    }],
+    // The new page takes the received page up again. The end of the reply, which the core goes on with, moves the store between the looks of that start.
+    ['19.13 the page is loaded again inside a received page while a reply ends', async s => {
+        const step = 'pds_native_receive_advance', tries = []
+        await s.peer.at(...theirs)
+        for (let count = 0; count < reloads; count++) {
+            const label = `RELOADED${count}X`, parts = words(label, 6), note = `A row beside reload ${count}.`, from = s.main().length
+            await s.at(...mine)
+            await quiet(s)
+            const { message: before } = await s.conversation(...mine)
+            s.plans.push({ parts, holdAfter: 4 })
+            await s.submit(`What ends beside reload ${count}?`)
+            await until(() => s.main()[from]?.held, 'the held stream')
+            await s.shown(label)
+            const mark = s.mark(), hold = await s.app.holdAt([step])
+            try {
+                await notes(s.peer, theirs, note)
+                await hold.held(step)
+            } finally { await hold.release(step) }
+            // From before the reload until after the new page has begun.
+            const wait = (count % 8) * 150 - 450, done = s.expect()
+            const released = delay(Math.max(0, wait)).then(() => s.provider.release())
+            await delay(Math.max(0, -wait))
+            await s.app.reload()
+            // What the new page does counts.
+            await done()
+            await released
+            await s.ready()
+            await s.stored(...mine, value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim(), 'the whole reply')
+            await s.stored(...theirs, value => last(value).data === note, 'the received row')
+            await s.at(...mine)
+            await s.shown(label)
+            await s.idle()
+            await s.noDialog()
+            tries.push({ wait, conflicts: conflicts(s, mark) })
+        }
+        await same(s)
+        const times = await works(s, 'AFTERRELOADS')
+        quick(times)
+        await same(s)
+        return { tries, times }
+    }],
+    // The check before this one meets that moment only by chance, so here the looks at the store wait for the end of the reply.
+    ['19.14 a reply ends between the looks of a start that takes a received page up again', async s => {
+        if (process.platform === 'win32') return { skipped: true }
+        const step = 'pds_native_receive_advance', look = 'pds_read_native_receive_evidence', tries = []
+        const since = (calls, command) => calls.includes(command) ? calls.slice(calls.lastIndexOf(command)).filter(value => value === look).length : 0
+        const moments = {
+            first: () => true,
+            second: calls => since(calls, step) === 1,
+            third: calls => since(calls, step) === 2,
+            // The start takes the next page right after this one.
+            next: calls => since(calls, 'pds_lww_finish_receive') === 1,
+        }
+        await s.peer.at(...theirs)
+        for (const [which, here] of Object.entries(moments)) {
+            const label = `TAKENUP${which.toUpperCase()}`, parts = words(label, 6), note = `A row before the ${which} look.`, from = s.main().length
+            await s.at(...mine)
+            await quiet(s)
+            const { message: before } = await s.conversation(...mine)
+            const whole = value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim()
+            s.plans.push({ parts, holdAfter: 4 })
+            await s.submit(`What ends at the ${which} look?`)
+            await until(() => s.main()[from]?.held, 'the held stream')
+            await s.shown(label)
+            const open = await s.app.holdAt([step])
+            let looks
+            try {
+                await notes(s.peer, theirs, note)
+                await open.held(step)
+                looks = await s.app.holdAt([look], { reload: true })
+            } finally { await open.release(step) }
+            const done = s.expect()
+            await s.app.reload()
+            // What the new page does counts.
+            await done()
+            const mark = s.mark()
+            let reached = false, ended = false
+            try {
+                while (!reached && await looks.held(look, 20_000).then(() => true, () => false)) {
+                    reached = here(s.app.ipc.slice(mark).map(({ command }) => command))
+                    if (!reached) await looks.pass(look)
+                }
+                s.provider.release()
+                // A page that stores the end only after the received page has nothing between its looks.
+                ended = await until(async () => whole((await s.conversation(...mine)).message), 'the end of the reply', 10_000).then(() => true, () => false)
+            } finally { await looks.release(look) }
+            await s.ready()
+            await s.stored(...mine, whole, 'the whole reply')
+            await s.stored(...theirs, value => last(value).data === note, 'the received row')
+            await s.at(...mine)
+            await s.shown(label)
+            await s.idle()
+            await s.noDialog()
+            tries.push({ which, reached, ended, conflicts: conflicts(s, mark) })
+        }
+        await same(s)
+        const times = await works(s, 'AFTERLOOKS')
+        quick(times)
+        await same(s)
+        return { tries, times }
     }],
 ]
 

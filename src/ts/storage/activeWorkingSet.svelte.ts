@@ -1219,8 +1219,15 @@ export class ActiveWorkingSet {
         if (state?.kind !== 'windowed' || state.authority.sessionToken !== plan.authority.sessionToken) {
             throw new ConversationJournalConflictError('journal-changed')
         }
-        // An open window keeps the fields it was opened with. A received value in them would pass for its owner's change.
         this.advanceStoreRevision(plan.revision)
+        // Where rows moved, a window no longer matches them. Its owner reads it again, and an editor follows its row.
+        if (!plan.historyUnchanged) return
+        const metadata = cloneConversationMetadata(state.conversation) as Record<string, unknown>
+        for (const controller of this.windowedControllers) {
+            const chat = controller.chat as unknown as Record<string, unknown>
+            for (const key of Object.keys(chat)) if (key !== 'message' && !Object.hasOwn(metadata, key)) delete chat[key]
+            for (const [key, value] of Object.entries(metadata)) if (key !== 'message') chat[key] = safeStructuredClone(value)
+        }
     }
 
     advanceStoreRevision(
