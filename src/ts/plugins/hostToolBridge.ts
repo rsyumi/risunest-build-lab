@@ -61,6 +61,16 @@ export function normalizeHostToolCallInput(input: unknown): HostToolCallRequest 
     }
 }
 
+// A stdio source id includes the configured command, arguments and environment.
+function isStdioSource(id: string): boolean {
+    return id.startsWith('stdio:')
+}
+
+function warnSource(id: string, message: string, error: unknown): void {
+    if (isStdioSource(id)) console.warn(`Host tool source stdio ${message}`)
+    else console.warn(`Host tool source ${id} ${message}`, error)
+}
+
 export function createHostToolBridge(dependencies: HostToolBridgeDependencies) {
     // Built-in clients the module set does not hold yet. They are created here instead of in
     // the generation's registry, which drops them, and they shake hands on first call because
@@ -84,7 +94,7 @@ export function createHostToolBridge(dependencies: HostToolBridgeDependencies) {
             }
             const source = await entry.source.catch((error) => {
                 builtIns.delete(id)
-                console.warn(`Host tool source ${id} could not be created`, error)
+                warnSource(id, 'could not be created', error)
                 return null
             })
             if (source) sources.set(id, { source, builtIn: true })
@@ -116,7 +126,7 @@ export function createHostToolBridge(dependencies: HostToolBridgeDependencies) {
             try {
                 listed = await source.getToolList()
             } catch (error) {
-                console.warn(`Host tool source ${id} could not list its tools`, error)
+                warnSource(id, 'could not list its tools', error)
                 continue
             }
             const sourceName = source.serverInfo?.serverInfo?.name
@@ -144,15 +154,30 @@ export function createHostToolBridge(dependencies: HostToolBridgeDependencies) {
         throwIfAborted(signal)
         assertScope(request)
         const entry = (await resolveSources(caller)).get(request.source)
-        if (!entry) throw new Error(`Host tool source ${request.source} is not available`)
-        if (entry.builtIn) await handshake(request.source, entry.source)
-        if (!(await entry.source.getToolList()).some((tool) => tool.name === request.name)) {
-            throw new Error(`Host tool source ${request.source} has no tool ${request.name}`)
+        const stdio = isStdioSource(request.source)
+        const label = stdio ? 'stdio' : request.source
+        if (!entry) throw new Error(`Host tool source ${label} is not available`)
+        let listed: MCPTool[]
+        try {
+            if (entry.builtIn) await handshake(request.source, entry.source)
+            listed = await entry.source.getToolList()
+        } catch (error) {
+            if (stdio) throw new Error('Host tool source stdio could not list its tools')
+            throw error
+        }
+        if (!listed.some((tool) => tool.name === request.name)) {
+            throw new Error(stdio ? 'Host tool source stdio has no such tool' : `Host tool source ${label} has no tool ${request.name}`)
         }
         throwIfAborted(signal)
         // The selection can change while a built-in asks the user for a folder or a key.
         assertScope(request)
-        const result = await entry.source.callTool(request.name, request.arguments)
+        let result: RPCToolCallContent[]
+        try {
+            result = await entry.source.callTool(request.name, request.arguments)
+        } catch (error) {
+            if (stdio) throw new Error('Host tool source stdio failed to call the tool')
+            throw error
+        }
         throwIfAborted(signal)
         return result
     }

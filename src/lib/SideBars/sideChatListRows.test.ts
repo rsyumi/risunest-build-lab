@@ -47,7 +47,7 @@ describe('side chat list row indexing', () => {
             indexed.folders.map((row) => ({
                 id: row.folder.id,
                 folded: row.folder.folded,
-                chatIds: row.chats.map(({ chat }) => chat.id),
+                chatIds: row.chats.map(({ id }) => id),
                 indices: row.chats.map(({ index }) => index),
             })),
         ).toEqual([
@@ -67,8 +67,8 @@ describe('side chat list row indexing', () => {
             },
         ])
         expect(
-            indexed.ungrouped.map(({ chat, index }) => ({
-                id: chat.id,
+            indexed.ungrouped.map(({ id, index }) => ({
+                id,
                 index,
             })),
         ).toEqual([
@@ -124,7 +124,7 @@ describe('side chat list drop ordering', () => {
                 orderChatsByDroppedRows(chats.map((row) => ({ ...row })), dropped)!,
                 folders.map((id) => ({ id, name: id, folded: false })),
             )
-            return [...indexed.folders.map((row) => row.chats.map((item) => item.chat.id)), indexed.ungrouped.map((item) => item.chat.id)]
+            return [...indexed.folders.map((row) => row.chats.map((item) => item.id)), indexed.ungrouped.map((item) => item.id)]
         }
         const folders = ['folder-a', 'folder-b', 'folder-empty']
 

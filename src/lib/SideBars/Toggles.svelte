@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { untrack } from 'svelte'
     import { getModuleToggles } from "src/ts/process/modules";
     import { DBState, selectedCharID } from "src/ts/stores.svelte";
     import { parseToggleSyntax } from "src/ts/util";
@@ -113,17 +112,16 @@
         return { values, unpinKeys: toggleDraft.unpinKeys }
     })
     // Input that the applied values already hold, such as after saving, is no longer an edit.
+    // Reads the draft tracked: an untracked read here subscribes its scope for good, which then keeps the chat.
     $effect.pre(() => {
         const applied = snapshotToggleValues(DBState.db.globalChatVariables)
         const character = DBState.db.characters[$selectedCharID]
         const overrides = { ...character?.chats[character.chatPage]?.GLGlobalVariables }
-        untrack(() => {
-            const edits = Object.entries(toggleDraft.edits).filter(([key, value]) => value !== (applied[key] ?? null))
-            const unpinKeys = toggleDraft.unpinKeys.filter((key) => overrides[key] !== undefined)
-            if (edits.length !== Object.keys(toggleDraft.edits).length || unpinKeys.length !== toggleDraft.unpinKeys.length) {
-                toggleDraft = { edits: Object.fromEntries(edits), unpinKeys }
-            }
-        })
+        const edits = Object.entries(toggleDraft.edits).filter(([key, value]) => value !== (applied[key] ?? null))
+        const unpinKeys = toggleDraft.unpinKeys.filter((key) => overrides[key] !== undefined)
+        if (edits.length !== Object.keys(toggleDraft.edits).length || unpinKeys.length !== toggleDraft.unpinKeys.length) {
+            toggleDraft = { edits: Object.fromEntries(edits), unpinKeys }
+        }
     })
     const stageToggleValues = (values: ToggleValues, keys: readonly string[]) => {
         const applied = snapshotToggleValues(DBState.db.globalChatVariables)
