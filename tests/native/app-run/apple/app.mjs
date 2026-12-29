@@ -234,6 +234,17 @@ export class SimulatorApp extends AppleApp {
         }, params.deltaY)
     }
 
+    /** Moves the scroll view of the chat step by step, as the system does for a finger, and tells the page of one. */
+    async drag(deltaY) {
+        const point = await this.evaluate(() => {
+            const list = document.querySelector('.default-chat-screen'), { left, top, width, height } = list.getBoundingClientRect()
+            list.dispatchEvent(new Event('touchmove', { bubbles: true }))
+            return { x: left + width / 2, y: top + height / 2 }
+        })
+        await this.act('drag', { ...point, deltaY })
+        await delay(200)
+    }
+
     /** The app is no child of the driver, so only its end is seen and no exit code. */
     async ended({ pid }) {
         while (alive(pid)) await delay(100)

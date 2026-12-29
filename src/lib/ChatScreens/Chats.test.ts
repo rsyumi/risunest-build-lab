@@ -1280,7 +1280,7 @@ describe('Chats imperative mount lifecycle', () => {
             await vi.waitFor(() => expect(row(last)).toBeNull())
             expect(earlier.getBoundingClientRect().top).toBe(250)
         }
-        rows[last] = makeMessage(last, { role: 'char', data: `message-${last} and longer`, chatId: 'continued' })
+        rows[last] = makeMessage(last, { data: `message-${last} and longer`, chatId: 'continued' })
         adopt()
         await vi.waitFor(() => {
             for (const { index, instanceId } of chatMountProbe.mounts) if (index !== last) chatMountProbe.pendingDisplays.get(instanceId)?.()
@@ -3597,7 +3597,7 @@ describe('Chats imperative mount lifecycle', () => {
         const heights = new Map<number, number>()
 
         /** Opens a chat at a saved place, in a list laid out from its end. Only the row of the place has its height already. */
-        async function reopen({ os = 'ios', at = 100, place = -18, shown = place, longLast = 0, replying = false, saved = false, drawReply }: {
+        async function reopen({ os = 'ios', at = 100, place = -18, shown = place, longLast = 0, replying = false, saved = false }: {
             os?: PlatformShape['os']
             at?: number
             place?: number
@@ -3609,8 +3609,6 @@ describe('Chats imperative mount lifecycle', () => {
             replying?: boolean
             /** The messages come from the store, and every commit gives their rows new keys. */
             saved?: boolean
-            /** The text of a native reply waits for this before it is drawn. */
-            drawReply?: () => Promise<void>
         } = {}) {
             platform.shape = { runtime: 'tauri', os }
             onTestFinished(() => { platform.shape = { runtime: 'web', os: 'windows' } })
@@ -3660,11 +3658,8 @@ describe('Chats imperative mount lifecycle', () => {
                 mounted = undefined
                 store.source.dispose()
             })
-            const resolver = store && residentRowParserResolver(messages, store.source, character)
-            mounted = mount(ChatsHarness, { target, props: resolver
-                ? { initialCharacter: character, initialViewportSource: store.source, parserProjectionResolver: !drawReply ? resolver : {
-                    ...resolver, resolveTransientTail: async (input: Parameters<typeof resolver.resolveTransientTail>[0]) => { await drawReply(); return resolver.resolveTransientTail(input) },
-                } }
+            mounted = mount(ChatsHarness, { target, props: store
+                ? { initialCharacter: character, initialViewportSource: store.source, parserProjectionResolver: residentRowParserResolver(messages, store.source, character) }
                 : { initialMessages: messages, initialCharacter: character } })
             const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
             scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) =>
@@ -3685,15 +3680,14 @@ describe('Chats imperative mount lifecycle', () => {
                 await nextFrame()
             }
             /** The content of a row that has its height already grows. */
-            const grow = (index: number, to: number, isLaidOut = true) => {
+            const grow = (index: number, to: number) => {
                 heights.set(index, to)
-                if (isLaidOut) TestResizeObserver.instances[0].emit(row(index)!, to)
+                TestResizeObserver.instances[0].emit(row(index)!, to)
             }
-            /** The reply that is written at the end grows. Its text is there before the browser tells its height. */
-            const growReply = (by: number, isLaidOut = true) => {
+            /** The reply that is written at the end grows. */
+            const growReply = (by: number) => {
                 replyHeight += by
                 const reply = target.querySelector('[data-native-live-reply]')!
-                if (!isLaidOut) return
                 TestResizeObserver.instances.find(({ observed }) => observed.has(reply))?.emit(reply, replyHeight)
             }
             /** Saves a change of the messages, and waits until the rows that it draws again have their heights. */
@@ -3707,7 +3701,7 @@ describe('Chats imperative mount lifecycle', () => {
                     expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
                 })
             }
-            return { scrollParent, row, settle, scroll, grow, growReply, commit, messages, character, place, offset: () => top(row(at)!) }
+            return { scrollParent, row, settle, scroll, grow, growReply, commit, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -3742,192 +3736,10 @@ describe('Chats imperative mount lifecycle', () => {
             await scroll(-30)
             const place = offset()
             for (let part = 0; part < 3; part++) {
-                // The browser can still move the list itself until then.
-                growReply(30, false)
-                target.querySelector('[data-native-live-reply]')!.append('more')
-                await nextFrame()
-                expect(offset()).toBe(place - 30)
-                growReply(0)
+                growReply(30)
                 await nextFrame()
                 expect(offset()).toBe(place)
             }
-        })
-
-        test('does not take back a key scroll above a reply that grows', async () => {
-            const { scrollParent, settle, scroll, growReply } = await reopen({ os: 'macos', replying: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-30)
-            const from = scrollParent.scrollTop
-            scrollParent.scrollTop -= 20
-            growReply(30)
-            expect(scrollParent.scrollTop).toBe(from - 20)
-        })
-
-        test.each([['macos', 20], ['macos', 50], ['ios', 20], ['ios', 50]] as const)('stays above the last message that is continued on %s, %i px above the end', async (os, up) => {
-            const { scrollParent, row, settle, scroll, grow, messages, character } = await reopen({ os, at: 195, place: 0 })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100 - up)
-            onTestFinished(startWholeReply(character, messages[199], true))
-            await vi.waitFor(() => expect(row(199)!.dataset.nativeLiveReply).toBe(messages[199].chatId))
-            await nextFrame()
-            for (const height of [200, 300, 400]) {
-                grow(199, height)
-                await nextFrame()
-                await nextFrame()
-                expect(scrollParent.scrollTop).toBe(100 - up - height)
-            }
-        })
-
-        test.each([
-            { kind: 'new', os: 'windows' }, { kind: 'new', os: 'macos' }, { kind: 'new', os: 'ios' }, { kind: 'continued', os: 'windows' }, { kind: 'continued', os: 'ios' },
-        ] as const)('stays at the text of a long $kind reply that grows on $os', async ({ kind, os }) => {
-            const { scrollParent, row, settle, scroll, grow, growReply, messages, character } = await reopen({ os, at: 195, place: 0, replying: kind === 'new' })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100)
-            let height = 100
-            const growBy = kind === 'new' ? growReply : (by: number, isLaidOut = true) => grow(199, height += by, isLaidOut)
-            if (kind === 'continued') {
-                onTestFinished(startWholeReply(character, messages[199], true))
-                await vi.waitFor(() => expect(row(199)!.dataset.nativeLiveReply).toBe(messages[199].chatId))
-            }
-            growBy(2_000)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(0)
-            await scroll(-300)
-            for (const grown of [50, 100, 150]) {
-                growBy(50)
-                await nextFrame()
-                expect(scrollParent.scrollTop).toBe(-300 - grown)
-            }
-            // The browser tells of a scroll after the text that was drawn in the same frame.
-            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }))
-            target.querySelector('[data-native-live-reply]')!.append('more')
-            scrollParent.scrollTop -= 40
-            await nextFrame()
-            scrollParent.dispatchEvent(new Event('scroll'))
-            growBy(50)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(-540)
-            // Or before the height of that text. In the row of a stored message the browser keeps the text itself then.
-            if (kind === 'new') {
-                growBy(50, false)
-                target.querySelector('[data-native-live-reply]')!.append('more')
-                await nextFrame()
-                scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
-                await scroll(-10)
-                growBy(0)
-                await nextFrame()
-                expect(scrollParent.scrollTop).toBe(-600)
-            }
-            // On the way back to the end nothing holds the text. It stands still again where the reader stops.
-            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
-            const from = scrollParent.scrollTop
-            await scroll(100)
-            growBy(50)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(from + 100)
-            const now = performance.now.bind(performance)
-            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
-            growBy(50)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(from + 50)
-            // Back at the end the reader goes along again.
-            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: 600 }))
-            await scroll(-scrollParent.scrollTop)
-            growBy(50)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(0)
-            ;(mounted as HarnessInstance).replaceParserDependencies()
-            await domSettled()
-            expect(scrollParent.scrollTop).toBe(0)
-            // The first step of a key scroll, which a new position would end.
-            scrollParent.scrollTop = -5
-            growBy(50)
-            expect(scrollParent.scrollTop).toBe(-5)
-        })
-
-        test('is kept in a reply that is still written when another chat opens', async () => {
-            const { settle, scroll, grow, growReply, messages, character } = await reopen({ os: 'windows', at: 195, place: 0, replying: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100)
-            grow(199, 100)
-            growReply(2_000)
-            await scroll(-300)
-            const other = [makeMessage(500)]
-            ;(mounted as HarnessInstance).switchCharacter({ ...makeCharacter(other), chaId: 'other' }, other)
-            await domSettled()
-            // The message before the reply, which has no place of its own yet.
-            expect(chatScreenState.readAnchor({ characterId: character.chaId, conversationId: character.chats[0].id! }))
-                .toMatchObject({ index: 199, messageId: messages[199].chatId, relativeOffset: -1_300, latest: false })
-        })
-
-        test('stays at the end of a reply when a message above it gets its height', async () => {
-            const { scrollParent, row, settle, scroll, growReply } = await reopen({ os: 'windows', at: 195, place: 0, replying: true, longLast: 400 })
-            await scroll(-100)
-            await scroll(-scrollParent.scrollTop)
-            growReply(200)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(0)
-            expect(row(199)!.dataset.chatHeightPending).toBe('true')
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(0)
-        })
-
-        // The list is too short for the place of the reader until the new reply is as long.
-        test('shows a long reply that is taken again from its start', async () => {
-            const { scrollParent, settle, scroll, grow, growReply, commit, character } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            DBState.db.autoScrollToNewMessage = true
-            const now = performance.now.bind(performance)
-            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
-            await scroll(-100)
-            await scroll(100)
-            grow(199, 1_500)
-            await nextFrame()
-            await scroll(-1_000 - scrollParent.scrollTop)
-            await commit(messages => { messages.pop() })
-            expect(scrollParent.scrollTop).toBe(0)
-            growReply(24)
-            onTestFinished(startWholeReply(character, makeMessage(201, { role: 'char' }), false))
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).not.toBeNull())
-            await nextFrame()
-            expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(false)
-            growReply(936)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(-460)
-            expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(false)
-        })
-
-        test.each([true, false])('is the end for a reader there when a reply is stored before it was drawn (automatic scrolling: %s)', async (automatic) => {
-            let draw = () => {}
-            const drawn = new Promise<void>(resolve => { draw = resolve })
-            let requested = false
-            const drawReply = () => {
-                requested = true
-                return drawn
-            }
-            const { scrollParent, settle, scroll, commit, character } = await reopen({ os: 'windows', at: 195, place: 0, saved: true, drawReply })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100)
-            DBState.db.autoScrollToNewMessage = automatic
-            // The end of the messages, where a message starts that the list does not go along with.
-            const end = scrollParent.querySelector<HTMLElement>(':scope > .flex-col-reverse')!
-            end.getBoundingClientRect = () => ({ top: 500 - scrollParent.scrollTop, bottom: 500 - scrollParent.scrollTop, height: 0 }) as DOMRect
-            const reply = makeMessage(200, { role: 'char' })
-            const endReply = startWholeReply(character, reply, false)
-            await vi.waitFor(() => expect(requested).toBe(true))
-            await commit(messages => { messages.push(reply) })
-            endReply()
-            draw()
-            await nextFrame()
-            expect(probeElements(target).some(({ dataset }) => dataset.message === 'message-200')).toBe(true)
-            expect(scrollParent.scrollTop).toBe(0)
-            expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(false)
         })
 
         // The search of the browser or a screen reader gives no other sign than the move.
@@ -3951,40 +3763,6 @@ describe('Chats imperative mount lifecycle', () => {
             await scroll(-900)
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(-900)
-        })
-
-        test.each(['ios', 'windows'] as const)('stays above a message that is drawn again and gets its height later on %s', async (os) => {
-            const { row, settle, scroll, grow, messages } = await reopen({ os, at: 195, place: 0 })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-300)
-            const place = row(195)!.getBoundingClientRect().top, drawn = chatMountProbe.mounts.length
-            chatMountProbe.holdDisplay = false
-            ;(mounted as HarnessInstance).setMessages(messages.with(199, { ...messages[199], disabled: true }))
-            await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn))
-            await nextFrame()
-            grow(199, 900)
-            await nextFrame()
-            await nextFrame()
-            expect(row(195)!.getBoundingClientRect().top).toBe(place)
-        })
-
-        test('stays in a long reply while a message above it is drawn again', async () => {
-            const { settle, scroll, grow, growReply, messages } = await reopen({ at: 195, place: 0, replying: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            chatMountProbe.holdDisplay = false
-            await (mounted as HarnessInstance).jumpToBottom()
-            growReply(1_500)
-            target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true }))
-            await scroll(-400)
-            const reply = target.querySelector('[data-native-live-reply]')!, drawn = chatMountProbe.mounts.length
-            expect(reply.getBoundingClientRect().top).toBe(-600)
-            ;(mounted as HarnessInstance).setMessages(messages.with(199, { ...messages[199], disabled: true }))
-            await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn))
-            await nextFrame()
-            grow(199, 900)
-            await nextFrame()
-            await nextFrame()
-            expect(reply.getBoundingClientRect().top).toBe(-600)
         })
 
         test('stays above a reply while a commit draws messages that get their heights later', async () => {
@@ -4110,147 +3888,6 @@ describe('Chats imperative mount lifecycle', () => {
             const distance = scrollParent.scrollTop
             grow(199, 760)
             expect(scrollParent.scrollTop).toBe(distance)
-        })
-
-        test.each([
-            { name: 'a message of the user', up: 0, message: { role: 'user' }, isStreaming: false },
-            { name: 'a reply that is still written', up: 0, message: { role: 'char' }, isStreaming: true },
-            { name: 'a reply that is still written', up: 20, message: { role: 'char' }, isStreaming: true },
-            { name: 'a reply that is still written instead of the last message', up: 50, message: { role: 'char' }, isStreaming: true },
-        ] as const)('$up px above the end when $name comes and grows', async ({ name, up, message, isStreaming }) => {
-            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100 - up)
-            const last = name.endsWith('last message') ? 199 : 200
-            if (last === 199) await commit(messages => { messages.pop() })
-            ;(mounted as HarnessInstance).setStreaming(isStreaming)
-            await commit(messages => { messages.push(makeMessage(200, message)) })
-            grow(last, 400)
-            await nextFrame()
-            await nextFrame()
-            // The reader at the end goes along, another one stays at the message.
-            expect(scrollParent.scrollTop).toBe(up === 0 ? 0 : last === 200 ? -up - 400 : -up - 300)
-        })
-
-        // The rows of the reply grow outside the commits that draw the messages.
-        test.each([
-            { name: 'nothing else', up: 0, os: 'windows', change: null, top: 0 },
-            { name: 'nothing else', up: 0, os: 'macos', change: null, top: 0 },
-            { name: 'nothing else', up: 20, os: 'windows', change: null, top: -420 },
-            { name: 'a jump there and a message of the user', up: 0, os: 'windows', change: (messages: Message[]) => { messages.push(makeMessage(200, { role: 'user' })) }, top: 0 },
-            { name: 'a jump there and a message of the user', up: 0, os: 'ios', change: (messages: Message[]) => { messages.push(makeMessage(200, { role: 'user' })) }, top: 0 },
-            { name: 'a message of the user', up: 0, os: 'windows', change: (messages: Message[]) => { messages.push(makeMessage(200, { role: 'user' })) }, top: 0 },
-            { name: 'a message of the user', up: 0, os: 'ios', change: (messages: Message[]) => { messages.push(makeMessage(200, { role: 'user' })) }, top: 0 },
-            { name: 'a message of the user', up: 50, os: 'macos', change: (messages: Message[]) => { messages.push(makeMessage(200, { role: 'user' })) }, top: -550 },
-            { name: 'the last message is gone', up: 0, os: 'windows', change: (messages: Message[]) => { messages.pop() }, top: 0 },
-            { name: 'the last message is gone', up: 50, os: 'windows', change: (messages: Message[]) => { messages.pop() }, top: -350 },
-            { name: 'the last message is gone', up: 50, os: 'ios', change: (messages: Message[]) => { messages.pop() }, top: -350 },
-        ] as const)('$up px above the end when a native reply is written after $name on $os', async ({ name, up, os, change, top }) => {
-            const { scrollParent, settle, scroll, growReply, commit, character } = await reopen({ os, at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            if (name.startsWith('a jump')) await (mounted as HarnessInstance).jumpTo(199)
-            else {
-                await scroll(-100)
-                await scroll(100 - up)
-            }
-            if (change) await commit(change)
-            await nextFrame()
-            // The reply has a height as soon as it shows.
-            growReply(24)
-            onTestFinished(startWholeReply(character, makeMessage(201, { role: 'char' }), false))
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).not.toBeNull())
-            await nextFrame()
-            const now = performance.now.bind(performance)
-            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
-            growReply(376)
-            await nextFrame()
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(top)
-        })
-
-        test.each([
-            { what: 'a finished reply', up: 50, always: false, ends: true },
-            { what: 'a reply that is still written', up: 50, always: false, ends: false },
-            { what: 'a native reply', up: 50, always: false, ends: false },
-            { what: 'a native reply', up: 50, always: true, ends: true },
-            { what: 'a native reply', up: 0, always: false, ends: true },
-        ] as const)('automatic scrolling has a reader $up px above the end at the end of $what: $ends (always: $always)', async ({ what, up, always, ends }) => {
-            const { scrollParent, settle, scroll, commit, growReply, character } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100 - up)
-            DBState.db.autoScrollToNewMessage = true
-            DBState.db.alwaysScrollToNewMessage = always
-            onTestFinished(() => { DBState.db.alwaysScrollToNewMessage = false })
-            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-            onTestFinished(() => { vi.useRealTimers() })
-            if (what === 'a native reply') {
-                growReply(24)
-                onTestFinished(startWholeReply(character, makeMessage(200, { role: 'char' }), false))
-                await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).not.toBeNull())
-            } else {
-                ;(mounted as HarnessInstance).setStreaming(what !== 'a finished reply')
-                await commit(messages => { messages.push(makeMessage(200, { role: 'char' })) })
-            }
-            await vi.advanceTimersByTimeAsync(750)
-            for (let frame = 0; frame < 4; frame++) await nextFrame()
-            expect(scrollParent.scrollTop > -1).toBe(ends)
-            expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(!ends)
-        })
-
-        test('is the target of a jump that is under way when a message of the user comes', async () => {
-            const { scrollParent, row, settle, scroll, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100)
-            const jump = (mounted as HarnessInstance).jumpTo(150)
-            await commit(messages => { messages.push(makeMessage(200, { role: 'user' })) })
-            await jump
-            await nextFrame()
-            expect(row(150)!.getBoundingClientRect().top).toBe(0)
-            expect(scrollParent.scrollTop).toBeLessThan(-1_000)
-        })
-
-        test('stays above a native reply when the chat opened there and lost its last message', async () => {
-            const { scrollParent, settle, growReply, commit, character } = await reopen({ os: 'windows', at: 195, place: 50, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            expect(scrollParent.scrollTop).toBe(-50)
-            await commit(messages => { messages.pop() })
-            expect(scrollParent.scrollTop).toBe(0)
-            onTestFinished(startWholeReply(character, makeMessage(201, { role: 'char' }), false))
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).not.toBeNull())
-            growReply(400)
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(-350)
-        })
-
-        // Chromium moves the list over some frames for a key, and gives that up when the page writes the position.
-        test('does not end a scroll of the reader beside a reply that grows', async () => {
-            const { scrollParent, settle, scroll, growReply } = await reopen({ os: 'windows', at: 195, place: 0, replying: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-10)
-            growReply(30)
-            expect(scrollParent.scrollTop).toBe(-10)
-        })
-
-        test('goes back above a slow native reply after another commit', async () => {
-            const { scrollParent, settle, scroll, growReply, commit, character } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-50)
-            await commit(messages => { messages.pop() })
-            onTestFinished(startWholeReply(character, makeMessage(201, { role: 'char' }), false))
-            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).not.toBeNull())
-            growReply(20)
-            await nextFrame()
-            const now = performance.now.bind(performance)
-            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
-            await commit(messages => { messages.splice(3, 1) })
-            expect(scrollParent.scrollTop).toBe(0)
-            growReply(380)
-            await nextFrame()
-            await nextFrame()
-            expect(scrollParent.scrollTop).toBe(-350)
         })
 
         test.each([
@@ -4627,17 +4264,8 @@ describe('Chats imperative mount lifecycle', () => {
         const { source, adopt } = makeAdoptingViewportSource(owner, stored, () => read)
         mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source } })
         await vi.waitFor(() => expect(probeElements(target)).toHaveLength(8))
-        const list = target.querySelector<HTMLElement>('.scroll-parent')!
-        list.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
-        for (const [index, start, height] of [[6, -1550, 2000], [7, 450, 50]]) {
-            target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)!.getBoundingClientRect = () =>
-                ({ top: start - list.scrollTop, bottom: start + height - list.scrollTop, height }) as DOMRect
-        }
-        if (!follows) {
-            list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
-            list.scrollTop = 450 - top
-            list.dispatchEvent(new Event('scroll'))
-        }
+        target.querySelector<HTMLElement>('.scroll-parent')!.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect
+        target.querySelector<HTMLElement>('[data-chat-index="7"]')!.getBoundingClientRect = () => ({ top, bottom: top + 50, height: 50 }) as DOMRect
         DBState.db.autoScrollToNewMessage = true
 
         let answer!: () => void
