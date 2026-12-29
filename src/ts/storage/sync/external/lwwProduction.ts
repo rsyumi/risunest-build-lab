@@ -13,7 +13,6 @@ import { settleOrCancel, type SyncExitDrainAdapter } from '../../syncExitCoordin
 import { SyncPausedError, type BindingContext, type SyncBindingState, type SyncBindingTransport, type InspectedSyncTarget, type StagedSyncTarget, type NewDeviceBindingPreparation } from '../bindingFlow'
 import { createNativeSyncBindingBridge, replaceNativeSyncBinding, replaceNativeSyncBindingAsNewDevice } from '../bindingNative'
 import { registerSyncBindingTransport, resumeCurrentSyncBinding } from '../bindingRegistry'
-import { leaveToSyncStatus } from '../syncStatusFailure'
 import { SERVER_SYNC_DEVICE_CHANGED_EVENT } from '../serverSyncNativeSignals'
 import { downloadRemoteAssets } from '../serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../../libraryFileOperation'
@@ -535,8 +534,6 @@ export async function requestExternalLwwNow(connectionId: string): Promise<void>
         if (adapter.pausing) throw new SyncPausedError()
         if (adapters.get(connectionId) !== adapter || !adapter.state) throw new DOMException('Binding changed', 'AbortError')
         try { await adapter.scheduler.manualNow(task.signal) } catch (error) {
-            // The status shows this failure, or the stop that a format check could not reach the storage to clear.
-            if (failures.has(connectionId)) leaveToSyncStatus(error)
             // A pause that lands meanwhile ends this request as paused rather than failed.
             if (adapter.pausing || await native.state().then(state => state.paused === true, () => false)) throw new SyncPausedError()
             throw error
@@ -587,12 +584,7 @@ export function externalLwwExitDrain(connectionId: string, selectionEpoch: strin
                 return { kind: 'complete' }
             } catch (error) { return { kind: 'blocked', reason: (error as { kind?: string })?.kind ?? 'sync-unavailable' } }
         },
-        async cancel(reason) {
-            adapter.generation++; adapter.scheduler.stop(); const hydration = adapter.stopHydration()
-            // The app ends now. The next start asks about a sent segment without an answer, as after a kill.
-            if (reason === 'exit-unsynced') { await invoke('external_lww_cancel', { connectionId }); return }
-            await invoke('external_lww_fence', { connectionId, newDevice: false }); await Promise.all([adapter.scheduler.settled(), hydration])
-        },
+        async cancel() { adapter.generation++; adapter.scheduler.stop(); const hydration = adapter.stopHydration(); await invoke('external_lww_fence', { connectionId, newDevice: false }); await Promise.all([adapter.scheduler.settled(), hydration]) },
         resumeAfterExitCancel: () => holdThroughDeparture(async () => {
             const generation = ++adapter.generation
             await adapter.scheduler.settled()

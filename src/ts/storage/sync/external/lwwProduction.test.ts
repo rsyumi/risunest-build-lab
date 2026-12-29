@@ -4,7 +4,6 @@ import { trackAbortListeners, withoutAbortSignalAny } from '../../../../../tests
 import { SyncPausedError, type BindingContext, type SyncBindingTransport } from '../bindingFlow'
 import type { ExternalStorageState } from './types'
 import { SqlitePersistentDataStore } from '../../sqlitePersistentDataStore'
-import { createSyncExitCoordinator } from '../../syncExitCoordinator'
 const fixture = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android' | 'ios',
     invoke: vi.fn(), listen: vi.fn(), state: vi.fn(), apply: vi.fn(), flush: vi.fn(), outbox: vi.fn(), storageMutation: vi.fn(), resumeCurrent: vi.fn(), download: vi.fn(),
@@ -31,7 +30,6 @@ import { BackgroundExecutionExpiredError } from '../../../iosNative'
 import { beginDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../../mobileBackgroundTask'
 import { installExternalLwwAdapters, isExternalLwwRunning, refreshExternalLwwAdapters, externalLwwExitDrain, requestExternalLwwNow, subscribeExternalLwwFailures, switchExternalLwwLibraryFormat } from './lwwProduction'
 import { externalProgressFor, subscribeExternalProgress, type ExternalOperationProgress } from './progress'
-import { isShownBySyncStatus } from '../syncStatusFailure'
 import { PAGE_HIDDEN_EVENT } from '../../../pageVisibility'
 const binding = { target: { kind: 'external' as const, connectionId: 'sync' }, targetAuthority: '4', selectionEpoch: 'selection', libraryId: 'library', progress: [] }
 const context = (): BindingContext => ({ state: binding, signal: new AbortController().signal })
@@ -169,19 +167,6 @@ describe('external sync asset downloads', () => {
         expect(fixture.download).toHaveBeenCalledTimes(2)
         expect(failures.has('sync')).toBe(false)
         unsubscribe()
-    })
-    it('leaves a failure to the status only where the status takes it', async () => {
-        const refused = { kind: 'localFailure' }, failed = { kind: 'transient' }
-        dispose = await installExternalLwwAdapters(state(), false); await settle()
-        fixture.resumeCurrent.mockRejectedValueOnce(refused)
-        await expect(requestExternalLwwNow('sync')).rejects.toBe(refused)
-        expect(isShownBySyncStatus(refused)).toBe(false)
-        fixture.invoke.mockImplementation(async command => {
-            if (command === 'external_lww_publish') throw failed
-            return command === 'external_lww_receive' ? null : undefined
-        })
-        await expect(requestExternalLwwNow('sync')).rejects.toBe(failed)
-        expect(isShownBySyncStatus(failed)).toBe(true)
     })
     it('respects a service retry deadline even when Sync Now is requested', async () => {
         fixture.download.mockRejectedValueOnce({ kind: 'rateLimited', retryAtMs: String(Date.now() + 120_000) })
@@ -502,13 +487,6 @@ describe('native external LWW adapter', () => {
         expect(checks()).toEqual([['external_lww_check_format', { request: expect.objectContaining({ connectionId: 'sync', bindingAuthority: '4' }) }]])
         expect(fixture.download).toHaveBeenCalledOnce()
         expect(failures.get('sync')).toEqual(stop)
-        // A check that cannot reach the storage keeps the stop, which stands for this failure too.
-        const unreachable = { kind: 'transient' }
-        const fallback = fixture.invoke.getMockImplementation()!
-        fixture.invoke.mockImplementation(async command => { if (command === 'external_lww_check_format') throw unreachable; return fallback(command) })
-        await expect(requestExternalLwwNow('sync')).rejects.toBe(unreachable)
-        expect([failures.get('sync'), isShownBySyncStatus(unreachable)]).toEqual([stop, true])
-        fixture.invoke.mockImplementation(fallback)
         await switchExternalLwwLibraryFormat('sync')
         expect(fixture.invoke).toHaveBeenCalledWith('external_lww_switch_format', { request: expect.objectContaining({ connectionId: 'sync', bindingAuthority: '4' }), progress: expect.anything() })
         fixture.invoke.mockClear()
@@ -561,34 +539,6 @@ describe('native external LWW adapter', () => {
         expect(fixture.invoke).toHaveBeenCalledWith('external_lww_publish', expect.objectContaining({ request: expect.objectContaining({ exitTarget: { revision: '12', libraryEpoch: 'epoch', selectionEpoch: 'selection' } }) }))
         finish(); expect(await pending).toEqual({ kind: 'complete' })
         expect(await drain.drain({ ...target, selectionEpoch: 'changed' }, new AbortController().signal)).toEqual({ kind: 'blocked', reason: 'sync-binding-changed' })
-    })
-    it.each(['the choice to exit without sync', 'a second close', 'a cancelled exit'])('waits for a silent storage only when the app stays after %s', async way => {
-        dispose = await installExternalLwwAdapters(state()); await settle()
-        // Neither a running request nor the question about a segment sent before gets an answer.
-        const requests = ['external_lww_publish', 'external_lww_receive', 'external_lww_fence']
-        let answer!: () => void
-        const answered = new Promise<void>(resolve => { answer = resolve })
-        fixture.invoke.mockImplementation(async command => { if (requests.includes(command)) await answered; return command === 'external_lww_receive' ? null : { segments: '0', more: false } })
-        const manual = requestExternalLwwNow('sync').catch(() => {}); await settle()
-        expect(fixture.invoke.mock.calls.some(([command]) => command === 'external_lww_publish')).toBe(true)
-        const coordinator = createSyncExitCoordinator({
-            acquireEditFence: async () => ({ release() {} }), flushLocal: async () => {}, checkpointLocal: async () => {},
-            captureTarget: async () => ({ revision: 12, libraryEpoch: 'epoch', selectionEpoch: 'selection', selectionId: 'external:sync:selection' }),
-            selectedDrain: () => externalLwwExitDrain('sync', 'selection', true),
-        })
-        const left = vi.fn()
-        void coordinator.requestExit().then(left)
-        await vi.advanceTimersByTimeAsync(5_000)
-        const stays = way === 'a cancelled exit'
-        if (way === 'a second close') expect(coordinator.requestExitWithoutSync()).toBe(true)
-        else expect(coordinator.decide(stays ? 'cancel-exit' : 'exit-unsynced')).toBe(true)
-        await settle()
-        expect(left.mock.calls).toEqual(stays ? [] : [['exit']])
-        if (!stays) expect(fixture.invoke).toHaveBeenCalledWith('external_lww_cancel', { connectionId: 'sync' })
-        fixture.invoke.mockClear()
-        answer(); await manual; await vi.advanceTimersByTimeAsync(600_000)
-        expect(left.mock.calls).toEqual([[stays ? 'cancelled' : 'exit']])
-        expect(fixture.invoke.mock.calls.some(([command]) => requests.includes(command))).toBe(stays)
     })
     it('manual Sync Now publishes after local flush and completes available receive', async () => {
         dispose = await installExternalLwwAdapters(state()); await settle(); fixture.invoke.mockClear()

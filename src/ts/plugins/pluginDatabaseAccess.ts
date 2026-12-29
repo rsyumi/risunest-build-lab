@@ -49,7 +49,6 @@ import {
 } from '../storage/persistentRecordIterator'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
-import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { fitWriteToStore, queryShownConversations, readingShownDefaults, readShownConversationWindow, storeWrittenFirstChats } from '../storage/shownDefaults'
 import { resolveLifecyclePluginStorageOwner, toPluginStorageJsonValue } from './pluginStorageStore'
 import { assertDbFieldFilter, FIELD_FILTERED_KEYS_TAG, projectDbValue, type DatabasePatchOptions, type DbFieldFilter } from './apiV3/databaseFieldAccess'
@@ -535,11 +534,6 @@ async function readPinnedCompleteCharacter(
     return { ...detail.value, chats } as PluginCompleteCharacter
 }
 
-/** Completes a copy of the open chat, which has no messages while the page holds only a part of them. */
-function withStoredMessages(captured: Chat, stored: Chat): Chat {
-    return Object.hasOwn(captured, 'message') ? captured : { ...captured, message: stored.message }
-}
-
 function hasCharacterUpdate(database: Record<string, unknown>): boolean {
     return Object.prototype.hasOwnProperty.call(database, 'characters')
 }
@@ -930,8 +924,7 @@ export function createPluginDatabaseAccess(
             }
             return character
         }
-        if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id) &&
-            (Object.hasOwn(chat, 'message') || chat.id === liveAdmission?.target.conversationId))) return project(admission)
+        if (admission && hydratedDetail && admission.chats.every(chat => hydratedChats.has(chat.id))) return project(admission)
         const revision = dependencies.getPersistentRevision()
         const authority = dependencies.getStorageAuthorityEpoch()
         const pin = acquirePin(revision)
@@ -949,8 +942,7 @@ export function createPluginDatabaseAccess(
                 ...dependencies.snapshot(persisted), ...detail,
                 chats: persisted.chats.map(chat => {
                     const captured = chats.find(value => value.id === chat.id)
-                    return captured && hydratedChats.has(captured.id)
-                        ? withStoredMessages(captured, dependencies.snapshot(chat)) : dependencies.snapshot(chat)
+                    return captured && hydratedChats.has(captured.id) ? captured : dependencies.snapshot(chat)
                 }),
             })
         })).catch(error => {
@@ -993,13 +985,12 @@ export function createPluginDatabaseAccess(
                 return { characterId: target.characterId, conversation: undefined }
             }
             let conversation = liveAdmission?.target.characterId === target.characterId ? await liveAdmission.chat : captured.get(target.characterId)
-            if (!conversation || !Object.hasOwn(conversation, 'message')) {
+            if (!conversation) {
                 const persisted = await reader.readConversation(target.characterId, conversationId)
                 dependencies.assertPersistentMutationAllowed(authority)
                 if (persisted) {
                     assertPinnedRevision(revision, persisted.revision, 'Plugin conversation admission')
-                    const stored = dependencies.snapshot(persisted.value)
-                    conversation = conversation ? withStoredMessages(conversation, stored) : stored
+                    conversation = dependencies.snapshot(persisted.value)
                 }
             }
             return { characterId: target.characterId, conversation }
@@ -1030,7 +1021,7 @@ export function createPluginDatabaseAccess(
                     const hydration = live && liveHydration.get(live.chaId)
                     const complete = dependencies.snapshot(character)
                     if (live && hydration) {
-                        const chats = complete.chats.map(chat => hydration.chats.has(chat.id) ? withStoredMessages(live.chats.find(value => value.id === chat.id)!, chat) : chat)
+                        const chats = complete.chats.map(chat => hydration.chats.has(chat.id) ? live.chats.find(value => value.id === chat.id)! : chat)
                         characters.push(hydration.detail ? { ...live, chats } : { ...complete, chats })
                     } else characters.push(complete)
                 }
@@ -2297,8 +2288,7 @@ export function createProductionPluginChatOutputProjector(
             const { chats: liveChats, ...liveFields } = input.liveCharacter
             const hydrated = new Map(
                 liveChats
-                    .filter((candidate) => !isConversationSummaryStub(candidate) && !isMetadataOnlySelectedConversation(candidate) &&
-                        candidate.id && candidate.id !== input.conversationId)
+                    .filter((candidate) => !isConversationSummaryStub(candidate) && candidate.id && candidate.id !== input.conversationId)
                     .map((candidate) => [candidate.id!, candidate]),
             )
             const full = input.history === 'full'

@@ -3,7 +3,7 @@ import { advancePluginStorageRemoteChanges, fenceUnknownPluginStorageDrain } fro
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
-import { captureEntryValue, captureRootEntries, changedRootKeys, derivedBaselineValue, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
+import { captureEntryValue, captureRootEntries, changedRootKeys, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits } from './lwwWorkingSetApply'
 import { protectedPresetGroups } from './effectiveIdentityState'
@@ -1171,11 +1171,6 @@ export function createPersistentDataRuntime(
             // generation's navigation gate if the removed conversation was still streaming.
             void Promise.resolve().then(() => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
-                // No chat can be opened until a replacement that waits behind this operation had its turn.
-                if (coordinator.hasDestructiveReplacementFence) {
-                    coordinator.afterReplacement(open)
-                    return
-                }
                 if (dependencies.state.canActivateWorkingSet?.() === false && dependencies.state.isConversationOperationActive?.() &&
                     dependencies.state.subscribeConversationOperationActive) {
                     deferredConversationOpen = open
@@ -1279,7 +1274,7 @@ export function createPersistentDataRuntime(
             return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
         }) : result.affectedKeys
         const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, keys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
-            coordinator.assertQueuedMutationAllowed(authorityEpoch)
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()
             rootBefore = rootFields.map(rootValue)
@@ -1301,7 +1296,7 @@ export function createPersistentDataRuntime(
             derivedKeys = changedRootKeys(beforeDerive, afterDerive)
             for (const key of derivedKeys) {
                 const root = projectionBaseline.root as unknown as Record<string, unknown>
-                if (afterDerive.has(key)) root[key] = derivedBaselineValue(key, root[key], beforeDerive.get(key), afterDerive.get(key))
+                if (afterDerive.has(key)) root[key] = afterDerive.get(key)
                 else delete root[key]
             }
             coordinator.ensureDefaultPersona()
@@ -1384,9 +1379,9 @@ export function createPersistentDataRuntime(
                 throw error
             }
             fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
-            coordinator.assertQueuedMutationAllowed(authorityEpoch)
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
             await projectReceivedUnits(result, baseline)
-            coordinator.assertQueuedMutationAllowed(authorityEpoch)
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
         })
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
