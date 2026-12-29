@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { App, until } from '../app.mjs'
+import { App, holdInPage, startHolds, until } from '../app.mjs'
 import { installPageTools } from '../page.mjs'
 import { observePage } from './observe.mjs'
 
@@ -68,7 +68,8 @@ export class AppleApp extends App {
         const source = `(${observePage})();(${installPageTools})()`
         await this.act('observe', { source })
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
-        await this.evaluate(`(() => { ${source} })()`)
+        await this.evaluate(`(() => { ${startHolds(this.atStart)}${source} })()`)
+        this.atStart = undefined
         const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
         this.checkRoots(roots)
         await this.placed()
@@ -153,17 +154,7 @@ export class AppleApp extends App {
         return { reached }
     }
 
-    async holdAt(command) {
-        await this.evaluate(name => { globalThis.__appRunHold = { command: name, calls: [] } }, command)
-        return {
-            held: () => until(() => this.evaluate(() => globalThis.__appRunHold.calls.length), `the call of ${command}`, 60_000),
-            release: () => this.evaluate(() => {
-                const { calls } = globalThis.__appRunHold
-                globalThis.__appRunHold = undefined
-                for (const release of calls) release()
-            }),
-        }
-    }
+    holdAt(commands, options) { return holdInPage(this, commands, options) }
 
     async placed() {}
 }
@@ -189,7 +180,7 @@ export class MacApp extends AppleApp {
     }
 
     checkRoots(roots) { assert.equal(roots.data, this.data, 'The app opened its own synthetic profile') }
-    async placed() { this.display = await this.act('frame', { width: 1400, height: 1000 }) }
+    async placed() { this.display = await this.act('frame', { left: this.left ?? 0, width: 1400, height: 1000 }) }
     askToClose() { this.act('quit').catch(() => {}) }
     /** Accepts the panel that asks for a file. Another process draws it and takes only real keys, once its content is there. */
     async saveDialog() {
@@ -206,19 +197,30 @@ export class MacApp extends AppleApp {
     kill() { this.child?.kill('SIGKILL') }
 }
 
+/** A call of the simulator that hangs ends here, so that the check names it instead of waiting without an end. */
+const callLimitMs = 300_000
+
 export class SimulatorApp extends AppleApp {
     constructor(options) {
         super({ ...options, data: '' })
         this.device = options.device
+        // The simulator ends the app, so the time until then says nothing about the app.
+        this.endedFromOutside = true
     }
 
-    simctl(...args) { return execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8' }).trim() }
+    simctl(...args) { return this.timed(args[0], () => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', timeout: callLimitMs }).trim()) }
+
+    /** A busy machine can take minutes for a call of the simulator, which is no time of the app. */
+    timed(name, run) {
+        const from = Date.now()
+        try { return run() } finally { if (Date.now() - from > 5_000) console.log(`     simctl ${name} took ${Date.now() - from} ms`) }
+    }
 
     spawn(variables) {
         const env = { ...process.env }
         for (const [name, value] of Object.entries(variables)) env[`SIMCTL_CHILD_${name}`] = value
         const output = execFileSync('xcrun', ['simctl', 'launch', ...['stdout', 'stderr'].map(name => `--${name}=${join(this.output, `${name}-${this.launches}.log`)}`),
-            this.device, this.binary], { encoding: 'utf8', env })
+            this.device, this.binary], { encoding: 'utf8', env, timeout: callLimitMs })
         return { pid: Number(output.trim().split(':').at(-1)) }
     }
 
@@ -251,5 +253,5 @@ export class SimulatorApp extends AppleApp {
     }
     background() { this.simctl('launch', this.device, 'com.apple.Preferences') }
     foreground() { this.simctl('launch', this.device, this.binary) }
-    kill() { if (this.child) spawnSync('xcrun', ['simctl', 'terminate', this.device, this.binary]) }
+    kill() { if (this.child) this.timed('terminate', () => spawnSync('xcrun', ['simctl', 'terminate', this.device, this.binary], { timeout: callLimitMs })) }
 }

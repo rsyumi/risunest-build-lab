@@ -60,8 +60,8 @@ const injecting = () => character('injecting', 'Injecting', [
     chat('injecting-long', 'Injecting long', longChat('H', 2000, index => index % 10 === 9 ? ' [[aside:{{char}}]]' : '')),
 ], { customscript: [{ comment: 'aside', type: 'editdisplay', in: '\\[\\[aside:.*?\\]\\]', out: '@@inject', flag: 'g', ableFlag: true }] })
 
-/** A PNG of one pixel, and with a card the character it carries. */
-export function pixel(red, green, blue, card) {
+/** A PNG of one pixel, or `height` pixels, and with a card the character it carries. `padding` makes the file so many bytes longer. */
+export function pixel(red, green, blue, card, padding, height = 1) {
     const chunk = (type, data) => {
         const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
         const framed = Buffer.alloc(body.length + 8)
@@ -70,10 +70,12 @@ export function pixel(red, green, blue, card) {
         framed.writeUInt32BE(crc32(body), body.length + 4)
         return framed
     }
-    const header = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
+    const header = Buffer.from([0, 0, 0, 1, 0, 0, 0, 0, 8, 2, 0, 0, 0])
+    header.writeUInt32BE(height, 4)
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
         ...(card ? [chunk('tEXt', Buffer.from(`chara\0${Buffer.from(JSON.stringify(card)).toString('base64')}`, 'latin1'))] : []),
-        chunk('IDAT', deflateSync(Buffer.from([0, red, green, blue]))), chunk('IEND', Buffer.alloc(0))]).toString('base64')
+        ...(padding ? [chunk('paDd', Buffer.alloc(padding, 85))] : []),
+        chunk('IDAT', deflateSync(Buffer.concat(Array(height).fill(Buffer.from([0, red, green, blue]))))), chunk('IEND', Buffer.alloc(0))]).toString('base64')
 }
 /** Names of files that do not exist: which one the view asks for is what counts. */
 export const emotions = { neutral: 'app-run-neutral.png', happy: 'app-run-happy.png' }
@@ -147,6 +149,15 @@ export const edited = () => character('edited', 'Edited', [
     sleep(id, string.find(value, "STALLED") and string.find(value, "word9 ") and 6000 or 400):await()
     return value .. " [edited]"
 end)`)] })
+/** A character whose card puts a message above all others. */
+export const crowned = () => character('crowned', 'Crowned', [
+    chat('crowned-chat', 'Crowned chat', [...longChat('ZC', 60), { role: 'char', chatId: 'zc-card', time: start + 3_600_000, data: 'A crown [[crown]]' }]),
+], {
+    customscript: [{ comment: 'crown', type: 'editdisplay', in: '\\[\\[crown\\]\\]', flag: 'g', ableFlag: true, out: '<button risu-btn="crown">Crown</button>' }],
+    triggerscript: [lua(`function onButtonClick(id, data)
+    insertChat(id, 0, "user", "A message above all others.")
+end`)],
+})
 /** A character with a closed and an open folder of chats. */
 export const foldered = () => character('foldered', 'Foldered', [
     chat('foldered-outside', 'Outside', longChat('Y', 20)),
@@ -204,7 +215,68 @@ export const marks = [30, 1200, 2500, 3700, 4700]
 export const marked = () => character('marked', 'Marked', [chat('marked-long', 'Marked long', longChat('U', 5000),
     { bookmarks: marks.map(index => `u-${index}`), bookmarkNames: Object.fromEntries(marks.map(index => [`u-${index}`, `Mark ${index}`])) })])
 
-/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters and `stored` the pictures they show. */
+/** A second character whose chat is summarized. */
+export const recalling = () => character('recalling', 'Recalling', [chat('recalling-chat', 'Recalling chat', longChat('O', 60))], { supaMemory: true })
+/** A plugin that says what it gets of the request log, from an entry of the chat menu. */
+export const logPlugin = {
+    name: 'app-run-logs', version: '3.0', enabled: true, arguments: {}, realArg: {}, customLink: [], argMeta: {},
+    script: `//@name app-run-logs
+//@api 3.0
+await Risuai.registerButton({ name: 'Count the requests', icon: '', iconType: 'none', location: 'chat' }, async () => {
+    const logs = await Risuai.getFetchLogs()
+    const seen = logs.map(({ url, status, body, response }) => status + ' ' + new URL(url).pathname + (body.includes('Synthetic main prompt') ? ' asked' : '')
+        + (response.includes('RETRIEDREPLY') ? ' answered' : ''))
+    await Risuai.alert('REQUESTS ' + logs.length + ': ' + seen.join(', ') + (JSON.stringify(logs).includes('sk-synthetic') ? ' with the key' : ' without the key'))
+})`,
+}
+
+/** A character and a module whose scripts both fail for every reply. Only this chat uses the module. */
+export const failing = () => character('failing', 'Failing card', [chat('failing-chat', 'Failing chat', longChat('ZF', 6), { modules: ['app-run-fails'] })],
+    { triggerscript: [lua('listenEdit("editOutput", function(id, value) error("no tide table") end)')] })
+export const failingModule = { id: 'app-run-fails', name: 'Failing module', description: '', regex: [], lorebook: [],
+    trigger: [lua('listenEdit("editOutput", function(id, value) error("no harbour bell") end)')] }
+/** A character with a rule that never comes to an end in a long row of the same letter. */
+export const searching = () => character('searching', 'Searching', [chat('searching-chat', 'Searching chat', longChat('ZS', 6))],
+    { customscript: [{ comment: 'rows', type: 'editoutput', in: '(?:a+)+$', out: 'a row', flag: 'g', ableFlag: true }] })
+
+const light = { bgcolor: '#fdf6e3', darkbg: '#eee8d5', borderc: '#93a1a1', selected: '#d9d2bd', draculared: '#dc322f', textcolor: '#073642', textcolor2: '#586e75',
+    darkBorderc: '#c9c2ad', darkbutton: '#e4ddc8', type: 'light' }
+/** Two appearance presets that differ in what a look at the screen tells. */
+export const looks = [{ id: 'look-first', name: 'First look' }, { id: 'look-second', name: 'Second look', colorSchemeName: 'custom', colorScheme: light, customColorScheme: light, zoomsize: 130 }]
+
+/** The size of the picture that each of the rules of `pictured` puts in, in MB of the rule. */
+export const rulePictures = { pier: 1, mole: 2, quay: 4 }
+export const pictured = () => character('pictured', 'Pictured', [chat('pictured-chat', 'Pictured chat', [...longChat('ZP', 6), ...Object.keys(rulePictures).map((name, index) => ({
+    role: index % 2 ? 'char' : 'user', chatId: `zp-${name}`, time: start + (index + 10) * 60_000, data: `The **${name}** at dawn: [[${name}]] and *then* the rest of the ${name}.` }))])], {
+    firstMessage: 'Greeting of Pictured, the **pier** at dawn: [[pier]] and *then* the rest.',
+    customscript: Object.entries(rulePictures).map(([name, size], index) => ({ comment: name, type: 'editdisplay', in: `\\[\\[${name}\\]\\]`, flag: 'g', ableFlag: true,
+        out: `<img class="app-run-${name}" src="data:image/png;base64,${pixel(40 * index, 120, 200, undefined, size * 750_000)}">` })),
+})
+
+/** High pictures, each a file of its own that loads after the text of its message. */
+export const tall = Array.from({ length: 12 }, (_, index) => ({ key: `assets/app-run-tall-${index}.png`, data: pixel(20 * index, 140, 90, undefined, 60_000, 240) }))
+/** A chat whose messages differ in height. Every fifth ends with a picture, the last one as well. */
+export const uneven = () => character('uneven', 'Uneven', [
+    chat('uneven-chat', 'Uneven chat', longChat('ZU', 60, index => `${`\n\n${filler.join(' ')}`.repeat([0, 3, 1, 6, 0, 9, 2][index % 7])}${index % 5 === 4 ? `\n\n{{img::tall${(index - 4) / 5}}}` : ''}`)),
+    chat('uneven-other', 'Uneven other', longChat('ZW', 6)),
+], { additionalAssets: tall.map(({ key }, index) => [`tall${index}`, key, 'png']) })
+
+/** Sound files of noise in the store, 14 MiB each. Six of them go out with one request, seven are too many. */
+export const sounds = Array.from({ length: 7 }, (_, index) => ({ key: `app-run-sound-${index}`, sound: 14 * 1024 * 1024 }))
+const loud = (id, count, extra) => character(id, `Sounds ${id}`, [chat(`${id}-chat`, `${id} chat`, [...longChat('ZL', 2), ...sounds.slice(0, count).map(({ key }, index) => ({
+    role: 'user', chatId: `${id}-${index}`, time: start + (index + 10) * 60_000, data: `Sound ${index} {{inlay::${key}}}` }))])], extra)
+const editsRequest = { triggerscript: [lua('listenEdit("editRequest", function(id, value) value[1].content = "EDITED by the script." return value end)')] }
+export const loudChats = () => [
+    loud('whole', 6),
+    loud('edited-request', 6, { triggerscript: [{ comment: '', type: 'request', conditions: [], effect: [
+        { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'EDITED by the trigger.', valueType: 'value', indent: 0 }] }] }),
+    loud('refused', 7),
+    // A script reads the request as one text, which leaves room for fewer files.
+    loud('scripted-request', 1, editsRequest),
+    loud('scripted-refused', 4, editsRequest),
+]
+
+/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs, `more` adds characters and `stored` the files they show. */
 export function library(origin, { root = {}, preset = {}, more = [], stored = [] } = {}) {
     const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
     const presetValue = {
