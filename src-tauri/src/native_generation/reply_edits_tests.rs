@@ -17,7 +17,7 @@ fn recorded(id: &str) -> (Value, Value) {
 }
 
 // The replies of a case as the provider sends them.
-fn tape(case: &Value) -> Vec<Reply> {
+pub(super) fn tape(case: &Value) -> Vec<Reply> {
     case["replies"].as_array().unwrap().iter().map(|answer| {
         if let Some(chunks) = answer["stream"].as_array() {
             return Reply::Stream(chunks.iter().enumerate().map(|(index, text)|
@@ -32,7 +32,7 @@ fn tape(case: &Value) -> Vec<Reply> {
     }).collect()
 }
 
-fn case_harness(origin: &str, case: &Value) -> Harness {
+pub(super) fn case_harness(origin: &str, case: &Value) -> Harness {
     let answers = |kind: &str| case["replies"].as_array().unwrap().iter().any(|answer| answer.get(kind).is_some());
     let (choices, streaming) = (answers("multiline"), answers("stream"));
     let mut root = json!({"useStreaming":streaming});
@@ -72,7 +72,7 @@ fn case_harness(origin: &str, case: &Value) -> Harness {
 }
 
 // Answers the plugin or the dialog of a case, whose first call takes until somebody has changed the fields.
-async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
+pub(super) async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
     use super::plugin_editoutput::{answer, next_call, show_dialog};
     let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
     for at in 0..case["replies"][0]["multiline"].as_array().map_or(1, Vec::len) {
@@ -142,20 +142,20 @@ fn wire(server: &loopback::Server) -> Vec<Value> {
     server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect()
 }
 
-fn resends(harness: &Harness, ticket: &Ticket) -> bool {
+pub(super) fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     let terminal = harness.store.generation_execution(ticket).unwrap().unwrap().terminal;
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
 // Until a trigger or listener of the send stored that it waits.
-async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
+pub(super) async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
     while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != waiting {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
 
 // Presses the button of a case, switches its toggle or edits its fields during a wait of the send.
-async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
+pub(super) async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
     use crate::native_generation::interaction::{tests, InteractionReply};
     for waiting in ["yes", "again"].into_iter().take(if case["during"] == "twice" { 2 } else { 1 }) {
         stored_waiting(store, waiting, &ended).await;
@@ -173,7 +173,7 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
 }
 
 /// The case as the page leaves the conversation when it asks for another candidate of the last answer.
-fn begin_reroll(case: &Value) -> Value {
+pub(super) fn begin_reroll(case: &Value) -> Value {
     let mut case = case.clone();
     let messages = case["messages"].as_array_mut().unwrap();
     let original = messages.pop().unwrap();
