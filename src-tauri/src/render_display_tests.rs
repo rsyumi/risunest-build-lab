@@ -149,6 +149,52 @@ fn a_stale_prepared_message_is_declined_before_scripts() {
 }
 
 #[test]
+fn inline_pictures_cross_once_after_scripts_and_keep_the_source_until_the_last_host_step() {
+    on_stack(|| {
+        let image = format!("data:image/png;base64,{}", "A".repeat(8192));
+        let run = |suffix: &str, dynamic: bool| {
+            let sessions = RenderDisplaySessions::default();
+            let out = format!("<img src=\"{image}\"> {{{{getvar::mood}}}}{suffix}");
+            let case = json!({"index":2, "text":"Show",
+                "character":{"customscript":[{"comment":"","type":"editdisplay","in":"Show","out":out}],"triggerscript":[]},
+                "root":{"dynamicAssets":dynamic,"dynamicAssetsEditDisplay":dynamic}});
+            let (_dir, store, _) = stored(&database(&cases(), &case));
+            let context = json!({"chatId":"m2", "revision":store.revision().unwrap(), "nativeHistory":{"edits":[]}});
+            let (_store, access) = crate::render_display_cbs::history::shared(store);
+            let request = stored_request(&sessions, &case, context);
+            let start = wire(&sessions.start_with(request, |context, budget| sessions.load(context, &access, budget)));
+            assert_eq!(start["step"]["kind"], "scripts");
+            let session = start["session"].as_u64().unwrap() as u32;
+            let result = wire(&sessions.resume(session, reply(json!({
+                "kind":"runScripts","live":true,"inlineImages":true,"host":display_host(&expected()),
+                "scriptstate":{"$mood":"calm"},"scripts":{"regexExcluded":false,"displayRecovery":false,"pluginEditDisplay":0},
+            }))));
+            (sessions, session, result)
+        };
+        let (sessions, session, done) = run("", false);
+        assert_eq!(done["response"]["step"]["kind"], "done");
+        assert_eq!(done["response"]["session"], Value::Null);
+        assert_eq!(done["script"]["kind"], "done");
+        assert!(done["script"]["reads"].as_array().unwrap().iter().any(|key| key == "mood"));
+        assert_eq!(done.to_string().matches(&image).count(), 1);
+        assert!(done["response"]["step"]["html"].as_str().unwrap().contains(&format!("{image}\"> calm")));
+        assert_eq!(wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":"replay"}))))["declined"], "display-session");
+
+        let (sessions, session, mixed) = run(" {{raw::banner}}", false);
+        assert_eq!(mixed["response"]["step"]["kind"], "assetUrls");
+        assert!(mixed["script"]["text"].as_str().unwrap().contains(&image));
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"assetUrls","urls":["risu://banner"]}))));
+        assert!(done["step"]["html"].as_str().unwrap().contains("calm risu://banner"));
+
+        let (sessions, session, page) = run("", true);
+        assert_eq!(page["step"]["kind"], "scriptStep");
+        assert_eq!(page["step"]["value"]["dynamicAssets"], true);
+        assert!(page["step"]["value"]["text"].as_str().unwrap().contains(&image));
+        sessions.cancel(session);
+    });
+}
+
+#[test]
 fn live_scripts_see_the_latest_variables_and_resolve_an_asset_added_by_a_plugin() {
     on_stack(|| {
         let sessions = RenderDisplaySessions::default();

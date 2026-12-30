@@ -339,6 +339,61 @@ it('shows a text that no script touches without waiting for the save of its row'
 })
 
 const displayRegex = [{ comment: '', in: 'first', out: 'second', type: 'editdisplay' }]
+it('keeps a settled inline image across an unrelated reply and renders again for a changed rule, binding or listener', async () => {
+    const image = (caption: string) => `<p>${caption}<img src="data:image/png;base64,AAAA" onerror="alert(1)"></p>`
+    const { owner, projection } = lastRow('first')
+    const history = projection.context.parserContext.displayHistory!
+    let saved = true
+    projection.context.parserContext.displayHistory = { ...history, pass: 'live', capture: () => saved ? history.capture() : null }
+    const rule = { ...displayRegex[0], out: image('original') }
+    Object.assign(owner, { customscript: [rule] })
+    const page = (caption: string) => ({ session: null, step: {
+        kind: 'done', html: image(caption), registrations: [], trim: false, styleHistory: false,
+    } })
+    serve([page('original'), page('original'), page('changed'), page('rebound'), page('hook'), page('updated')])
+    const target = document.createElement('div')
+    let settled = 0
+    const props = reactiveCopy({
+        character, msgDisplay: 'first', role: 'char', idx: 7, modelShortName: '', translated: false, translating: false, retranslate: false,
+        bodyRoot: target, parserProjection: projection, renderRevision: 0, onDisplaySettled: () => settled++,
+    })
+    const mounted = mount(ChatBody, { target, props })
+    const refresh = async () => {
+        const before = settled
+        props.renderRevision++
+        await vi.waitFor(() => expect(settled).toBeGreaterThan(before))
+    }
+    const hook = async () => null
+    try {
+        await vi.waitFor(() => expect(settled).toBeGreaterThan(0))
+        const shown = target.querySelector('img')!
+        expect(shown.hasAttribute('onerror')).toBe(false)
+        props.parserProjection = { ...projection, totalMessages: 9, revision: 2 }
+        await refresh()
+        expect(target.querySelector('img')).toBe(shown)
+        expect(commands().filter(command => command === 'render_display_start')).toHaveLength(1)
+        // While the rule save is delayed the renderer still uses the stored rule.
+        saved = false
+        props.parserProjection.context.parserContext.character.customscript![0].out = image('changed')
+        await refresh()
+        expect(target.textContent).toBe('original')
+        saved = true
+        await refresh()
+        expect(target.textContent).toBe('changed')
+        props.parserProjection.messages[0].chatId = 'another'
+        await refresh()
+        expect(target.textContent).toBe('rebound')
+        pluginV2.editdisplay.add(hook as never)
+        await refresh()
+        expect(target.textContent).toBe('hook')
+        await refresh()
+        expect(target.textContent).toBe('updated')
+    } finally {
+        pluginV2.editdisplay.delete(hook as never)
+        await unmount(mounted)
+    }
+})
+
 const trigger = (type: string, effect: string) => [{ comment: '', type, conditions: [], effect: [{ type: effect, code: '' }] }]
 it.each<[string, { text?: string, owner?: object, context?: object, modules?: object[], plugin?: true }]>([
     ['CBS', { text: 'first {{user}}' }],

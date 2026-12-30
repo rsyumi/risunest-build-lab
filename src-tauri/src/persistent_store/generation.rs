@@ -22,6 +22,7 @@ use super::{active_generation, lww, query, root_store, CONVERSATION_RANGE_MAX_LI
 mod follow;
 mod merge;
 mod history;
+pub(crate) mod history_facts;
 mod lua_history;
 mod output;
 
@@ -30,7 +31,7 @@ pub(crate) use lua_history::LuaHistorySource;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
-pub(crate) use partial_rows::{is_partial, move_partial_row, restored_rows};
+pub(crate) use partial_rows::{is_partial, move_partial_row, remove_field, restored_rows};
 #[cfg(test)]
 pub(crate) use partial_rows::test_rows;
 mod request_patch;
@@ -442,7 +443,7 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
-        let Some(messages) = merge::message_edits(db, record, plan, edits, count)? else { return Ok(EffectPlan::Stale) };
+        let Some(messages) = merge::message_edits(db, record, edits, count)? else { return Ok(EffectPlan::Stale) };
         // Every edited message is gone.
         if !messages.ranges.is_empty() { return Ok(EffectPlan::Edits { units: mutations, messages }); }
     }
@@ -2061,24 +2062,26 @@ fn fresh_history_id(ids: &mut BTreeSet<String>) -> String {
 
 // The index excludes existing string IDs, including the empty strings that only the
 // prompt fills when it reaches them. Non-string, non-null IDs belong to the original row.
-fn vacant_history_indices(db: &Connection, target: &Target, count: usize) -> StoreResult<Vec<usize>> {
+fn visit_vacant_history_indices(db: &Connection, target: &Target, count: usize,
+    mut visitor: impl FnMut(usize) -> StoreResult<()>) -> StoreResult<()> {
     let mut statement = db.prepare_cached(
         "SELECT message_index FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3
          AND message_id IS NULL AND coalesce(json_type(value, '$.chatId'), 'null') = 'null'
          AND json_type(value) = 'object' ORDER BY message_index")?;
     let mut rows = statement.query(params![target.library_identity, target.character_id, target.conversation_id])?;
-    let mut indices = Vec::new();
     while let Some(row) = rows.next()? {
         let index = usize::try_from(row.get::<_, i64>(0)?).map_err(|_| invalid("history-gap"))?;
         if index >= count { return Err(invalid("history-gap")); }
-        indices.push(index);
+        visitor(index)?;
     }
-    Ok(indices)
+    Ok(())
 }
 
-fn history_id_exists(db: &Connection, target: &Target, id: &str) -> StoreResult<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_id=?4)",
-        params![target.library_identity, target.character_id, target.conversation_id, id], |row| row.get(0))?)
+// Count only the records a sparse plan retains. An unchanged interval never enters the plan.
+pub(crate) fn count_history_edit(bytes: &mut usize, row: &Value) -> StoreResult<()> {
+    *bytes = bytes.saturating_add(partial_rows::row_size(row, false)?);
+    if *bytes > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
+    Ok(())
 }
 
 fn preparation_ready(record: &Record) -> bool {
@@ -2764,7 +2767,14 @@ impl PersistentStore {
     }
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
+    #[cfg(test)]
     pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
+        self.generation_preview_snapshot_guarded(intent, body, || Ok(()))
+    }
+
+    /// `live` ends the scan of a long chat once nobody waits for the preview.
+    pub(crate) fn generation_preview_snapshot_guarded(&mut self, intent: &OllamaIntent, body: bool, live: impl Fn() -> StoreResult<()>)
+        -> Result<PreparationSnapshot, GenerationError> {
         let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
         send_mode::continue_target(&snapshot, intent.mode)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
@@ -2780,6 +2790,16 @@ impl PersistentStore {
             if history_id_vacant(row, windowed) {
                 row["chatId"] = Value::String(fresh_history_id(&mut ids));
             }
+        }
+        let offset = snapshot.history.offset();
+        if let Some(source) = snapshot.history.lua_history.as_mut().filter(|source| source.paged_default()) {
+            let mut older = BTreeMap::new();
+            source.with_history_db(|db| visit_vacant_history_indices(db, &intent.target, usize::MAX, |index| {
+                live()?;
+                if index < offset { older.insert(index, fresh_history_id(&mut ids)); }
+                Ok(())
+            }))?;
+            source.set_preview_ids(older);
         }
         snapshot.streaming = Some(snapshot.raw_streaming());
         Ok(snapshot)
