@@ -372,7 +372,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     if effects.is_empty() { return Ok(Triggered { untold, ..Triggered::default() }); }
     let messages = effects.take_if(|effect| matches!(effect, Effect::Message(_)));
-    let (plan, converted) = preparation_variables(&records.snapshot, &effects);
+    let (plan, converted) = preparation_variables(&records.snapshot, &*effects);
     converted.map_err(effect_error)?;
     // A trigger writes no summary field.
     if plan.last_memory.is_some() || plan.supa_memory_data.is_some() || plan.hypa_v2_data.is_some() || plan.hypa_v3_data.is_some() {

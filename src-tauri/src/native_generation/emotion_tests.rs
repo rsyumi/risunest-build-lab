@@ -180,6 +180,11 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         card["preset"]["aiModel"] = json!("gpt4o");
         card["preset"]["subModel"] = json!("ollama-hosted");
         if empty { rowless(&mut card); }
+        if outcome == "stop" {
+            card["character"]["triggerscript"] = json!([{"type":"request","comment":"","conditions":[],"effect":[
+                {"type":"v2SetRequestState","index":"0","indexType":"value","value":"{{dictelement::{{arrayelement::{{userhistory}}::0}}::data}}",
+                    "valueType":"value","indent":0}]}]);
+        }
         if let Some((code, _)) = rename {
             card["character"]["triggerscript"] = rename_scripts(code);
             card["preset"]["subModel"] = json!("ooba");
@@ -194,6 +199,12 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
         if empty { harness.app.manage(commands::NovelListTestOrigin(primary.origin.clone())); }
         else { harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", primary.origin))); }
+        let readers = || with_store(harness.state(), |store| Ok(store.active_revision_readers())).unwrap();
+        let idle = readers();
+        if outcome == "stop" {
+            let paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+            with_store_mut(harness.state(), |store| { store.history_paging = paging; Ok(()) }).unwrap();
+        }
         let before = harness.messages();
         let ticket = harness.reserve().await;
         if outcome == "deferred" {
@@ -222,6 +233,7 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         let task = tokio::spawn(classify());
         if outcome == "stop" {
             classifier.requested(1).await;
+            assert_eq!(readers(), idle, "the classifier must not pin the database");
             bounded(commands::cancel(harness.handle(), ticket.clone(), CancelReason::User)).await.unwrap();
         }
         let result = bounded(task).await.unwrap().unwrap();
@@ -241,6 +253,7 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         if let Some((_, name)) = rename {
             assert_eq!(body["prompt"], format!("Character: {name}"), "{outcome}: classifier input");
         } else {
+            if outcome == "stop" { assert_eq!(body["messages"][0]["content"], before[0]["data"], "the request trigger read no old message"); }
             let last = body["messages"].as_array().unwrap().last().unwrap();
             assert_eq!(last["content"], if empty { "" } else { "I feel great." }, "{outcome}: classifier input");
         }
