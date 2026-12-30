@@ -14,13 +14,14 @@ const rest = (page: Page) => page.evaluate(() => new Promise<void>(resolve => {
 }))
 
 test.setTimeout(600_000)
-for (const query of ['?slow=quick', '?whole&slow=quick']) test(`rows after a commit of variables ${query}`, async ({ page }, info) => {
+const main = !!process.env.REVIEW_MAIN
+for (const query of main ? ['?slow=quick&pointers', '?whole&slow=quick&pointers'] : ['?slow=quick', '?whole&slow=quick']) test(`rows after a commit of variables ${query}`, async ({ page }, info) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width: 800, height: 700 })
     const lines: string[] = []
-    for (const up of [0, 2000]) for (const place of ['above, not in view', 'at the top of the view', 'below, in view', 'below, not in view', 'three rows']) {
-        for (const height of ['700', '60', '300+400']) for (const mode of ['change', 'base']) {
+    for (const up of [250, 2000]) for (const place of ['above, not in view', 'at the top of the view', 'below, in view', 'below, not in view', 'three rows']) {
+        for (const height of ['700', '60', '300+400']) for (const mode of main ? ['main'] : ['change', 'base']) {
             await page.goto(`/chatPlace.html${query}`)
             await page.waitForFunction(() => document.querySelector('[data-message="29"]') && !document.querySelector('[data-chat-height-pending], [data-growing]'))
             await page.mouse.move(400, 300)

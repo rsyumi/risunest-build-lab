@@ -30,6 +30,7 @@ const owner = { type: 'character', name: 'Synthetic', chaId: 'synthetic-characte
     chats: ['synthetic-chat', 'other-chat'].map(id => ({ id, message: [], note: '', name: '', localLore: [] })) } as unknown as character
 // With `?whole` the page holds the whole chat, and a changed message keeps its row.
 const conversation = owner.chats[0]
+if (query.has('whole')) conversation.message = rows
 const session = query.has('whole') ? new ActiveConversationSession({
     characterId: owner.chaId, conversationId: conversation.id!, conversation, storeRevision: revision, measureMessage: () => 1,
 }) : null
@@ -74,6 +75,7 @@ export const chatPlace = {
     },
     /** What a commit of variables does to the page: in the base every row is drawn again, with the change none by itself. */
     variables(everyRow: boolean) {
+        if (query.has('pointers')) return true
         revision++
         if (session) return session.adoptPersistedMetadata(conversation, revision, !everyRow)
         source.installProjection(revision, rows.length, everyRow)
