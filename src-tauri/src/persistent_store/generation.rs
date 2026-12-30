@@ -2081,13 +2081,6 @@ fn history_id_exists(db: &Connection, target: &Target, id: &str) -> StoreResult<
         params![target.library_identity, target.character_id, target.conversation_id, id], |row| row.get(0))?)
 }
 
-// Count only the records a sparse plan retains. An unchanged interval never enters the plan.
-pub(crate) fn count_history_edit(bytes: &mut usize, row: &Value) -> StoreResult<()> {
-    *bytes = bytes.saturating_add(partial_rows::row_size(row, false)?);
-    if *bytes > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
-    Ok(())
-}
-
 fn preparation_ready(record: &Record) -> bool {
     record.preparation.as_ref().is_none_or(|value| value.ready && matches!(value.normalization, Normalization::Settled { .. }))
 }

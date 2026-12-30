@@ -90,7 +90,7 @@ impl PersistentStore {
                         set: Vec::new(), removed: Vec::new() },
                 })).collect::<StoreResult<_>>()?;
                 let (placed, _) = place(&self.connection, &previous.target, previous.fence.count, &PlannedRange { start, count: original,
-                    before: range.before.as_deref(), anchors: &range.anchors, base: range.base.iter().map(Option::as_deref).collect(), rows, written })?;
+                    before: range.before.as_deref(), base: range.base.iter().map(Option::as_deref).collect(), rows, written })?;
                 ranges.extend(placed);
             } else {
                 let Some(rows) = self.edited_values(&previous.target, range)? else { return Ok(None) };

@@ -38,6 +38,8 @@ pub(crate) struct RequestView {
 
 #[derive(Debug)]
 pub(crate) enum ViewRecords {
+    /// The preview's captured messages with the selected character and conversation.
+    History(risunest_ir::history::HistoryRef),
     /// The records a script started with, and the chat variables where another stage has written some since.
     Script { records: Arc<ConversationSnapshot>, variables: Option<Value> },
     /// The records of a reply that is still being processed.
@@ -53,6 +55,7 @@ impl ViewRecords {
     pub(super) fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         let value = |value: &Value| risunest_records::root::copy(value, budget);
         Ok(match self {
+            Self::History(source) => Self::History(source.clone()),
             Self::Script { records, variables } => Self::Script { records: Arc::clone(records), variables: variables.as_ref().map(value).transpose()? },
             Self::Reply { character, conversation, history_source } => Self::Reply {
                 character: value(character)?, conversation: value(conversation)?, history_source: history_source.clone(),
@@ -65,6 +68,10 @@ impl ViewRecords {
         // The stage of a reply keeps only the triggers that it runs.
         let triggers = std::mem::replace(&mut input.character, Value::Undefined).take(b"triggerscript", budget)?;
         match self {
+            Self::History(source) => {
+                input.history_start = (source.floor() != 0).then_some(source.floor());
+                input.history = Some(source);
+            }
             Self::Script { records, variables } => {
                 input.character = prepare::ir_value(&records.character, 0, budget)?;
                 input.conversation = prepare::ir_value(&records.conversation, 0, budget)?;
