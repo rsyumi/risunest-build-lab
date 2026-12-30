@@ -4,11 +4,7 @@ use super::*;
 
 // The primary can update the target. Pin its metadata only after verifying the committed reply.
 fn image_settings(snapshot: &super::inputs::PreparationSnapshot) -> StoreResult<(String, String)> {
-    // A fresh lease has a different list handle, even when the card is unchanged.
-    let mut character = std::borrow::Cow::Borrowed(&snapshot.history.character);
-    let assets = snapshot.assets.fingerprint(&character["additionalAssets"]);
-    if assets.is_some() { character.to_mut()["additionalAssets"] = serde_json::Value::Null; }
-    let target = (character, &snapshot.history.conversation, assets);
+    let target = (&snapshot.history.character, &snapshot.history.conversation);
     Ok((super::image_view::settings(snapshot)?, risunest_sync_wire::hash(&serde_json::to_vec(&target)?)))
 }
 

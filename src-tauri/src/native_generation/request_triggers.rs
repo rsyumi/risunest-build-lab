@@ -38,12 +38,10 @@ pub(crate) struct RequestView {
 
 #[derive(Debug)]
 pub(crate) enum ViewRecords {
-    /// The preview's captured messages with the selected character and conversation.
-    History(risunest_ir::history::HistoryRef),
     /// The records a script started with, and the chat variables where another stage has written some since.
     Script { records: Arc<ConversationSnapshot>, variables: Option<Value> },
     /// The records of a reply that is still being processed.
-    Reply { character: Value, conversation: Value, history_source: Option<risunest_ir::history::HistoryRef> },
+    Reply { character: Value, conversation: Value },
 }
 
 /// The writes TypeScript stores before the request of a script or a trigger. Its message edits follow at the end.
@@ -55,11 +53,8 @@ impl ViewRecords {
     pub(super) fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         let value = |value: &Value| risunest_records::root::copy(value, budget);
         Ok(match self {
-            Self::History(source) => Self::History(source.clone()),
             Self::Script { records, variables } => Self::Script { records: Arc::clone(records), variables: variables.as_ref().map(value).transpose()? },
-            Self::Reply { character, conversation, history_source } => Self::Reply {
-                character: value(character)?, conversation: value(conversation)?, history_source: history_source.clone(),
-            },
+            Self::Reply { character, conversation } => Self::Reply { character: value(character)?, conversation: value(conversation)? },
         })
     }
 
@@ -68,10 +63,6 @@ impl ViewRecords {
         // The stage of a reply keeps only the triggers that it runs.
         let triggers = std::mem::replace(&mut input.character, Value::Undefined).take(b"triggerscript", budget)?;
         match self {
-            Self::History(source) => {
-                input.history_start = (source.floor() != 0).then_some(source.floor());
-                input.history = Some(source);
-            }
             Self::Script { records, variables } => {
                 input.character = prepare::ir_value(&records.character, 0, budget)?;
                 input.conversation = prepare::ir_value(&records.conversation, 0, budget)?;
@@ -79,12 +70,9 @@ impl ViewRecords {
                 for row in &records.messages { messages.push(prepare::ir_value(row, 2, budget)?)?; }
                 input.conversation.define(key("message")?, Value::Array(messages), budget)?;
                 if let Some(variables) = variables { input.conversation.define(key("scriptstate")?, variables, budget)?; }
-                input.history_start = Some(records.lua_history.as_ref().map_or(records.history_start, |source| source.floor())).filter(|start| *start != 0);
-                input.history = records.lua_history.clone();
+                if records.history_start != 0 { input.history_start = Some(records.history_start); }
             }
-            Self::Reply { character, conversation, history_source } => {
-                if let Some(source) = &history_source { input.history_start = (source.floor() != 0).then_some(source.floor()); }
-                input.history = history_source;
+            Self::Reply { character, conversation } => {
                 input.character = character;
                 input.conversation = conversation;
             }
@@ -118,8 +106,7 @@ impl Rules {
         };
         let Evaluation { input, modules, .. } = match selected() {
             Ok(Some(evaluation)) => evaluation,
-            Ok(None) => return Ok(None),
-            Err(StageError::Invalid(name)) if !name.starts_with("history-") => return Ok(None),
+            Ok(None) | Err(StageError::Invalid(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
         let previous_trigger_id = snapshot.host.as_ref().filter(|_| !in_trigger).and_then(|host| host.cbs.as_ref())
@@ -137,8 +124,7 @@ impl Rules {
     pub(super) fn apply(&self, raw: &mut Value, runtime: RunEntropy, budget: &Budget) -> Result<(), StageError> {
         match self.run(raw, runtime, budget) {
             Ok(Some(edited)) => *raw = edited,
-            Ok(None) => {}
-            Err(StageError::Invalid(name)) if !name.starts_with("history-") => {}
+            Ok(None) | Err(StageError::Invalid(_)) => {}
             Err(error) => return Err(error),
         }
         budget.check()?;

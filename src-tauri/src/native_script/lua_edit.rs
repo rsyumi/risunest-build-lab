@@ -606,8 +606,6 @@ pub(crate) enum HostAnswer {
     /// it has. `cloned` is set for the script of a trigger, whose macros read the trigger's own description and lorebook
     /// of the character.
     Stored { effects: Vec<Effect>, cloned: bool },
-    /// The call needed a message of the chat that could not be read, which ends the script.
-    Unread,
 }
 
 /// A host call with where its one answer goes.
@@ -641,19 +639,18 @@ struct Bridge {
     /// The conversation the run reads again after a wait, for an owner that knows what others stored.
     reread: bool,
     source: Option<Rc<dyn Conversation>>,
-    /// Why this host ended the script during a call that can only report a cancellation.
-    stopped: Cell<Option<&'static str>>,
 }
 
 struct OutputWrites {
     // None for editOutput, whose chat edits (including local lore) stay in the batch until completion.
     trigger_prior: Option<Vec<Effect>>,
     journal: Rc<RefCell<Journal>>,
+    limit: bool,
 }
 
 impl OutputWrites {
     fn new(journal: &Rc<RefCell<Journal>>, trigger_prior: Option<Vec<Effect>>) -> Self {
-        Self { trigger_prior, journal: journal.clone() }
+        Self { trigger_prior, journal: journal.clone(), limit: false }
     }
 }
 
@@ -670,13 +667,8 @@ pub(super) struct OwnerCalls {
 fn bridge(calls: &Option<OwnerCalls>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|OwnerCalls { calls, interactions, reread }| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
-        reread, source: None, stopped: Cell::new(None),
+        reread, source: None,
     })
-}
-
-/// A message inside the chat could not be read, so the current call ends the script.
-fn unread(bridge: &Rc<RefCell<Option<Bridge>>>) {
-    if let Some(current) = bridge.borrow().as_ref() { current.stopped.set(Some("lua-history-read")); }
 }
 
 /// The owner's answer to `call`, which the Lua thread waits for; a hard stop of the send, a shutdown or an owner that
@@ -752,7 +744,8 @@ impl Bridge {
         let mut effects = output.trigger_prior.as_mut().map(std::mem::take).unwrap_or_default();
         let due = output.journal.borrow_mut().saved.take_due(timer, output.trigger_prior.is_some(), &self.budget);
         effects.extend(due.inspect_err(|error| {
-            if *error != IrError::Cancelled { self.stopped.set(Some("lua-host-limit")); }
+            // The VM's timer callback can only report a cancelled wait.
+            output.limit = *error != IrError::Cancelled;
         })?);
         Ok(effects)
     }
@@ -766,22 +759,14 @@ impl Bridge {
             (edits.map(|effect| effect.copy(&self.budget)).collect::<Result<_, _>>(), !saved.writes_lore())
         };
         let Ok(edits) = edits else { return false };
-        let count = edits.len();
         let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
-        let observe = |effect: &Effect| source.observe(effect, cloned)
-            .inspect_err(|error| if error == "lua-history-read" { self.stopped.set(Some("lua-history-read")); }).is_ok();
-        let observed = effects.iter().position(|effect| matches!(effect, Effect::ObservedHistory { .. } | Effect::Message(MessageEdit::Replace { .. })));
-        if let Some(position) = observed {
-            let moved = &effects[position + 1..];
-            if moved.len() != count || !moved.iter().all(|effect| matches!(effect, Effect::Message(_))) { return false; }
-        }
         let read = effects.iter().all(|effect| {
             let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
             // The trigger of a script keeps the script's description in its own copy.
             (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
-                && (!reads || observe(effect))
+                && (!reads || source.observe(effect, cloned).is_ok())
         });
-        if let Some(list) = observed {
+        if let Some(list) = effects.iter().position(|effect| matches!(effect, Effect::Message(_))) {
             output.journal.borrow_mut().saved.follow(effects.split_off(list + 1));
         }
         read
@@ -910,7 +895,6 @@ impl Bridge {
                     InteractionReply::Error(id, units(&message)),
                 HostAnswer::Page(HostReply::Failed { message }) | HostAnswer::Similarity(HostReply::Failed { message }) =>
                     InteractionReply::Rejected(id, units(&message)),
-                HostAnswer::Unread => { self.stopped.set(Some("lua-history-read")); InteractionReply::Cancelled }
                 _ => InteractionReply::Cancelled,
             };
         }
@@ -939,11 +923,7 @@ fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Bin
     if !bridge.borrow().as_ref().is_some_and(|current| current.interactions) { return Ok(Interaction::Thrown(utf16(&unavailable(name)))); }
     let mut rendered = Vec::new();
     for text in source.model_texts() {
-        let value = match source.expand_cbs(text, &budget) {
-            Ok(value) => value,
-            Err(error) if error == "lua-history-read" => { unread(bridge); return Ok(Interaction::Cancelled) }
-            Err(_) => return failed("the prompt of the preset"),
-        };
+        let Ok(value) = source.expand_cbs(text, &budget) else { return failed("the prompt of the preset"); };
         rendered.push((text.copy(&budget)?, value));
     }
     let mut bridge = bridge.borrow_mut();
@@ -1120,10 +1100,8 @@ fn holds_key(binding: &Rc<RefCell<Option<Binding>>>, arguments: &[GateArgument],
     })
 }
 
-/// The Lua error of a failed host call, which a script can catch. What a limit or an unreadable message stopped ends the
-/// script instead.
+/// The Lua error of a failed host call, which a script can catch. What a limit stopped ends the script instead.
 fn call_error(name: &str, error: &str) -> Result<String, String> {
-    if error == "lua-history-read" { return Ok(error.into()); }
     if error.contains("limit") || error.contains("Limit") { return Ok("lua-host-limit".into()); }
     if error.starts_with("lua-script-error:") { return Err(error.to_owned()); }
     Err(format!("lua-script-error:{name}: the value cannot be read or stored"))
@@ -1676,7 +1654,6 @@ enum Run {
 fn stopped_message(label: &str) -> String {
     if label == "lua-memory" { return "not enough memory".into(); }
     if label.ends_with("-limit") { return "a value of the script is too large".into(); }
-    if label == "lua-history-read" { return "a message of the chat cannot be read".into(); }
     match label.strip_prefix("lua-host:") {
         Some(name) => unavailable(name),
         None => format!("the script cannot go on ({label})"),
@@ -1863,7 +1840,6 @@ impl Engine {
             match load_lore(current, &arguments[1], &lore_bridge, &lore_journal, &lore_edits) {
                 Ok(text) => AsyncText::Resolved(units(&text)),
                 Err(error) if error == "lua-host-cancelled" => AsyncText::Cancelled,
-                Err(error) if error == "lua-history-read" => { unread(&lore_bridge); AsyncText::Cancelled }
                 Err(error) => match error.strip_prefix("lua-script-error:") {
                     Some(message) => AsyncText::Rejected(utf16(message)),
                     None => AsyncText::Rejected(utf16(&format!("loadLoreBooks: the lorebook cannot be read ({error})"))),
@@ -1964,17 +1940,17 @@ impl Engine {
         let run = match run { Ok(run) if !self.runtime.panicked() => run, _ => Run::Panicked };
         self.binding.borrow_mut().take();
         self.journal.borrow_mut().take();
-        let stopped = self.bridge.borrow_mut().take().and_then(|current| current.stopped.get());
+        let output = self.bridge.borrow_mut().take().and_then(|current| current.output);
         #[cfg(test)]
         self.held_budget.borrow_mut().take();
         source.end()?;
         if !matches!(&run, Run::Panicked) && matches!(budget.check(), Err(IrError::Cancelled)) {
             return Ok(Run::Terminal(Terminal::Cancelled));
         }
-        Ok(match (&run, stopped) {
-            (Run::Terminal(Terminal::Cancelled), Some(label)) => Run::Stopped(label.into()),
-            _ => run,
-        })
+        if matches!(&run, Run::Terminal(Terminal::Cancelled)) && output.is_some_and(|output| output.limit) {
+            return Ok(Run::Stopped("lua-host-limit".into()));
+        }
+        Ok(run)
     }
 }
 

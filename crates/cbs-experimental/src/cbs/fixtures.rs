@@ -508,7 +508,6 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
                 unreadable_variables: Default::default(),
                 local_variables: strings(field(chat, "GLGlobalVariables")),
                 messages,
-                history_source: None,
                 local_lore: lore("localLore"),
                 window_start: field(snapshot, "windowStart").map(|s| number(s) as usize),
             },
