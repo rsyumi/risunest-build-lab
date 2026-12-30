@@ -11,7 +11,6 @@
 use crate::budget::{Budget, Error, OwnedVec};
 use crate::chat::{copy_value, MessageRole, PromptMessage, Role};
 use crate::clock::LocalDate;
-use crate::history::{HistoryRef, PreparedBatch, PreparedHistory};
 use crate::provider::{HttpRequestSpec, ProviderFailure, ProviderOutput};
 use crate::text::Text;
 use crate::value::Value;
@@ -88,8 +87,6 @@ pub enum Effect {
     /// The library's `globalChatVariables` and the chat's own `GLGlobalVariables`, which others stored while a run waited.
     /// No stage returns it: the owner gives it to the run, which reads both from then on.
     GlobalVariables { shared: Value, own: Value },
-    /// A refreshed snapshot after a wait. Owners only pass this to observers and never persist it.
-    ObservedHistory { source: HistoryRef },
 }
 
 /// One edit of the selected chat's `message` array. Indices count over the whole conversation, loaded or not, as the
@@ -145,7 +142,6 @@ impl Effect {
             Self::CharacterValue { field, value } => Self::CharacterValue { field: field.copy(budget)?, value: copy_value(value, 0, budget)? },
             Self::PersonaPrompt { value } => Self::PersonaPrompt { value: copy_value(value, 0, budget)? },
             Self::GlobalVariables { shared, own } => Self::GlobalVariables { shared: copy_value(shared, 0, budget)?, own: copy_value(own, 0, budget)? },
-            Self::ObservedHistory { source } => Self::ObservedHistory { source: source.clone() },
         })
     }
 }
@@ -288,8 +284,6 @@ pub enum HostRequest {
     /// Requests the host may run at the same time, started in this order within the limits of their setting. The reply is
     /// the one to the first request, and [`Self::LlmNext`] asks for the reply to each following one.
     LlmBatch(Vec<SubRequest>),
-    /// Same reply order and continuation as `LlmBatch`, with requests read as they are started.
-    LlmStagedBatch(Box<dyn PreparedBatch>),
     LlmNext,
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
@@ -372,7 +366,7 @@ impl HostRequest {
             Self::Lua { .. } => HostKind::Lua,
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
-            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmStagedBatch(_) | Self::LlmNext => HostKind::Llm,
+            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmNext => HostKind::Llm,
             Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
@@ -685,10 +679,6 @@ pub struct MemoryOutput {
 pub trait MemoryStage {
     /// How many enabled messages the saved summary covers, when the stored rows start immediately after it.
     fn summary_boundary(&self) -> Option<usize> { None }
-    /// The absolute position of the first stored message that [`Self::run_paged`] needs, when a saved summary covers
-    /// every earlier one, or `None` to get them all. The owner asks once, after the start trigger, and only while the
-    /// messages are the stored ones, the prompt has its greeting and every count is pure.
-    fn select_paged_boundary(&mut self, _budget: &Budget) -> Result<Option<usize>, StageError> { Ok(None) }
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
     /// Non-text stored message IDs, ordered by position in `input.chats`.
     fn run_with_memos(&mut self, input: MemoryInput, _raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
@@ -699,10 +689,6 @@ pub trait MemoryStage {
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, _history_start_index: usize, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
         self.run_with_memos(input, raw_memos, budget)
-    }
-    fn run_paged(&mut self, _source: std::sync::Arc<dyn PreparedHistory>, _current_tokens: f64, _max_context: f64,
-        _history_start_index: usize, _budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
-        Err(StageError::Invalid("memory-paged-history".into()))
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
 }
@@ -829,7 +815,6 @@ mod tests {
             Effect::CharacterValue { field, value: item } => format!("character-value {} {}", units(field), value(item)),
             Effect::PersonaPrompt { value: item } => format!("persona-prompt {}", value(item)),
             Effect::GlobalVariables { shared, own } => format!("globals {} {}", value(shared), value(own)),
-            Effect::ObservedHistory { source } => format!("history {}..{}", source.floor(), source.len()),
         }
     }
 

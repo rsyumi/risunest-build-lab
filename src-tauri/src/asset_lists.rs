@@ -171,14 +171,18 @@ fn built<T: ?Sized>(index: &Mutex<Option<Arc<T>>>, build: impl FnOnce() -> Resul
 }
 
 /// The active records can outlive the lease. A new native job may reuse an index only for exactly the same list.
-#[derive(Default)]
-pub(crate) struct SendAssetCache(Mutex<VecDeque<Arc<AssetList>>>);
+pub(crate) struct SendAssetCache {
+    recent: Mutex<VecDeque<Arc<AssetList>>>,
+    retain_bytes: usize,
+}
+
+impl Default for SendAssetCache {
+    fn default() -> Self { Self { recent: Mutex::default(), retain_bytes: 16 << 20 } }
+}
 
 impl SendAssetCache {
     fn capture(&self, json: &str) -> Result<Arc<AssetList>, StageError> {
-        // Cap retained JSON independently of the number of characters, modules and revisions visited.
-        const RETAIN: usize = 16 << 20;
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(index) = recent.iter().position(|list| list.stored == json) {
             let list = recent.remove(index).unwrap();
             recent.push_front(list.clone());
@@ -187,10 +191,10 @@ impl SendAssetCache {
         drop(recent);
         serde_json::from_str::<&RawValue>(json).map_err(|_| invalid())?;
         let list = Arc::new(AssetList::new(json.to_owned())?);
-        if json.len() > RETAIN { return Ok(list); }
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if json.len() > self.retain_bytes { return Ok(list); }
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         let mut bytes = recent.iter().map(|list| list.stored.len()).sum::<usize>();
-        while bytes + json.len() > RETAIN {
+        while bytes + json.len() > self.retain_bytes {
             bytes -= recent.pop_back().unwrap().stored.len();
         }
         recent.push_front(list.clone());
@@ -279,8 +283,9 @@ impl PromptAssetList for HeldAssets {
         // Prompt names are case-sensitive. A matching tuple with an absent path still shadows later tuples.
         let names = built(&list.exact, || {
             let mut names = Vec::new();
-            for (at, entry) in (0u32..).zip(&*list.entries()?) {
-                if at % 256 == 0 { budget.check()?; }
+            let entries = list.entries()?;
+            for (at, entry) in (0u32..).zip(&*entries) {
+                if at % 256 == 0 { budget.work((entries.len() - at as usize).min(256))?; }
                 let entry = list.entry(*entry);
                 if !entry.starts_with('[') { continue; }
                 let parts: Vec<&RawValue> = serde_json::from_str(entry).map_err(|_| invalid())?;

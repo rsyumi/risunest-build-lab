@@ -256,10 +256,8 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         Some(index) => index,
         None => character.fields().number("firstMsgIndex", budget)?.unwrap_or(-1.0),
     };
-    let messages = if input.history.is_some() { Vec::new() } else {
-        conversation.get("message", budget)?.unwrap_or(&Value::Undefined).stored_list()
-            .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?
-    };
+    let messages = conversation.get("message", budget)?.unwrap_or(&Value::Undefined).stored_list()
+        .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?;
     let alternate_greetings = character.alternate_greetings(budget)?.iter()
         .map(|greeting| optional(Some(greeting), budget).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
     let lorebook = |value: Option<&Value>| if lore { assets(input, value, lists, budget).map(Option::unwrap_or_default) } else { Ok(AssetEntries::default()) };
@@ -287,7 +285,6 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
             messages,
-            history_source: input.history.clone(),
             local_lore: lorebook(conversation.get("localLore", budget)?)?,
             window_start: input.history_start,
         },

@@ -1625,7 +1625,6 @@ fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, view: Re
     root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let mut snapshot = PreparationSnapshot {
         assets,
-        scratch_root: Some(super::prepared_history::ScratchRoot::new(store.repository_root())),
         history: StoredHistory { revision: view.revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None, lua_history: None },
         hypa_v3_window: None, root, preset: stored.value, mode: SendMode::Ordinary, streaming: None, defer_streaming_display: None,
         selected_preset_id: Some(preset.to_owned()), host: Some(host), record_units: None,

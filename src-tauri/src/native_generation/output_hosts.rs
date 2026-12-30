@@ -128,8 +128,7 @@ impl OutputHosts {
         let writes = effects().filter(|effect| stored_at_once(effect) && !matches!(effect, Effect::ChatVariable { .. }))
             .map(|effect| effect.copy(budget)).collect::<Result<_, _>>()?;
         let view = RequestView { writes, in_trigger: true,
-            records: Some(ViewRecords::Reply { character: copy(stage.character(), budget)?,
-                    conversation: copy(stage.conversation(), budget)?, history_source: stage.history(budget)? }) };
+            records: Some(ViewRecords::Reply { character: copy(stage.character(), budget)?, conversation: copy(stage.conversation(), budget)? }) };
         plan.capture_conversation(snapshot, &Draws::Fresh, view, budget).map_err(|_| config())?;
         let page = services.page.filter(|_| plan.uses_plugin_port());
         let mut config = AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?;

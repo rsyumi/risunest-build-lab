@@ -1,7 +1,7 @@
 //! Writes a send planned on the conversation it read, placed in the conversation as it is now.
 
 use super::*;
-use crate::native_generation::preparation_effects::{PreparedMemory, PreparedMessages, PreparedRange};
+use crate::native_generation::preparation_effects::{PreparedMemory, PreparedMessages};
 use serde_json::Map;
 
 /// A message the edits leave. `base` counts the replaced messages. When that message is not found now, its edits are left
@@ -23,51 +23,20 @@ pub(super) struct PlannedRange<'a> {
     pub(super) written: Option<usize>,
 }
 
-pub(super) struct WriteRange {
+pub(super) struct PlacedRows {
     pub(super) start: i64,
     pub(super) delete_count: i64,
     pub(super) rows: Vec<Value>,
-    /// A protected row in this replacement, even when its fields are unchanged.
-    pub(super) written: Option<usize>,
+    /// Where each planned row then is. `None` for a message that is gone.
+    pub(super) positions: Vec<Option<i64>>,
+    /// Where the message before the edits is.
+    pub(super) before: Option<i64>,
 }
 
-impl WriteRange {
-    pub(super) fn mutation(self, target: &Target) -> ConversationMutation {
-        ConversationMutation::ReplaceRange { character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-            start: self.start, delete_count: self.delete_count, messages: self.rows, conversation: None, configured_index: None, patch: None }
-    }
-}
-
-pub(super) struct Positions {
-    pub(super) count: i64,
-    pub(super) moved: Option<i64>,
-    pub(super) written: Option<i64>,
-}
-
-/// Each replacement is relative to the same original revision. Write from the end so none shifts a later write.
-pub(super) fn positions(ranges: &mut [WriteRange], total: i64, tracked: i64) -> StoreResult<Positions> {
-    let refused = || invalid("output-edits");
-    ranges.sort_by_key(|range| range.start);
-    let mut end = 0;
-    let mut count = total;
-    let mut moved = Some(tracked);
-    let mut written = None;
-    for range in ranges.iter() {
-        if range.start < end || range.delete_count < 0 || range.start > total - range.delete_count {
-            return Err(refused());
-        }
-        end = range.start + range.delete_count;
-        let inserted = i64::try_from(range.rows.len()).map_err(|_| refused())?;
-        if let Some(at) = range.written {
-            if at >= range.rows.len() || written.is_some() { return Err(refused()); }
-            written = Some(range.start + (count - total) + at as i64);
-        }
-        let delta = inserted - range.delete_count;
-        count = count.checked_add(delta).ok_or_else(refused)?;
-        if tracked >= range.start { moved = moved.filter(|_| tracked >= end).and_then(|index| index.checked_add(delta)); }
-    }
-    ranges.reverse();
-    Ok(Positions { count, moved, written })
+impl PlacedRows {
+    pub(super) fn added(&self) -> i64 { self.rows.len() as i64 - self.delete_count }
+    /// Where a message outside the written range then is.
+    pub(super) fn moved(&self, index: i64) -> i64 { if index < self.start { index } else { index + self.added() } }
 }
 
 pub(super) fn message_id(row: &Value) -> Option<&str> { row["chatId"].as_str().filter(|id| !id.is_empty()) }
@@ -86,7 +55,7 @@ fn stored_rows(db: &Connection, target: &Target, start: i64, end: i64) -> StoreR
     Ok(stored)
 }
 
-fn planned(edits: &PreparedRange) -> Vec<PlannedRow<'_>> {
+fn planned(edits: &PreparedMessages) -> Vec<PlannedRow<'_>> {
     edits.rows.iter().zip(&edits.origins).map(|(row, base)| match base.and_then(|base| Some((base, edits.base[base].as_object()?, row.as_object()?))) {
         Some((base, old, new)) => PlannedRow::Kept { base,
             set: new.iter().filter(|(field, value)| old.get(*field) != Some(*value)).collect(),
@@ -97,7 +66,7 @@ fn planned(edits: &PreparedRange) -> Vec<PlannedRow<'_>> {
 
 /// A message of another writer stays behind the message it follows, after what the edits add there. Messages the edits
 /// leave in their order stay in the order they are in now.
-pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &PlannedRange<'_>) -> StoreResult<(Vec<WriteRange>, Option<i64>)> {
+pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &PlannedRange<'_>) -> StoreResult<PlacedRows> {
     let find = |id: Option<&str>| match id.filter(|id| !id.is_empty()) { Some(id) => reroll::output_position(db, target, id), None => Ok(None) };
     let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
     for id in planned.base.iter().flatten() { *ids.entry(*id).or_default() += 1; }
@@ -107,65 +76,12 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
     let first = before.map(|index| index + 1).into_iter().chain(base.iter().flatten().copied()).min()
         .unwrap_or(if at_end { total } else { planned.start.min(total) });
     let end = base.iter().flatten().max().map_or(first, |last| last + 1).max(first);
-    let kept: Vec<(usize, usize, i64)> = planned.rows.iter().enumerate().filter_map(|(at, row)| match row {
+    let stored = stored_rows(db, target, first, end)?;
+    let mut kept: Vec<(usize, usize, i64)> = planned.rows.iter().enumerate().filter_map(|(at, row)| match row {
         PlannedRow::Kept { base: from, .. } => Some((at, *from, base[*from]?)),
         PlannedRow::New { .. } => None,
     }).collect();
-    if kept.is_sorted_by_key(|(_, from, _)| *from) {
-        // The retained rows stay at their current positions. A deletion needs only its ID,
-        // and a foreign insertion between two edits need never enter this commit.
-        let mut changes = BTreeMap::<i64, WriteRange>::new();
-        let point = |start| WriteRange { start, delete_count: 0, rows: Vec::new(), written: None };
-        for &index in base.iter().flatten() {
-            changes.entry(index).or_insert_with(|| point(index)).delete_count = 1;
-        }
-        let mut next = first;
-        for (at, row) in planned.rows.iter().enumerate() {
-            let (index, mut value) = match row {
-                PlannedRow::Kept { base: from, set, removed } => {
-                    let Some(index) = base[*from] else { continue };
-                    next = index + 1;
-                    if set.is_empty() && removed.is_empty() && planned.written != Some(at) {
-                        changes.get_mut(&index).unwrap().delete_count = 0;
-                        continue;
-                    }
-                    let mut stored = stored_rows(db, target, index, index + 1)?.pop().ok_or_else(|| invalid("history-gap"))?;
-                    if let Some(fields) = stored.as_object_mut() {
-                        for field in removed { partial_rows::remove_field(fields, field); }
-                        for (field, value) in set { fields.insert((*field).clone(), (*value).clone()); }
-                        move_partial_row(fields, |_| None);
-                    }
-                    (index, stored)
-                }
-                PlannedRow::New { row, base: from } => {
-                    let now = match from {
-                        Some(from) => match base[*from] { Some(index) => Some(index), None => continue },
-                        None => find(message_id(row))?,
-                    };
-                    let mut value = (*row).clone();
-                    if let Some(fields) = value.as_object_mut() {
-                        move_partial_row(fields, |_| now.and_then(|index| usize::try_from(index).ok()));
-                    }
-                    (next, value)
-                }
-            };
-            complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, std::slice::from_mut(&mut value))?;
-            let write = changes.entry(index).or_insert_with(|| point(index));
-            if planned.written == Some(at) { write.written = Some(write.rows.len()); }
-            write.rows.push(value);
-        }
-        let mut ranges: Vec<WriteRange> = Vec::new();
-        for write in changes.into_values().filter(|range| range.delete_count != 0 || !range.rows.is_empty()) {
-            if let Some(last) = ranges.last_mut().filter(|last| last.start + last.delete_count == write.start) {
-                if let Some(at) = write.written { last.written = Some(last.rows.len() + at); }
-                last.delete_count += write.delete_count;
-                last.rows.extend(write.rows);
-            } else { ranges.push(write); }
-        }
-        return Ok((ranges, before));
-    }
-    // Full-list replacement that deliberately reorders stored rows.
-    let stored = stored_rows(db, target, first, end)?;
+    if kept.is_sorted_by_key(|(_, from, _)| *from) { kept.sort_by_key(|(.., position)| *position); }
 
     // What follows each kept message, by its position. Those before the first one follow `None`.
     let mut inserted: BTreeMap<Option<i64>, Vec<usize>> = BTreeMap::new();
@@ -217,16 +133,15 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
     let mut suffix = rows[prefix..].iter().rev().zip(stored[prefix..].iter().rev()).take_while(|(new, old)| new == old).count();
     if let Some(written) = written { suffix = suffix.min(rows.len() - written - 1); }
     let index = |at: usize| first + at as i64;
+    let positions = places.into_iter().map(|at| at.map(index)).collect();
     rows.truncate(rows.len() - suffix);
     rows.drain(..prefix);
-    let write = WriteRange { start: index(prefix), delete_count: (stored.len() - prefix - suffix) as i64,
-        rows, written: written.map(|at| at - prefix) };
-    Ok((vec![write], before))
+    Ok(PlacedRows { start: index(prefix), delete_count: (stored.len() - prefix - suffix) as i64, rows, positions, before })
 }
 
 /// The stored rows a preparation's or a reply's edits replace.
 pub(super) struct MessageEdits {
-    pub(super) ranges: Vec<ConversationMutation>,
+    pub(super) range: Option<ConversationMutation>,
     /// How many messages the conversation then has, without a stored reply.
     pub(super) count: i64,
     /// The ID of the last message the edits leave.
@@ -240,89 +155,70 @@ pub(super) struct MessageEdits {
 pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVariablePlan, edits: &PreparedMessages, count: i64)
     -> StoreResult<Option<MessageEdits>> {
     let target = &record.target;
-    let refused = || invalid("variable-plan");
-    let integer = |value: usize| i64::try_from(value).map_err(|_| refused());
-    let base_count = integer(edits.base_count)?;
-    if edits.ranges.is_empty() || record.joined.is_none() && base_count != count { return Err(refused()); }
-    let mut ranges = Vec::new();
-    let mut end = 0;
-    let mut remaining = base_count;
-    let preparation = record.preparation.as_ref();
-    let mut tail = preparation.and_then(|value| value.tail_id.clone());
-    let mut rows = preparation.and_then(|value| value.reroll_rows.clone());
-    let anchored = preparation.is_some_and(|value| value.mode.is_continue() || value.reroll_attempt.is_some());
-    let mut before_tail = None;
-    for change in &edits.ranges {
-        let (start, delete_count) = (integer(change.start)?, integer(change.base.len())?);
-        if start < end || start > base_count - delete_count || change.origins.len() != change.rows.len()
-            || change.origins.iter().flatten().any(|base| *base >= change.base.len()) { return Err(refused()); }
-        end = start + delete_count;
-        let written = integer(change.rows.len())?;
-        let behind = base_count - end;
-        let at_end = behind == 0;
-        if preparation.is_some_and(|value| value.reroll_attempt.is_some()) && (at_end || rows.is_some()) {
-            let anchor = rows.as_ref().map(|rows| &rows.anchor).or(tail.as_ref());
-            rows = anchor.and_then(|anchor| {
-                let known = rows.as_ref().map_or(0, |rows| rows.count);
-                let is_anchor = |row: &Value| message_id(row) == Some(anchor.as_str());
-                let count = match change.rows.iter().position(is_anchor) {
-                    Some(at) => written - at as i64 - 1 + behind,
-                    None if change.base.iter().any(is_anchor) => return None,
-                    None if behind > known => known,
-                    None => (known - delete_count).max(0) + written,
-                };
-                Some(RerollRows { anchor: anchor.clone(), count })
-            });
-        }
-        if at_end {
-            tail = change.rows.last().map_or(change.before.as_deref(), message_id)
-                .filter(|id| anchored && id.len() <= 512).map(str::to_owned);
-        }
-        remaining = remaining.checked_add(written - delete_count).ok_or_else(refused)?;
-        if record.joined.is_none() {
-            let mut messages = change.rows.clone();
-            complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, &mut messages)?;
-            let Some(messages) = patched(db, target, plan, start, messages)? else { return Ok(None) };
-            ranges.push(WriteRange { start, delete_count, rows: messages, written: None });
-        } else {
-            let (placed, before) = place(db, target, record.fence.count, &PlannedRange { start, count: base_count,
-                before: change.before.as_deref(), base: change.base.iter().map(message_id).collect(), rows: planned(change),
-                written: change.rows.len().checked_sub(1).filter(|_| at_end) })?;
-            if at_end { before_tail = before; }
-            ranges.extend(placed);
-        }
+    let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
+    let (start, delete_count, base_count) = (integer(edits.start)?, integer(edits.base.len())?, integer(edits.base_count)?);
+    if start + delete_count > base_count || edits.origins.len() != edits.rows.len()
+        || edits.origins.iter().flatten().any(|base| *base >= edits.base.len()) { return Err(invalid("variable-plan")); }
+    let range = |start, delete_count, messages| ConversationMutation::ReplaceRange { character_id: target.character_id.clone(),
+        conversation_id: target.conversation_id.clone(), start, delete_count, messages, conversation: None, configured_index: None, patch: None };
+    let at_end = start + delete_count == base_count;
+    let stored_tail = record.preparation.as_ref().and_then(|preparation| preparation.tail_id.clone());
+    let rows = record.preparation.as_ref().filter(|preparation| preparation.reroll_attempt.is_some() && (at_end || preparation.reroll_rows.is_some()))
+        .and_then(|preparation| {
+            // A start trigger that waited can have found messages behind the anchor.
+            let (anchor, known) = match &preparation.reroll_rows {
+                Some(rows) => (rows.anchor.as_str(), rows.count),
+                None => (preparation.tail_id.as_deref()?, 0),
+            };
+            let is_anchor = |row: &Value| message_id(row) == Some(anchor);
+            let (written, behind) = (i64::try_from(edits.rows.len()).ok()?, base_count - start - delete_count);
+            let count = match edits.rows.iter().position(is_anchor) {
+                Some(at) => written - i64::try_from(at).ok()? - 1 + behind,
+                None if edits.base.iter().any(is_anchor) => return None,
+                None if behind > known => known,
+                None => (known - delete_count).max(0) + written,
+            };
+            Some(RerollRows { anchor: anchor.to_owned(), count })
+        });
+    // Only a Continue and a reroll find their place by the last message.
+    let anchored = record.preparation.as_ref().is_some_and(|value| value.mode.is_continue() || value.reroll_attempt.is_some());
+    let tail = if at_end {
+        edits.rows.last().map_or(edits.before.as_deref(), message_id).filter(|id| anchored && id.len() <= 512).map(str::to_owned)
+    } else { stored_tail };
+    if record.joined.is_none() {
+        if base_count != count { return Err(invalid("variable-plan")); }
+        let mut messages = edits.rows.clone();
+        complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, &mut messages)?;
+        let Some(messages) = patched(db, target, plan, start, messages)? else { return Ok(None) };
+        return Ok(Some(MessageEdits { range: Some(range(start, delete_count, messages)), count: integer(edits.count())?, tail, rows, joined: None }));
     }
-    let tracked = if continues(record) && end == base_count && edits.ranges.last().is_some_and(|range| range.rows.is_empty()) {
-        before_tail.unwrap_or(0)
-    } else { output_index(record) };
-    let placed = positions(&mut ranges, record.fence.count, tracked)?;
-    let count = count.checked_add(placed.count - record.fence.count).ok_or_else(refused)?;
-    let joined = if record.joined.is_none() {
-        if count != remaining { return Err(refused()); }
-        None
-    } else {
-        let index = if !continues(record) && record.stream_place.is_none() { count }
-            else if continues(record) && end == base_count && edits.ranges.last().is_some_and(|range| !range.rows.is_empty()) {
-                let Some(index) = placed.written else { return Ok(None) };
-                index
-            } else { placed.moved.unwrap_or(tracked.min(count)) };
-        Some(Joined { index, count })
-    };
-    let ranges = ranges.into_iter().map(|range| range.mutation(target)).collect();
-    Ok(Some(MessageEdits { ranges, count, tail, rows, joined }))
+    let placed = place(db, target, record.fence.count, &PlannedRange { start, count: base_count, before: edits.before.as_deref(),
+        base: edits.base.iter().map(message_id).collect(), rows: planned(edits), written: edits.rows.len().checked_sub(1).filter(|_| at_end) })?;
+    let count = count + placed.added();
+    // A Continue takes the last message its script left.
+    let index = if !continues(record) && record.stream_place.is_none() { count }
+        else if !at_end || !continues(record) { placed.moved(output_index(record)) }
+        else {
+            match placed.positions.last() {
+                Some(Some(index)) => *index,
+                Some(None) => return Ok(None),
+                None => placed.before.unwrap_or(0),
+            }
+        };
+    let joined = Joined { index, count };
+    let written = placed.delete_count != 0 || !placed.rows.is_empty();
+    Ok(Some(MessageEdits { range: written.then(|| range(placed.start, placed.delete_count, placed.rows)), count, tail, rows, joined: Some(joined) }))
 }
 
 // A plugin may refresh a whole selected candidate, including a snapshot of a row outside the history window. Reuse the
 // committed rows only where SetData will write over them. The commit's expected revision guards the read.
 fn patched(db: &Connection, target: &Target, plan: &PreparedVariablePlan, start: i64, mut messages: Vec<Value>) -> StoreResult<Option<Vec<Value>>> {
-    let indices: Vec<_> = plan.patched_rows.iter().copied().filter(|&index| (index as i64 - start) >= 0
-        && ((index as i64 - start) as usize) < messages.len()).collect();
-    if indices.is_empty() { return Ok(Some(messages)); }
+    if plan.patched_rows.is_empty() { return Ok(Some(messages)); }
     let mut read = db.prepare_cached(
         "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
          AND message_index IN (SELECT value FROM json_each(?4))")?;
     let mut rows = read.query(params![target.library_identity, target.character_id, target.conversation_id,
-        serde_json::to_string(&indices)?])?;
+        serde_json::to_string(&plan.patched_rows)?])?;
     let mut restored = 0;
     while let Some(row) = rows.next()? {
         let index: i64 = row.get(0)?;
@@ -334,7 +230,7 @@ fn patched(db: &Connection, target: &Target, plan: &PreparedVariablePlan, start:
         if let Some(data) = data { outgoing["data"] = data; }
         restored += 1;
     }
-    Ok((restored == indices.len()).then_some(messages))
+    Ok((restored == plan.patched_rows.len()).then_some(messages))
 }
 
 /// The entries the chat reply wrote to the memory graph and those a model call of its scripts wrote meanwhile. `None` when

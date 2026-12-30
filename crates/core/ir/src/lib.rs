@@ -4,7 +4,6 @@ pub mod budget;
 pub mod chat;
 pub mod chat_ml;
 pub mod clock;
-pub mod history;
 pub mod json;
 pub mod num;
 pub mod ordering;

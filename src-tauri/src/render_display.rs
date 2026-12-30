@@ -295,6 +295,8 @@ pub enum RenderDisplayReply {
         history: Option<CurrentHistory>,
         /// `Date.now()` when the view asked for the row.
         requested_at: Option<f64>,
+        #[serde(default)]
+        inline_images: bool,
     },
     ScriptReply { value: WireScriptReply },
     Scripts { text: Option<WireText> },
@@ -435,6 +437,7 @@ fn wire_step(step: &DisplayStep) -> WireStep {
 pub enum RenderDisplayResponse {
     Prepared { text: WireText, #[serde(flatten)] reads: WireReads },
     Step { session: Option<u32>, step: WireStep },
+    Continued { script: WireScriptStep, response: Box<RenderDisplayResponse> },
     Declined { declined: &'static str },
     Failed { failed: &'static str },
 }
@@ -472,7 +475,7 @@ enum Scripts {
     Stored { records: Box<DisplayRecords>, row: DisplayRow, input: Option<Text> },
     /// `delivered` is the text of a live reply as the page got it. An answer without a text means that one, also after
     /// the pass has edited the row.
-    Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: Option<Text> },
+    Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: Option<Text>, inline_images: bool },
 }
 
 /// What a row whose history Rust reads needs to run its own listeners.
@@ -549,11 +552,17 @@ impl Entry {
         self.answer(reply, &mut stored).map_err(|error| read_failure(stored.as_ref(), error))
     }
 
+    fn render_script(&mut self, text: &WireText) -> Result<WireStep, StageError> {
+        let reply = DisplayReply::Scripts(text.text(&self.budget)?);
+        let step = self.session.as_mut().ok_or_else(wrong_reply)?.resume(reply, &self.budget)?;
+        self.advance(step)
+    }
+
     fn answer(&mut self, reply: RenderDisplayReply, conversation: &mut Option<Arc<StoredConversation>>) -> Result<WireStep, StageError> {
         let session = self.session.as_mut().ok_or_else(wrong_reply)?;
         let budget = &self.budget;
         let step = match reply {
-            RenderDisplayReply::RunScripts { live, host, scripts, previous_id, scriptstate, history, requested_at } => {
+            RenderDisplayReply::RunScripts { live, host, scripts, previous_id, scriptstate, history, requested_at, inline_images } => {
                 if !matches!(self.scripts, Scripts::Stored { input: Some(_), .. }) { return Err(wrong_reply()); }
                 if history.is_some() && !(live && self.native.is_some()) { return Err(wrong_reply()); }
                 let Scripts::Stored { mut records, row, input: Some(text) } = std::mem::replace(&mut self.scripts, Scripts::Page)
@@ -592,7 +601,7 @@ impl Entry {
                 }
                 let mut pass = Box::new(pass);
                 let step = pass.start(row.row(), &text, budget)?;
-                self.scripts = Scripts::Native { pass, awaiting_host: false, delivered };
+                self.scripts = Scripts::Native { pass, awaiting_host: false, delivered, inline_images };
                 step
             }
             RenderDisplayReply::ScriptReply { value } => {
@@ -891,7 +900,24 @@ impl RenderDisplaySessions {
             Err(response) => return response,
         };
         let result = entry.resume(reply);
-        self.finish(run, entry, result)
+        // The page needs the writes and reads, but a large picture can go straight into the Markdown pass.
+        // Preserve the scripted source for recovery if another host step or a failure intervenes.
+        let mut script = match result {
+            Ok(WireStep::ScriptStep { value }) if matches!(entry.scripts, Scripts::Native { inline_images: true, .. }) => value,
+            other => return self.finish(run, entry, other),
+        };
+        let source = match &script {
+            WireScriptStep::Done { text: Some(text @ WireText::Text(source)), dynamic_assets: false, .. }
+                if source.len() >= 4096 && source.contains("data:image/") => text,
+            _ => return self.finish(run, entry, Ok(WireStep::ScriptStep { value: script })),
+        };
+        let stored = entry.stored();
+        let next = entry.render_script(source).map_err(|error| read_failure(stored.as_ref(), error));
+        let response = self.finish(run, entry, next);
+        if matches!(&response, RenderDisplayResponse::Step { step: WireStep::Done { registrations, .. }, .. } if registrations.is_empty()) {
+            if let WireScriptStep::Done { text, .. } = &mut script { *text = None; }
+        }
+        RenderDisplayResponse::Continued { script, response: Box::new(response) }
     }
 
     /// Takes a waiting session out of the map while a resume runs it. A session that does not fit beside the

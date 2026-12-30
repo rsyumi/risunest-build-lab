@@ -4281,10 +4281,10 @@ describe('ordinary native Send', () => {
         vi.mocked(h.runtime.store.commit).mockRestore?.()
     })
 
-    it.each((['its own save', 'the input stage', 'the reservation'] as const).flatMap(place =>
+    it.each((['the save in front of it', 'the input stage', 'the input stage with a script', 'the reservation'] as const).flatMap(place =>
         (['the store is free', 'Stop', 'the limit'] as const).map(until => ({ place, until }))),
     )('keeps one question of a press while $place is refused, until $until', async ({ place, until }) => {
-        const h = await fixture({ messageCount: 2, ...(place === 'the input stage' && {
+        const h = await fixture({ messageCount: 2, ...(place === 'the input stage with a script' && {
             customscript: [{ comment: '', in: 'never written', out: '', type: 'editinput', ableFlag: false }] }) })
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
         const { doingChat } = await import('./generationState')
@@ -4302,10 +4302,12 @@ describe('ordinary native Send', () => {
         }
         let refusing = true
         let tries = 0
+        const composed: string[] = []
         const elapsed = vi.spyOn(performance, 'now')
         const refuse = () => {
             if (!refusing) return
             tries++
+            composed.push(field().value)
             if (tries === 3) {
                 if (until === 'the store is free') refusing = false
                 if (until === 'Stop') screen.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
@@ -4315,17 +4317,20 @@ describe('ordinary native Send', () => {
                     elapsed.mockImplementation(() => late)
                 }
             }
-            throw place === 'its own save' ? libraryLocked() : admissionBusy()
+            throw place === 'the save in front of it' ? libraryLocked() : admissionBusy()
         }
-        if (place === 'its own save') {
-            const store = h.runtime.store.commit.bind(h.runtime.store)
-            vi.spyOn(h.runtime.store, 'commit').mockImplementation(async input => { refuse(); return store(input) })
-        } else if (place === 'the input stage') h.options.onInput = refuse
-        else h.options.onReserve = refuse
         const question = 'Synthetic question beside a writer'
         await type(question)
+        if (place === 'the save in front of it') {
+            const store = h.runtime.store.commit.bind(h.runtime.store)
+            vi.spyOn(h.runtime.store, 'commit').mockImplementation(async input => { refuse(); return store(input) })
+            h.database.globalNote = 'Edited before the question'
+            h.runtime.markPersistentDataDirty(1)
+        } else if (place === 'the reservation') h.options.onReserve = refuse
+        else h.options.onInput = refuse
         screen.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
-        const kept = place === 'the input stage' && until !== 'the store is free'
+        // The question leaves the composer once it is stored, which only the reservation comes after.
+        const kept = place !== 'the reservation' && until !== 'the store is free'
         if (!kept) {
             await vi.waitFor(() => expect(field().value).toBe(''))
             await type('Synthetic text typed while it waits')
@@ -4338,15 +4343,17 @@ describe('ordinary native Send', () => {
         elapsed.mockRestore()
         refusing = false
         expect(tries).toBe(3)
+        if (place !== 'the reservation') expect(composed).toEqual([question, question, question])
+        // A plain question is appended as it is, and one that a script can change goes through the whole stage.
+        if (place === 'the input stage') expect(h.inputRequests[0].phase).toBe('append')
+        if (place === 'the input stage with a script') expect(h.inputRequests[0].phase).toBeUndefined()
         expect(get(alerts)).toMatchObject(until === 'the limit'
             ? { type: 'error', msg: language.risuNest.nativeGeneration.storeBusy } : { type: 'none' })
         expect(field().value).toBe(kept ? question : 'Synthetic text typed while it waits')
         const stored = async () => (await h.current.raw.readConversation(characterId, conversationId))!.value.message.slice(2)
-        if (!kept) {
-            await h.runtime.flushPendingDataLocally('test-question')
-            expect((await stored()).map(row => [row.role, row.data])).toEqual([['user', question],
-                ...until === 'the store is free' ? [['char', 'Synthetic native reply']] : []])
-        }
+        if (!kept) await h.runtime.flushPendingDataLocally('test-question')
+        expect((await stored()).map(row => [row.role, row.data])).toEqual([...kept ? [] : [['user', question]],
+            ...until === 'the store is free' ? [['char', 'Synthetic native reply']] : []])
         if (until === 'the store is free') return
         // The next press asks for the reply. The question is not typed again.
         alerts.set({ type: 'none', msg: '' })
@@ -4358,6 +4365,7 @@ describe('ordinary native Send', () => {
         await vi.waitFor(() => expect(get(doingChat)).toBe(false))
         expect((await stored()).map(row => [row.role, row.data])).toEqual([['user', question], ['char', 'Synthetic native reply']])
         expect(new Set((await stored()).map(row => row.chatId)).size).toBe(2)
+        expect(field().value).toBe('')
     })
 
     it.each((['complete', 'limited', 'windowed'] as const).flatMap(history => (['ordinary', 'continue'] as const).map(intent => ({ history, intent }))),
@@ -6212,7 +6220,7 @@ describe('ordinary native Send', () => {
             { kind: mode === 'continue' ? 'continue' : 'ordinary' },
         ])
         expect(rerollPhaseAtReservation).toBe(mode === 'reroll' ? 'generating' : undefined)
-        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_reserve_ollama'])
+        expect(h.commands).toEqual([...composer ? ['native_script_input'] : [], 'native_generation_host_init', 'native_generation_reserve_ollama'])
         const output = await h.lastStoredMessage()
         if (mode === 'continue') {
             expect(countsAtReservation).not.toContain('Synthetic interaction row 1')

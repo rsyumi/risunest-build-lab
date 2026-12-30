@@ -11,7 +11,6 @@ use risunest_ir::num::units_to_number;
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget as StageBudget, Charge, Text, Value};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
-use risunest_records::history::History;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -197,7 +196,6 @@ pub(super) struct Host {
     clock: Arc<dyn Clock + Send + Sync>,
     call: Arc<Invocation>,
     history: Option<Arc<Access>>,
-    pub(super) logical: Option<Arc<History>>,
     note: Option<Arc<Note>>,
     written: Written,
     pub(super) variable_observer: Option<Arc<dyn Fn(Option<&[u16]>) + Send + Sync>>,
@@ -311,7 +309,6 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
     let mut variables = HashMap::new();
     let mut unreadable = HashSet::new();
     let mut defaults = HashMap::new();
-    let mut logical = None;
     let character = match character {
         None => None,
         Some(c) => {
@@ -324,7 +321,6 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
                 defaults.entry(key).or_insert(value);
             }
             variables = c.chat.variables;
-            logical = c.chat.history_source.map(|source| Arc::new(History::new(source)));
             unreadable = c.chat.unreadable_variables;
             let mut hash_word = c.id;
             hash_word.extend(c.chat.id.unwrap_or_default());
@@ -340,7 +336,7 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
                 first_message_index: c.chat.first_message_index,
                 note: note_text(c.chat.note.as_ref()),
                 hash_word,
-                rows: if logical.is_some() { Vec::new() } else { c.chat.messages.iter().map(row).collect() },
+                rows: c.chat.messages.iter().map(row).collect(),
                 window_start: c.chat.window_start,
                 global_lore: c.global_lore.into(),
                 local_lore: c.chat.local_lore.into(),
@@ -375,7 +371,6 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
         clock,
         call: Arc::default(),
         history: None,
-        logical,
         note: None,
         written: Written::default(),
         variable_observer: None,
@@ -586,13 +581,6 @@ fn set_edited_row(host: &mut Host, index: f64, update: impl FnOnce(&Row) -> Resu
 // An assigned value that is not an array leaves an empty history.
 pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageBudget) -> Result<(), StageError> {
     budget.check()?;
-    if let Some(history) = &mut host.logical {
-        if let Some(unique) = Arc::get_mut(history) { return unique.apply(edit, budget); }
-        let mut fork = history.fork(budget)?;
-        fork.apply(edit, budget)?;
-        *history = Arc::new(fork);
-        return Ok(());
-    }
     if let MessageEdit::SetData { index, data } = edit {
         if set_edited_row(host, *index, |row| edited_row(row, data, budget))? { return Ok(()); }
     } else if let MessageEdit::SetId { index, chat_id } = edit {

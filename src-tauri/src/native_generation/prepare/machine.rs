@@ -402,7 +402,6 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
     let build = || -> Result<(PromptMachine, bool, Option<LuaSeed>), StageError> {
         let counter = profile::snapshot_counter(snapshot, budget).map_err(provider_error)?;
         let google = profile::google_count(snapshot, db, budget).map_err(provider_error)?.map(Arc::new);
-        let reuse_counts = google.is_none() && matches!(&counter, GenerationCounter::Tiktoken(_) | GenerationCounter::PluginMissing);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
         let accounting = chat_accounting(&settings, snapshot.host.as_ref(), budget)?;
@@ -421,7 +420,6 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let entries = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
-        let plain_scripts = entries.is_empty() && !snapshot.host.as_ref().is_some_and(|host| host.has_edit_process());
         let mut scripts = RouteScripts::new(&entries, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let limits = emotions.limits.clone();
         if !entries.is_empty() { scripts.set_process_emotions(emotions); }
@@ -436,7 +434,6 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh, Some(limits));
         let prompt_tokens = tokens();
-        let paged = !super::memory::active(snapshot, db) || (memory.is_none() && super::memory::hypa_v3_active(snapshot, db));
         let memory = match memory {
             Some(stage) => stage,
             None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,
@@ -445,13 +442,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         trace.bias_counter = Some(counter);
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             additional, memory, tokens: Box::new(prompt_tokens) };
-        let mut machine = PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules);
-        if paged {
-            if let Some(root) = &snapshot.scratch_root {
-                machine = machine.with_prepared_history(root.writer(budget)?, reuse_counts, plain_scripts);
-            }
-        }
-        Ok((machine, accounting.inlay_images, lua_seed))
+        Ok((PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules), accounting.inlay_images, lua_seed))
     };
     match build() {
         Ok((machine, image_input, lua_seed)) => Ok(MachineCore { machine, image_input, trace, module_lua: Arc::new(module_lua), lua_seed }),

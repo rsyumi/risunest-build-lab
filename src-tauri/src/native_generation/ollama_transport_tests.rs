@@ -413,7 +413,6 @@ pub(super) mod generation {
         let prepared = prepare_ollama(&PreparationSnapshot { assets: Default::default(), history: StoredHistory { lua_history: None, window: None, revision: 1, character: text["character"].clone(),
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
             root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), host: None,
-            scratch_root: None,
             hypa_v3_window: None,
             mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }).unwrap();
         assert!(!prepared.messages.is_empty());

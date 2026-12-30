@@ -54,7 +54,6 @@ pub(crate) struct PreparedHypaV3Window {
 #[derive(Debug, Clone)]
 pub(crate) struct PreparationSnapshot {
     pub assets: crate::asset_lists::SendAssets,
-    pub scratch_root: Option<super::prepared_history::ScratchRoot>,
     pub history: StoredHistory,
     /// Whole-chat memo membership from the metadata view used to select a HypaV3 suffix.
     pub hypa_v3_window: Option<PreparedHypaV3Window>,
