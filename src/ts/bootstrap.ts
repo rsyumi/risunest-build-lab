@@ -15,9 +15,7 @@ import { get } from "svelte/store";
 import { setDatabase, getDatabase, type Database } from "./storage/database.svelte";
 import { getStartupExclusions, loadDeviceSettings } from "./storage/deviceSettings";
 import { recordNativeLogError, setNativeLogFileEnabled } from "./nativeLog";
-import { applyLuaMemoryLimit } from "./nativeLuaMemory";
 import { generationDiagnostics, type StoreOperationTrace } from './generationDiagnostics'
-import { createNativeGenerationPort } from './storage/nativeGeneration'
 import { registerRuntimeErrorHandlers } from "./runtimeErrors";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, LoadingStatusState, bootFailure } from "./stores.svelte";
@@ -57,7 +55,7 @@ import {
 import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from "./platform";
 import { mobileDeferredHoldsSettled } from "./mobileBackgroundTask";
 import { installAndroidKeepRunning } from "./androidGenerationKeepAlive";
-import { nativeGenerationReleased, setGenerationBackground } from "./process/generationState";
+import { setGenerationBackground } from "./process/generationState";
 import { beginGenerationBackground } from "./process/generationBackground";
 import { registerModelDynamic } from "./model/modellist";
 import {
@@ -171,9 +169,6 @@ import {
     type RetainableReplacementFence,
 } from './storage/retainableReplacementFence'
 
-/** A cancelled send stores its end first, which takes seconds on a slow device. Past this it is stuck. */
-const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 10_000
-const NATIVE_GENERATION_EXIT_END_MILLIS = 5_000
 const appWindow = isTauri ? getCurrentWebviewWindow() : null
 let disposeLifecycleCommitListeners: (() => void) | undefined
 let disposeMacosLifecycle: (() => void) | undefined
@@ -310,11 +305,6 @@ export async function loadData() {
         // A restore or a received change later in this run must not start the plugins either.
         if (pluginsExcludedAtStart) keepPluginsOffForThisStart()
         if (isTauri) {
-            try {
-                await applyLuaMemoryLimit(deviceSettings.luaMemoryLimitMiB)
-            } catch (error) {
-                console.error('Could not apply the Lua memory limit', error)
-            }
             stage = 'native-log'
             try {
                 await setNativeLogFileEnabled(deviceSettings.nativeFileLogEnabled)
@@ -340,16 +330,6 @@ export async function loadData() {
         if (recoveredNativeFileJobs.libraryRestoreCommitted) holdServerSyncAfterRestore()
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
-        // Loading the working set can take over a generation native still runs, which needs the hold too.
-        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
-        configurePersistentDataRuntime({
-            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
-                const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
-                if (!signal.aborted) serveNativeMcpPage()
-                const { handoffNativePluginHost } = await import('./process/nativePluginHost')
-                await handoffNativePluginHost(ticket, signal, onProviderStart)
-            }, alertError) : null,
-        })
         const runtime = getPersistentDataRuntime()
         const { flush: flushLifecycle, flushForLifecycle } = createLifecycleFlush({
             runtime,
@@ -543,7 +523,7 @@ export async function loadData() {
                 : undefined,
             conflict: {
                 resolve: async ({ remote, syncedAt }) => {
-                    const lease = await runtime.store.acquireCurrentRevision()
+                    const lease = await runtime.store.acquireRevision(runtime.revision)
                     const summary = await withPersistentRevisionLease(
                         lease,
                         (reader) => summarizePinnedSyncConflict(reader, remote),
@@ -751,13 +731,8 @@ export async function loadData() {
         let heldExitRevision: number | undefined
         let heldExitFence: RetainableReplacementFence | undefined
         let selectedExitDrain: SyncExitDrainAdapter | null = null
-        const closeNativeGenerationsForExit = () =>
-            runtime.closeNativeGenerations(NATIVE_GENERATION_EXIT_CLOSE_MILLIS)
         const syncExitCoordinator = createSyncExitCoordinator({
             async acquireEditFence() {
-                await closeNativeGenerationsForExit()
-                // The page still takes in the end of a closed send, and the fence is refused until then.
-                await nativeGenerationReleased(NATIVE_GENERATION_EXIT_END_MILLIS)
                 const token = await runtime.capturePersistentMutationToken(
                     'normal-exit-fence',
                     { publishOfficial: false },
@@ -770,7 +745,6 @@ export async function loadData() {
                 return fence
             },
             async flushLocal() {
-                await closeNativeGenerationsForExit()
                 // A confirmed removal still waiting to be written would be lost once the exit fences edits.
                 await settleCharacterRemovals()
                 await runtime.flushPendingDataLocally('normal-exit')
@@ -1027,6 +1001,7 @@ export async function loadData() {
             alertNormal(language.risuNest.backup.restoreInterrupted)
             await waitAlert()
         }
+        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         if (isTauri) {
           schedulePeriodicNativeSnapshot();
           installIOSPersistenceLifecycle((reason) => flushLifecycle(reason, true), {

@@ -140,6 +140,8 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     removePunctuationHypa: 'boolean',
     memoryLimitThickness: 'number',
     enabledModules: 'array',
+    moduleFolders: 'array',
+    moduleDisplayOrder: 'array',
     sideMenuRerollButton: 'boolean',
     requestInfoInsideChat: 'boolean',
     additionalParams: 'excluded', // request headers
@@ -318,12 +320,6 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     risunestChatEditPopup: 'boolean',
     risunestScrollNavigation: 'boolean',
     risunestSyncStatusUi: 'boolean',
-    risunestMcpChat: 'boolean',
-    risunestMcpEmotion: 'boolean',
-    risunestMcpMemory: 'boolean',
-    risunestMcpScript: 'boolean',
-    risunestMcpSuggestion: 'boolean',
-    risunestMcpTranslation: 'boolean',
     colorScheme: 'object',
     hypaV3Settings: 'object',
 }
