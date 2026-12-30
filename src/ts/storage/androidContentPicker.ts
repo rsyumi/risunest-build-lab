@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import {
     AndroidSafSourceError,
-    isAndroidPresetPickerDestination,
     pickAndroidContentSources,
     type AndroidSafJavascriptBridge,
     type AndroidSpoolFailure,
@@ -70,11 +69,10 @@ function spoolFailures(failures: readonly AndroidSpoolFailure[]) {
     }))
 }
 
-/** The JSON converter destination of an opened spool, or null when `importPrepared` decides, as for a preset. */
+/** The JSON converter destination of an opened spool, or null when the native classifier decides. */
 export function androidSpoolReplayDestination(
     source: AndroidSpoolReady,
 ): 'character' | 'module' | 'auto' | null {
-    if (isAndroidPresetPickerDestination(source.importDestination)) return null
     return source.importDestination
         ?? (/\.lorebook$/i.test(source.displayName) ? 'module'
             : /\.json$/i.test(source.displayName) ? 'auto' : null)
@@ -143,12 +141,9 @@ async function consumeAndroidContentSpool(
     const nativeSource = { type: 'androidSpool' as const, token: source.token }
     try {
         if (/\.(json|lorebook)$/i.test(displayName)) {
-            if (destination !== 'character') {
-                const { importNativeModuleJsonSource } = await import('../process/modules')
-                const result = await importNativeModuleJsonSource(nativeSource, displayName, context)
-                if (result !== undefined) return result
-            }
-            context.signal.throwIfAborted()
+            // JSON-only formats retain the upstream converters; binary content never
+            // makes this IPC round trip. The native reader enforces a 128 MiB limit
+            // and returns the UTF-8 bytes, which Android streams instead of evaluating.
             const response = await invoke<ArrayBuffer | number[]>(
                 'native_content_source_metadata',
                 { token: source.token },

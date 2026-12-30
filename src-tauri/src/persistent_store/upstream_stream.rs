@@ -863,7 +863,7 @@ impl PersistentStore {
         root.normalize()?;
         let mut source=root.source(true)?;
         let length=source.length;
-        let tx=crate::sqlite_open::write_transaction(&self.connection)?;
+        let tx=self.connection.transaction()?;
         commit::require_staging(&tx,staging_id)?;
         commit::replace_presets(&tx,staging_id,&[])?;
         // Presets and plugin values are written from their text, which may

@@ -36,11 +36,9 @@ import {
     assertPresetNames,
     capturePresetNames,
     createPresetWorkingSetController,
-    PresetListChangedError,
     readPersistentPresetBodies,
     type PresetListExpectation,
 } from './presetWorkingSetOperations';
-import { withPersistentRevisionLease } from './persistentRecordIterator';
 import { normalizeInlayEncodeOptions } from './blobStore';
 import { v4 } from 'uuid';
 import * as identity from './effectiveIdentityState';
@@ -1105,6 +1103,9 @@ export interface Database{
     removePunctuationHypa?:boolean
     memoryLimitThickness?:number
     modules: RisuModule[]
+    moduleFolders?: ModuleFolder[]
+    /** Display order only. The modules array determines execution order. */
+    moduleDisplayOrder?: string[]
     enabledModules: string[]
     sideMenuRerollButton?:boolean
     requestInfoInsideChat?:boolean
@@ -1365,12 +1366,6 @@ export interface Database{
     risunestChatEditPopup?: boolean
     risunestScrollNavigation?: boolean
     risunestSyncStatusUi?: boolean
-    risunestMcpChat?: boolean
-    risunestMcpEmotion?: boolean
-    risunestMcpMemory?: boolean
-    risunestMcpScript?: boolean
-    risunestMcpSuggestion?: boolean
-    risunestMcpTranslation?: boolean
     pluginDevelopMode?: boolean
     echoMessage?:string
     echoDelay?:number
@@ -1745,6 +1740,8 @@ interface hordeConfig{
     model:string
     softPrompt:string
 }
+
+export type ModuleFolder = { id: string, name: string } & Partial<Omit<folder, 'id' | 'name' | 'data'>>
 
 export interface folder{
     name:string
@@ -2218,10 +2215,9 @@ async function applyPresetBody(db: Database, id: string, apply: () => void, sour
     })
 }
 
-export async function activatePresetOverride(id: string | null, wanted = () => true): Promise<void> {
+export async function activatePresetOverride(id: string | null): Promise<void> {
     const runtime = await import('./persistentDataRuntime.svelte')
     await runtime.flushPendingData('preset-chain')
-    if (!wanted()) return
     const db = getDatabase()
     if (id === null) {
         setEffectivePresetOverride(null, db)
@@ -2229,13 +2225,11 @@ export async function activatePresetOverride(id: string | null, wanted = () => t
     }
     if (!db.botPresets.some(preset => preset?.id === id)) throw new Error('Preset was not found')
     // A replacement during or after the read applies the preset as the new library holds it.
-    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db), undefined, wanted) || getDatabase() !== db) {
-        if (wanted()) return activatePresetOverride(id, wanted)
-    }
+    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db)) || getDatabase() !== db) return activatePresetOverride(id)
 }
 
 /** The preset ID a conversation binds when it names a preset in the library; summary stubs carry no binding. */
-export function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
+function resolveConversationPresetBinding(db: Database, chat: Chat | undefined): string | null {
     const id = chat && !isConversationSummaryStub(chat) ? chat.promptPresetId : undefined
     return typeof id === 'string' && id && db.botPresets?.some(preset => preset?.id === id) ? id : null
 }
@@ -2273,9 +2267,7 @@ export async function applyConversationPresetBinding(db: Database, chat: Chat | 
  * Applies the binding of the conversation a request generates for, before the request reads
  * the mirrors. Returns true when that conversation is bound, which replaces the preset chain.
  */
-export async function activateRequestPresetBinding(
-    target: { characterId: string, conversationId: string } | undefined, wanted = () => true,
-): Promise<boolean> {
+export async function activateRequestPresetBinding(target: { characterId: string, conversationId: string } | undefined): Promise<boolean> {
     ++presetBindingGeneration
     const db = getDatabase()
     const chat = target ? db.characters?.find(character => character.chaId === target.characterId)
@@ -2287,9 +2279,7 @@ export async function activateRequestPresetBinding(
     }
     // A replacement during or after the read applies the binding as the new library holds it.
     const apply = () => identity.setEffectivePresetBinding(db, id, applyEffectivePreset, { clearOverride: true })
-    if (!await applyPresetBody(db, id, apply, undefined, wanted) || getDatabase() !== db) {
-        return wanted() && activateRequestPresetBinding(target, wanted)
-    }
+    if (!await applyPresetBody(db, id, apply) || getDatabase() !== db) return activateRequestPresetBinding(target)
     return identity.getEffectivePresetBinding(db) === id
 }
 
@@ -2413,12 +2403,8 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset', signal?: AbortSignal): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate, reason, signal)
-}
-
-export function appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number> {
-    return presetWorkingSetController.appendPreparedPreset(preset, signal)
+export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset'): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, reason)
 }
 
 export function removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void> {
@@ -2610,31 +2596,6 @@ export async function downloadPreset(id:number, type:'json'|'risupreset'|'return
     const { downloadFile } = await import('../globalApi.svelte')
     assertPresetNames(DBState.db.botPresets, expectedNames)
     const pres = (await readPresetBodies([id], expectedNames))[0]
-    if (isTauri && type !== 'return') {
-        const afterRead = capturePresetNames(DBState.db.botPresets)
-        const { exportNativePresetFromPicker } = await import('./nativePresetExportRoute')
-        const native = await exportNativePresetFromPicker({
-            presetIndex: id,
-            preset: pres,
-            format: type === 'json' ? 'json' : 'risup',
-            assertIdentity: () => {
-                assertPresetNames(DBState.db.botPresets, afterRead)
-                if (DBState.db.botPresets[id]?.id !== pres.id) throw new Error('Preset identity changed')
-            },
-            encodeFallback: async (preset) => {
-                const exported = exportMessageNameSettings(preset as unknown as Record<string, unknown>)
-                if (type === 'json') return Buffer.from(JSON.stringify(exported, null, 2))
-                return encodeRPack(fflate.compressSync(encodeMsgpack({
-                    presetVersion: 2, type: 'preset',
-                    preset: await encryptBuffer(encodeMsgpack(exported), 'risupreset'),
-                })))
-            },
-        })
-        if (native) {
-            if (native.published) alertNormal(language.successExport)
-            return { data: native.data, buf: null }
-        }
-    }
     pres.openAIKey = ''
     pres.forceReplaceUrl = ''
     pres.forceReplaceUrl2 = ''
@@ -2688,11 +2649,9 @@ export async function readPresetBodies(ids: readonly number[], expectedNames: Pr
     await saveCurrentPreset(capturePresetNames(DBState.db.botPresets))
     const afterSave = capturePresetNames(DBState.db.botPresets)
     const { getPersistentDataRuntime } = await import('./persistentDataRuntime.svelte')
-    const result = await withPersistentRevisionLease(await getPersistentDataRuntime().store.acquireCurrentRevision(),
-        (lease) => readPersistentPresetBodies(lease, lease.revision, ids))
+    const runtime = getPersistentDataRuntime()
+    const result = await readPersistentPresetBodies(runtime.store, runtime.revision, ids)
     assertPresetNames(DBState.db.botPresets, afterSave)
-    // The stored list can be ahead of the page's, which the indices belong to.
-    if (result.some((body, at) => body.id !== DBState.db.botPresets[ids[at]].id)) throw new PresetListChangedError()
     return result
 }
 
@@ -2701,11 +2660,7 @@ export async function readPresetBodies(ids: readonly number[], expectedNames: Pr
 export async function importPreset(f:{
     name:string
     data:Uint8Array
-}|null = null, signal?: AbortSignal): Promise<number | undefined>{
-    if (!f && isTauri) {
-        const { importNativePresetFromPicker } = await import('./nativePresetImportRoute')
-        if (await importNativePresetFromPicker({ append: appendPreparedPreset, importLegacy: importPreset }, { signal })) return
-    }
+}|null = null): Promise<number | undefined>{
     if(!f){
         f = await selectSingleFile(["json", "preset", "risupreset", "risup"])
     }
@@ -2753,8 +2708,7 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_lr = pre.parameters.mirostat_lr
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
-        signal?.throwIfAborted()
-        return await addPreset(pr, false, 'import-preset', signal)
+        return await addPreset(pr, false, 'import-preset')
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2859,13 +2813,11 @@ export async function importPreset(f:{
         }
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
-        signal?.throwIfAborted()
-        return await addPreset(pr, false, 'import-preset', signal)
+        return await addPreset(pr, false, 'import-preset')
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
-    signal?.throwIfAborted()
-    return await addPreset(pre, false, 'import-preset', signal)
+    return await addPreset(pre, false, 'import-preset')
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

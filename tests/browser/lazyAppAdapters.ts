@@ -57,21 +57,7 @@ export function openRoute(route: string) {
     else throw new Error(`Unknown synthetic route: ${route}`)
 }
 
-export const persistentWorkingSetRefreshRevision = writable<number | null>(null)
-export const externalApplicationRecovery = writable(null)
-export async function retryCommittedWorkingSetRefresh() {
-    const revision = get(persistentWorkingSetRefreshRevision)
-    if (revision === null) return null
-    persistentWorkingSetRefreshRevision.set(null)
-    persistentWorkingSetInputBlocked.set(false)
-    return { kind: 'committed', revision, projection: 'applied' } as const
-}
-
 export const navigationState = {
-    pauseEditing() {
-        persistentWorkingSetInputBlocked.set(true)
-        persistentWorkingSetRefreshRevision.set(8)
-    },
     layout(mobile: boolean) { MobileGUI.set(mobile) },
     read() { return { sidebarClosing: get(sideBarClosing), entries: history.state?.risunestModal?.length ?? 0 } },
 }
