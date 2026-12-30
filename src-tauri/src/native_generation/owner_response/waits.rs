@@ -60,7 +60,7 @@ impl<'a> OutputReads<'a> {
             *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
                 &snapshot.history.conversation])), self.messages.clone(), self.reply));
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
-            read_wait(store, self.revision, wanted.as_ref(), self.fields.fences(), budget)? else { return Ok(Vec::new()) };
+            read_wait(store, self.revision, wanted.as_ref(), self.fields.fences())? else { return Ok(Vec::new()) };
         let followed = if let (Some((read, history, reply)), Some(edits)) = (messages, edits) {
             let stored = history.required_source(budget)?;
             let (before, position) = if let Some((base, at)) = &self.pending {
@@ -130,7 +130,7 @@ impl<'a> OutputReads<'a> {
     pub(super) fn listen(&mut self, stage: &ResponseStage, snapshot: &PreparationSnapshot, writes: &mut ListenerWrites, lore: bool, budget: &Budget)
         -> Result<Vec<Effect>, StageError> {
         let Some(store) = self.store else { return Ok(Vec::new()) };
-        let Some(waited) = read_wait(store, self.listened, None, self.fields.fences(), budget)? else { return Ok(Vec::new()) };
+        let Some(waited) = read_wait(store, self.listened, None, self.fields.fences())? else { return Ok(Vec::new()) };
         let variables = match waited.scriptstate { Some(Value::Object(variables)) => variables, _ => Map::new() };
         let mut effects = Vec::new();
         for (key, value) in writes.saved.observe_variables(snapshot, &variables) { effects.extend(variable(&key, value.as_ref(), budget)?); }

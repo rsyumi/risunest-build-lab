@@ -75,10 +75,7 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
     };
     let Some(request) = build().map_err(stage_error)? else { return Ok(None); };
     let mut plan = resolve(snapshot, &db, user_agent).map_err(failure)?;
-    let keeps_history = plan.reads_conversation();
     plan.capture_conversation(snapshot, draws, RequestView::default(), budget).map_err(failure)?;
-    // The request reads the messages after the reply's own work, without a database reader open over HTTP.
-    if keeps_history { snapshot.history.detach(budget).map_err(stage_error)?; }
     let names = prepare::names(snapshot, &db, budget).map_err(failure)?;
     let user_name = Text::from_str(&names.user_name, budget).map_err(|error| stage_error(error.into()))?;
     Ok(Some(Request { plan, request, user_name }))
