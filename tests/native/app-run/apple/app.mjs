@@ -65,7 +65,7 @@ export class AppleApp extends App {
             for (const line of lines) this.received(JSON.parse(line))
         })
         await until(() => this.act('info'), 'the page of the app', 60_000)
-        const source = `(${observePage})();(${installPageTools})()`
+        const source = `${this.quiet ? '' : `(${observePage})();`}(${installPageTools})()`
         await this.act('observe', { source })
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
         await this.evaluate(`(() => { ${startHolds(this.atStart)}${source} })()`)
@@ -232,17 +232,6 @@ export class SimulatorApp extends AppleApp {
             list.dispatchEvent(new Event('touchmove', { bubbles: true }))
             list.scrollBy({ top, behavior: 'instant' })
         }, params.deltaY)
-    }
-
-    /** Moves the scroll view of the chat step by step, as the system does for a finger, and tells the page of one. */
-    async drag(deltaY) {
-        const point = await this.evaluate(() => {
-            const list = document.querySelector('.default-chat-screen'), { left, top, width, height } = list.getBoundingClientRect()
-            list.dispatchEvent(new Event('touchmove', { bubbles: true }))
-            return { x: left + width / 2, y: top + height / 2 }
-        })
-        await this.act('drag', { ...point, deltaY })
-        await delay(200)
     }
 
     /** The app is no child of the driver, so only its end is seen and no exit code. */

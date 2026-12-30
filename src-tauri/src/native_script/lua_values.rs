@@ -1,5 +1,5 @@
 use super::access::{ChargedText, Error, HistoryRows, OutputReservation, ReadResult};
-use risunest_native_lua_experimental::{HistoryEvent, HistorySink, Limits, ValueLimits};
+use risunest_native_lua_experimental::{Limits, ValueLimits};
 use risunest_ir::{Budget, Charge, OwnedVec};
 use serde_json::Value;
 
@@ -26,45 +26,20 @@ impl AsRef<str> for HistoryText {
     fn as_ref(&self) -> &str { match self { Self::Charged(text) => text.as_ref(), Self::Request(text) => std::str::from_utf8(text.as_slice()).expect("history writer emits UTF-8") } }
 }
 
-/// A public *Main call requests text. The built-in decoder can consume the same projection as values.
-pub(super) struct HistoryOutput<'a> {
-    pub full: bool,
-    pub limits: ValueLimits,
-    pub sink: Option<&'a mut dyn HistorySink>,
-}
+/// The rows a history reader selected.
+pub(super) enum Rows<'a, 'b> { One(Option<&'a Value>), Many(&'b mut dyn ExactSizeIterator<Item = &'a Value>) }
 
-enum Output {
-    Charged(ChargedText),
-    Request { text: OwnedVec<u8>, budget: Budget, limit: usize },
-    Tables { budget: Budget, bytes: usize, limit: usize, charge: Option<Charge> },
-}
+enum Output { Charged(ChargedText), Request { text: OwnedVec<u8>, budget: Budget, limit: usize } }
 
 enum Scratch { Access { _reservation: OutputReservation }, Request { _charge: Charge } }
 
-struct Writer<'a> {
-    text: Output,
-    sink: Option<&'a mut dyn HistorySink>,
-    nodes: usize,
-    max_nodes: usize,
-    max_depth: usize,
-}
+struct Writer { text: Output, nodes: usize, max_nodes: usize, max_depth: usize }
 type Result<T> = std::result::Result<T, Error>;
 
-impl Writer<'_> {
-    fn event(&mut self, event: HistoryEvent<'_>) -> Result<()> {
-        if let Some(sink) = self.sink.as_mut() {
-            if !sink.emit(event) { return Err(Error::Limit("history-projection")); }
-        }
-        Ok(())
-    }
-
+impl Writer {
     fn push(&mut self, value: &str) -> Result<()> {
         match &mut self.text {
             Output::Charged(text) => text.push(value),
-            Output::Tables { bytes, limit, .. } => {
-                *bytes = bytes.checked_add(value.len()).filter(|n| n <= limit).ok_or(Error::Limit("encoded-history-bytes"))?;
-                Ok(())
-            }
             Output::Request { text, limit, .. } => {
                 if text.as_slice().len().checked_add(value.len()).is_none_or(|length| length > *limit) { return Err(Error::Limit("encoded-history-bytes")); }
                 text.extend(value.as_bytes()).map_err(|_| Error::Limit("encoded-history-quota"))
@@ -75,14 +50,13 @@ impl Writer<'_> {
     fn scratch(&self, bytes: usize) -> Result<Scratch> {
         match &self.text {
             Output::Charged(text) => text.scratch(bytes).map(|_reservation| Scratch::Access { _reservation }),
-            Output::Request { budget, .. } | Output::Tables { budget, .. } => budget.reserve_owned(bytes).map(|_charge| Scratch::Request { _charge }).map_err(|_| Error::Limit("encoded-history-quota")),
+            Output::Request { budget, .. } => budget.reserve_owned(bytes).map(|_charge| Scratch::Request { _charge }).map_err(|_| Error::Limit("encoded-history-quota")),
         }
     }
 
     fn visit(&mut self, depth: usize) -> Result<()> {
         self.nodes = self.nodes.checked_add(1).filter(|n| *n <= self.max_nodes).ok_or(Error::Limit("json-nodes"))?;
         if depth > self.max_depth { return Err(Error::Limit("json-depth")); }
-        if self.nodes % 1024 == 0 { self.event(HistoryEvent::Checkpoint)?; }
         Ok(())
     }
 
@@ -92,76 +66,50 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn key(&mut self, key: &str, depth: usize) -> Result<()> {
-        self.visit(depth)?;
-        self.string(key)?;
-        self.event(HistoryEvent::Key(key))
-    }
+    fn key(&mut self, key: &str, depth: usize) -> Result<()> { self.visit(depth)?; self.string(key) }
 
 
     fn string(&mut self, value: &str) -> Result<()> {
         self.push("\"")?;
         let mut start = 0;
-        const CHUNK: usize = 32 * 1024;
-        for (block, chunk) in value.as_bytes().chunks(CHUNK).enumerate() {
-            if block > 0 { self.event(HistoryEvent::Checkpoint)?; }
-            for (offset, &byte) in chunk.iter().enumerate() {
-                let escape = match byte {
-                    b'"' => "\\\"", b'\\' => "\\\\", b'\n' => "\\n", b'\r' => "\\r", b'\t' => "\\t",
-                    8 => "\\b", 12 => "\\f", 0..32 => "", _ => continue,
-                };
-                // Escaped bytes are ASCII, so both slice boundaries are character boundaries.
-                let index = block * CHUNK + offset;
+        for (index, character) in value.char_indices() {
+            let escape = match character { '"' => Some("\\\""), '\\' => Some("\\\\"), '\n' => Some("\\n"),
+                '\r' => Some("\\r"), '\t' => Some("\\t"), '\u{8}' => Some("\\b"), '\u{c}' => Some("\\f"), _ => None };
+            if escape.is_some() || character < '\u{20}' {
                 self.push(&value[start..index])?;
-                if escape.is_empty() {
+                if let Some(escape) = escape { self.push(escape)?; }
+                else {
                     const HEX: &[u8] = b"0123456789abcdef";
+                    let byte = character as u8;
                     let escaped = [b'\\', b'u', b'0', b'0', HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]];
                     self.push(std::str::from_utf8(&escaped).map_err(|_| Error::Limit("json-escape"))?)?;
-                } else { self.push(escape)?; }
-                start = index + 1;
+                }
+                start = index + character.len_utf8();
             }
         }
         self.push(&value[start..])?;
-        self.push("\"")?;
-        self.charge()
-    }
-
-    // Keep the host's output allowance through the copy even when there is no intermediate string.
-    fn charge(&mut self) -> Result<()> {
-        if let Output::Tables { budget, bytes, charge, .. } = &mut self.text {
-            *charge = None;
-            *charge = Some(budget.reserve_owned(*bytes).map_err(|_| Error::Limit("encoded-history-quota"))?);
-        }
-        Ok(())
+        self.push("\"")
     }
 
     fn value(&mut self, value: &Value, depth: usize) -> Result<()> {
         self.visit(depth)?;
         match value {
-            Value::Null => { self.push("null")?; self.event(HistoryEvent::Null) }
-            Value::Bool(value) => {
-                self.push(if *value { "true" } else { "false" })?;
-                self.event(HistoryEvent::Boolean(*value))
-            }
+            Value::Null => self.push("null"),
+            Value::Bool(value) => self.push(if *value { "true" } else { "false" }),
             Value::Number(value) => {
                 let number = value.as_f64().ok_or(Error::Limit("json-number"))?;
-                if !number.is_finite() { self.push("null")?; return self.event(HistoryEvent::Null); }
-                let mut buffer = ryu_js::Buffer::new();
-                let text = buffer.format(if number == 0.0 { 0.0 } else { number });
-                self.push(text)?;
-                self.event(HistoryEvent::Number(text))
+                if !number.is_finite() { return self.push("null"); }
+                self.push(ryu_js::Buffer::new().format(if number == 0.0 { 0.0 } else { number }))
             }
-            Value::String(value) => { self.string(value)?; self.event(HistoryEvent::Text(value)) }
+            Value::String(value) => self.string(value),
             Value::Array(values) => {
                 self.children(values.len(), depth + 1)?;
                 self.push("[")?;
-                self.event(HistoryEvent::Array(values.len()))?;
                 for (index, value) in values.iter().enumerate() {
                     if index > 0 { self.push(",")?; }
                     self.value(value, depth + 1)?;
                 }
-                self.push("]")?;
-                self.event(HistoryEvent::End)
+                self.push("]")
             }
             Value::Object(values) => {
                 self.children(values.len().checked_mul(2).ok_or(Error::Limit("json-nodes"))?, depth + 1)?;
@@ -176,7 +124,6 @@ impl Writer<'_> {
                 }
                 indexed.sort_unstable_by_key(|entry| entry.0);
                 self.push("{")?;
-                self.event(HistoryEvent::Object)?;
                 let mut comma = false;
                 for (_, key, value) in indexed {
                     if comma { self.push(",")?; } comma = true;
@@ -187,8 +134,7 @@ impl Writer<'_> {
                     if comma { self.push(",")?; } comma = true;
                     self.key(key, depth + 1)?; self.push(":")?; self.value(value, depth + 1)?;
                 }
-                self.push("}")?;
-                self.event(HistoryEvent::End)
+                self.push("}")
             }
         }
     }
@@ -200,7 +146,6 @@ impl Writer<'_> {
         let fields = 1 + keys.iter().filter(|key| row.get(**key).is_some()).count();
         self.children(fields * 2, depth + 1)?;
         self.push("{")?;
-        self.event(HistoryEvent::Object)?;
         let mut comma = false;
         // `getFullChat` names the ID before the time, the other readers after it.
         for key in &keys[..if full { 3 } else { 2 }] {
@@ -212,43 +157,27 @@ impl Writer<'_> {
         if comma { self.push(",")?; }
         self.key("time", depth + 1)?; self.push(":")?;
         match row.get("time") {
-            None | Some(Value::Null) => { self.visit(depth + 1)?; self.push("0")?; self.event(HistoryEvent::Number("0"))?; }
+            None | Some(Value::Null) => { self.visit(depth + 1)?; self.push("0")?; }
             Some(value) => self.value(value, depth + 1)?,
         }
         if let Some(id) = row.get("chatId").filter(|_| !full) {
             self.push(",")?; self.key("chatId", depth + 1)?; self.push(":")?; self.value(id, depth + 1)?;
         }
-        self.push("}")?;
-        self.event(HistoryEvent::End)
+        self.push("}")
     }
 
-    fn one(&mut self, row: Option<&Value>) -> Result<()> {
-        match row {
-            None | Some(Value::Null | Value::Bool(false)) => self.value(&Value::Null, 0),
-            Some(value) if value.as_f64() == Some(0.0) || value.as_str() == Some("") => self.value(&Value::Null, 0),
-            Some(row) => self.row(row, false, 0),
-        }
-    }
-
-    fn begin(&mut self, count: usize) -> Result<()> {
-        self.visit(0)?;
-        self.children(count, 1)?;
-        self.push("[")?;
-        self.event(HistoryEvent::Array(count))
-    }
-
-    fn end(&mut self) -> Result<()> {
-        self.push("]")?;
-        self.event(HistoryEvent::End)
-    }
-
-    fn finish(mut self) -> Result<Option<HistoryText>> {
-        self.charge()?;
-        if self.sink.as_ref().is_some_and(|sink| sink.direct()) { return Ok(None); }
-        match self.text {
-            Output::Charged(text) => Ok(Some(HistoryText::Charged(text))),
-            Output::Request { text, .. } => Ok(Some(HistoryText::Request(text))),
-            Output::Tables { .. } => Err(Error::Limit("encoded-history-output")),
+    fn rows(&mut self, rows: Rows<'_, '_>, full: bool) -> Result<()> {
+        match rows {
+            Rows::One(None) | Rows::One(Some(Value::Null | Value::Bool(false))) => self.value(&Value::Null, 0),
+            Rows::One(Some(value)) if value.as_f64() == Some(0.0) || value.as_str() == Some("") => self.value(&Value::Null, 0),
+            Rows::One(Some(row)) => self.row(row, false, 0),
+            Rows::Many(rows) => {
+                self.visit(0)?;
+                self.children(rows.len(), 1)?;
+                self.push("[")?;
+                for (index, row) in rows.into_iter().enumerate() { if index > 0 { self.push(",")?; } self.row(row, full, 1)?; }
+                self.push("]")
+            }
         }
     }
 }
@@ -258,74 +187,23 @@ fn array_index(key: &str) -> Option<u32> {
     (index != u32::MAX && (key == "0" || !key.starts_with('0')) && key.bytes().all(|b| b.is_ascii_digit())).then_some(index)
 }
 
-fn failure(error: Error) -> String {
-    match error {
-        Error::Limit(_) => "lua-host-limit".into(),
-        error => format!("script access: {error:?}"),
+/// The JSON text of rows an access scope read, charged to that scope.
+pub(super) fn project(rows: &ReadResult<HistoryRows>, full: bool, limits: ValueLimits) -> Result<HistoryText> {
+    let mut writer = Writer { text: Output::Charged(rows.text_writer(limits.utf8_bytes)?), nodes: 0, max_nodes: limits.nodes, max_depth: limits.depth };
+    match rows.value() {
+        HistoryRows::One(row) => writer.rows(Rows::One(row.as_ref()), full)?,
+        HistoryRows::Many(rows) => writer.rows(Rows::Many(&mut rows.iter()), full)?,
     }
+    let Output::Charged(text) = writer.text else { return Err(Error::Limit("encoded-history-output")) };
+    Ok(HistoryText::Charged(text))
 }
 
-impl<'a> HistoryOutput<'a> {
-    fn writer(self, text: Output) -> Writer<'a> {
-        Writer { text, sink: self.sink, nodes: 0, max_nodes: self.limits.nodes, max_depth: self.limits.depth }
-    }
-
-    fn request(self, budget: &Budget) -> Result<Writer<'a>> {
-        let limit = self.limits.utf8_bytes;
-        let output = if self.sink.as_ref().is_some_and(|sink| sink.direct()) {
-            Output::Tables { budget: budget.clone(), limit, bytes: 0, charge: None }
-        } else {
-            let text = OwnedVec::new(budget).map_err(|_| Error::Limit("encoded-history-quota"))?;
-            Output::Request { text, budget: budget.clone(), limit }
-        };
-        Ok(self.writer(output))
-    }
-
-    pub(super) fn project_one(self, row: Option<&Value>, budget: &Budget) -> Result<Option<HistoryText>> {
-        let mut writer = self.request(budget)?;
-        writer.one(row)?;
-        writer.finish()
-    }
-
-    pub(super) fn one(self, row: Option<&Value>, budget: &Budget) -> std::result::Result<Option<HistoryText>, String> {
-        self.project_one(row, budget).map_err(failure)
-    }
-
-    /// Admit the range before fetching any rows. Each row can be released as soon as write returns.
-    pub(super) fn many(self, count: usize, budget: &Budget,
-        read: impl FnOnce(&mut dyn FnMut(&Value) -> std::result::Result<(), String>) -> std::result::Result<(), String>,
-    ) -> std::result::Result<Option<HistoryText>, String> {
-        let full = self.full;
-        let mut writer = self.request(budget).map_err(failure)?;
-        writer.begin(count).map_err(failure)?;
-        let mut seen = 0;
-        read(&mut |row| {
-            if seen >= count { return Err("inconsistent history count".into()); }
-            if seen > 0 { writer.push(",").map_err(failure)?; }
-            seen += 1;
-            writer.row(row, full, 1).map_err(failure)
-        })?;
-        if seen != count { return Err("inconsistent history count".into()); }
-        writer.end().map_err(failure)?;
-        writer.finish().map_err(failure)
-    }
-
-    /// The store-access profile has its own result-size and allocation limits.
-    pub(super) fn project(self, rows: &ReadResult<HistoryRows>) -> Result<Option<HistoryText>> {
-        let full = self.full;
-        let text = Output::Charged(rows.text_writer(self.limits.utf8_bytes)?);
-        let mut writer = self.writer(text);
-        match rows.value() {
-            HistoryRows::One(row) => writer.one(row.as_ref())?,
-            HistoryRows::Many(rows) => {
-                writer.begin(rows.len())?;
-                for (index, row) in rows.iter().enumerate() {
-                    if index > 0 { writer.push(",")?; }
-                    writer.row(row, full, 1)?;
-                }
-                writer.end()?;
-            }
-        }
-        writer.finish()
-    }
+/// The JSON text of rows the caller owns.
+pub(super) fn project_rows(rows: Rows<'_, '_>, full: bool, limits: ValueLimits, budget: &Budget) -> Result<HistoryText> {
+    let text = OwnedVec::new(budget).map_err(|_| Error::Limit("encoded-history-quota"))?;
+    let mut writer = Writer { text: Output::Request { text, budget: budget.clone(), limit: limits.utf8_bytes }, nodes: 0,
+        max_nodes: limits.nodes, max_depth: limits.depth };
+    writer.rows(rows, full)?;
+    let Output::Request { text, .. } = writer.text else { return Err(Error::Limit("encoded-history-output")) };
+    Ok(HistoryText::Request(text))
 }

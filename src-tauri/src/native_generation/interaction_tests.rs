@@ -560,73 +560,9 @@ fn messages_that_others_changed_are_read_like_those_of_the_start() {
     change(&mut store, &json!("append"));
     let stored = conversation(&store)["message"].as_array().unwrap().clone();
     for (whole, expected) in [(false, as_read(&stored, 0)), (true, stored.clone())] {
-        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), RowsRead::Complete { whole })), &[]).unwrap().unwrap();
-        assert_eq!(fresh.messages.unwrap().base.rows, expected, "whole: {whole}");
+        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), whole)), &[]).unwrap().unwrap();
+        assert_eq!(fresh.messages.unwrap().rows, expected, "whole: {whole}");
     }
-}
-
-#[test]
-fn a_read_only_press_can_read_a_chat_larger_than_its_snapshot_budget() {
-    let oracle = Oracle::read();
-    let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
-    root["enabledModules"] = json!([]);
-    let older = "x".repeat(2048);
-    root["characters"][0]["chats"][0]["message"] = json!([
-        { "role": "user", "chatId": "first", "data": older },
-        { "role": "char", "chatId": "last", "data": "Last" }
-    ]);
-    for (code, reads_only) in [("return getChatData(id, 0)", true), ("setChat(id, 0, 'changed')", false)] {
-        let script = format!("function act(id) {code} end onButtonClick = act onFormSubmit = act onInput = act");
-        root["characters"][0]["triggerscript"] = json!([{ "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }]);
-        let (_directory, store) = stored_database(root.clone());
-        let mut store = lock(&store);
-        let target = target(&store);
-        let revision = store.revision().unwrap();
-        let lease = store.acquire_revision(revision).unwrap().lease;
-        for action in [Action::Button { data: "go".into() }, Action::Form { data: "go".into(), meta: "{}".into() },
-            Action::Trigger { name: "act".into(), id: None }, Action::Input { text: "go".into() }] {
-            let view = store.script_read_view(&target).unwrap();
-            let snapshot = read_snapshot(&store, &target, &lease, view, &action, "preset-a", host(), 512).unwrap();
-            if reads_only {
-                let history = snapshot.unwrap().history;
-                assert_eq!(history.total(), 2);
-                assert_eq!(history.messages[0]["data"], "Last");
-                assert_eq!(history.lua_history.unwrap().row(0).unwrap()["data"], older);
-            } else {
-                assert_eq!(snapshot.err(), Some("history-limit"));
-            }
-        }
-        store.release_revision(&lease).unwrap();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_read_only_press_follows_an_insert_before_the_last_message() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
-    root["enabledModules"] = json!([]);
-    root["characters"][0]["chats"][0]["message"] = json!([
-        { "role": "user", "chatId": "first", "data": "First" },
-        { "role": "char", "chatId": "last", "data": "Last" }
-    ]);
-    root["characters"][0]["triggerscript"] = json!([{ "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code":
-        "onButtonClick = async(function(id)
-            local before = getChat(id, 0).data
-            alertInput(id, 'Continue?'):await()
-            local rows = getFullChat(id)
-            setChatVar(id, 'result', table.concat({before, math.floor(getChatLength(id)), getChatData(id, 0), rows[2].data, rows[3].data}, '|'))
-        end)" }] }]);
-    let (_directory, store) = stored_database(root);
-    let page = Page::new(&store);
-    *page.during.lock().unwrap() = Some(json!("insert-before"));
-    page.answers.lock().unwrap().push_back("yes".to_owned());
-    let action = Action::Button { data: "next".into() };
-    let reply = page.press(&action, host()).await;
-    assert_eq!(outcome(ended(&reply)), "ran", "{reply:?}");
-    let saved = seen(&lock(&store));
-    assert_eq!(saved["scriptstate"]["$result"], "First|3|Inserted meanwhile.|First|Last");
-    assert_eq!(saved["rows"], json!(["Inserted meanwhile.", "First", "Last"]));
 }
 
 /// Presses `id` and checks that the store ends as TypeScript left it.

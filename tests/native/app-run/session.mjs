@@ -66,22 +66,13 @@ export class Session {
         await until(() => app.invoke('pds_open'), 'the store', 60_000)
         this.library = library(this.provider.origin, options(this.provider.origin))
         const { root, presets, characters, stored } = this.library
-        // The page stores its empty library during this start. A commit that runs at that moment is refused, and the replacement begins again.
-        for (let left = 3, seeded = false; !seeded; left--) {
-            const { stagingId } = await app.invoke('pds_replace_begin')
-            await app.invoke('pds_replace_put_root', { stagingId, root })
-            await app.invoke('pds_replace_put_presets', { stagingId, presets })
-            for (const character of characters) await app.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
-            const files = stored.length && await putFiles(app, stagingId, stored)
-            try {
-                await app.invoke('pds_replace_commit', { stagingId, expectedRevision: null })
-                seeded = true
-            } catch (error) {
-                if (!left || !error.message.includes('"code":"revision-conflict"')) throw error
-                await app.invoke('pds_replace_abort', { stagingId })
-            }
-            if (files) await app.invoke('asset_cas_job_release', { sessionId: files, outcome: seeded ? 'committed' : 'aborted' })
-        }
+        const { stagingId } = await app.invoke('pds_replace_begin')
+        await app.invoke('pds_replace_put_root', { stagingId, root })
+        await app.invoke('pds_replace_put_presets', { stagingId, presets })
+        for (const character of characters) await app.invoke('pds_replace_add_characters', { stagingId, characters: [character] })
+        const files = stored.length && await putFiles(app, stagingId, stored)
+        await app.invoke('pds_replace_commit', { stagingId, expectedRevision: null })
+        if (files) await app.invoke('asset_cas_job_release', { sessionId: files, outcome: 'committed' })
         const setting = async (key, value) => {
             await app.invoke('pds_set_device_setting', { key, value })
             assert.equal(await app.invoke('pds_get_device_setting', { key }), value)

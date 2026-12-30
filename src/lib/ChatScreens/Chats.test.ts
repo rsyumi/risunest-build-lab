@@ -140,7 +140,6 @@ vi.mock('./CreatorQuote.svelte', async () => ({ default: (await import('./ChatMo
 vi.mock('../UI/GUI/TextAreaInput.svelte', async () => ({ default: (await import('../UI/GUI/TextInput.svelte')).default }))
 
 import { DBState, ReloadChatPointer, ReloadGUIPointer } from 'src/ts/stores.svelte'
-import { displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
 import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 import ChatsHarness from './ChatsHarness.test.svelte'
 import ChatsRegexHarness from './ChatsRegexHarness.test.svelte'
@@ -3156,8 +3155,6 @@ describe('Chats imperative mount lifecycle', () => {
             },
         })
         await vi.waitFor(() => expect(projections.has(98)).toBe(true))
-        // The parser may already have captured a variable before its first row mounts.
-        expect(displayRowsToRefresh({ keys: ['mood'] })).toContain(98)
 
         const jumping = (mounted as HarnessInstance).jumpTo(35)
         projections.get(99)!.resolve(boundedProjection(currentCharacter, 99))
@@ -3173,7 +3170,6 @@ describe('Chats imperative mount lifecycle', () => {
                 ),
             ).toBe(true),
         )
-        await vi.waitFor(() => expect(displayRowsToRefresh({ keys: ['mood'] })).not.toContain(98))
     })
 
     test('releases stale and mounted complete projections exactly once', async () => {

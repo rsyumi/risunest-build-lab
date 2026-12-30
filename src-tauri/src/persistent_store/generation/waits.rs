@@ -9,30 +9,11 @@ pub(crate) struct MessagesRead { messages: Option<UnitFence>, count: i64 }
 
 /// The messages a wait reads again: from `start` on, `whole` as [`PersistentStore::generation_read_rows`] takes it.
 #[derive(Debug)]
-pub(crate) struct WaitedMessages {
-    pub start: usize,
-    pub whole: bool,
-    pub known: Option<MessagesRead>,
-    pub lua_history: Option<LuaHistorySource>,
-}
+pub(crate) struct WaitedMessages { pub start: usize, pub whole: bool, pub known: Option<MessagesRead> }
 
 impl WaitedMessages {
     /// No rows, for a run that keeps the messages it has. The reply of a reroll still goes behind the stored ones.
-    pub(crate) fn none() -> Self { Self { start: usize::MAX, whole: false, known: None, lua_history: None } }
-}
-
-/// The Lua job still holds the previous prefix. Switch it only when the trigger accepts the matching suffix.
-#[derive(Debug)]
-pub(crate) struct MessageUpdate {
-    read: MessagesRead,
-    prefix: Option<(LuaHistorySource, LuaHistorySource)>,
-}
-
-impl MessageUpdate {
-    pub(crate) fn adopt(self) -> StoreResult<MessagesRead> {
-        if let Some((current, next)) = self.prefix { current.replace_with(next)?; }
-        Ok(self.read)
-    }
+    pub(crate) fn none() -> Self { Self { start: usize::MAX, whole: false, known: None } }
 }
 
 /// The stored conversation as a waiting send reads it again.
@@ -48,7 +29,7 @@ pub(crate) struct Waited {
     pub note_presets: Option<Value>,
     /// The records that others or this send wrote since `fences`.
     pub records: Vec<(RecordFence, Option<Value>)>,
-    pub messages: Option<(Vec<Value>, MessageUpdate)>,
+    pub messages: Option<(Vec<Value>, MessagesRead)>,
 }
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
@@ -128,12 +109,7 @@ impl PersistentStore {
                 Some(wanted) => match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, wanted.start..end,
                     wanted.whole, MAX_HISTORY_BYTES) {
                     Err(failure) if failure == invalid("history-limit") => None,
-                    rows => {
-                        let rows = rows?;
-                        let prefix = wanted.lua_history.as_ref().map(|current| store.lua_history_source(
-                            &target.character_id, &target.conversation_id, lease, wanted.start).map(|next| (current.clone(), next))).transpose()?;
-                        Some((rows, MessageUpdate { read, prefix }))
-                    }
+                    rows => Some((rows?, read)),
                 },
                 None => None,
             };

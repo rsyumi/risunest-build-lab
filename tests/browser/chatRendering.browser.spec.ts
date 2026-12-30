@@ -78,12 +78,39 @@ test('replacing tall rows with gaps preserves range, retained controls and their
     expect(result.focus).toBe(true)
 })
 
+test('a pending message reserves its place without exposing its controls', async ({ page }) => {
+    await page.goto('/chatRendering.html')
+    const result = await page.evaluate(() => {
+        const row = document.createElement('div')
+        row.className = 'chat-message-container'
+        row.style.minHeight = '100px'
+        row.dataset.chatHeightPending = 'true'
+        row.dataset.chatMeasuringContent = 'true'
+        const button = document.createElement('button')
+        button.style.cssText = 'display:block;visibility:visible;width:100px;height:300px'
+        row.append(button)
+        document.querySelector('#fixture')!.append(row)
+        function inspect() {
+            const { left, top, height } = row.getBoundingClientRect()
+            button.focus()
+            const focused = document.activeElement === button
+            button.blur()
+            return { height, focused, hit: document.elementFromPoint(left + 10, top + 10) === button }
+        }
+        const pending = inspect()
+        delete row.dataset.chatHeightPending
+        return { pending, ready: inspect() }
+    })
+    expect(result.pending).toEqual({ height: 100, focused: false, hit: false })
+    expect(result.ready).toEqual({ height: 300, focused: true, hit: true })
+})
+
 test('rows measuring their content lay out content-visibility: auto content and keep its size when it is skipped', async ({ page }) => {
     await page.goto('/chatRendering.html')
     const result = await page.evaluate(async () => {
         const frames = async (count: number) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve())) }
         const style = document.createElement('style')
-        style.textContent = '.authored-cv { content-visibility:auto; contain-intrinsic-block-size:auto 500px; min-block-size:250px; contain:layout style paint }'
+        style.textContent = '.chat-message-container .authored-cv { content-visibility:auto!important; contain-intrinsic-block-size:auto 500px; min-block-size:250px; contain:layout style paint }'
         document.head.append(style)
         const body = (lines: number) => '<p style="margin:0;height:20px">line</p>'.repeat(lines)
         document.querySelector('#fixture')!.innerHTML = '<div id="scroller" style="height:800px;width:600px;overflow:auto;display:flex;flex-direction:column-reverse"></div>'
@@ -106,19 +133,25 @@ test('rows measuring their content lay out content-visibility: auto content and 
             contents: row('near-contents', `<div style="display:contents">${body(5)}</div>`),
         }
         const far = {
-            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto">`, true),
+            measured: row('far-measured', `<article class="authored-cv">${body(80)}</article><img style="content-visibility:auto"><aside style="content-visibility:hidden">${body(10)}</aside>`, true),
+            textOnly: row('far-text', '<article style="content-visibility:auto;contain-intrinsic-height:500px;line-height:20px">text</article>', true),
             unmeasured: row('far-unmeasured', `<article class="authored-cv">${body(80)}</article>`),
             wrapped: row('far-wrapped', `<div style="display:contents"><article class="authored-cv">${body(80)}</article></div>`),
         }
-        scroller.append(near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
+        scroller.append(near.plain, near.rendered, near.hidden, near.contents, spacer(12000), far.measured, far.textOnly, spacer(6000), far.unmeasured, spacer(6000), far.wrapped)
+        window.chatRendering.measureAutoContent([far.measured, far.textOnly])
         await frames(3)
         const height = (element: HTMLElement) => element.getBoundingClientRect().height
         const measuring = height(far.measured)
+        const textHeight = height(far.textOnly)
         const authoredImage = getComputedStyle(far.measured.querySelector('img')!).contentVisibility
-        delete far.measured.dataset.chatMeasuringContent
+        window.chatRendering.finishContentMeasurement(far.measured)
+        window.chatRendering.finishContentMeasurement(far.textOnly)
         await frames(3)
         return {
             measuring,
+            textHeight,
+            textPlaceholder: height(far.textOnly),
             authoredImage,
             afterWindow: height(far.measured),
             unmeasured: height(far.unmeasured),
@@ -126,10 +159,12 @@ test('rows measuring their content lay out content-visibility: auto content and 
         }
     })
     expect(result.measuring).toBe(1600)
+    expect(result.textHeight).toBe(20)
+    expect(result.textPlaceholder).toBe(500)
     expect(result.authoredImage).toBe('auto')
     expect(result.afterWindow).toBe(1600)
     expect(result.unmeasured).toBe(500)
-    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, contents: false, measured: true, unmeasured: true, wrapped: true })
+    expect(result.skipped).toEqual({ plain: false, rendered: false, hidden: false, contents: false, measured: true, textOnly: true, unmeasured: true, wrapped: true })
 })
 
 test('cached, authored, responsive and unsupported images retain their own sizing', async ({ page }) => {
