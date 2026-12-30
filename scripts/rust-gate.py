@@ -219,25 +219,39 @@ def partition(names, shards, seconds=None, ignored=()):
     def cost(name):
         return 0.0 if name in skipped else seconds.get(name, DEFAULT_TEST_SECONDS)
 
-    groups = {}
-    for name in names:
-        groups.setdefault(name.rsplit('::', 1)[0] + '::' if '::' in name else name, []).append(name)
-    owner = {name: key for key, members in groups.items() for name in members}
-    parent = {key: key for key in groups}
-
-    def find(key):
-        while parent[key] != key:
-            parent[key] = parent[parent[key]]
-            key = parent[key]
-        return key
-
-    for key in groups:
+    def cluster(split):
+        groups = {}
         for name in names:
-            if key in name and owner[name] != key:
-                parent[find(key)] = find(owner[name])
-    clusters = {}
-    for key in groups:
-        clusters.setdefault(find(key), []).append(key)
+            module = name.rsplit('::', 1)[0] + '::' if '::' in name else name
+            groups.setdefault(name if module in split else module, []).append(name)
+        owner = {name: key for key, members in groups.items() for name in members}
+        parent = {key: key for key in groups}
+
+        def find(key):
+            while parent[key] != key:
+                parent[key] = parent[parent[key]]
+                key = parent[key]
+            return key
+
+        for key in groups:
+            for name in names:
+                if key in name and owner[name] != key:
+                    parent[find(key)] = find(owner[name])
+        clusters = {}
+        for key in groups:
+            clusters.setdefault(find(key), []).append(key)
+        return groups, clusters
+
+    share = sum(cost(name) for name in names) / shards
+    split = set()
+    groups, clusters = cluster(split)
+    while True:
+        heavy = {key for keys in clusters.values() if len(keys) > 1 and sum(cost(name) for key in keys for name in groups[key]) > share / 2
+                 for key in keys if key.endswith('::') and any(key in other and key != other for other in keys)}
+        if not heavy:
+            break
+        split |= heavy
+        groups, clusters = cluster(split)
     weight = {key: sum(cost(name) for name in members) for key, members in groups.items()}
     bins = [dict(filters=[], count=0, seconds=0.0) for _ in range(shards)]
     for keys in sorted(clusters.values(), key=lambda keys: (-sum(weight[key] for key in keys), keys[0])):
