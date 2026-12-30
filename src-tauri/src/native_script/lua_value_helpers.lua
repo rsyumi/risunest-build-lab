@@ -47,7 +47,7 @@ do
     function getRecentChats(id, count)
         return decodeJSON(getRecentChatsMain(id, count))
     end
-
+    if rawget(_G, '__installHistory') then __installHistory(originals) end
     function getLoreBooks(id, search)
         return decodeJSON(getLoreBooksMain(id, search))
     end

@@ -35,7 +35,7 @@ it.each([false,true])('adopts empty device settings before body completion and r
     reloadAppUpdateSettings()
     reloadDeviceSettings()
     updateAppUpdateSettings({ autoUpdateCheck: false, skippedVersion: '2.3.4' })
-    updateDeviceSettings({ nativeFileLogEnabled: false, performanceProfile: 'low-spec' })
+    updateDeviceSettings({ nativeFileLogEnabled: false, performanceProfile: 'low-spec', luaMemoryLimitMiB: 2048 })
     expect(getAppUpdateSettings().autoUpdateCheck).toBe(false)
     const updates = vi.fn()
     const unsubscribe = subscribeAppUpdateSettings(updates)
@@ -46,7 +46,7 @@ it.each([false,true])('adopts empty device settings before body completion and r
         expect(markers.getItem('risuNestUpdateSettings')).toBeNull()
         expect(markers.getItem('risuNestDeviceSettings')).toBeNull()
         expect(getAppUpdateSettings()).toMatchObject({ autoUpdateCheck: true, skippedVersion: '' })
-        expect(getDeviceSettings()).toMatchObject({ nativeFileLogEnabled: true, performanceProfile: 'normal' })
+        expect(getDeviceSettings()).toMatchObject({ nativeFileLogEnabled: true, performanceProfile: 'normal', luaMemoryLimitMiB: 0 })
     }
     const result = { revision: 4, sourceBytes: 128, sourceFingerprintKind: 'portable-catalog-sha256' as const, sourceSha256: 'a'.repeat(64),
         characterCount: 0, presetCount: 0, warningCodes: [] }
@@ -113,7 +113,8 @@ it.each([false,true])('adopts empty device settings before body completion and r
         else await expect(running).resolves.toEqual(result)
         expect(events).toEqual(bodyFailure ? ['activate','ack','projection','release'] : ['activate', 'ack', 'projection', 'release', 'forget'])
         expect(updates).toHaveBeenLastCalledWith(expect.objectContaining({ autoUpdateCheck: true, skippedVersion: '' }))
-        expect(invoke).toHaveBeenCalledExactlyOnceWith('native_log_set_file_enabled', { enabled: true })
+        expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: true })
+        expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 0 })
         expect(effects.hub).toHaveBeenCalledExactlyOnceWith(markers)
     } finally { unsubscribe() }
 })

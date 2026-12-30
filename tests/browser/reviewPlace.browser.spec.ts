@@ -22,8 +22,9 @@ for (const query of ['?slow=quick', '?whole&slow=quick']) test(`rows after a com
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width: 800, height: 700 })
     const lines: string[] = []
-    for (const up of [250, 2000]) for (const place of ['above, not in view', 'at the top of the view', 'below, in view', 'below, not in view', 'three rows']) {
-        for (const height of ['700', '60', '300+400']) for (const mode of modes.filter(mode => mode !== 'edit' || query.includes('whole'))) {
+    const list = (name: string, all: string[]) => process.env[name]?.split('/') ?? all
+    for (let time = 0; time < Number(process.env.REVIEW_TIMES ?? 1); time++) for (const up of list('REVIEW_UP', ['250', '2000']).map(Number)) for (const place of list('REVIEW_PLACES', ['above, not in view', 'at the top of the view', 'below, in view', 'below, not in view', 'three rows'])) {
+        for (const height of list('REVIEW_HEIGHTS', ['700', '60', '300+400'])) for (const mode of modes.filter(mode => mode !== 'edit' || query.includes('whole'))) {
             await page.goto(`/chatPlace.html${query}`)
             await page.waitForFunction(() => document.querySelector('[data-message="29"]') && !document.querySelector('[data-chat-height-pending], [data-growing]'))
             await page.mouse.move(400, 300)

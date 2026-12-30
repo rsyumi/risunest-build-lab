@@ -19,6 +19,33 @@ fn invoke(runtime: &mut Runtime, name: &str) -> Step {
 }
 
 #[test]
+fn shared_allowance_tracks_live_heaps_through_collection_and_close() {
+    use std::sync::atomic::AtomicUsize;
+    #[derive(Default)]
+    struct Usage(AtomicUsize);
+    impl MemoryBudget for Usage {
+        fn try_reserve(&self, bytes: usize) -> bool { self.0.fetch_add(bytes, Ordering::Relaxed); true }
+        fn release(&self, bytes: usize) { self.0.fetch_sub(bytes, Ordering::Relaxed); }
+    }
+
+    let usage = Arc::new(Usage::default());
+    let total = || usage.0.load(Ordering::Relaxed);
+    let create = || Runtime::with_memory_budget(Limits::default(), Some(usage.clone())).unwrap();
+    let (mut a, b) = (create(), create());
+    assert_eq!(total(), a.used_memory() + b.used_memory());
+    source(&mut a, "t = {} for i = 1,4096 do t[i] = tostring(i) end");
+    let full = total();
+    assert_eq!(full, a.used_memory() + b.used_memory());
+    source(&mut a, "t = nil collectgarbage()");
+    assert!(total() < full);
+    assert_eq!(total(), a.used_memory() + b.used_memory());
+    drop(b);
+    assert_eq!(total(), a.used_memory());
+    drop(a);
+    assert_eq!(total(), 0);
+}
+
+#[test]
 fn host_return_arity_is_distinct_from_first_only_handler_completion() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
     runtime.register_scalar("nothing", |_, _| Ok(ScalarReturn::NoValues)).unwrap();

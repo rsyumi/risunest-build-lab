@@ -989,6 +989,8 @@ describe('native generation guard in the save path', () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
             const changes = indexChanges(store)
             runtime.installNativeGenerationGuard(ticket(), TARGET)
+            await selectedRows(runtime)
+            const steady = runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)!
             const rows = watchDisplayRows(['waiting', 'steady'])
             try {
                 const revision = await nativeCommit(store, native, changes,
@@ -996,6 +998,8 @@ describe('native generation guard in the save path', () => {
                 native.proofs.set('1', proofAt(revision, 'preparing', []))
                 runtime.followNativeGenerationCommit(ticket(), revision)
                 await vi.waitFor(() => expect(rows.rendered()).toEqual([true, false]))
+                // A proof without named units cannot rule out a message edit in a window.
+                if (!windowed) expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)).toBe(steady)
             } finally {
                 rows.dispose()
             }
@@ -1196,6 +1200,23 @@ describe('native generation guard in the save path', () => {
             expect(liveConversation().scriptstate).toEqual({ $listener: 'native' })
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
+        })
+
+        it('shows a same-size edit from another window when a send proof names only its earlier variable change', async () => {
+            const { store, runtime, native } = await nativeRuntime({ windowed: true })
+            const changes = indexChanges(store)
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const first = await nativeCommit(store, native, changes,
+                { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $waiting: 'yes' } }] }, [VARIABLES_KEY])
+            await runtime.adoptNativeGenerationCommit(proofAt(first, 'preparing', [VARIABLES_KEY]))
+            expect(await selectedRows(runtime)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
+            const { revision } = await store.commit({ expectedRevision: first,
+                conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 1, messages: [row('m1', 'other text')] }] })
+            changes.push(conversationChange(revision))
+            // A send proof names its effects but reports the current head, including the other write.
+            await runtime.adoptNativeGenerationCommit(proofAt(revision, 'issued', [VARIABLES_KEY]))
+            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).not.toBe('m1 row')
+            expect(await selectedRows(runtime)).toEqual([['m1', 'other text'], ['m2', 'm2 row']])
         })
 
         it('shows the row that another window changed below a commit of the send that names no message', async () => {
@@ -4819,12 +4840,15 @@ describe('native script commit adoption', () => {
         liveConversation().scriptstate = { $mood: 'dim', $steady: 'same' }
         runtime.markPersistentDataDirty(1)
         await runtime.flushPendingDataLocally('initial-variables')
+        await selectedRows(runtime)
+        const steady = runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)!
         const rows = watchDisplayRows(['mood', 'steady', 'added'])
         try {
             const { adoption } = await runScript(runtime, store, { variables: { $mood: 'bright', $steady: 'same', $added: 1 }, rows: [] })
             expect(adoption).toMatchObject({ kind: 'adopted' })
             await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
             expect(rows.rendered()).toEqual([true, false, true])
+            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)).toBe(steady)
         } finally {
             rows.dispose()
         }

@@ -177,7 +177,7 @@ import ChatsHarness from './ChatsHarness.test.svelte'
 import { probedDisplayRows } from './ChatBodyCaptureProbe.test.svelte'
 import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
 import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh'
-import { DisplayReadRecord } from 'src/ts/process/scriptVariableReads'
+import { DisplayReadRecord, displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
 import { createLocalDeviceMarkers } from 'src/ts/storage/deviceMarkers'
 import { loadDeviceSettings } from 'src/ts/storage/deviceSettings'
 import type { ChatViewEvent } from 'src/ts/plugins/chatViewEvents'
@@ -584,10 +584,12 @@ describe('Chat frozen capture presentation', () => {
         },
     )
 
-    test('shows a greeting variable again only when a script changes that variable', async () => {
-        const scriptstate = { $hp: '10', $mood: 'calm' }
+    test('refreshes a greeting only for variables read by its text or custom layout', async () => {
+        const scriptstate = { $hp: '10', $mood: 'calm', $color: 'green' }
         live.db = {
             ...live.db,
+            theme: 'customHTML',
+            guiHTML: '<p class="{{getvar::color}}"><RISUTEXTBOX></RISUTEXTBOX></p>',
             characters: [{
                 type: 'character',
                 name: 'Live Character',
@@ -610,6 +612,7 @@ describe('Chat frozen capture presentation', () => {
         })
         const shown = () => target.querySelector('[data-chat-body-probe]')?.textContent
         await vi.waitFor(() => expect(shown()).toBe('HP 10'))
+        expect(target.querySelector('p.green [data-chat-body-probe]')).not.toBeNull()
 
         scriptstate.$hp = '4'
         scriptstate.$mood = 'tense'
@@ -622,6 +625,10 @@ describe('Chat frozen capture presentation', () => {
 
         requestScriptDisplayRefresh({ keys: ['hp'] })
         await vi.waitFor(() => expect(shown()).toBe('HP 4'))
+
+        scriptstate.$color = 'red'
+        requestScriptDisplayRefresh({ keys: ['color'] })
+        await vi.waitFor(() => expect(target.querySelector('p.red [data-chat-body-probe]')?.textContent).toBe('HP 4'))
     })
 
     test('renders normal branch comment presentation from the frozen message', async () => {
@@ -1007,14 +1014,24 @@ describe('Chat frozen capture presentation', () => {
 
         afterEach(() => expect(parserCalls).toEqual([]))
 
-        test('shows the prepared text and layout at once', async () => {
-            const guiHTML = '<p class="{{char}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
+        test('shows the prepared text and layout at once and refreshes for variables only the layout read', async () => {
+            live.reactive = true
+            const guiHTML = '<p class="hp-{{getvar::hp}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
+            const layoutReads = new DisplayReadRecord()
+            layoutReads.note('hp')
             mountRow({
                 preparedText: { source: message.data, text: 'prepared', reads: new DisplayReadRecord() },
-                preparedLayout: { source: guiHTML, text: '<p class="layout"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: new DisplayReadRecord() },
+                preparedLayout: { source: guiHTML, text: '<p class="hp-10"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: layoutReads },
             }, { theme: 'customHTML', guiHTML })
-            expect(target.querySelector('p.layout [data-chat-body-probe]')?.textContent).toBe('prepared')
+            expect(target.querySelector('p.hp-10 [data-chat-body-probe]')?.textContent).toBe('prepared')
             expect(answers).toEqual([])
+            await settle()
+            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
+            expect(displayRowsToRefresh({ keys: ['mood'] })).toEqual([])
+
+            live.db = { ...live.db, theme: 'cardboard' }
+            await tick()
+            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([])
         })
 
         test('keeps the shown text until the answer to the last message', async () => {
