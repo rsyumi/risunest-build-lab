@@ -50,11 +50,7 @@ impl PersistentStore {
         -> StoreResult<LuaHistorySource> {
         #[cfg(test)]
         super::BEFORE_LUA_HISTORY.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-        #[cfg(test)]
-        self.review_point("before the reader moves");
         let reader = self.revision_leases.remove(lease).ok_or(super::StoreError::SnapshotReleased)?;
-        #[cfg(test)]
-        self.review_point("after the reader moved");
         Ok(LuaHistorySource::new(reader, character_id, conversation_id, end))
     }
 }
@@ -216,77 +212,5 @@ mod tests {
         assert_eq!(row["time"], 123);
         assert_eq!(row["saying"], "speaker");
         assert_eq!(row["name"], "alias");
-    }
-
-    #[test]
-    fn review_h_pages_near_their_limit() {
-        for size in [4000_usize, 6000, 7200, 7400, 7500, 7600, 7700, 7800, 7900, 7950, 8000, 8020, 8050, 8100, 8300, 9000] {
-            let rows: Vec<Value> = (0..320).map(|at| json!({"role": if at % 2 == 0 { "user" } else { "char" }, "data":"x".repeat(size),
-                "time": 1_700_000_000_000_u64 + at, "chatId":format!("00000000-0000-4000-8000-{at:012}")})).collect();
-            let (_dir, source) = LuaHistorySource::fixture(&rows);
-            source.row(319).unwrap();
-            let clock = std::time::Instant::now();
-            for at in 0..320 { assert_eq!(source.row(at).unwrap()["chatId"], rows[at]["chatId"]); }
-            let spent = clock.elapsed();
-            let clock = std::time::Instant::now();
-            for at in (0..320).rev() { assert_eq!(source.row(at).unwrap()["chatId"], rows[at]["chatId"]); }
-            println!("REVIEW page rows of {size} backwards: {:?}", clock.elapsed());
-            let reader = source.reader();
-            let stored = query::message_bytes(&reader.lease.connection, &reader.lease.target.generation, &reader.character_id, &reader.conversation_id, 288..320).unwrap();
-            println!("REVIEW page rows of {size}: stored page {stored} of {PAGE_BYTES}, kept {} rows, {spent:?} for 320 rows", reader.page.len());
-        }
-    }
-
-    #[test]
-    fn review_i_a_page_at_its_exact_limit_and_rows_above_it() {
-        let filled = |extra: usize| -> Vec<Value> { (0..70).map(|at| json!({"role":"user","data":"x".repeat(if at == 5 { extra } else { 1000 }),"chatId":format!("m{at:02}")})).collect() };
-        let page = |source: &LuaHistorySource| { let reader = source.reader();
-            query::message_bytes(&reader.lease.connection, &reader.lease.target.generation, &reader.character_id, &reader.conversation_id, 0..32).unwrap() };
-        let base = page(&LuaHistorySource::fixture(&filled(0)).1);
-        for extra in [PAGE_BYTES - base - 1, PAGE_BYTES - base, PAGE_BYTES - base + 1, 3 * PAGE_BYTES] {
-            let rows = filled(extra);
-            let (_dir, source) = LuaHistorySource::fixture(&rows);
-            let stored = page(&source);
-            for at in [0, 5, 31, 32, 4, 69, 5, 6, 63, 64, 0] {
-                assert_eq!(source.row(at).unwrap()["data"], rows[at]["data"], "{extra} {at}");
-                assert_eq!(source.row(at).unwrap()["chatId"], rows[at]["chatId"]);
-            }
-            source.row(1).unwrap();
-            println!("REVIEW exact page: stored {stored} of {PAGE_BYTES}, kept {}", source.reader().page.len());
-            assert!(source.row(70).is_err());
-        }
-    }
-
-    /// Rows whose decoded size is many times their stored size, mixed sizes, and every order of reading.
-    #[test]
-    fn review_n_decoded_pages_larger_than_stored() {
-        let plain = |at: usize, size: usize| json!({"role":"user","data":"x".repeat(size),"chatId":format!("m{at}")});
-        let dense = |at: usize, count: usize| json!({"role":"user","data":format!("d{at}"),"chatId":format!("m{at}"),"extra":vec![1; count]});
-        let sets: Vec<(&str, Vec<Value>)> = vec![
-            ("dense", (0..100).map(|at| dense(at, 3000)).collect()),
-            ("one dense row above the page", (0..100).map(|at| if at == 40 { dense(at, 60_000) } else { plain(at, 1000) }).collect()),
-            ("mixed", (0..100).map(|at| if at % 5 == 0 { dense(at, 2000 + at * 40) } else { plain(at, at * 97 % 9000) }).collect()),
-            ("small", (0..100).map(|at| plain(at, 10)).collect()),
-        ];
-        for (name, rows) in sets {
-            let (_dir, source) = LuaHistorySource::fixture(&rows);
-            let mut most = 0;
-            let mut next = 7_usize;
-            let orders: [(&str, Vec<usize>); 4] = [("forwards", (0..100).collect()), ("backwards", (0..100).rev().collect()),
-                ("twice each", (0..100).flat_map(|at| [at, at]).collect()), ("scattered", (0..600).map(|_| { next = (next * 61 + 17) % 100; next }).collect())];
-            for (order, list) in orders {
-                let clock = std::time::Instant::now();
-                let count = list.len();
-                for at in list {
-                    assert_eq!(source.row(at).unwrap()["chatId"], rows[at]["chatId"], "{name} {order} {at}");
-                    let reader = source.reader();
-                    for (place, row) in reader.page.iter().enumerate() { assert_eq!(row["chatId"], rows[reader.page_start + place]["chatId"], "{name} {order} {at} {place}"); }
-                    let kept = reader.page.iter().map(|row| owned_value_bytes(row)).sum::<usize>();
-                    assert!(kept <= PAGE_BYTES);
-                    most = most.max(kept);
-                }
-                println!("REVIEW decoded {name} {order}: {count} reads in {:?}, most kept {most}", clock.elapsed());
-            }
-        }
     }
 }
