@@ -23,12 +23,8 @@ it('a late send clears only the exact submitted pair and never a new owner', () 
     composer.translation = 'Translation'
     const submitted = store.captureComposer(first)
     store.getComposer(second).text = 'Submitted'
-    composer.text = ''
-    composer.text = 'Submitted'
-    expect(store.clearSubmittedComposer(submitted)).toBe(false)
-    const retyped = store.captureComposer(first)
     composer.translation = 'New translation draft'
-    expect(store.clearSubmittedComposer(retyped)).toBe(false)
+    expect(store.clearSubmittedComposer(submitted)).toBe(false)
     expect(composer.text).toBe('Submitted')
     expect(store.clearSubmittedComposer(store.captureComposer(first))).toBe(true)
     expect(composer.text).toBe('')

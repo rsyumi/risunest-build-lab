@@ -368,7 +368,7 @@ impl Response {
         cancel: Option<&Cancellation>) -> Result<Option<DynamicAssets>, StageError> {
         use tokio::sync::Semaphore;
         static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let Some(names) = dynamic_assets::names(evaluation, budget)? else { return Ok(None); };
+        let Some(sources) = dynamic_assets::sources(evaluation, budget)? else { return Ok(None); };
         let cancel = cancel.ok_or(StageError::Cancelled)?;
         // The HTTP decoder reserves more than the response budget. Use the embedding limits with this reply's Stop.
         let search_budget = Budget::new(prepare::PREPARATION_LIMITS, cancel.flag())?;
@@ -377,7 +377,7 @@ impl Response {
         let search = super::trigger_similarity::asset_search(snapshot, &operation, self.lua_cache.clone(), self.lua_transport,
             self.lua_embedding.clone())?;
         let matches = self.asset_matches.get_or_init(AssetMatches::default).clone();
-        Ok(Some(DynamicAssets::new(names, search, matches)))
+        Ok(Some(DynamicAssets::new(sources, search, matches)))
     }
 
     fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool) {
