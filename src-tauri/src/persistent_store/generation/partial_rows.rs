@@ -2,33 +2,29 @@
 //! of a reply, the details of its request, and what an import or a plugin added.
 
 use super::*;
-use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde_json::Map;
 
-pub(super) const READ_FIELDS: [&str; 8] = ["role", "data", "saying", "chatId", "time", "name", "disabled", "isComment"];
+const READ_FIELDS: [&str; 8] = ["role", "data", "saying", "chatId", "time", "name", "disabled", "isComment"];
 /// Holds the stored index of a message that is without some of its fields. No stored message has a field of this name.
-pub(super) const PARTIAL: &str = "\0partial";
+const PARTIAL: &str = "\0partial";
 
 /// Whether `row` has to go through [`complete_rows`] before it is stored.
 pub(crate) fn is_partial(row: &Value) -> bool { row.get(PARTIAL).is_some() }
 
 struct ReadField(Option<&'static str>);
 
-impl<'de> DeserializeSeed<'de> for ReadField {
-    type Value = Option<&'static str>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        struct Name(Option<&'static str>);
+impl<'de> Deserialize<'de> for ReadField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Name;
         impl Visitor<'_> for Name {
-            type Value = Option<&'static str>;
+            type Value = ReadField;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a field name") }
-            fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
-                Ok(match self.0 {
-                    Some(field) => (name == field).then_some(field),
-                    None => READ_FIELDS.into_iter().find(|field| *field == name),
-                })
+            fn visit_str<E: Error>(self, name: &str) -> Result<ReadField, E> {
+                Ok(ReadField(READ_FIELDS.into_iter().find(|field| *field == name)))
             }
         }
-        deserializer.deserialize_str(Name(self.0))
+        deserializer.deserialize_str(Name)
     }
 }
 
@@ -36,22 +32,13 @@ struct ReadRow<'a> { fields: Vec<(&'static str, &'a RawValue)>, partial: bool }
 
 impl<'de> Deserialize<'de> for ReadRow<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Select(None).deserialize(deserializer)
-    }
-}
-
-struct Select(Option<&'static str>);
-
-impl<'de> DeserializeSeed<'de> for Select {
-    type Value = ReadRow<'de>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        struct Row(Option<&'static str>);
+        struct Row;
         impl<'de> Visitor<'de> for Row {
             type Value = ReadRow<'de>;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a message") }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ReadRow<'de>, A::Error> {
                 let mut row = ReadRow { fields: Vec::with_capacity(READ_FIELDS.len()), partial: false };
-                while let Some(field) = map.next_key_seed(ReadField(self.0))? {
+                while let Some(ReadField(field)) = map.next_key()? {
                     match field {
                         Some(field) => row.fields.push((field, map.next_value()?)),
                         None => { map.next_value::<IgnoredAny>()?; row.partial = true; }
@@ -60,16 +47,8 @@ impl<'de> DeserializeSeed<'de> for Select {
                 Ok(row)
             }
         }
-        deserializer.deserialize_map(Row(self.0))
+        deserializer.deserialize_map(Row)
     }
-}
-
-/// Borrow just the requested values. A role lookup never decodes a neighboring body.
-pub(super) fn projected_fields<'a>(text: &'a str, field: Option<&'static str>) -> StoreResult<Vec<(&'static str, &'a RawValue)>> {
-    let mut parser = serde_json::Deserializer::from_str(text);
-    let fields = Select(field).deserialize(&mut parser)?.fields;
-    parser.end()?;
-    Ok(fields)
 }
 
 /// The message stored as `text` at `index`, without the fields nothing reads.
