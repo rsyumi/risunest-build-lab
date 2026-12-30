@@ -9,7 +9,7 @@ for line in open(sys.argv[1], encoding='utf-8'):
     if not line.startswith('{'): continue
     m = json.loads(line)
     if m.get('executable') and m.get('profile', {}).get('test'): print(m['executable'])" "$RUNNER_TEMP/build-$1.json" | tail -1 | tr -d '\r')
-  mkdir -p "$RUNNER_TEMP/probe"; cp "$exe" "$RUNNER_TEMP/scripts/probe/$1.exe"
+  mkdir -p "$RUNNER_TEMP/probe"; cp "$exe" "$RUNNER_TEMP/probe/$1.exe"
   echo "$1 built after $SECONDS s"
 }
 build new
@@ -18,7 +18,7 @@ git diff --stat | tail -1
 build base
 cd src-tauri
 for turn in 1 2; do for which in base new; do
-  PROBE_NAME=$which-$turn "$RUNNER_TEMP/scripts/probe/$which.exe" review_probe --nocapture --test-threads=1 2>&1 | grep -E "^test |panicked|result" || true
+  PROBE_NAME=$which-$turn "$RUNNER_TEMP/probe/$which.exe" review_probe --nocapture --test-threads=1 2>&1 | grep -E "^test |panicked|result" || true
   echo "$which $turn at $SECONDS s"
 done; done
 cd "$EXEC_OUT"; (lscpu 2>/dev/null | grep "Model name" || true)
