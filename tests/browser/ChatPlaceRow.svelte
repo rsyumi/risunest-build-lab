@@ -10,6 +10,7 @@
     let grown = $state(false)
     const show = () => {
         flushSync(() => { shown = true })
+        window.dispatchEvent(new CustomEvent('message-drawn', { detail: idx }))
         onDisplaySettled?.()
     }
     onMount(() => {

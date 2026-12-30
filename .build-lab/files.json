@@ -19695,8 +19695,8 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 220850,
-      "sha256": "912f643523a4823ab9347c94a6c3b1bdfe763bacaf983b0084423f8ac6c580af"
+      "bytes": 220999,
+      "sha256": "f3e7c905db0cc851e9628ce92e0d24b48744c361ad867eecfd16818b34bf05d5"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
@@ -22713,8 +22713,8 @@
     {
       "path": "src/styles.css",
       "mode": "100644",
-      "bytes": 72538,
-      "sha256": "74be853409cc574851da19a0bdf0be2583e7ee72493956be344ca22d4407dcf7"
+      "bytes": 72893,
+      "sha256": "6e9be55164e51943d5349b323ea7691c12016d96e4f32f28456c6f17e543c42a"
     },
     {
       "path": "src/ts/3d/threeload.ts",
@@ -23025,8 +23025,8 @@
     {
       "path": "src/ts/chatContentVisibility.ts",
       "mode": "100644",
-      "bytes": 3620,
-      "sha256": "b290b7e3057fda48e044f4622fe8560aafad1dcefeee2427fd1beb6c790138ac"
+      "bytes": 3894,
+      "sha256": "a511b6f5d45797be007994e93194098a3216f1fcf528f38bfbdb60767d816c74"
     },
     {
       "path": "src/ts/chatDisplayRefresh.ts",
@@ -32445,8 +32445,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 980,
-      "sha256": "726f9946c352cb78ad25be58cf4ea8dcf52b5836f404d2214537b10145c80684"
+      "bytes": 1060,
+      "sha256": "35e2e22e532fc8e48c02dd3916243c17d0dde87ed085af1e270261cb7a86bd48"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -32565,8 +32565,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 22044,
-      "sha256": "9e2539e3b9532de7a0aea558bba141153e4236bbabe7aa2537a54f895563831f"
+      "bytes": 25187,
+      "sha256": "740e54800d7bf7c05d2ea51672ef2949f1578d72e150b45f6882b3c164fb1703"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -32583,14 +32583,14 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 6478,
-      "sha256": "88a60ad796ed7885296ea86a322cb040ca85685387523e77f38e1cf8f3e6957a"
+      "bytes": 6489,
+      "sha256": "e70862815dbc7ac420e63a2c4fe82e3f1504b00c3f90d991e020db287ded7d03"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
       "mode": "100644",
-      "bytes": 17194,
-      "sha256": "ed6a70581c91ebc06a372f39edcb1dd6a307cf012dea507db7f8c954da8c5f62"
+      "bytes": 18679,
+      "sha256": "21f2261f80b4667e83f31486fd95003387ab55da35369eee4d8f9a791d8fbb45"
     },
     {
       "path": "tests/browser/chatRendering.html",

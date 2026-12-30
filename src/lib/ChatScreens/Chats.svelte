@@ -2386,20 +2386,22 @@
         if (!mountInstances.has(key)) {
             const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
             element.dataset.chatHeightPending = 'true'
+            element.setAttribute('aria-hidden', 'true')
             element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
         }
     }
 
-    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null, drawn = false): void {
+    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null): void {
         element.style.removeProperty('min-height')
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
-        const reserved = element.dataset.chatHeightPending === 'true'
-        delete element.dataset.chatHeightPending
+        if (element.dataset.chatHeightPending) {
+            delete element.dataset.chatHeightPending
+            element.removeAttribute('aria-hidden')
+        }
         if (liveCover?.stored === element) releaseLiveRow(place)
-        if (reserved || (drawn && element.dataset.chatMeasuringContent === 'true')) measureAutoContent([element])
         if (element.dataset.chatMeasuringContent) {
             // Report the settled size even when it equals the reservation.
             resizeObserver?.unobserve(element)
@@ -2460,7 +2462,9 @@
             return { height: rect.height, outside: !!containerRect && isOutsideViewport(rect, containerRect) }
         })
         beginViewportLayoutChange()
-        for (const element of elements) clearQueuedRowHeight(element, anchor, true)
+        for (const element of elements) clearQueuedRowHeight(element, anchor)
+        // A redraw during a width change can replace the boxes marked for measurement.
+        measureAutoContent(elements.filter(row => row.dataset.chatMeasuringContent === 'true'))
         if (staysAtEnd) stayAtReplyEnd()
         else {
             correctDomAnchor(anchor)

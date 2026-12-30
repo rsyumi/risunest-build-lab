@@ -1,10 +1,16 @@
 // checkVisibility only reports skipping by an ancestor. A text-only auto box has no child to ask.
-const skippedBoxes = new WeakSet<Element>()
-const watchedBoxes = new WeakSet<Element>()
+const skippedBoxes = new WeakMap<Element, boolean>()
 
 function noteAutoVisibility(this: Element, event: Event): void {
-    if ((event as ContentVisibilityAutoStateChangeEvent).skipped) skippedBoxes.add(this)
-    else skippedBoxes.delete(this)
+    // WebKit can report the forced layout as visible, then silently skip the box on release.
+    if (this.hasAttribute('data-chat-measure-auto')) return
+    skippedBoxes.set(this, (event as ContentVisibilityAutoStateChangeEvent).skipped)
+}
+
+function afterSubtree(walker: TreeWalker): Element | null {
+    let next = walker.nextSibling()
+    while (!next && walker.parentNode()) next = walker.nextSibling()
+    return next as Element | null
 }
 
 /** Read all rows before writing so a width change doesn't flush styles between rows. */
@@ -13,11 +19,20 @@ export function measureAutoContent(rows: Iterable<HTMLElement>): void {
     for (const row of rows) {
         if (row.dataset.chatHeightPending) continue
         const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_ELEMENT)
-        const over = () => { let next = walker.nextSibling(); while (!next && walker.parentNode()) next = walker.nextSibling(); return next as Element | null }
-        for (let node = walker.nextNode() as Element | null; node;) {
+        let node = walker.nextNode() as Element | null
+        while (node) {
+            // Reading computed styles below these boxes forces the browser to style hidden content.
+            const parent = node.parentElement
+            if (parent?.localName === 'details' && !parent.hasAttribute('open') &&
+                (node.localName !== 'summary' || node !== parent.querySelector(':scope > summary'))) {
+                node = afterSubtree(walker)
+                continue
+            }
             const style = getComputedStyle(node)
-            if (node.firstElementChild && (style.display === 'none' ||
-                (node.parentElement?.localName === 'details' && !(node.parentElement as HTMLDetailsElement).open && node.localName !== 'summary'))) { node = over(); continue }
+            if (style.display === 'none') {
+                node = afterSubtree(walker)
+                continue
+            }
             // Images keep their authored containment for size reservations.
             if (node.localName !== 'img' && !node.hasAttribute('hidden') && style.contentVisibility === 'auto')
                 targets.push(node)
@@ -26,9 +41,8 @@ export function measureAutoContent(rows: Iterable<HTMLElement>): void {
     }
     for (const node of targets) {
         // WebKit can omit the initial skipped event for a box already outside the viewport.
-        if (!node.firstElementChild && !watchedBoxes.has(node)) {
-            watchedBoxes.add(node)
-            skippedBoxes.add(node)
+        if (!node.firstElementChild && !skippedBoxes.has(node)) {
+            skippedBoxes.set(node, true)
             node.addEventListener('contentvisibilityautostatechange', noteAutoVisibility)
         }
         node.setAttribute('data-chat-measure-auto', '')
@@ -50,7 +64,7 @@ export function hasSkippedAutoContent(root: Element): boolean {
     const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
     let node = walker.nextNode() as Element | null
     while (node) {
-        if (skippedBoxes.has(node) && node.checkVisibility() && getComputedStyle(node).contentVisibility === 'auto') return true
+        if (skippedBoxes.get(node) && node.checkVisibility() && getComputedStyle(node).contentVisibility === 'auto') return true
         if (!node.checkVisibility({ contentVisibilityAuto: true })) {
             if (node.checkVisibility()) return true
             // display: contents has no box of its own, but its children do.
@@ -60,9 +74,7 @@ export function hasSkippedAutoContent(root: Element): boolean {
             }
             // Hidden for another reason (display: none, a closed details element,
             // content-visibility: hidden): nothing below it can be skipped content.
-            let next = walker.nextSibling()
-            while (!next && walker.parentNode()) next = walker.nextSibling()
-            node = next as Element | null
+            node = afterSubtree(walker)
             continue
         }
         node = walker.nextNode() as Element | null

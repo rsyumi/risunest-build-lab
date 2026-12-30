@@ -14,9 +14,17 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  /* Not inherited, so the release does not style every element again. */
+  /* Keep layout and lazy loading active without inheriting a style through the message. */
   clip-path: inset(100%);
   overflow-anchor: none;
+}
+
+/* Clipping blocks hits, but a clipped control can still take keyboard focus. */
+.chat-message-container[data-chat-height-pending="true"] :is(
+  a[href], area[href], button, input, select, textarea, summary, iframe, object, embed,
+  audio[controls], video[controls], [tabindex], [contenteditable]
+) {
+  visibility: hidden !important;
 }
 
 /* The chat corrects its own position while a scrollbar press holds rows. */
