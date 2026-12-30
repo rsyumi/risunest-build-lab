@@ -241,8 +241,10 @@ describe('bootstrap recovery exclusions', () => {
             expect(startup.readVault).toHaveBeenCalledOnce()
             expect(startup.database.account).toBe(startup.credential)
             expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: false })
+            expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 1536 })
         } else {
             expect(invoke).not.toHaveBeenCalledWith('native_log_set_file_enabled', expect.anything())
+            expect(invoke).not.toHaveBeenCalledWith('native_lua_memory', expect.anything())
             expect(initializeNativeSyncBindings).not.toHaveBeenCalled()
             expect(installServerSyncProduction).not.toHaveBeenCalled()
             expect(startup.transports).not.toHaveBeenCalled()

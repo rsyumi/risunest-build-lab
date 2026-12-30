@@ -9,7 +9,7 @@ use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
 use risunest_ir::writes::Places;
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
-use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
+use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, HostValue, Interaction, InteractionReply, Limits, LuaError, LuaResult, MemoryBudget, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
@@ -1695,9 +1695,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(limits: Limits) -> Result<Self, String> {
+    fn new(limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> Result<Self, String> {
         let failure = |error: LuaError| diagnostic(&error);
-        let mut runtime = Runtime::new(limits).map_err(failure)?;
+        let mut runtime = Runtime::with_memory_budget(limits, budget).map_err(failure)?;
         runtime.install_wasmoon_profile(&MODULES).map_err(failure)?;
         runtime.disable_host_await().map_err(failure)?;
         let binding = Rc::new(RefCell::new(None));
@@ -2128,6 +2128,7 @@ enum Init { Ready, Failed(String), Cancelled, Panicked, Unexpected }
 pub(super) struct LuaHost {
     /// Each engine with the use count of its last use.
     engines: HashMap<EngineKey, (Engine, u64)>,
+    pub(super) memory_budget: Option<Arc<dyn MemoryBudget>>,
     uses: u64,
     capacity: usize,
     limits: Limits,
@@ -2142,7 +2143,7 @@ impl LuaHost {
 
     /// `deadlines` bound the top-level code and each call; `capacity` is the `scriptingEngineCacheEntries` budget.
     pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> {
-        Ok(Self { engines: HashMap::new(), uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
+        Ok(Self { engines: HashMap::new(), memory_budget: None, uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
     }
 
     // `evictIdleScriptingEngines` after each use: the least recently used engines go first.
@@ -2160,7 +2161,7 @@ impl LuaHost {
         let code = &key.2;
         let text = format!("{}{code}{}", self.wrapper.0, self.wrapper.1);
         let limits = Limits { source_bytes: self.limits.source_bytes.saturating_add(text.len() - code.len()), ..self.limits };
-        let mut engine = Engine::new(limits)?;
+        let mut engine = Engine::new(limits, self.memory_budget.clone())?;
         let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
         let (duration, cancellation) = (self.deadlines.of(key.3), cancellation.clone());
         // Top-level code receives no key, so its writes are refused.

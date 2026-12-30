@@ -890,7 +890,7 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
 
 // The oracle's character and database hold empty default variables.
 fn snapshot(rows: &Json, scriptstate: &Json) -> Arc<ConversationSnapshot> {
-    Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
+    Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
         messages: rows.as_array().unwrap().clone(), root: json!({ "templateDefaultVariables": "" }) })
 }
 
@@ -1291,7 +1291,7 @@ fn author_note_reads_resolve_links_without_materializing_snapshot_or_store_recor
     ];
     for (index, (note, expected)) in cases.into_iter().enumerate() {
         let budget = budget();
-        let mut records = ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
+        let mut records = ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
         for (field, input) in [("note", "note"), ("authorNotePreset", "link")] {
             if let Some(value) = note.get(input) { records.conversation[field] = value.clone(); }
         }
@@ -1328,7 +1328,7 @@ fn detached_author_notes_skip_oversized_presets_and_charged_reads_release_their_
         ("😀", json!({"id":"p","fingerprint":"2:cb31c4b8"}), None)] {
         let budget = Budget::new(risunest_ir::Limits {max_owned_bytes:16<<10,..ir_limits()},Default::default()).unwrap();
         let note = json!({"note":raw,"link":link,"presets":[{"id":"p","name":"Synthetic preset","text":"x".repeat(64<<10)}]});
-        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({"name":"charged name"}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({"name":"charged name"}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":link}), root:json!({"authorNotePresets":note["presets"]}) });
         let overlay = Overlay::new(records,&LuaView::default(),true,&budget).unwrap();
         let (_directory,store) = fixture_records(&json!([]),&json!({}),None,Some(&note));
@@ -1363,11 +1363,12 @@ fn detached_author_notes_skip_oversized_presets_and_charged_reads_release_their_
 fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_releases_them() {
     use super::lua_scalar_adapter::{host as scalar_host, Binding, Permissions};
     use super::lua_view::Overlay;
-    let budget = budget();
-    let records = snapshot(&json!([{"role":"user","data":"x".repeat(1024),"chatId":"m"}]),&json!({}));
+    let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 6 << 10, ..ir_limits() }, Default::default()).unwrap();
+    let data = "한\"\\\n🙂".repeat(120);
+    let records = snapshot(&json!([{"role":"user","data":data,"chatId":"m"}]),&json!({}));
     let source:Rc<dyn Conversation> = Rc::new(Overlay::new(records,&LuaView::default(),true,&budget).unwrap());
     let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:"key".into(),permissions:Permissions::Safe,budget:budget.clone()})));
-    for (name,field,expected) in [("getChatData","data","x".repeat(1024)),("getChatRole","role","user".into())] {
+    for (name,field,expected) in [("getChatData","data",data),("getChatRole","role","user".into())] {
         let before = budget.owned_bytes();
         let value = source.message_value(0.0,field,&budget).unwrap().unwrap();
         let ir_bytes = budget.owned_bytes()-before;
@@ -1385,7 +1386,7 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
 fn malformed_author_note_lists_read_as_empty_and_preserve_writes_before_and_after_the_read() {
     let budget = budget();
     let note = json!({"note":"😀","link":{"id":"p","fingerprint":"2:cb31c4b8"},"presets":{}});
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({}), messages:vec![],
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({}), messages:vec![],
         conversation:json!({"note":note["note"],"authorNotePreset":note["link"]}), root:json!({"authorNotePresets":{}}) });
     let code = "function onStart(id) setChatVar(id,'before','kept'); local ok,note=pcall(getAuthorsNote,id); setChatVar(id,'after','kept'); return tostring(ok)..'|'..note..'|'..getChatVar(id,'before')..'|'..getChatVar(id,'after') end";
     let request = || trigger_request(code,"start",false,LuaDeadline::Listener,LuaView::default(),&budget);
@@ -1417,7 +1418,7 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
     // A written note is the chat's own, even with the text the link was made for.
     for (raw, view_note) in [("😀", "manual note"), ("manual note", "😀"), ("😀", "😀")] {
         let budget = budget();
-        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}}),
             root:json!({"authorNotePresets":[{"id":"p","name":"Synthetic preset","text":"current note"}], "personaPrompt":"{{authornote}}"}) });
         let text = |value| Text::from_str(value, &budget).unwrap();
@@ -1440,7 +1441,7 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
 #[test]
 fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
     let budget = budget();
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,
         character: json!({"name":"stored"}),
         conversation: json!({}), messages: vec![], root: json!({}) });
     let code = r#"function onStart(id)
@@ -1454,7 +1455,7 @@ fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
 #[test]
 fn d5_record_reads_follow_the_view_and_the_typescript_key_checks() {
     let budget = budget();
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,
         character: json!({"name":"stored", "desc":"old description", "backgroundHTML":"stored background", "firstMessage":"old greeting", "defaultVariables":"fallback=old"}),
         conversation: json!({"note":"old note", "scriptstate":{"$discarded":"old"}, "GLGlobalVariables":{"g":"local"}}),
         messages: vec![json!({"role":"user","data":"user tail","chatId":"u"}), json!({"role":"char","data":"char tail","chatId":"c"})],
@@ -1535,7 +1536,7 @@ fn cut_and_add_chat_preserve_metadata_and_report_the_actual_message_edits() {
         addChat(id,'user','last user')
         return getFullChatMain(id)
     end"#;
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({"firstMessage":"greeting"}),
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({"firstMessage":"greeting"}),
         conversation: json!({}), messages: rows.as_array().unwrap().clone(), root: json!({}) });
     let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
     let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
@@ -1597,6 +1598,35 @@ fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows()
     assert_eq!(result.as_array().unwrap().len(), 1);
     assert_eq!(result[0]["data"], "changed");
     assert!(matches!(reply.effects.last(), Some(Effect::Message(MessageEdit::Replace { .. }))));
+}
+
+#[test]
+fn automatic_lua_window_reads_the_stored_prefix_and_live_suffix_as_one_history() {
+    let budget = budget();
+    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
+        json!({"role":"user","data":"first","chatId":"a"}),
+        json!({"role":"char","data":"second","chatId":"b","time":1_700_000_000_000_i64}),
+    ]);
+    let mut records = snapshot(&json!([{"role":"user","data":"draft","chatId":"c"}]), &json!({}));
+    let history = Arc::get_mut(&mut records).unwrap();
+    history.history_start = source.len();
+    history.lua_history = Some(source);
+    let code = r#"function onStart(id)
+        assert(getChatLength(id)==3 and getChatData(id,0)=='first' and getChatData(id,-4)=='')
+        assert(getChatRole(id,-2)=='char' and getCharacterLastMessage(id)=='second')
+        assert(getUserLastMessage(id)=='draft' and getChat(id,-3).chatId=='a')
+        local rows=getFullChat(id)
+        assert(#rows==3 and rows[2].time==1700000000000 and rows[3].data=='draft')
+        assert(math.type(rows[2].time)=='integer' and tostring(rows[2].time)=='1700000000000')
+        rows[2].data='local'
+        local recent=getRecentChats(id,2)
+        assert(#recent==2 and recent[1].data=='second' and recent[2].chatId=='c')
+        return getFullChatMain(id)
+    end"#;
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    let rows: Json = serde_json::from_str(text_of(&reply.value).unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "second", "draft"]);
 }
 
 #[test]
@@ -1726,7 +1756,7 @@ fn persona_description_uses_the_real_scoped_parser_with_current_variables() {
     use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     let budget=budget();
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
         root:json!({"username":"User","personaPrompt":"{{getvar::scope}}/{{getvar::pending}}/{{getvar::stored}}"})});
     let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
     let text=|value| Text::from_str(value,&budget).unwrap();
@@ -1772,7 +1802,7 @@ fn the_persona_processor_starts_after_the_view_and_reads_current_call_message_ed
     let text=|value| Text::from_str(value,&budget).unwrap();
     let row=json!({"role":"char","data":"view row","chatId":"v"});
     let module = json!({"comment":"note","content":"M {{previouschatlog::0}}","key":"{{char}}","alwaysActive":false});
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0,
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0, lua_history: None,
         character:json!({"name":"old","globalLore":[{"comment":"note","content":"G {{char}}"},{"comment":"Note","content":"other"}]}),
         conversation:json!({"localLore":[{"comment":"note","content":"L {{getvar::pending}}"},{"comment":"note","content":"again"}]}),
         messages:vec![json!({"role":"user","data":"old row","chatId":"old"})],
@@ -2052,6 +2082,72 @@ fn a_huge_generic_join_key_hits_the_work_bound_before_publication() {
 }
 
 #[test]
+fn built_in_history_readers_fit_the_decoded_rows_without_an_escaped_copy() {
+    use super::lua_edit::{Call, CallStatus, LIMITS};
+    use super::lua_view::Overlay;
+    let budget = budget();
+    // The data fits a small Lua heap, but its JSON text alone needs over 2 MiB.
+    let records = snapshot(&json!([{"role":"user","data":"\u{1}".repeat(400_000),"time":0}]), &json!({}));
+    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+    let mut host = LuaHost::new(Limits { memory_bytes: 2 << 20, ..LIMITS }, Deadlines::default(), 1).unwrap();
+    let code = r#"function onStart(id)
+        local function check(row)
+            assert(#row.data == 400000 and row.data:byte(400000) == 1)
+            row.data = 'local'
+        end
+        check(getChat(id, 0))
+        collectgarbage()
+        check(getRecentChats(id, 1)[1])
+        collectgarbage()
+        check(getFullChat(id)[1])
+        return getChat(id, 1) == nil and 'ok' or 'bad'
+    end"#;
+    let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,
+        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+    assert_eq!(outcome.status, CallStatus::Returned);
+    assert_eq!(text_of(&outcome.value), Some("ok"));
+}
+
+#[test]
+fn history_readers_observe_overrides_and_return_independent_nested_values() {
+    use super::lua_edit::{Call, CallStatus};
+    use super::lua_view::Overlay;
+    let budget = budget();
+    let records = snapshot(&json!([{"role":"user","data":{"items":[false,null,{"x":"\n앱"}]},"time":1.5}]), &json!({}));
+    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+    let code = r#"function onStart(id)
+        local row = getChat(id, 0)
+        assert(math.type(row.time) == 'float' and row.time == 1.5)
+        assert(row.data.items[1] == false and row.data.items[2] == nil)
+        row.data.items[3].x = 'local'
+        assert(getRecentChats(id, 1)[1].data.items[3].x == '\n앱')
+        local old, decode = getChatMain, json.decode
+        getChatMain = function() return '{"data":"hooked"}' end
+        assert(getChat(id, 0).data == 'hooked')
+        getChatMain = old
+        json.decode = function(raw) return raw end
+        assert(getFullChat(id) == getFullChatMain(id))
+        json.decode = decode
+        local num = tonumber
+        tonumber = function(_) return 44 end
+        assert(getChat(id, 0).time == 44)
+        tonumber = num
+        local key = setmetatable({}, {__tostring = function()
+            json.decode = function(raw) return 'changed:' .. raw end
+            return 'key'
+        end})
+        local all = getRecentChats(id, {[key] = 1})
+        json.decode = decode
+        assert(all == 'changed:' .. getRecentChatsMain(id, 1))
+        return getFullChat(id)[1].data.items[3].x
+    end"#;
+    let outcome = host().call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,
+        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+    assert_eq!(outcome.status, CallStatus::Returned);
+    assert_eq!(text_of(&outcome.value), Some("\n앱"));
+}
+
+#[test]
 fn history_output_and_sort_quota_failures_keep_prefix_and_allow_a_fresh_job() {
     use super::lua_edit::{Call, CallStatus, TEST_BUDGET_REMAINING};
     use super::lua_view::Overlay;
@@ -2124,7 +2220,7 @@ fn overlay_raw_keys_and_direct_operations_do_not_materialize_unused_defaults() {
     use super::lua_view::Overlay;
     for policy in [BindingPolicy::AccessScope,BindingPolicy::DirectOperation]{
         let job=Budget::new(risunest_ir::Limits {max_owned_bytes:64<<10,..ir_limits()},Default::default()).unwrap();
-        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
+        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
             conversation:json!({"scriptstate":{"$7":"B"}}),messages:vec![],root:json!({"templateDefaultVariables":""})});
         let live:Rc<dyn Conversation>=Rc::new(Overlay::new(records,&LuaView::default(),true,&job).unwrap().with_binding_policy(policy).unwrap());
         let expected=if policy==BindingPolicy::AccessScope{"A"}else{"B"};
@@ -2190,7 +2286,7 @@ fn a_retained_persona_source_starts_each_call_at_its_current_message_journal() {
         let first_budget=budget();
         let rows=json!([{"role":"user","data":"original","chatId":"m1"}]);
         let prompt="{{previouschatlog::0}}|{{getvar::state}}";
-        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
+        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
             messages:rows.as_array().unwrap().clone(),root:json!({"personaPrompt":prompt})});
         let parser=Snapshot {source:Source::Database(Box::new(Database {character:Some(Character {name:units("Beta"),
             chat:Chat {messages:vec![json::parse_json(&rows[0].to_string(),&first_budget).unwrap()],..Chat::default()},

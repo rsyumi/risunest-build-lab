@@ -3318,9 +3318,21 @@ async fn streamed_send_failure_closes_the_newest_successfully_processed_text() {
 #[tokio::test]
 async fn streamed_send_trigger_failure_keeps_the_parsed_reply_and_variable_prefix() {
     let cases = raw_output_trigger_cases();
-    for (id, windowed) in [("output-trigger-failure-prefix", false), ("output-trigger-windowed-failure-prefix", true)] {
+    for (id, explicit, deferred) in [
+        ("output-trigger-failure-prefix", false, false),
+        ("output-trigger-windowed-failure-prefix", true, false),
+        ("output-trigger-windowed-failure-prefix", false, true),
+    ] {
         let raw = cases.iter().find(|raw| serde_json::from_str::<ResponseCase>(raw.get()).unwrap().id == id).unwrap();
         let mut case: Value = serde_json::from_str(raw.get()).unwrap();
+        if deferred {
+            // Keep the failing output trigger's variable write, but leave message access to a read-only start handler.
+            case["messages"][0]["data"] = json!("A".repeat(2048));
+            let triggers = case["character"]["triggerscript"].as_array_mut().unwrap();
+            triggers[0]["effect"].as_array_mut().unwrap().retain(|effect| effect["type"] != "v2ModifyChat");
+            triggers.push(json!({"type":"start","conditions":[],"effect":[{"type":"triggerlua",
+                "code":"function onStart(id) setChatVar(id, 'prefix', getChatData(id, 0):sub(1, 1)) end"}]}));
+        }
         case["root"]["useStreaming"] = json!(true);
         case["character"]["emotionImages"] = json!([["Happy","assets/happy.png"]]);
         case["character"]["customscript"] = json!([output_rule("seed", "{"), output_rule(" from ", "@@emo Happy")]);
@@ -3333,14 +3345,18 @@ async fn streamed_send_trigger_failure_keeps_the_parsed_reply_and_variable_prefi
             (stream_line(&json!({"message":{"content":tail},"done":true})), Some(terminal.clone())),
         ])]).await;
         let mut harness = output_harness(&server.origin, &case);
-        harness.intent.history_window = windowed.then_some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
-        let ready = harness.ready().await;
+        harness.intent.history_window = explicit.then_some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
+        let ready = if deferred {
+            let (ticket, ..) = harness.store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
+            harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await
+        } else { harness.ready().await };
         let ticket = ready.ticket().clone();
         let task = harness.execute(ready);
         server.seen().await;
         let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
         assert_eq!(&*live_text(&live).await, preview, "{id}");
         let before = harness.conversation();
+        if deferred { assert_eq!(before["scriptstate"]["$prefix"], "A"); }
         terminal.notify_one();
         let execution = finish(task).await;
         assert_eq!(phase(&execution), Phase::Failed, "{id}: {:?}", execution.diagnostic);
@@ -3349,7 +3365,7 @@ async fn streamed_send_trigger_failure_keeps_the_parsed_reply_and_variable_prefi
         assert_eq!(execution.stream_emotions, Some(super::live_output::StreamEmotions { count: 1, names: vec!["Happy".into()] }), "{id}");
         let mut expected = before["scriptstate"].clone();
         expected["$parsed"] = json!("yes");
-        if !windowed { expected["$triggerSaw"] = case["output"].clone(); }
+        if !explicit { expected["$triggerSaw"] = case["output"].clone(); }
         assert_eq!(harness.conversation()["scriptstate"], expected, "{id}");
         assert_eq!(&harness.messages()[..harness.message_count], before["message"].as_array().unwrap(), "{id}");
         let revision = harness.store.revision().unwrap();
@@ -3426,6 +3442,30 @@ async fn streamed_send_final_uses_the_latest_fenced_variables_and_the_absolute_p
     assert_eq!(requests.len(), 1);
     let prompt: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert!(prompt["messages"].as_array().unwrap().iter().all(|message| message["content"] != "Hidden."));
+}
+
+#[test]
+fn a_send_releases_the_lua_snapshot_before_waiting_and_rechecks_a_changed_card() {
+    use super::owner_response::Response;
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let mut harness = output_harness("http://127.0.0.1:9", &json!({
+        "messages":[{"role":"char","data":"A".repeat(10_000),"chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
+        "preset":{"maxContext":1}, "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
+            {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
+    }));
+    let store = &mut harness.store;
+    let (ticket, ..) = store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
+    let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
+        else { panic!("not started") };
+    store.generation_ensure_history_ids(&owner).unwrap();
+    let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    assert!(pinned.history.lua_history.is_some());
+    let response = Response::new(pinned, "synthetic-reply".into());
+    assert_eq!(store.active_revision_readers(), 0, "the network wait must not pin the database");
+    let mut current = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    assert!(!response.history_withheld(&current));
+    current.history.character["triggerscript"][0]["effect"][0]["code"] = json!("function onOutput(id) setChat(id, 0, 'edit') end");
+    assert!(response.history_withheld(&current), "the new writer needs the entire history");
 }
 
 #[test]
