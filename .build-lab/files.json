@@ -33123,8 +33123,8 @@
     {
       "path": "tests/browser/zzcAuto.browser.spec.ts",
       "mode": "100644",
-      "bytes": 5297,
-      "sha256": "07a0f10d68d5501982cb96f5bc66d0eea77e209e777283f980daa14d46178f4e"
+      "bytes": 5973,
+      "sha256": "84f57217ed03da8ec779f154807e4b3f756c54473a83bf69526c6c6c75cfd15b"
     },
     {
       "path": "tests/browser/zzcCost.browser.spec.ts",
@@ -33201,8 +33201,8 @@
     {
       "path": "tests/browser/zzv/version.py",
       "mode": "100644",
-      "bytes": 3265,
-      "sha256": "b94879332c6cf0ecb1eec43070853cdb8d82724c9f00bba3d25805dad6f0201d"
+      "bytes": 3758,
+      "sha256": "6946af88c0a830d608df28d456a70d1a8c61e98b8d94b39b04dbc64da9e5620e"
     },
     {
       "path": "tests/buildLocal.node-test.mjs",

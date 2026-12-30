@@ -33,6 +33,8 @@ elif v=='nonot': change(S,('[data-chat-measuring-content="true"]:not([data-chat-
 elif v=='noskippedbox': change(V,("        if (skippedBoxes.has(node) && node.checkVisibility() && getComputedStyle(node).contentVisibility === 'auto') return true\n",""))
 elif v=='nofinish': change(V,("    for (const node of row.querySelectorAll('[data-chat-measure-auto]')) node.removeAttribute('data-chat-measure-auto')\n",""))
 elif v=='noskipadd': change(V,("            skippedBoxes.add(node)\n            node.add","            node.add"))
+elif v=='once': change(V,("if (!node.firstElementChild) {","if (!node.firstElementChild && !watchedBoxes.has(node)) {\n            watchedBoxes.add(node)"),("const skippedBoxes = new WeakSet<Element>()\n","const skippedBoxes = new WeakSet<Element>()\nconst watchedBoxes = new WeakSet<Element>()\n"))
+elif v=='always': change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || element.dataset.chatMeasuringContent === 'true') measureAutoContent([element])\n"))
 elif v=='supportsnot': # what iOS below 18 sees, in any engine
     change(S,("  content-visibility: hidden !important;\n",""),("@supports not (content-visibility: hidden) {","@supports (display: block) {"))
 else: raise SystemExit('no version '+v)

@@ -23,8 +23,14 @@ const BOX: Record<string, [string, string?]> = {
 for (const [name, [html, css = '']] of Object.entries(BOX)) for (const how of ['drawn above the view', 'width', 'width and drawn again', 'drawn again', 'class later']) test(`auto ${name} ${how}`, async ({ page }) => {
     const errors = await openHtml(page, flat(N, { 40: { kind: 'html', ms: how === 'class later' ? 'late' : 'x' } }), { x: html, y: `${html}<!-- again -->`, late: html.replaceAll('class="cv"', 'class="ab"') }, css)
     // The box is prepared while it lies above the view.
-    await z(page, 'jump', 'to', 44); await settle(page, 900)
-    const first = await rowOf(page, 'm40')
+    await z(page, 'jump', 'to', 42); await settle(page, 900)
+    const drawn = await rowOf(page, 'm40')
+    // Far enough for the browser to skip it (1.5 screens), near enough for the list to keep the row (3 screens).
+    for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 280); await settle(page, 60) }
+    await settle(page, 700)
+    const inside = () => page.evaluate(() => { const e = document.querySelector('[data-zz-id="m40"]')?.querySelector('p, b') ?? null
+        return e ? (e as any).checkVisibility({ contentVisibilityAuto: true }) : null })
+    const first = await rowOf(page, 'm40'), seen = await inside()
     if (how === 'width') { await page.setViewportSize({ width: 700, height: 700 }); await settle(page, 700) }
     if (how === 'width and drawn again') {
         await page.evaluate(() => { const zz = window.zz as any
@@ -38,19 +44,21 @@ for (const [name, [html, css = '']] of Object.entries(BOX)) for (const how of ['
     if (how === 'class later') { await page.evaluate(() => { for (const e of document.querySelectorAll('.ab')) e.className = 'cv' }); await settle(page, 900) }
     const then = await rowOf(page, 'm40')
     await z(page, 'jump', 'latest'); await settle(page, 1200)
-    note('box', { name, how, first, then, gone: await rowOf(page, 'm40') === null, excess: await excess(page, N), want: 1600 - 256, errors: errors.slice(0, 2) })
+    note('box', { name, how, drawn, seen, first, then, gone: await rowOf(page, 'm40') === null, excess: await excess(page, N), want: 1600, errors: errors.slice(0, 2) })
 })
 // A text-only box in the view, and a height that comes later in the same message.
 for (const where of ['in view', 'out of view']) for (const widths of [0, 1, 2, 3]) for (const box of ['text only', 'with a child', 'none']) test(`later ${where} ${widths} ${box}`, async ({ page }) => {
     const html = box === 'none' ? '<div style="height:100px">x</div>' : box === 'text only' ? `<div style="${cv}height:100px">text</div>` : `<div style="${cv}height:100px"><b>text</b></div>`
-    const at = where === 'in view' ? 58 : 50
+    const at = 30
     const errors = await openHtml(page, flat(N, { [at]: { kind: 'html', ms: 'x' } }), { x: html })
-    await page.mouse.wheel(0, -20); await settle(page, 600)
+    await z(page, 'jump', 'to', where === 'in view' ? at : at + 2); await settle(page, 900)
+    if (where === 'out of view') for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 280); await settle(page, 60) }
+    await settle(page, 600)
     for (let i = 0; i < widths; i++) { await page.setViewportSize({ width: i % 2 ? 800 : 700, height: 700 }); await settle(page, 500) }
     const skipped = await page.evaluate((at: number) => { const zz = window.zz as any; const row = document.querySelector(`[data-zz-id="m${at}"]`)?.closest('.chat-message-container'); return row ? zz.visibility.hasSkippedAutoContent(row) : null }, at)
     if (where === 'out of view') { await z(page, 'jump', 'to', at); await settle(page, 700) }
     await z(page, 'toggle', `m${at}`, 700); await settle(page, 900)
     const row = await rowOf(page, `m${at}`)
-    await z(page, 'jump', 'to', 5); await settle(page, 1200)
-    note('later', { where, widths, box, skipped, row, gone: await rowOf(page, `m${at}`) === null, excess: await excess(page, N), want: 800 - 256, errors: errors.slice(0, 2) })
+    await z(page, 'jump', 'latest'); await settle(page, 1200)
+    note('later', { where, widths, box, skipped, row, gone: await rowOf(page, `m${at}`) === null, excess: await excess(page, N), want: 800, errors: errors.slice(0, 2) })
 })
