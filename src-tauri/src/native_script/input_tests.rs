@@ -377,12 +377,7 @@ fn typed_cbs_and_triggers_share_the_full_history_unless_the_window_is_explicit()
     let mut records = read_with(&mut store, &asked, (BOUND, BOUND)).unwrap();
     let prepared = prepare(&mut records, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(), None,
         &mut InputLua::default(), &budget(Arc::new(AtomicBool::new(false)))).unwrap();
-    // The list renders every row with the same call counter, which allows 20 calls.
-    let expected: Vec<_> = saved.iter().filter(|row| row["role"] == "user").enumerate().map(|(at, row)| {
-        let mut row = row.clone();
-        if at >= 19 { row["data"] = json!("ERROR: Call stack limit reached"); }
-        row.to_string()
-    }).collect();
+    let expected: Vec<_> = saved.iter().filter(|row| row["role"] == "user").map(|row| row.to_string()).collect();
     assert_eq!(prepared.row.unwrap()["data"], json!(expected).to_string());
     drop(records);
     let mut limited = request(&store, "{{previouschatlog::0}}");

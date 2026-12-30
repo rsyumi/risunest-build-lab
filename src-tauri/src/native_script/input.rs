@@ -617,7 +617,7 @@ pub(crate) fn failure_name(error: &StageError) -> String {
             None if &**name == "local-time" => "cbs.local-time".into(),
             None => name.to_string(),
         },
-        StageError::Invalid(name) | StageError::History(name) => format!("invalid.{name}"),
+        StageError::Invalid(name) => format!("invalid.{name}"),
         StageError::Limit(name) => format!("limit.{name}"),
         StageError::Cancelled => "cancelled".into(),
         StageError::Host(_) => "host".into(),

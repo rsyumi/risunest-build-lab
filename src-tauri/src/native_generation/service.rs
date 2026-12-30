@@ -737,7 +737,7 @@ pub(super) fn owner_error(error: &super::preparation_owner::OwnerError) -> Prepa
         OwnerError::Http(Failure::Limit(name)) => PreparationError::Invalid(format!("limit:{name}")),
         OwnerError::Http(Failure::Cancelled) | OwnerError::Stage(StageError::Cancelled) => PreparationError::Invalid("cancelled".into()),
         OwnerError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.to_string()),
-        OwnerError::Stage(StageError::Invalid(name) | StageError::History(name)) => PreparationError::Invalid(name.to_string()),
+        OwnerError::Stage(StageError::Invalid(name)) => PreparationError::Invalid(name.to_string()),
         OwnerError::Stage(StageError::Limit(name)) => PreparationError::Invalid(format!("limit:{name}")),
         OwnerError::Join => PreparationError::Invalid("preparation-worker-join".into()),
         _ => PreparationError::Invalid("preparation-owner".into()),

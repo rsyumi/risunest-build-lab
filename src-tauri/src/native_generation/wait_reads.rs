@@ -1,7 +1,7 @@
 //! What other writers stored while a run waited, as the changes the run reads from then on.
 
 use super::inputs::PreparationSnapshot;
-use super::preparation_effects::{saved_text, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
+use super::preparation_effects::{edit_rows, saved_text, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
 use crate::persistent_store::{generation::{Waited, WaitedMessages}, script_access::UnitFence};
 use crate::native_script::cloned_field;
 use risunest_ir::{chat::copy_value, json::parse_json, stage::{Effect, MessageEdit, StageError}, Budget, OwnedVec, Text, Value as Ir};
@@ -234,6 +234,43 @@ pub(super) fn record_effect(unit: &RecordUnit, value: Option<&Value>, budget: &B
     })
 }
 
+/// Where the messages of `started` stand in `current`.
+pub(super) struct Places<'a> {
+    started: &'a [Value],
+    current: &'a [Value],
+    /// The place of each ID, or none for one that several messages have.
+    before: HashMap<&'a str, Option<usize>>,
+    pub now: HashMap<&'a str, Option<usize>>,
+    /// Both lists have the same IDs in the same order.
+    aligned: bool,
+}
+
+impl<'a> Places<'a> {
+    pub(super) fn new(started: &'a [Value], current: &'a [Value]) -> Self {
+        fn ids(rows: &[Value]) -> HashMap<&str, Option<usize>> {
+            let mut ids = HashMap::new();
+            for (at, row) in rows.iter().enumerate() {
+                if let Some(id) = row["chatId"].as_str().filter(|id| !id.is_empty()) {
+                    ids.entry(id).and_modify(|at| *at = None).or_insert(Some(at));
+                }
+            }
+            ids
+        }
+        let aligned = started.len() == current.len() && started.iter().zip(current).all(|(left, right)| left.get("chatId") == right.get("chatId"));
+        Self { started, current, before: ids(started), now: ids(current), aligned }
+    }
+
+    pub(super) fn find(&self, at: usize) -> Option<usize> {
+        let base = &self.started[at];
+        let found = match base["chatId"].as_str().filter(|id| self.before.get(*id).copied().flatten().is_some()) {
+            Some(id) => *self.now.get(id)?,
+            None => None,
+        };
+        // Without an ID of its own, a message is known by its place in an otherwise unchanged list.
+        found.or_else(|| (self.aligned && self.current[at] == *base).then_some(at))
+    }
+}
+
 pub(super) fn message_edits<'a>(effects: impl IntoIterator<Item = &'a Effect>) -> impl Iterator<Item = &'a MessageEdit> {
     effects.into_iter().filter_map(|effect| match effect { Effect::Message(edit) => Some(edit), _ => None })
 }
@@ -242,6 +279,42 @@ pub(super) fn message_edits<'a>(effects: impl IntoIterator<Item = &'a Effect>) -
 /// run that removed, moved, inserted or replaced messages as it was, and refuses its edits then.
 pub(super) fn follows(edit: &MessageEdit) -> bool {
     matches!(edit, MessageEdit::SetData { .. } | MessageEdit::SetRole { .. } | MessageEdit::Append { .. })
+}
+
+/// Edits that follow, made over `started` one of `layers` after the other, where they stand in `current`: a field edit on
+/// its message, the new messages after the last one. An edit whose message is gone, or that left the field as it was,
+/// finds no message from then on. The first row of both lists is the message `offset` of the conversation.
+pub(super) fn moved<const N: usize>(started: &[Value], current: &[Value], offset: usize, layers: [Vec<&MessageEdit>; N], budget: &Budget)
+    -> Result<[Vec<Effect>; N], StageError> {
+    const NOWHERE: f64 = 9_007_199_254_740_991.0;
+    if layers.iter().all(Vec::is_empty) { return Ok(std::array::from_fn(|_| Vec::new())); }
+    let mut result = started.to_vec();
+    for edit in layers.iter().flatten() { edit_rows(&mut result, offset, edit).map_err(|_| invalid())?; }
+    let (places, mut length) = (Places::new(started, current), started.len());
+    let mut moved = std::array::from_fn(|_| Vec::new());
+    for (edits, moved) in layers.iter().zip(&mut moved) {
+        for edit in edits {
+            let place = |index: f64, field: &str| match window_at_index(index, offset, length) {
+                Some(at) if at >= started.len() => (offset + at - started.len() + current.len()) as f64,
+                Some(at) if started[at].get(field) != result[at].get(field) => places.find(at).map_or(NOWHERE, |at| (offset + at) as f64),
+                _ => NOWHERE,
+            };
+            moved.push(Effect::Message(match edit {
+                MessageEdit::SetData { index, data } => MessageEdit::SetData { index: place(*index, "data"), data: copy_value(data, 0, budget)? },
+                MessageEdit::SetRole { index, role } => MessageEdit::SetRole { index: place(*index, "role"), role: *role },
+                MessageEdit::Append { role, data, chat_id } => {
+                    length += 1;
+                    MessageEdit::Append { role: *role, data: copy_value(data, 0, budget)?, chat_id: chat_id.copy(budget)? }
+                }
+                _ => return Err(invalid()),
+            }));
+        }
+    }
+    Ok(moved)
+}
+
+pub(super) fn message_list(rows: &[Value], budget: &Budget) -> Result<Effect, StageError> {
+    Ok(Effect::Message(MessageEdit::Replace { messages: ir(&Value::Array(rows.to_vec()), budget)? }))
 }
 
 /// The positions of the touched rows only. A second occurrence anywhere in the visible

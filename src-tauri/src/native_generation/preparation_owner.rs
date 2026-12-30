@@ -730,7 +730,7 @@ fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostRe
     operation.check()?;
     Ok(HostReply::Unsupported(match error {
         OwnerError::Http(Failure::Invalid(name) | Failure::Unsupported(name)) => Cow::Borrowed(name),
-        OwnerError::Stage(StageError::Invalid(name) | StageError::History(name) | StageError::Unsupported(name)) => name,
+        OwnerError::Stage(StageError::Invalid(name) | StageError::Unsupported(name)) => name,
         OwnerError::Http(Failure::Limit(name)) => Cow::Owned(format!("limit:{name}")),
         OwnerError::Stage(StageError::Limit(name)) => Cow::Owned(format!("limit:{name}")),
         error => return Err(error),

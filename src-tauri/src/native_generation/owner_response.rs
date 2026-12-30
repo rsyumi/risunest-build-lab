@@ -1739,7 +1739,7 @@ pub(super) fn stage_error(error: StageError) -> Refusal {
         StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),
         StageError::Limit(name) => Refusal::Failed(descriptor("limit", Some(&name), Some("output"))),
         StageError::Invalid(name) if name == PAGE_LOST => Refusal::Failed(descriptor("plugin", Some("lost"), Some("output"))),
-        StageError::Invalid(name) | StageError::History(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
+        StageError::Invalid(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
         _ => Refusal::Failed(descriptor("stage", None, Some("output"))),
     }
 }

@@ -116,6 +116,16 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
+    /// The suffix as `generation_read_rows` reads it, or none if it holds more than `max_bytes`.
+    pub(crate) fn read_range(&self, target: &Target, start: usize, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
+        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
+        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
+            &target.conversation_id, start..count, whole, max_bytes) {
+            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
+            rows => rows.map(Some),
+        }
+    }
+
     pub(crate) fn into_lua_history_source(self, target: &Target, end: usize) -> StoreResult<super::LuaHistorySource> {
         if end > usize::try_from(self.messages.count).map_err(|_| error("history-gap"))? { return Err(error("history-gap")); }
         if self.lease.target.generation != target.library_identity { return Err(error("stale-authority")); }

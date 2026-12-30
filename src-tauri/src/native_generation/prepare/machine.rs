@@ -18,7 +18,7 @@ pub(super) fn preparation_error(error: StageError, failure: &TokenizerFailure) -
     if let Some(code) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() { return PreparationError::Tokenizer(code); }
     match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
-        StageError::Invalid(name) | StageError::History(name) => PreparationError::Invalid(name.into_owned()),
+        StageError::Invalid(name) => PreparationError::Invalid(name.into_owned()),
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("stage".into()),
@@ -240,7 +240,6 @@ impl RawMachineCompletion {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
                 StageError::Host(message) if self.trace.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(message)),
                 StageError::Invalid(name) => memory_failure(error).unwrap_or_else(|| PreparationError::Invalid(name.to_string())),
-                StageError::History(name) => PreparationError::Invalid(name.to_string()),
                 StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
                 StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
                 _ => PreparationError::Invalid("stage".into()),

@@ -16,9 +16,9 @@
 
 use crate::decorators::{self, parse_int};
 use crate::entry::{stored_text, LoreEntry, LoreId};
-use crate::matching::{parse_search_keys, regex_literal, split_keys, Normalized, RecursiveIndex, RecursiveView, SearchKey, BLOCK};
+use crate::matching::{contains, parse_search_keys, regex_literal, split_keys, MessageView, RecursiveIndex, SearchKey, BLOCK};
 use crate::ordering::{replace_first, sort_descending};
-use crate::scan::{slice_start, BaseRow, LoreMessage};
+use crate::scan::{slice_start, BaseViews, LoreMessage};
 use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::chat::Role;
 use risunest_ir::history::{HistoryRef, Projection};
@@ -32,7 +32,6 @@ use risunest_ir::value::Value;
 use risunest_records::history::History;
 use risunest_records::modules::{module_lorebooks, select_conversation_modules, strict_equals, ModuleSources, SelectedModules};
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, HashMap};
 use std::sync::Arc;
 
 /// The lore settings of the character, falling back to the root settings.
@@ -165,16 +164,21 @@ impl LoreInput {
         self.history = Some(History::new(source));
     }
 
-    fn message<'a>(&'a self, index: usize, loaded: &'a Option<LoreMessage>) -> &'a LoreMessage {
-        loaded.as_ref().unwrap_or_else(|| &self.messages[index - self.history_start])
-    }
-
-    fn base_row(&self, index: usize, budget: &Budget) -> Result<BaseRow, StageError> {
-        let message = match &self.history {
-            Some(history) => Some(self.speakers.message(&history.row(index, Projection::Prompt, budget)?, &self.character_name, budget)?),
-            None => None,
-        };
-        Ok(BaseRow { normalized: Normalized::new(&self.message(index, &message).data, budget)?, message })
+    fn search_base(&self, cache: &mut BaseViews, depth: f64, budget: &Budget,
+        matches: impl FnMut(&MessageView) -> Result<bool, StageError>) -> Result<bool, StageError> {
+        let total = self.total_messages();
+        let start = slice_start(total, depth).max(self.history_start);
+        cache.search(start..total, budget, |index, offset| {
+            let loaded;
+            let message = if let Some(history) = &self.history {
+                let row = history.row(index, Projection::Prompt, budget)?;
+                loaded = self.speakers.message(&row, &self.character_name, budget)?;
+                &loaded
+            } else {
+                &self.messages[index - self.history_start]
+            };
+            message.view(offset, &self.username, budget)
+        }, matches)
     }
 
     /// Reads the selected conversation of `root.characters[character]` from a stored database.
@@ -386,9 +390,9 @@ pub struct LoreSelection<P, C, E, R> {
     again: bool,
     activated: Vec<bool>,
     actives: Vec<Active>,
-    recursive_views: Vec<RecursiveView>,
+    recursive_views: Vec<MessageView>,
     recursive_index: RecursiveIndex,
-    base_rows: HashMap<usize, BaseRow>,
+    base_views: BaseViews,
     regexes: Vec<(Vec<u16>, Option<Box<dyn Pattern + Send>>)>,
     primary_keys: Vec<Option<Arc<[SearchKey]>>>,
     secondary_keys: Vec<Option<Arc<[SearchKey]>>>,
@@ -416,7 +420,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             current_site: LoreFailureSite { entry: None, phase: LorePhase::Evaluate }, failure_site: None, pending: None,
             started: false, index: 0, again: false,
             activated: Vec::new(), actives: Vec::new(), recursive_views: Vec::new(), recursive_index: RecursiveIndex::default(),
-            base_rows: HashMap::new(), regexes: Vec::new(), primary_keys: Vec::new(), secondary_keys: Vec::new(),
+            base_views: BaseViews::default(), regexes: Vec::new(), primary_keys: Vec::new(), secondary_keys: Vec::new(),
             match_log: Vec::new(), effects: Vec::new(), planned: Vec::new(), counted: 0, failure: None, committed: false,
         }
     }
@@ -550,7 +554,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             let mut source = Text::from_str("lorebook ", budget)?;
             source.append(&active.source)?;
             let content = Text::from_units(active.prompt.as_slice(), budget)?;
-            Some(RecursiveView { normalized: Normalized::new(&content, budget)?, source, content })
+            Some(MessageView::new(source, content.copy(budget)?, content, budget)?)
         } else { None };
         if keep { self.at(LorePhase::Keep, Some(index)); planned.after.push(self.write_variable("__internal_ka_", index, budget)?); }
         if dont { self.at(LorePhase::Dont, Some(index)); planned.after.push(self.write_variable("__internal_da_", index, budget)?); }
@@ -613,7 +617,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             let mut source = Text::from_str("lorebook ", budget)?;
             source.append(&active.source)?;
             let content = Text::from_units(active.prompt.as_slice(), budget)?;
-            Some(RecursiveView { normalized: Normalized::new(&content, budget)?, source, content })
+            Some(MessageView::new(source, content.copy(budget)?, content, budget)?)
         } else { None };
         self.actives.push(active);
         self.activated[index] = true;
@@ -848,64 +852,59 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     fn search(&mut self, keys: &[SearchKey], scan_depth: f64, regex: bool, full_word: bool, all: bool, dont_search_recursive: bool,
         budget: &Budget) -> Result<bool, StageError> {
         if keys.is_empty() { return Ok(!regex && all); }
-        let mut patterns = Vec::new();
         if regex {
+            let mut patterns = Vec::with_capacity(keys.len());
             for key in keys {
                 match self.regex(&key.raw_units, budget)? {
-                    Some(index) => patterns.push(index),
+                    Some(index) => patterns.push((index, key)),
                     None => return Ok(false),
                 }
             }
+            let recursive: &[MessageView] = if dont_search_recursive { &[] } else { &self.recursive_views };
+            let mut matches = |view: &MessageView| -> Result<bool, StageError> {
+                for (index, key) in &patterns {
+                    budget.work(1)?;
+                    let pattern = self.regexes[*index].1.as_ref().expect("compiled regex");
+                    if pattern.exec(&view.data, 0, budget)?.is_some() {
+                        self.match_log.push(LoreMatch { prompt: view.prompt.copy(budget)?, source: view.source.copy(budget)?, activated: key.raw.copy(budget)? });
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            if self.input.search_base(&mut self.base_views, scan_depth, budget, &mut matches)? { return Ok(true); }
+            for view in recursive {
+                if matches(view)? { return Ok(true); }
+            }
+            return Ok(false);
         }
-        // Exclude-all records every matching pair, including partial hits. A regex search stops at the first.
-        let all = all && !regex;
+        let recursive: &[MessageView] = if dont_search_recursive { &[] } else { &self.recursive_views };
         let mut all_matched = true;
-        let mut matches = |data: &Text, normalized: &Normalized, log: &dyn Fn() -> Result<(Text, Text), StageError>| -> Result<bool, StageError> {
-            for (at, key) in keys.iter().enumerate() {
+        let mut matches = |view: &MessageView| -> Result<bool, StageError> {
+            for key in keys {
                 budget.work(1)?;
-                let hit = if regex {
-                    let pattern = self.regexes[patterns[at]].1.as_ref().expect("compiled regex");
-                    pattern.exec(data, 0, budget)?.is_some()
+                let hit = if full_word {
+                    view.has_word(&key.lower, budget)?
                 } else {
-                    normalized.has(key, full_word, budget)?
+                    contains(view.no_space_data.as_slice(), &key.no_space, budget)?
                 };
                 if hit {
-                    let (source, prompt) = log()?;
-                    self.match_log.push(LoreMatch { prompt, source, activated: key.raw.copy(budget)? });
+                    self.match_log.push(LoreMatch { prompt: view.normalized_prompt.copy(budget)?, source: view.source.copy(budget)?, activated: key.raw.copy(budget)? });
                     if !all { return Ok(true); }
-                } else {
+                } else if all {
                     all_matched = false;
                 }
             }
             Ok(false)
         };
-        let input = &self.input;
-        let total = input.total_messages();
-        let start = slice_start(total, scan_depth).max(input.history_start);
-        // A quarter of the stage's memory stays free for the rest of the selection. Rows past it are read by each search.
-        let room = budget.limits().max_owned_bytes / 4 * 3;
-        for (offset, index) in (start..total).enumerate() {
-            budget.work(1)?;
-            let streamed;
-            let row = match self.base_rows.entry(index) {
-                Entry::Occupied(row) => &*row.into_mut(),
-                Entry::Vacant(slot) => {
-                    let row = input.base_row(index, budget)?;
-                    if budget.owned_bytes() <= room { &*slot.insert(row) } else { streamed = row; &streamed }
-                }
-            };
-            let message = input.message(index, &row.message);
-            if matches(&message.data, &row.normalized, &|| message.log(offset, &input.username, !regex, budget))? { return Ok(true); }
-        }
-        let recursive: &[RecursiveView] = if dont_search_recursive { &[] } else { &self.recursive_views };
+        if self.input.search_base(&mut self.base_views, scan_depth, budget, &mut matches)? { return Ok(true); }
         for (i, views) in recursive.chunks(BLOCK).enumerate() {
-            let mut candidates = if all || regex { u64::MAX } else { self.recursive_index.candidates(i, views, keys, budget)? };
+            // Exclude-all records every matching pair, including partial hits.
+            let mut candidates = if all { u64::MAX } else { self.recursive_index.candidates(i, views, keys, budget)? };
             candidates &= u64::MAX >> (BLOCK - views.len());
             while candidates != 0 {
-                let view = &views[candidates.trailing_zeros() as usize];
-                let log = || Ok((view.source.copy(budget)?,
-                    if regex { view.content.copy(budget)? } else { Text::from_units(view.normalized.units(), budget)? }));
-                if matches(&view.content, &view.normalized, &log)? { return Ok(true); }
+                let index = candidates.trailing_zeros() as usize;
+                if matches(&views[index])? { return Ok(true); }
                 candidates &= candidates - 1;
             }
         }
@@ -914,7 +913,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
 
     fn release_history(&mut self) {
         self.input.history = None;
-        self.base_rows = HashMap::new();
+        self.base_views = BaseViews::default();
     }
 
     /// Priority sort, token budget, order sort, `@@inject_lore` and the final reverse.

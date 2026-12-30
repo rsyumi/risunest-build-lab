@@ -18,7 +18,7 @@ pub use risunest_ir::ordering::sort_descending;
 pub fn replace_first(text: &[u16], pattern: &[u16], replacement: &[u16], budget: &Budget) -> Result<OwnedVec<u16>, StageError> {
     budget.work(replacement.len())?;
     let mut output = OwnedVec::new(budget)?;
-    let Some(position) = index_of(text.iter().copied(), pattern, budget)? else {
+    let Some(position) = index_of(text, pattern, budget)? else {
         output.extend(text)?;
         return Ok(output);
     };

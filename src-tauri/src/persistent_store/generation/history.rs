@@ -11,7 +11,7 @@ pub(crate) struct GenerationRoot {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowUse { Explicit, Prompt }
+pub(crate) enum WindowUse { Explicit, Input, Prompt }
 
 /// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
@@ -446,9 +446,10 @@ impl PersistentStore {
         let stored = names_stored_rows(text_records(snapshot));
         let mut defer = false;
         if usage != WindowUse::Explicit && window.start > 0 {
-            let older = older_rows(snapshot, total, true)?;
+            let prompt = usage == WindowUse::Prompt;
+            let older = older_rows(snapshot, total, prompt)?;
             defer = older.defer_lua && older.start >= window.start;
-            if defer {
+            if defer && prompt {
                 let (db, read) = self.read_view(lease)?;
                 if let Some(facts) = self.history_facts.load(db, &read.generation, character_id, conversation_id, total)? {
                     defer = facts.can_defer(window.start);

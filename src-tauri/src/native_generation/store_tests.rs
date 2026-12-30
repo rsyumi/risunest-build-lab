@@ -257,8 +257,14 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
         None if kind == "first-choice" => CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants },
         None => CheckpointRows::Reply { role: MessageRole::Char, variants },
     };
+    let mut effects = PreparedVariablePlan::default();
+    if kind == "edits" {
+        let read = stored_rows(&store);
+        let mut rows = read.clone();
+        rows[0]["data"] = json!("Edited question.");
+        effects.messages = crate::native_generation::preparation_effects::PreparedMessages::between(&read, rows, &[Some(0), Some(1)], 0);
+    }
     refuse_rows(&store);
-    let effects = PreparedVariablePlan::default();
     let _ = if streams {
         store.generation_offer_stream_output(&owner, &output, &text_hash(&output.text), &effects, &info, rows, &[]).map(|_| ())
     } else { store.generation_output_commit_with_variants(&owner, &output, &effects, &info, rows).map(|_| ()) };
@@ -267,10 +273,13 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
     assert!(store.lww_intent_set_aside(&request).unwrap(), "{kind}");
     end_process(&store, &owner);
     let commit = store.lww_unfinished_commit(&request).unwrap().unwrap();
-    let Some([ConversationMutation::ReplaceRange { start, delete_count, messages, .. }]) = commit.conversations.as_deref()
-        else { panic!("no row of the reply") };
+    let ranges = commit.conversations.unwrap();
+    assert_eq!(ranges.len(), if kind == "edits" { 2 } else { 1 }, "{kind}");
     let mut whole = stored_rows(&store);
-    whole.splice(*start as usize..(start + delete_count) as usize, messages.iter().cloned());
+    for range in ranges {
+        let ConversationMutation::ReplaceRange { start, delete_count, messages, .. } = range else { panic!("no row of the reply") };
+        whole.splice(start as usize..(start + delete_count) as usize, messages);
+    }
     let reply = whole.iter().find(|row| row["data"] == "The whole reply.").unwrap_or_else(|| panic!("{kind}"));
     assert_eq!(reply.get("generationInfo").is_some(), !silent, "{kind}");
     (directory, store, intents, owner, request, whole)
@@ -280,8 +289,10 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
 // waits. Another writer's commit in between makes the old one useless, not the reply.
 #[test]
 fn a_given_up_reply_is_stored_whole_and_once_by_the_next_process() {
-    for kind in ["stream", "choices", "first-choice", "later-choices", "continue", "streamed-continue", "silent-continue"] {
+    for kind in ["stream", "choices", "first-choice", "later-choices", "continue", "streamed-continue", "silent-continue", "edits"] {
         for (moved, refusals) in [(false, 0), (true, 0), (false, 2), (true, 1)] {
+            // Once anything else was written, only the reply is left of the commit.
+            if (moved || refusals != 0) && kind == "edits" { continue; }
             let case = format!("{kind}, moved {moved}, refused {refusals} times");
             let (directory, mut store, intents, owner, _, whole) = given_up_reply(kind);
             let before = stored_rows(&store);
@@ -3734,14 +3745,12 @@ fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
         }
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        let mut base = stored_rows(&store);
-        let base_count = base.len();
+        let base = stored_rows(&store);
         let own = |id: &str| json!({"role":"user","chatId":id,"data":"Added by the trigger."});
-        if !adds { base.truncate(1); }
         let mut rows = base.clone();
         let mut origins: Vec<_> = (0..base.len()).map(Some).collect();
         if adds { rows.extend([own("own-1"), own("own-2")]); origins.extend([None, None]); } else { rows[0]["data"] = json!("Edited."); }
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base, rows, origins, before: None, anchors: Vec::new() }] }),
+        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&base, rows, &origins, 0),
             selected_preset_id: Some("preset-a".into()), ..Default::default() };
         store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
         store.generation_send_memory(&owner, &lifecycle, None).unwrap();
@@ -3849,7 +3858,7 @@ fn a_reroll_that_goes_on_from_an_edited_reply_never_takes_the_edit_for_its_own()
         let mut rows = base.clone();
         rows[1]["data"] = json!(format!("{} Rewritten.", tail["data"].as_str().unwrap()));
         let text = rows[1]["data"].as_str().unwrap().to_owned();
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 2, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base, rows, origins: vec![Some(0), Some(1)], before: None, anchors: Vec::new() }] }),
+        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&base, rows, &[Some(0), Some(1)], 0),
             ..Default::default() };
         assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
         assert_eq!(recorded(&store, "rewritten")["data"], text);
@@ -3891,7 +3900,7 @@ fn a_reply_never_replaces_an_edit_of_the_text_it_goes_on_from() {
             let history = stored_rows(&store);
             let mut rows = history.clone();
             rows[2]["data"] = json!("Rewritten.");
-            let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 3, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history, rows, origins: (0..3).map(Some).collect(), before: None, anchors: Vec::new() }] }),
+            let plan = PreparedVariablePlan { messages: PreparedMessages::between(&history, rows, &[Some(0), Some(1), Some(2)], 0),
                 ..Default::default() };
             assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
         }
@@ -4209,7 +4218,7 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
 
     rows[0]["data"] = json!("Edited by the output trigger.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 1, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None, anchors: Vec::new() }] }),
+        messages: PreparedMessages::between(&history, rows.clone(), &[Some(0)], 0),
         original: [("$mood".into(), Some(json!("old")))].into(),
         assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
     };
@@ -4342,7 +4351,7 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
             let history = rows.clone();
             rows[0]["data"] = json!("Edited history");
             let plan = PreparedVariablePlan {
-                messages: Some(PreparedMessages { base_count: 1, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None, anchors: Vec::new() }] }),
+                messages: PreparedMessages::between(&history, rows.clone(), &[Some(0)], 0),
                 original: [("$mood".into(), Some(json!("old")))].into(),
                 assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
             };
@@ -5733,7 +5742,7 @@ fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
     rows[0]["data"] = json!("Edited question.");
     rows[1]["data"] = json!("Original. Edited.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 2, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0), Some(1)], before: None, anchors: Vec::new() }] }), ..Default::default()
+        messages: PreparedMessages::between(&history, rows.clone(), &[Some(0), Some(1)], 0), ..Default::default()
     };
     store.generation_output_commit_with_variants(&owner, &checkpoint(2, "Original. Edited."), &plan, &info,
         CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
@@ -9921,36 +9930,50 @@ fn message_edits_keep_what_the_send_did_not_read_beside_another_writer() {
 }
 
 // The rows and variables land in one revision before the journal acknowledges them; the receipt then resolves the
-// frozen attempt with its edited count, without a second write.
+// frozen attempt with its edited count, without a second write. A write that ends between its first and its last changed
+// messages leaves all of them as they were, for the same attempt to write once.
 #[test]
-fn a_lost_acknowledgement_of_the_message_edits_resolves_from_their_receipt_without_rewriting() {
-    let (_directory, mut store, intent) = effects_fixture(json!({}));
-    let appended = uuid::Uuid::new_v4().to_string();
-    let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| message_edits(budget, &appended));
-    let expected = edited_rows(&stored_rows(&store), &appended);
-    let lifecycle = uuid::Uuid::new_v4().to_string();
-    store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-    let revision = store.revision().unwrap();
-    lose_variable_ack(&store, &owner.ticket);
-    assert!(store.generation_send_variables(&owner, &lifecycle, &plan).is_err());
-    let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-    assert_eq!((&attempt.kind, attempt.edited_count), (&AttemptKind::Effect { effect: SendEffect::Variables }, Some(7)));
-    assert_eq!((store.revision().unwrap(), stored_rows(&store), effects_conversation(&store)["scriptstate"]["$mood"].clone()),
-        (revision + 1, expected.clone(), json!("bright")));
-    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
-    let mut retry = store.open_native_job_store().unwrap();
-    assert_eq!(retry.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
-    assert_eq!((store.revision().unwrap(), stored_rows(&store)), (revision + 1, expected.clone()));
-    let record = retry.generation_record(&owner.ticket).unwrap();
-    assert_eq!((record.attempt.is_none(), record.fence.count, record.preparation.as_ref().unwrap().edited_count), (true, 7, Some(7)));
-    assert_eq!(record.preparation.unwrap().effects.variables, EffectState::Settled {
-        receipt: Some((attempt.request_id, attempt.intent_digest, revision + 1)) });
-    retry.generation_send_memory(&owner, &lifecycle, None).unwrap();
-    assert!(matches!(retry.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
-    retry.generation_checkpoint(&owner, &checkpoint(1, "Output.")).unwrap();
-    assert_eq!(retry.generation_settle_owned(&owner, normal(1, "Output.")).unwrap().phase, Phase::Completed);
-    let rows = stored_rows(&store);
-    assert_eq!((&rows[..7], &rows[7]["data"]), (&expected[..], &json!("Output.")));
+fn an_interrupted_write_of_the_message_edits_ends_in_one_revision_without_rewriting() {
+    for stored in [true, false] {
+        let (directory, mut store, intent) = effects_fixture(json!({}));
+        let appended = uuid::Uuid::new_v4().to_string();
+        let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| message_edits(budget, &appended));
+        let read = stored_rows(&store);
+        let expected = edited_rows(&read, &appended);
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+        let revision = store.revision().unwrap();
+        if stored { lose_variable_ack(&store, &owner.ticket); } else {
+            store.connection.execute_batch("CREATE TRIGGER synthetic_refusal BEFORE INSERT ON messages
+                WHEN NEW.value LIKE '%Appended by the trigger.%' BEGIN SELECT RAISE(ABORT,'synthetic refusal'); END;").unwrap();
+        }
+        assert!(store.generation_send_variables(&owner, &lifecycle, &plan).is_err());
+        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
+        assert_eq!((&attempt.kind, attempt.edited_count), (&AttemptKind::Effect { effect: SendEffect::Variables }, Some(7)));
+        let mood = effects_conversation(&store)["scriptstate"]["$mood"].clone();
+        if stored {
+            assert_eq!((store.revision().unwrap(), stored_rows(&store), mood), (revision + 1, expected.clone(), json!("bright")));
+            store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_variable_ack").unwrap();
+        } else {
+            assert_eq!((store.revision().unwrap(), stored_rows(&store)), (revision, read));
+            assert_ne!(mood, json!("bright"));
+            accept_rows(&store);
+        }
+        let mut retry = store.open_native_job_store().unwrap();
+        assert_eq!(retry.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{stored}");
+        assert_eq!((store.revision().unwrap(), stored_rows(&store)), (revision + 1, expected.clone()), "{stored}");
+        let record = retry.generation_record(&owner.ticket).unwrap();
+        assert_eq!((record.attempt.is_none(), record.fence.count, record.preparation.as_ref().unwrap().edited_count), (true, 7, Some(7)));
+        assert_eq!(record.preparation.unwrap().effects.variables, EffectState::Settled {
+            receipt: Some((attempt.request_id, attempt.intent_digest, revision + 1)) });
+        retry.generation_send_memory(&owner, &lifecycle, None).unwrap();
+        assert!(matches!(retry.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+        retry.generation_checkpoint(&owner, &checkpoint(1, "Output.")).unwrap();
+        assert_eq!(retry.generation_settle_owned(&owner, normal(1, "Output.")).unwrap().phase, Phase::Completed);
+        drop((retry, store));
+        let rows = stored_rows(&PersistentStore::open(directory.path()).unwrap());
+        assert_eq!((&rows[..7], &rows[7]["data"], rows.len()), (&expected[..], &json!("Output."), 8), "{stored}");
+    }
 }
 
 #[test]

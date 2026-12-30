@@ -676,7 +676,7 @@ fn a_regex_test_cannot_turn_a_failed_history_read_into_a_negative_match() {
     let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
     run.apply(&Effect::ObservedHistory { source: std::sync::Arc::new(MissingPage) }, &budget).unwrap();
     let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
-    assert_eq!(driven.result.as_ref().err(), Some(&StageError::History("history-gap".into())));
+    assert_eq!(driven.result.as_ref().err(), Some(&StageError::Host(units("history-gap"))));
     assert_eq!(writes(&driven), pairs(&[("a", "1")]));
 }
 
