@@ -16173,8 +16173,8 @@
     {
       "path": "src-tauri/src/native_generation/paged_sends_tests.rs",
       "mode": "100644",
-      "bytes": 82811,
-      "sha256": "1b8aada24761080d275fc1363d8326b6db412ab7253a43897320bac37216a81f"
+      "bytes": 86195,
+      "sha256": "9223e84954cb91eef9fcb1e05b21641bc9437b4cd7949fcf674891bc34d17ba1"
     },
     {
       "path": "src-tauri/src/native_generation/paid_memory.rs",

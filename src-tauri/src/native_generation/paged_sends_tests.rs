@@ -58,6 +58,11 @@ struct Beside { consumer: uuid::Uuid, port: Option<Arc<HostPort>>, release: Arc<
 
 /// What `other` stores: changes of messages by their place, then the variable that a waiting script looks for.
 fn meddle(store: &mut PersistentStore, other: &Value) {
+    change_rows(store, other);
+    assign(store, &json!({"variables":{"go":"yes"}}));
+}
+
+fn change_rows(store: &mut PersistentStore, other: &Value) {
     for edit in other["edits"].as_array().into_iter().flatten() {
         let rows = store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"].as_array().unwrap().clone();
         let at = edit[1].as_u64().unwrap() as usize;
@@ -82,7 +87,18 @@ fn meddle(store: &mut PersistentStore, other: &Value) {
                 start: start as i64, delete_count: delete_count as i64, messages, conversation: None, configured_index: None, patch: None }]),
             ..Default::default() })).unwrap();
     }
-    assign(store, &json!({"variables":{"go":"yes"}}));
+}
+
+/// `other` acts between two segments of the send, once the chat holds more than `rows` messages and `after` more segments began.
+fn between_segments(other: &Value, rows: usize, acted: &Arc<AtomicUsize>) -> Vec<Option<Fault>> {
+    let after = other["after"].as_u64().unwrap() as usize;
+    (0..32).map(|_| {
+        let (other, acted) = (other.clone(), acted.clone());
+        Some(Fault::Before(Box::new(move |store| {
+            if store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"].as_array().unwrap().len() <= rows { return; }
+            if acted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == after { change_rows(store, &other); }
+        })))
+    }).collect()
 }
 
 /// From here on the store cannot read the message at `index`.
@@ -207,6 +223,8 @@ async fn send(case: &Value, paged: bool) -> Value {
         }
         if let Some(port) = page.port.clone() { ready.attach_host_port(|| Some(port)); }
         if let Some(commit) = lost { harness.faults(vec![Some(Fault::EndAtCommit(commit as usize))]); }
+        let acted = Arc::<AtomicUsize>::default();
+        if case["other"]["at"] == "segment" { harness.faults(between_segments(&case["other"], harness.messages().len(), &acted)); }
         let mut limits = OwnerLimits::production();
         // The save of a slow stream would add a commit to one of the two sends.
         limits.stream_checkpoint_interval = Duration::from_secs(120);
@@ -214,6 +232,7 @@ async fn send(case: &Value, paged: bool) -> Value {
         let execution = beside(case, &mut harness, &ticket, &server, &mut page, task).await;
         assert!(!matches!(harness.access.faults.lock().unwrap().front(), Some(Some(Fault::EndAtCommit(_)))), "the send ends before the commit");
         harness.faults(Vec::new());
+        if case["other"]["at"] == "segment" { println!("{}: {} segments after the reply", case["id"], acted.load(std::sync::atomic::Ordering::SeqCst)); }
         if execution.is_none() || lost.take().is_some() {
             restart_owner(&harness.store, &ticket);
             let recovered = harness.store.generation_recover(&ticket).unwrap();
@@ -690,6 +709,38 @@ async fn changes_of_others_while_a_script_before_the_request_waits_are_the_same_
 
 #[tokio::test]
 async fn changes_of_others_while_a_script_after_the_reply_waits_are_the_same_from_pages() { compare(waits("output")).await; }
+
+/// A script hands back the whole list of old messages, which hold fields that it does not see.
+#[tokio::test]
+async fn a_whole_list_that_a_script_sets_is_the_same_from_pages() {
+    let theirs = "Edited by another.";
+    let edits = json!([["edit",5,theirs]]);
+    let mut cases = Vec::new();
+    for (name, change) in [("unchanged", ""), ("with one changed", "all[4].data = 'Mine.'"), ("with one removed", "table.remove(all, 11)"),
+        ("with one inserted", "table.insert(all, 3, { role = 'user', data = 'Mine.' })")] {
+        let script = |function: &str, code: &str| json!({"lua":format!("{WAIT}{function} = async(function(id)\n{code}\nend)")});
+        let at_once = script("onOutput", &format!("local all = getFullChat(id) {change} setFullChat(id, all) setChatVar(id, 'read', reads(id, 2, 5, -1))"));
+        cases.push(case(&format!("a list {name}"), chat(41, |_| {}), at_once.clone(), &["$read"]));
+        for after in 0..4 {
+            let mut fields = at_once.clone();
+            fields["other"] = json!({"at":"segment","after":after,"edits":edits});
+            cases.push(case(&format!("a list {name}, an edit {after} segments after the reply"), chat(41, |_| {}), fields, &["$read"]));
+        }
+        for (stage, function) in [("before the request", "onStart"), ("after the reply", "onOutput")] {
+            for (beside, edits) in [("", json!([])), (", an edit meanwhile", edits.clone())] {
+                let mut fields = script(function, &format!("local all = getFullChat(id) wait(id) {change} setFullChat(id, all) setChatVar(id, 'read', reads(id, 2, 5, -1))"));
+                fields["other"] = json!({"at":"wait","edits":edits});
+                cases.push(case(&format!("a list {name} around a wait {stage}{beside}"), chat(41, |_| {}), fields, &["$read"]));
+            }
+        }
+    }
+    for after in 0..4 {
+        let effects = json!([v2("v2ModifyChat", json!({"index":"9","value":"Mine."})), v2("v2CutChat", json!({"start":"2","end":"50"}))]);
+        cases.push(case(&format!("a trigger, an edit {after} segments after the reply"), chat(41, |_| {}),
+            json!({"effects":effects,"other":{"at":"segment","after":after,"edits":edits}}), &["Mine."]));
+    }
+    compare(cases).await;
+}
 
 /// Another writer changes the chat while the provider answers.
 #[tokio::test]
