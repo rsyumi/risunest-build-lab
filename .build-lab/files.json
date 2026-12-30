@@ -33205,6 +33205,12 @@
       "sha256": "9f076fe94e56774de3bc851f9da0eceb3a23e16aa9ebe4a40f56a495b9ac2514"
     },
     {
+      "path": "tests/browser/zzdHeavy.ts",
+      "mode": "100644",
+      "bytes": 744,
+      "sha256": "f9fc38fe01cd40fa00d03e90540954141cca4f103a608399d021892d55d7d6cc"
+    },
+    {
       "path": "tests/browser/zzdHeld.browser.spec.ts",
       "mode": "100644",
       "bytes": 8139,
@@ -33239,6 +33245,12 @@
       "mode": "100644",
       "bytes": 7641,
       "sha256": "1c10e8e74423c08dca6a1c64bd6eb979658926a4e722452232d37bcd467746e4"
+    },
+    {
+      "path": "tests/browser/zzdWheel.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 2584,
+      "sha256": "7bc643d52b122cbbe2ac5e9d5bf5e24c41aca977e20652f8b8f6f4b69a2ce7a1"
     },
     {
       "path": "tests/browser/zzv/base/Chats.svelte.txt",
