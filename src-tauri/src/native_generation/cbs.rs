@@ -219,6 +219,8 @@ mod tests {
         }, Arc::new(AtomicBool::new(false))).unwrap();
         let parse = |json| parse_json(json, &budget).unwrap();
         let input = PromptInput {
+            assets: Default::default(),
+            history: None,
             root: parse(r#"{"globalChatVariables":{
                 "rootNull":null,"rootEmpty":"","localNull":"root","localEmpty":"root","override":"root"
             }}"#),
@@ -312,6 +314,8 @@ mod tests {
         }, Arc::new(AtomicBool::new(false))).unwrap();
         let parse = |json: &str| parse_json(json, &budget).unwrap();
         let input = |root: &str, preset: Option<&str>, character: &str, conversation: &str, history_start| PromptInput {
+            assets: Default::default(),
+            history: None,
             root: parse(root), preset: preset.map(parse), character: parse(character), conversation: parse(conversation), history_start,
             history_ended_at_all_before: false, continue_instruction: false,
         };

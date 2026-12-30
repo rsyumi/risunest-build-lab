@@ -21,7 +21,10 @@ const downloads = vi.hoisted(() => ({
 vi.mock('src/ts/process/modules', () => ({ exportModule: downloads.charx, exportModuleLegacy: downloads.risum }))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => {} }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true), alertError: vi.fn(), alertSelect: downloads.select }))
-vi.mock('src/ts/storage/database.svelte', () => ({ saveImage: vi.fn() }))
+vi.mock('src/ts/storage/database.svelte', () => ({
+    getDatabase: () => DBState.db,
+    saveImage: vi.fn(),
+}) satisfies Pick<typeof import('src/ts/storage/database.svelte'), 'getDatabase' | 'saveImage'>)
 const mcp = vi.hoisted(() => ({ importMCPModule: vi.fn() }))
 vi.mock('src/ts/process/mcp/mcp', () => mcp)
 vi.mock('src/ts/interchangeability', () => ({}))
@@ -40,7 +43,6 @@ vi.mock('src/lib/Gallery/AssetGallery.svelte', () => ({ default: () => {} }))
 vi.mock('src/ts/process/lorebook.svelte', () => ({}))
 vi.mock('src/ts/globalApi.svelte', () => ({ saveAsset: async () => 'assets/imported.css' }))
 vi.mock('src/ts/process/scripts', () => ({ importRegex: vi.fn() }))
-vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => DBState.db }))
 const core = vi.hoisted(() => ({ invoke: vi.fn(async () => ({})), native: false }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({
     runtime: core.native ? 'tauri' : 'web', os: 'windows',

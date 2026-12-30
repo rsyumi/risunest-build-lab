@@ -16,7 +16,7 @@
 
 use crate::decorators::{self, parse_int};
 use crate::entry::{stored_text, LoreEntry, LoreId};
-use crate::matching::{contains, parse_search_keys, regex_literal, split_keys, MessageView, SearchKey};
+use crate::matching::{contains, parse_search_keys, regex_literal, split_keys, MessageView, RecursiveIndex, SearchKey, BLOCK};
 use crate::ordering::{replace_first, sort_descending};
 use crate::scan::{message_views, slice_start, LoreMessage};
 use risunest_ir::budget::{Budget, OwnedVec};
@@ -30,6 +30,7 @@ use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::modules::{module_lorebooks, select_conversation_modules, strict_equals, ModuleSources, SelectedModules};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// The lore settings of the character, falling back to the root settings.
 #[derive(Debug, Clone, Copy)]
@@ -271,7 +272,7 @@ struct Active {
     inject: Option<Inject>,
 }
 
-struct Query { keys: Vec<SearchKey>, negative: bool, all: bool }
+struct Query { keys: Arc<[SearchKey]>, negative: bool, all: bool }
 
 /// An entry the pass in progress activates.
 struct Pending {
@@ -326,10 +327,11 @@ pub struct LoreSelection<P, C, E, R> {
     activated: Vec<bool>,
     actives: Vec<Active>,
     recursive_views: Vec<MessageView>,
+    recursive_index: RecursiveIndex,
     base_views: Vec<(usize, OwnedVec<MessageView>)>,
     regexes: Vec<(Vec<u16>, Option<Box<dyn Pattern + Send>>)>,
-    primary_keys: Vec<Option<Vec<SearchKey>>>,
-    secondary_keys: Vec<Option<Vec<SearchKey>>>,
+    primary_keys: Vec<Option<Arc<[SearchKey]>>>,
+    secondary_keys: Vec<Option<Arc<[SearchKey]>>>,
     match_log: Vec<LoreMatch>,
     effects: Vec<Effect>,
     /// One per entry of `actives`.
@@ -349,13 +351,12 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     }
 
     pub fn with_policy(input: LoreInput, processor: P, counter: C, patterns: E, rng: R, policy: LorePolicy) -> Self {
-        let count = input.entries.as_slice().len();
         Self {
             input, processor, counter, patterns, rng, phase: Phase::Ready, policy,
             current_site: LoreFailureSite { entry: None, phase: LorePhase::Evaluate }, failure_site: None, pending: None,
             started: false, index: 0, again: false,
-            activated: vec![false; count], actives: Vec::new(), recursive_views: Vec::new(), base_views: Vec::new(),
-            regexes: Vec::new(), primary_keys: (0..count).map(|_| None).collect(), secondary_keys: (0..count).map(|_| None).collect(),
+            activated: Vec::new(), actives: Vec::new(), recursive_views: Vec::new(), recursive_index: RecursiveIndex::default(),
+            base_views: Vec::new(), regexes: Vec::new(), primary_keys: Vec::new(), secondary_keys: Vec::new(),
             match_log: Vec::new(), effects: Vec::new(), planned: Vec::new(), counted: 0, failure: None, committed: false,
         }
     }
@@ -689,7 +690,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
                 "additional_keys" | "exclude_keys" | "exclude_keys_all" => {
                     let keys: Vec<Vec<u16>> = args.iter().map(|arg| arg.units().collect()).collect();
                     queries.push(Query {
-                        keys: parse_search_keys(&keys, budget)?,
+                        keys: parse_search_keys(&keys, budget)?.into(),
                         negative: name != "additional_keys",
                         all: name == "exclude_keys_all",
                     });
@@ -750,19 +751,14 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     }
 
     /// `getPrimarySearchKeys(i)` or `getSecondarySearchKeys(i)`.
-    fn search_keys(&mut self, i: usize, secondary: bool, budget: &Budget) -> Result<Vec<SearchKey>, StageError> {
+    fn search_keys(&mut self, i: usize, secondary: bool, budget: &Budget) -> Result<Arc<[SearchKey]>, StageError> {
         let cache = if secondary { &mut self.secondary_keys } else { &mut self.primary_keys };
         if cache[i].is_none() {
             let entry = &self.input.entries.as_slice()[i];
             let key = if secondary { &entry.secondkey } else { &entry.key };
-            cache[i] = Some(parse_search_keys(&split_keys(key, budget)?, budget)?);
+            cache[i] = Some(parse_search_keys(&split_keys(key, budget)?, budget)?.into());
         }
-        let keys = cache[i].as_ref().expect("cached keys");
-        let mut copy = Vec::with_capacity(keys.len());
-        for key in keys {
-            copy.push(SearchKey { raw: key.raw.copy(budget)?, raw_units: key.raw_units.clone(), lower: key.lower.clone(), no_space: key.no_space.clone() });
-        }
-        Ok(copy)
+        Ok(Arc::clone(cache[i].as_ref().expect("cached keys")))
     }
 
     /// `getRegex(raw)`: the compiled `/source/flags` key, `None` when it is not one or JS rejects it.
@@ -822,7 +818,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         }
         let recursive: &[MessageView] = if dont_search_recursive { &[] } else { &self.recursive_views };
         let mut all_matched = true;
-        for view in self.base_views[base].1.as_slice().iter().chain(recursive) {
+        let mut matches = |view: &MessageView| -> Result<bool, StageError> {
             for key in keys {
                 budget.work(1)?;
                 let hit = if full_word {
@@ -837,6 +833,20 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
                     all_matched = false;
                 }
             }
+            Ok(false)
+        };
+        for view in self.base_views[base].1.as_slice() {
+            if matches(view)? { return Ok(true); }
+        }
+        for (i, views) in recursive.chunks(BLOCK).enumerate() {
+            // Exclude-all records every matching pair, including partial hits.
+            let mut candidates = if all { u64::MAX } else { self.recursive_index.candidates(i, views, keys, budget)? };
+            candidates &= u64::MAX >> (BLOCK - views.len());
+            while candidates != 0 {
+                let index = candidates.trailing_zeros() as usize;
+                if matches(&views[index])? { return Ok(true); }
+                candidates &= candidates - 1;
+            }
         }
         Ok(all && all_matched)
     }
@@ -844,6 +854,8 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     /// Priority sort, token budget, order sort, `@@inject_lore` and the final reverse.
     fn finish(&mut self, budget: &Budget) -> Result<LoreOutput, StageError> {
         self.phase = Phase::Finished;
+        self.recursive_index = RecursiveIndex::default();
+        self.recursive_views.clear();
         let mut actives: Vec<Option<Active>> = std::mem::take(&mut self.actives).into_iter().map(Some).collect();
         let priorities: Vec<f64> = actives.iter().map(|active| active.as_ref().map_or(0.0, |active| active.priority)).collect();
         let orders: Vec<f64> = actives.iter().map(|active| active.as_ref().map_or(0.0, |active| active.order)).collect();
@@ -932,6 +944,11 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         if self.started { return Err(invalid("select")); }
         self.started = true;
+        // A preparation effect may have replaced either list since capture.
+        let count = self.input.entries.as_slice().len();
+        self.activated.resize(count, false);
+        self.primary_keys.resize(count, None);
+        self.secondary_keys.resize(count, None);
         if self.policy == LorePolicy::Owned { return self.run_owned(budget).map_err(|error| self.settle(error)); }
         match self.plan(budget) {
             Ok(()) => {}
