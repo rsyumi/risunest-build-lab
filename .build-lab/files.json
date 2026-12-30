@@ -32487,8 +32487,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 980,
-      "sha256": "726f9946c352cb78ad25be58cf4ea8dcf52b5836f404d2214537b10145c80684"
+      "bytes": 1979,
+      "sha256": "87be1e17bdb5557b0b2a95b81eac68fc411ba25ab38e8e3aeb6e8d41759403db"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -32855,6 +32855,12 @@
       "mode": "100644",
       "bytes": 183,
       "sha256": "6ac49fee1dd96565f24cdeef2b05b1d5867f1002b8b3af346a4d6175c2ef4c6a"
+    },
+    {
+      "path": "tests/browser/reviewPlace.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 3857,
+      "sha256": "cca96aed4599c9769430e6a1bb701d9a553245a736798f4eb2cfb44db4f0f327"
     },
     {
       "path": "tests/browser/screenCapture.browser.spec.ts",
