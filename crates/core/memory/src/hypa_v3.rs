@@ -7,7 +7,7 @@ mod text;
 mod window;
 
 pub use text::{local_model_summary, sub_model_summary};
-pub use window::{EffectiveMemos, HistoryWindowMemos, HistoryWindowPlan};
+pub use window::{HistoryWindowMemos, HistoryWindowPlan};
 
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use crate::hypa_v2::key::{unique, Key, KeyIndex};
@@ -23,7 +23,6 @@ use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
-use std::sync::Arc;
 use text::{sanitize, separator, split, whitespace_only};
 
 /// The history the caller prepared (`HypaV3PreparedHistory`).
@@ -32,8 +31,6 @@ pub enum HypaV3PreparedHistory {
     Window { effective_memos: Vec<Text>, greeting: bool },
     /// A summary-aware history that already starts after `boundary_memo`.
     Boundary { boundary_memo: Text, effective_memos: Vec<Text>, history_start_index: usize },
-    /// Identical to Window or Boundary, with a shared index from the immutable history view.
-    Indexed { index: Arc<dyn EffectiveMemos>, boundary_memo: Option<Text>, history_start_index: usize },
 }
 
 /// The `TaskRateLimiter` settings of one kind of experimental request.
@@ -259,8 +256,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         -> Result<Result<Box<State>, MemoryOutput>, StageError> {
         budget.check()?;
         let config = &self.config;
-        if config.use_experimental_impl && matches!(config.prepared, Some(HypaV3PreparedHistory::Boundary { .. }
-            | HypaV3PreparedHistory::Indexed { boundary_memo: Some(_), .. })) {
+        if config.use_experimental_impl && matches!(config.prepared, Some(HypaV3PreparedHistory::Boundary { .. })) {
             let error = text("[HypaV3] Prepared history is unsupported by experimental Hypa V3", budget)?;
             return Ok(Err(MemoryOutput { chats: input.chats, current_tokens: input.current_tokens, effects: Vec::new(), error: Some(error) }));
         }
@@ -285,44 +281,33 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             };
             if let Some(key) = key { memos.first(key, position, budget)?; }
         }
-        let (effective, indexed, greeting, boundary) = match &config.prepared {
-            Some(HypaV3PreparedHistory::Window { effective_memos, greeting }) => (effective_memos.as_slice(), None, *greeting, None),
-            Some(HypaV3PreparedHistory::Boundary { effective_memos, boundary_memo, history_start_index }) =>
-                (effective_memos.as_slice(), None, false, Some((boundary_memo, *history_start_index))),
-            Some(HypaV3PreparedHistory::Indexed { index, boundary_memo, history_start_index }) =>
-                (&[][..], Some(index.as_ref()), boundary_memo.is_none() && index.greeting(), boundary_memo.as_ref().map(|memo| (memo, *history_start_index))),
-            None => (&[][..], None, false, None),
+        let effective: &[Text] = match &config.prepared {
+            Some(HypaV3PreparedHistory::Window { effective_memos, .. } | HypaV3PreparedHistory::Boundary { effective_memos, .. }) => effective_memos,
+            None => &[],
         };
-        let mut additional = KeyIndex::new();
-        if !config.preserve_orphaned_memory || boundary.is_some() {
-            for memo in effective { additional.first(Key::text(memo, budget)?, 0, budget)?; }
-        }
         if !config.preserve_orphaned_memory {
-            if greeting { additional.first(Key::memo(None, budget)?, 0, budget)?; }
-            memory.clean(&memos, &additional, indexed, budget)?;
+            let mut additional = KeyIndex::new();
+            for memo in effective { additional.first(Key::text(memo, budget)?, 0, budget)?; }
+            if matches!(config.prepared, Some(HypaV3PreparedHistory::Window { greeting: true, .. })) { additional.first(Key::memo(None, budget)?, 0, budget)?; }
+            memory.clean(&memos, &additional, budget)?;
         }
         let tokens = input.current_tokens - config.max_response;
         let mut start = 0;
         let mut deducted = 0;
         if !memory.summaries.as_slice().is_empty() {
             // The latest summarized message that still exists.
-            if let Some((boundary_memo, history_start_index)) = boundary {
-                let last = memory.latest_memo(|memo| {
-                    let Value::Text(memo) = memo else { return Ok(None) };
-                    let present = match indexed {
-                        Some(index) => {
-                            budget.work(memo.len_units())?;
-                            memo.as_unicode().and_then(|id| index.first_enabled_position(id)).is_some()
-                        }
-                        None => additional.get(&Key::text(memo, budget)?, budget)?.is_some(),
-                    };
-                    Ok(present.then(|| memo.equals(boundary_memo)))
-                }, budget)?;
+            if let Some(HypaV3PreparedHistory::Boundary { boundary_memo, history_start_index, .. }) = &config.prepared {
+                let mut surviving = KeyIndex::new();
+                for memo in effective { surviving.first(Key::text(memo, budget)?, 0, budget)?; }
+                let last = memory.latest_memo(|memo| Ok(match memo {
+                    Value::Text(memo) if surviving.get(&Key::text(memo, budget)?, budget)?.is_some() => Some(memo.equals(boundary_memo)),
+                    _ => None,
+                }), budget)?;
                 if last != Some(true) {
                     let error = text("[HypaV3] Prepared history summary boundary became stale", budget)?;
                     return Ok(Err(MemoryOutput { chats: input.chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) }));
                 }
-                start = history_start_index;
+                start = *history_start_index;
                 deducted = start.min(input.chats.len());
             } else {
                 let last = memory.latest_memo(|memo| Ok(match memo {
@@ -334,7 +319,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             }
         }
         drop(memos);
-        drop(additional);
         Ok(Ok(Box::new(State {
             chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, start,
             reserved_tokens: 0.0, summarizing: false, has_new_summary: false, target: 0.0, available: 0.0,
@@ -987,19 +971,14 @@ fn shuffle<G: Rng>(order: &mut [usize], rng: &mut G, budget: &Budget) -> Result<
 
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> MemoryStage for HypaV3<T, R, S, G> {
     fn summary_boundary(&self) -> Option<usize> {
-        match &self.config.prepared {
-            Some(HypaV3PreparedHistory::Boundary { boundary_memo, effective_memos, .. }) =>
-                Some(effective_memos.iter().position(|memo| memo.equals(boundary_memo)).map_or(0, |at| at + 1)),
-            Some(HypaV3PreparedHistory::Indexed { index, boundary_memo: Some(memo), .. }) =>
-                Some(memo.as_unicode().and_then(|id| index.first_enabled_position(id)).map_or(0, |(_, at)| at + 1)),
-            _ => None,
-        }
+        let Some(HypaV3PreparedHistory::Boundary { boundary_memo, effective_memos, .. }) = &self.config.prepared else { return None };
+        // Every enabled message has a memo here, in stored order.
+        Some(effective_memos.iter().position(|memo| memo.equals(boundary_memo)).map_or(0, |at| at + 1))
     }
 
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, start: usize, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
-        if let Some(HypaV3PreparedHistory::Boundary { history_start_index, .. }
-            | HypaV3PreparedHistory::Indexed { history_start_index, .. }) = &mut self.config.prepared {
+        if let Some(HypaV3PreparedHistory::Boundary { history_start_index, .. }) = &mut self.config.prepared {
             *history_start_index = start;
         }
         self.run_with_memos(input, raw_memos, budget)

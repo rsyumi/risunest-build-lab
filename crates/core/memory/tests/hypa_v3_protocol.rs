@@ -711,47 +711,6 @@ fn prepared_history_deducts_only_the_prompt_prelude_and_keeps_the_saved_summary(
 }
 
 #[test]
-fn indexed_history_uses_absolute_rows_for_selection_and_enabled_ordinals_for_the_prompt() {
-    use risunest_memory::hypa_v3::{EffectiveMemos, HistoryWindowMemos};
-    #[derive(Debug)]
-    struct Index;
-    impl EffectiveMemos for Index {
-        fn first_enabled_position(&self, memo: &str) -> Option<(usize, usize)> {
-            let ordinal = ["a", "covered", "c", "d", "e", "f"].iter().position(|&id| id == memo)?;
-            Some((ordinal + 2, ordinal))
-        }
-        fn enabled_count(&self) -> usize { 6 }
-        fn greeting(&self) -> bool { true }
-    }
-
-    let b = budget();
-    let saved = stored(vec![
-        summary(vec![Value::Null, Value::Text(text("covered", &b))], &b),
-        summary(vec![Value::Text(text("gone", &b)), Value::Text(text("e", &b))], &b),
-    ], &b);
-    assert_eq!(HistoryWindowMemos::indexed_plan(&Index, Some(&saved), false, &b).unwrap(), Some(3));
-    assert_eq!(HistoryWindowMemos::indexed_plan(&Index, Some(&saved), true, &b).unwrap(), Some(6));
-    assert_eq!(HistoryWindowMemos::indexed_summary_boundary(&Index, &saved, true, 2.0, &b).unwrap(), None);
-    let (start, id) = HistoryWindowMemos::indexed_summary_boundary(&Index, &saved, false, 4.0, &b).unwrap().unwrap();
-    assert_eq!((start, id.as_str()), (4, "covered"));
-    let mut settings = config(&b);
-    settings.recent_memory_ratio = 1.0;
-    settings.similar_memory_ratio = 0.0;
-    settings.prepared = Some(HypaV3PreparedHistory::Indexed {
-        index: Arc::new(Index), boundary_memo: Some(text(&id, &b)), history_start_index: 0,
-    });
-    let mut stage = build(settings, Some(saved), false, &Log::default());
-    assert_eq!(stage.summary_boundary(), Some(2));
-    let mut input = history(&b);
-    input.chats[1].memo = None;
-    input.max_context_tokens = 100.0;
-    let Step::Done(output) = stage.run_with_history(input, OwnedVec::new(&b).unwrap(), 2, &b).unwrap() else { panic!("inline memory") };
-    assert!(output.error.is_none());
-    assert_eq!(output.chats.iter().map(|row| row.content.as_unicode().unwrap()).collect::<Vec<_>>(),
-        ["<Past Events Summary>\nStored.\n</Past Events Summary>", "c", "d", "e", "f"]);
-}
-
-#[test]
 fn experimental_window_keeps_offscreen_memos_and_resumes_after_the_last_surviving_summary() {
     let b = budget();
     let saved = stored(vec![
