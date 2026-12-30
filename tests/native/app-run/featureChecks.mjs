@@ -586,7 +586,7 @@ const reopened = [
                     const index = Number(row.dataset.chatIndex)
                     if (index < first || (index - first) % 2 === 0 || seen.has(index) || !row.innerText.includes('ONEPIECE')) continue
                     seen.add(index)
-                    setTimeout(() => { if (list.scrollTop < -2) late.push((index - first - 1) / 2) }, 400)
+                    setTimeout(() => { if (list.scrollTop < -2) late.push((index - first - 1) / 2) }, 200)
                 }
             }).observe(list, { childList: true, subtree: true })
         }, length)
@@ -596,6 +596,8 @@ const reopened = [
             s.plans.push(reply % 2 ? { parts: [text.slice(0, 40), text.slice(40)], delayMs: reply * 7 % 60 } : { parts: [text] })
             await s.submit(`What is the news of round ${reply}?`)
             await s.stored('uneven', 'uneven-other', value => value.length === length + 2 * (reply + 1) && last(value).data === text, 'the reply')
+            // The page learns of a reply only after it is stored, on a slow device a second later.
+            await until(async () => (await s.rows()).some(({ index, text }) => index === length + 2 * reply + 1 && text.includes(`ONEPIECE${reply}`)), 'the row of the reply')
             await atRest(s)
             await delay(300)
             const row = (await places(s)).find(({ index }) => index === length + 2 * reply + 1)
