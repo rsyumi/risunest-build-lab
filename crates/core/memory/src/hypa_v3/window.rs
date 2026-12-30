@@ -2,6 +2,44 @@ use crate::hypa_v2::key::{Key, KeyIndex};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Value};
 
+/// Immutable decoded IDs from one strictly validated view. Positions use the first live
+/// occurrence, by absolute row and by enabled ordinal after the newest reset.
+pub trait EffectiveMemos: Send + Sync + std::fmt::Debug {
+    fn first_enabled_position(&self, memo: &str) -> Option<(usize, usize)>;
+    fn enabled_count(&self) -> usize;
+    fn greeting(&self) -> bool;
+    fn floor(&self) -> usize { 0 }
+}
+
+impl HistoryWindowMemos {
+    pub fn indexed_plan(index: &dyn EffectiveMemos, data: Option<&Value>, preserve_orphaned: bool, budget: &Budget)
+        -> Result<Option<usize>, StageError>
+    {
+        let summaries = match data {
+            Some(data) => data.get(b"summaries", budget)?.and_then(Value::array).unwrap_or(&[]),
+            None => &[],
+        };
+        Self::find_boundary(summaries, preserve_orphaned, Some(index.floor()), index.greeting(), budget, |memo| {
+            budget.work(memo.len_units())?;
+            Ok(memo.as_unicode().and_then(|id| index.first_enabled_position(id)).map(|(row, _)| row))
+        })
+    }
+
+    pub fn indexed_summary_boundary(index: &dyn EffectiveMemos, data: &Value, preserve_orphaned: bool, minimum_tail: f64, budget: &Budget)
+        -> Result<Option<(usize, String)>, StageError>
+    {
+        let summaries = data.get(b"summaries", budget)?.and_then(Value::array).unwrap_or(&[]);
+        let last = Self::find_boundary(summaries, preserve_orphaned, None, index.greeting(), budget, |memo| {
+            budget.work(memo.len_units())?;
+            Ok(memo.as_unicode().and_then(|id| index.first_enabled_position(id).map(|(row, ordinal)| (row, ordinal, id))))
+        })?;
+        let Some((row, ordinal, id)) = last else { return Ok(None) };
+        let Some(tail) = index.enabled_count().checked_sub(ordinal).and_then(|count| count.checked_sub(1)) else { return Ok(None) };
+        if (tail as f64) < minimum_tail { return Ok(None); }
+        Ok(row.checked_add(1).map(|start| (start, id.to_owned())))
+    }
+}
+
 /// Ordered IDs of enabled messages after the newest `allBefore` marker. The caller feeds
 /// metadata in absolute row order and skips disabled rows and non-string IDs.
 #[derive(Default)]
@@ -73,6 +111,15 @@ impl HistoryWindowMemos {
         for (memo, &index) in self.memos.iter().zip(&self.indices) {
             positions.first(Key::from_str(memo, budget)?, index, budget)?;
         }
+        Self::find_boundary(summaries, preserve_orphaned, fallback, self.greeting(), budget, |memo| {
+            positions.get(&Key::text(memo, budget)?, budget)
+        })
+    }
+
+    fn find_boundary<'a, T: Copy>(summaries: &'a [Value], preserve_orphaned: bool, fallback: Option<T>, greeting: bool, budget: &Budget,
+        find: impl Fn(&'a risunest_ir::Text) -> Result<Option<T>, StageError>) -> Result<Option<T>, StageError>
+    {
+        if summaries.is_empty() { return Ok(fallback); }
         let mut boundary = None;
         let mut named = false;
         for (index, summary) in summaries.iter().enumerate() {
@@ -91,15 +138,14 @@ impl HistoryWindowMemos {
             let mut seen = KeyIndex::new();
             for memo in memos {
                 if matches!(memo, Value::Null) && fallback.is_some() {
-                    survives &= self.greeting();
-                    last = if self.greeting() { fallback } else { last.or(fallback) };
+                    survives &= greeting;
+                    last = if greeting { fallback } else { last.or(fallback) };
                     continue;
                 }
                 let Value::Text(text) = memo else { return Ok(fallback) };
-                let key = Key::text(text, budget)?;
-                let position = positions.get(&key, budget)?;
+                let position = find(text)?;
                 // The memory stage deduplicates each set and can also match prelude memos during cleanup.
-                if fallback.is_none() && (text.len_units() == 0 || seen.first(key, 0, budget)?.is_some()
+                if fallback.is_none() && (text.len_units() == 0 || seen.first(Key::text(text, budget)?, 0, budget)?.is_some()
                     || text.equals_ascii(b"NewChat") || text.equals_ascii(b"NewChatExample")) {
                     return Ok(None);
                 }
