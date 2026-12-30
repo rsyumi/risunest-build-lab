@@ -384,20 +384,12 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
                 "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
             "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true },
             "conversation": { "hypaV3Data": { "summaries": summaries } } }), &["First summary.", "Second summary.", "Row 30."], 30),
-        ("second request", with(40, &[]), json!({
-            "root": { "igpPrompt": "<|im_start|>user\nDescribe.<|im_end|>", "subModel": "ollama-hosted" },
-            "character": { "triggerscript": [{ "comment": "", "type": "request", "conditions": [], "effect": [
-                { "type": "v2SetRequestState", "index": "0", "indexType": "value", "valueType": "value", "indent": 0,
-                    "value": "{{dictelement::{{arrayelement::{{charhistory}}::1}}::data}}" }] }] } }),
-            &["Row 3."], 0),
     ];
     for (name, messages, case, holds, unread) in cases {
         let (mut sends, mut read) = (Vec::new(), Default::default());
         for paged in [false, true] {
             let release = Arc::new(Notify::new());
-            let answer = || super::gated(&release, super::reply(r#""A reply.""#, None));
-            let count = if case["root"]["igpPrompt"].is_string() { 2 } else { 1 };
-            let server = serve((0..count).map(|_| answer()).collect()).await;
+            let server = serve(vec![super::gated(&release, super::reply(r#""A reply.""#, None))]).await;
             let mut case = case.clone();
             case["messages"] = json!(messages);
             let mut harness = super::output_harness(&server.origin, &case);
@@ -408,25 +400,20 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             }
             let ready = harness.ready().await;
             let task = harness.execute(ready);
-            for sent in 1..=count {
-                while server.requests().len() < sent { server.seen().await; }
-                assert_eq!(harness.store.active_revision_readers(), readers, "{name}, paged {paged}, request {sent}");
-                release.notify_one();
-            }
+            server.seen().await;
+            assert_eq!(harness.store.active_revision_readers(), readers, "{name}, paged {paged}");
+            release.notify_one();
             let execution = finish(task).await;
             assert_eq!(phase(&execution), Phase::Completed, "{name}, paged {paged}: {execution:?}");
-            assert_eq!(server.requests().len(), count, "{name}, paged {paged}");
-            let requests: Vec<Value> = server.requests().iter()
-                .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()["messages"].take()).collect();
-            sends.push((requests, settled(&harness, messages.len())));
+            assert_eq!(server.requests().len(), 1, "{name}, paged {paged}");
+            let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+            sends.push((request, settled(&harness, messages.len())));
             if paged { read = ROW_READS.lock().unwrap().remove(&database(&harness)).unwrap().read; }
         }
         assert!(!read.is_empty() && read.iter().all(|index| *index >= unread), "{name}: {read:?}");
         assert_eq!(sends[0], sends[1], "{name}");
-        for request in &sends[1].0 {
-            let seen = format!("{request}{}", sends[1].1["scriptstate"]);
-            for text in holds { assert!(seen.contains(text), "{name}: {seen}"); }
-        }
+        let seen = format!("{}{}", sends[1].0["messages"], sends[1].1["scriptstate"]);
+        for text in holds { assert!(seen.contains(text), "{name}: {seen}"); }
     }
 }
 

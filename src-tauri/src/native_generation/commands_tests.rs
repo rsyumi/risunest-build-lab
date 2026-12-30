@@ -6812,6 +6812,39 @@ async fn device_maintenance_during_preparation_is_a_lifecycle_cancellation_once_
     assert_eq!(server.requests(), 0);
 }
 
+// Maintenance waits for admitted operations and not for the end of a send, whose reader is still open when the store
+// opens again: the test holds its only thread until then, so nothing has told the send to stop.
+#[tokio::test]
+async fn device_maintenance_reopens_the_store_beside_a_send_that_waits_for_an_answer() {
+    let script = r#"onStart = async(function(id)
+        alertInput(id, "?"):await()
+        setChatVar(id, "after", "run")
+    end)"#;
+    let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
+    let harness = setup_character(&server.origin, json!({}), None, json!({"triggerscript":[
+        {"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":script}]}]}));
+    with_store_mut(harness.state(), |store| {
+        store.history_paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+        Ok(())
+    }).unwrap();
+    let Reservation::Ticket { ticket, .. } = reserve_dialog(&harness, false).await else { panic!("not reserved") };
+    let execute = spawn_execute(&harness, &ticket);
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let next = bounded(commands::host_exchange(harness.handle(), ticket.clone(), consumer, true, None, None, Some(25_000))).await.unwrap();
+    assert!(matches!(next, HostExchange::Call { .. }), "{next:?}");
+    assert_eq!(with_store(harness.state(), |store| Ok(store.active_revision_readers())).unwrap(), 1);
+    let maintenance = harness.state().acquire_device_maintenance().unwrap();
+    harness.state().reopen_under_maintenance(&maintenance, harness._directory.path()).unwrap();
+    drop(maintenance);
+    let _ = bounded(execute).await.unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(CancelReason::Lifecycle), RouteDispatch::None));
+    assert!(harness.conversation()["scriptstate"].get("$after").is_none());
+    assert_eq!(server.requests(), 0);
+    // The log empties only when nothing reads it any more.
+    with_store(harness.state(), |store| store.checkpoint(crate::persistent_store::CheckpointMode::Truncate)).unwrap();
+}
+
 // A stop first seen once a driver that lost its prefix acknowledgement joined, by maintenance or by the caller leaving,
 // leaves the loss to recovery, which settles it Interrupted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
