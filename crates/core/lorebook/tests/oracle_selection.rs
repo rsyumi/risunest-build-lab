@@ -741,6 +741,104 @@ fn owned_case(case: &str, processor: Processor<Tape>, budget: &Budget) -> OwnedS
     LoreSelection::with_policy(input, processor, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned)
 }
 
+fn run_owned(selection: &mut OwnedSelection, budget: &Budget) -> Result<LoreOutput, StageError> {
+    let mut step = selection.select(budget)?;
+    loop {
+        match step {
+            Step::Done(output) => return Ok(output),
+            Step::NeedsHost(HostRequest::PluginTokenizer { text }) => {
+                step = selection.resume(HostReply::Tokens(vec![0.0; text.len_units().div_ceil(4)]), budget)?;
+            }
+            other => panic!("unexpected host request {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn observed_history_keeps_edited_disabled_rows_slice_offsets_and_speakers() {
+    use risunest_ir::stage::MessageEdit;
+    use risunest_records::history::{stored, History};
+
+    let b = budget();
+    let rows = r#"[{"role":"user","disabled":true,"data":"Crow"},{"role":"char","data":"Origin","saying":"missing"},
+        {"role":"char","data":"Green","saying":"other"},{"role":"char","data":"River","name":"Named","saying":"other"},
+        {"role":"user","data":"Bell"}]"#;
+    let case = |rows: &str| format!(r#"{{"chat":{{"message":{rows}}},"others":[{{"chaId":"other","name":"Willow"}}],"character":{{"globalLore":[
+        {{"key":"crow","content":"@@activate_only_after 6\nSignal","insertorder":20}},
+        {{"key":"signal","content":"@@scan_depth -1\nRecursive","insertorder":21}},
+        {{"key":"origin","content":"@@scan_depth 4\nUnknown","insertorder":22}},
+        {{"key":"/Green/","useRegex":true,"content":"@@scan_depth 8\nGroup","insertorder":23}},
+        {{"key":"river","content":"@@scan_depth 8\nCustom","insertorder":24}},
+        {{"key":"crow,bell","content":"@@scan_depth 6\nLast","insertorder":25}}
+    ]}}}}"#);
+    let complete = run_owned(&mut owned_case(&case(rows), processor(&[]), &b), &b).unwrap();
+    let mut selection = owned_case(&case(r#"[{"role":"user","data":"Stale suffix"}]"#), processor(&[]), &b);
+    let mut history = History::new(stored(parse_json(&rows.replace("Crow", "Before"), &b).unwrap(), 0));
+    history.apply(&MessageEdit::SetData { index: 0.0, data: Value::Text(Text::from_str("Crow", &b).unwrap()) }, &b).unwrap();
+    let source = history.as_source(&b).unwrap();
+    let released = Arc::downgrade(&source);
+    selection.apply_preparation_effect(&Effect::ObservedHistory { source }, &b).unwrap();
+    let paged = run_owned(&mut selection, &b).unwrap();
+    assert!(released.upgrade().is_none());
+    assert_eq!(actives(&paged, &b), actives(&complete, &b));
+    let log = |out: &LoreOutput| out.match_log.iter().map(|m| (string(&m.source), string(&m.prompt), string(&m.activated))).collect::<Vec<_>>();
+    assert_eq!(log(&paged), log(&complete));
+    let hits = log(&paged);
+    assert_eq!(hits.len(), 6);
+    assert_eq!(hits[0].1, "\u{1}{{tester}}:crow\u{1}");
+    assert_eq!(hits[1].1, "signal");
+    assert_eq!(hits[2].1, "\u{1}{{unknown character}}:origin\u{1}");
+    assert_eq!(hits[3].1, "\u{1}{{Willow}}:Green\u{1}");
+    assert_eq!(hits[4].0, "message 1 by char");
+    assert_eq!(hits[4].1, "\u{1}{{named}}:river\u{1}");
+    assert_eq!(hits[5].0, "message 0 by user");
+    assert_eq!(hits[5].2, "bell");
+}
+
+#[test]
+fn script_history_stops_at_a_hit_but_reports_a_required_oversize_row() {
+    use risunest_records::history::stored;
+
+    let b = budget();
+    let rows = format!(r#"[{{"role":"char","data":"Earlier","saying":"live"}},{{"data":"{}"}},{{"data":"Late"}}]"#, "x".repeat(100_000));
+    let source = stored(parse_json(&rows, &b).unwrap(), 2);
+    let run = |key: &str| {
+        let case = format!(r#"{{"character":{{"globalLore":[
+            {{"key":"Earlier","content":"@@scan_depth 1\nNever","insertorder":1}},
+            {{"key":"Earlier","content":"@@dont_activate\nIgnored","insertorder":2}},
+            {{"key":"{key}","content":"@@activate_only_after 6\n@@scan_depth 5\n@@unrecursive\nFound","insertorder":3}}
+        ]}}}}"#);
+        let mut input = LoreInput::from_database(&case_database(&case, &b), 0, &b).unwrap();
+        input.set_history(source.clone(), Value::Text(Text::from_str("live", &b).unwrap()), Text::from_str("Current", &b).unwrap());
+        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned);
+        let limited = Budget::new(Limits { max_owned_bytes: 65_536, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
+        run_owned(&mut selection, &limited)
+    };
+    let output = run("earlier").unwrap();
+    assert_eq!(output.fragments.len(), 1);
+    assert_eq!(string(&output.fragments[0].prompt), "Found");
+    assert_eq!(string(&output.match_log[0].source), "message 0 by char");
+    assert_eq!(string(&output.match_log[0].prompt), "\u{1}{{current}}:earlier\u{1}");
+    assert_eq!(run("late").unwrap_err(), StageError::Limit("owned-bytes".into()));
+}
+
+#[test]
+fn deep_scans_release_old_views_and_reuse_the_common_depth() {
+    let b = budget();
+    let row = format!(r#"{{"data":"{}"}}"#, "x".repeat(512));
+    let rows = format!(r#"[{},{{"data":"End"}}]"#, vec![row; 256].join(","));
+    let keys = (0..100).map(|i| format!(r#"{{"key":"missing{i}","content":"No"}}"#)).collect::<Vec<_>>();
+    let case = format!(r#"{{"character":{{"globalLore":[{},{{"key":"end","content":"@@scan_depth 257\n@@unrecursive\nFound","insertorder":1}}]}}}}"#, keys.join(","));
+    let mut selection = owned_case(&case, processor(&[]), &b);
+    selection.apply_preparation_effect(&Effect::ObservedHistory {
+        source: risunest_records::history::stored(parse_json(&rows, &b).unwrap(), 0),
+    }, &b).unwrap();
+    let limited = Budget::new(Limits { max_owned_bytes: 256 * 1024, max_work: 5_000_000, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
+    let out = run_owned(&mut selection, &limited).unwrap();
+    assert_eq!(string(&out.match_log[0].source), "message 256 by char");
+    assert_eq!(string(&out.fragments[0].prompt), "Found");
+}
+
 fn requested_text(step: Step<LoreOutput>) -> String {
     match step {
         Step::NeedsHost(HostRequest::PluginTokenizer { text }) => string(&text),
@@ -1004,6 +1102,44 @@ fn owned_selection_matches_real_typescript_phase_observations() {
 }
 
 // Far above the linear cost of each shape below and far below the quadratic one.
+#[test]
+fn selection_uses_the_lists_as_extended_before_the_first_pass() {
+    let budget = budget();
+    let mut selection = owned_case("{}", processor(&[]), &budget);
+    selection.apply_preparation_effect(&Effect::CharacterValue {
+        field: Text::from_str("globalLore", &budget).unwrap(),
+        value: parse_json(r#"[{"alwaysActive":true,"content":"Door","comment":"Start","insertorder":100}]"#, &budget).unwrap(),
+    }, &budget).unwrap();
+    selection.apply_preparation_effect(&Effect::ChatField {
+        field: Text::from_str("localLore", &budget).unwrap(),
+        value: parse_json(r#"[{"key":"door","secondkey":"door","selective":true,"content":"Hall","comment":"Next","insertorder":100}]"#, &budget).unwrap(),
+    }, &budget).unwrap();
+    assert_eq!(requested_text(selection.select(&budget).unwrap()), "Door");
+    assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "Hall");
+    let Step::Done(output) = selection.resume(two_tokens(0), &budget).unwrap() else { panic!("unfinished selection") };
+    assert_eq!(output.fragments.iter().map(|row| string(&row.source)).collect::<Vec<_>>(), ["Next", "Start"]);
+}
+
+#[test]
+fn recursive_matches_fit_the_work_limit_and_keep_message_then_key_order() {
+    let mut lore = vec![r#"{"key":"page-0140","content":"@@unrecursive\nClose","comment":"Last","insertorder":100}"#.to_owned()];
+    for i in 0..140 {
+        let next = i + 1;
+        lore.push(format!(r#"{{"key":"Page-{i:04}","alwaysActive":{},"content":"The lamp beside the door of the little blue house is lit. The path is marked by Page - {next:04} at its end.","comment":"p{i}","insertorder":100}}"#, i == 0));
+    }
+    lore.push(r#"{"key":"PAGE-0139, Page-0065, second, page-0065","selective":true,"secondkey":"Page-0130","content":"@@exclude_keys absent\nFound","comment":"First","insertorder":100}"#.to_owned());
+    lore.push(r#"{"key":"Page-0040","content":"@@exclude_keys page-0138\nBlocked","comment":"Absent","insertorder":100}"#.to_owned());
+    let output = under_work_limit(&lore, WORK_LIMIT).unwrap();
+    assert_eq!(output.fragments.len(), 142);
+    assert_eq!(string(&output.fragments[0].prompt), "Close");
+    assert_eq!(string(&output.fragments[1].prompt), "Found");
+    let tail = &output.match_log[139..];
+    let hits = tail.iter().map(|hit| (string(&hit.source), string(&hit.activated))).collect::<Vec<_>>();
+    assert_eq!(hits, [("lorebook p64", "Page-0065"), ("lorebook p129", "Page-0130"), ("lorebook p137", "page-0138"),
+        ("lorebook p139", "page-0140"), ("lorebook p137", "page-0138")].map(|(source, key)| (source.to_owned(), key.to_owned())));
+    assert_eq!(string(&tail[0].prompt), "the lamp beside the door of the little blue house is lit. the path is marked by page - 0065 at its end.");
+}
+
 const WORK_LIMIT: usize = 1_000_000;
 
 /// Selection over generated lore under a work limit, with a token budget every entry fits.
