@@ -225,8 +225,7 @@ impl Request {
     }
 
     fn read(&mut self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
-        let records = store.generation_root_at_lease(self.host.plugins.is_none(), lease)?;
-        let (root, mut assets) = (records.root, records.assets);
+        let root = store.generation_root_at_lease(self.host.plugins.is_none(), lease)?;
         let selected = match &self.effective_preset_id {
             Some(id) => Some(id.clone()),
             None => store.generation_selected_preset_at_lease(&root, lease)?,
@@ -236,17 +235,17 @@ impl Request {
         let mut character = serde_json::json!({});
         let mut conversation = serde_json::json!({});
         // A character or chat that is not saved yet, or a chat of another character, counts as none.
-        let card = match &self.character_id { Some(id) => store.generation_character(id, lease, &mut assets)?, None => None };
+        let card = match &self.character_id { Some(id) => store.read_character(id, Some(lease))?, None => None };
         let metadata = match (&card, &self.character_id, &self.conversation_id) {
             (Some(_), Some(id), Some(chat)) => store.read_conversation_metadata(id, chat, Some(lease))?,
             _ => None,
         };
         if metadata.is_none() { self.conversation_id = None; }
-        if let Some(card) = card { character = card; }
+        if let Some(card) = card { character = card.value; }
         if let Some(metadata) = metadata { conversation = metadata.value.conversation; }
         root_defaults::load_lorebooks(&mut character, &mut conversation);
         let history = StoredHistory { lua_history: None, revision: self.expected_revision, character, conversation, messages: Vec::new(), window: None };
-        Ok(Some(PreparationSnapshot { assets, root, preset: preset.value, history, host: Some(self.host.clone()), selected_preset_id: selected,
+        Ok(Some(PreparationSnapshot { root, preset: preset.value, history, host: Some(self.host.clone()), selected_preset_id: selected,
             hypa_v3_window: None, mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }))
     }
 

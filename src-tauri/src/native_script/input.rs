@@ -509,8 +509,7 @@ fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Resu
     let history = &snapshot.history;
     let mut conversation = ir(&history.conversation, budget)?;
     conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
-    let input = PromptInput { assets: snapshot.assets.lower(budget)?, root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
-        history: None,
+    let input = PromptInput { root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
         conversation, history_start: history.window.map(|window| window.start),
         history_ended_at_all_before: history.window.is_some_and(|window| window.ended_at_all_before), continue_instruction: false };
     Ok(Records { input, total, snapshot })
@@ -532,17 +531,15 @@ const HISTORY_BYTES: (usize, usize) = (COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES
 /// window too, unless a record, a script or the text reads older messages and the second bound holds them.
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, (complete_bytes, max_bytes): (usize, usize), budget: &Budget)
     -> Result<Records, ReadError> {
-    let records_at_lease = store.generation_root_at_lease(false, lease)?;
-    let (root, mut assets) = (records_at_lease.root, records_at_lease.assets);
+    let root = store.generation_root_at_lease(false, lease)?;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
-    let mut character = store.generation_character(&request.character_id, lease, &mut assets)?
-        .ok_or_else(|| ReadError::Reply(stale("missing-character")))?;
+    let mut character = store.read_character(&request.character_id, Some(lease))?
+        .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
     let mut metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-conversation")))?.value;
     root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let total = usize::try_from(metadata.total_messages).map_err(|_| ReadError::Reply(stale("history-gap")))?;
     let mut snapshot = PreparationSnapshot {
-        assets,
         history: StoredHistory { lua_history: None, revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },
         hypa_v3_window: None, root, preset: preset.value, mode: SendMode::Ordinary, streaming: None,
         defer_streaming_display: None, selected_preset_id: Some(request.effective_preset_id.clone()), host: None, record_units: None,

@@ -2786,14 +2786,13 @@ fn request_trigger(content: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_module_request_trigger_rewrites_the_wire_without_a_plugin() {
     let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
-    let assets: Vec<_> = (0..512).map(|i| json!([format!("sky{i}"),"assets/mountain.png","png"])).collect();
-    let mut selected = request_trigger("Selected. {{moduleassetlist::photos}}");
+    let mut selected = request_trigger("Selected.");
     selected["effect"].as_array_mut().unwrap().extend([
         json!({"type":"v2Calculate","expression":"@g+2","expressionType":"value","outputVar":"total","indent":0}),
         json!({"type":"v2SetRequestState","index":"1","indexType":"value","value":"total","valueType":"var","indent":0}),
     ]);
     let root = json!({"globalChatVariables":{"g":"40"},"enabledModules":["active"],"modules":[
-        {"id":"active","namespace":"photos","trigger":[selected],"assets":assets},
+        {"id":"active","trigger":[selected]},
         {"id":"inactive","trigger":[request_trigger("Inactive.")]}
     ]});
     let harness = setup(&server.origin, root, None);
@@ -2806,8 +2805,7 @@ async fn selected_module_request_trigger_rewrites_the_wire_without_a_plugin() {
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
     assert_eq!(server.requests(), 1);
     let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
-    let names = Value::Array(assets.into_iter().map(|row| row[0].clone()).collect());
-    assert_eq!(body["messages"][0]["content"], format!("Selected. {names}"));
+    assert_eq!(body["messages"][0]["content"], "Selected.");
     assert_eq!(body["messages"][1]["content"], "42");
     let saved = harness.conversation();
     assert_eq!(saved["scriptstate"], before["scriptstate"]);
@@ -4164,50 +4162,6 @@ async fn send_inlay_image_reaches_both_previews_and_the_provider_body() {
     assert!(parts.any(|part| part["text"].as_str().is_some_and(|text|
         text.contains(r#"Look 1 ["local","modulePhoto","broken"]"#))), "image module CBS: {body}");
     assert_eq!(urls, ["data:image/png;base64,AQID", "data:image/png;base64,AQID", "data:image/png;base64,cGlj"], "{body}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_inlay_uses_the_current_module_order_after_catalog_edits() {
-    use crate::persistent_store::{RootMutation, WorkingSetCommit};
-    let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Seen."}}]}"#, false).await;
-    let harness = inlay_route(&server.origin, "Look {{asset_prompt::shared}}", "image/png");
-    let module = |id: &str, path: &str| {
-        let mut assets = vec![json!(["Shared","assets/missing.png","png"]), json!(["shared",path,"png"]),
-            json!(["shared","assets/missing.png","png"])];
-        assets.extend((0..512).map(|i| json!([format!("scenery-{i}"), "assets/mountain.png", "png"])));
-        json!({"id":id,"folderId":"places","namespace":"gallery","assets":assets})
-    };
-    let first = module("first", "assets/pic.png");
-    let second = module("second", "assets/photo.png");
-    let edit = |changes: Value| with_store_mut(harness.state(), |store| store.commit(&WorkingSetCommit {
-        expected_revision: store.revision()?,
-        root_mutations: Some(changes.as_object().unwrap().iter().map(|(key, value)| RootMutation::Set {
-            key: key.clone(), value: value.clone(),
-        }).collect()),
-        ..Default::default()
-    })).unwrap();
-    edit(json!({"modules":[first,second], "enabledModules":["gallery"],
-        "moduleFolders":[{"id":"places","name":"Places"}], "moduleDisplayOrder":["second","first"]}));
-    for update in [None, Some(json!({"moduleDisplayOrder":["first","second"]}))] {
-        if let Some(update) = update { edit(update); }
-        let mut request = harness.reserve_request();
-        request["kind"] = json!("body");
-        request["host"] = page_host(true);
-        request["operation"] = json!(uuid::Uuid::new_v4().to_string());
-        let preview = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap();
-        let value = serde_json::to_value(preview).unwrap();
-        assert!(value["body"].to_string().contains("data:image/png;base64,cGlj"), "{value}");
-    }
-    edit(json!({"modules":[second,first]}));
-    let reservation = harness.reservation_with_host(page_host(true)).await;
-    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
-    bounded(harness.execute(&ticket)).await;
-    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
-    assert_eq!(server.requests(), 1);
-    let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
-    let images: Vec<_> = body["messages"].as_array().unwrap().iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
-        .filter_map(|part| part["image_url"]["url"].as_str()).collect();
-    assert_eq!(images, ["data:image/png;base64,AQID"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

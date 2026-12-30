@@ -8,7 +8,6 @@ use crate::render_display_cbs::history::StoredConversation;
 use crate::rule_lists::{RuleList, RuleOwner};
 use risunest_cbs_experimental::cbs::processor::{AssetEntries, AssetReader};
 use risunest_ir::stage::StageError;
-use risunest_prompt::machine::{PromptAssetList, PromptAssets};
 use risunest_ir::{budget::Charge, json::{parse_json, stringify}, Budget, Limits, Text, Value};
 use serde_json::value::RawValue;
 use std::collections::{HashMap, VecDeque};
@@ -153,8 +152,6 @@ pub(crate) struct AssetList {
     entries: Mutex<Option<Arc<[(u32, u32)]>>>,
     /// By name, and then in list order.
     names: Mutex<Option<Arc<[Name]>>>,
-    exact: Mutex<Option<Arc<[Name]>>>,
-    fingerprint: OnceLock<String>,
     /// The first entry of each name, in list order.
     similar: Mutex<Option<Arc<[Similar]>>>,
     /// The entries of a lorebook. Whatever reads one goes through all of them.
@@ -170,147 +167,12 @@ fn built<T: ?Sized>(index: &Mutex<Option<Arc<T>>>, build: impl FnOnce() -> Resul
     Ok(value)
 }
 
-/// The active records can outlive the lease. A new native job may reuse an index only for exactly the same list.
-#[derive(Default)]
-pub(crate) struct SendAssetCache(Mutex<VecDeque<Arc<AssetList>>>);
-
-impl SendAssetCache {
-    fn capture(&self, json: &str) -> Result<Arc<AssetList>, StageError> {
-        // Cap retained JSON independently of the number of characters, modules and revisions visited.
-        const RETAIN: usize = 16 << 20;
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = recent.iter().position(|list| list.stored == json) {
-            let list = recent.remove(index).unwrap();
-            recent.push_front(list.clone());
-            return Ok(list);
-        }
-        drop(recent);
-        serde_json::from_str::<&RawValue>(json).map_err(|_| invalid())?;
-        let list = Arc::new(AssetList::new(json.to_owned())?);
-        if json.len() > RETAIN { return Ok(list); }
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut bytes = recent.iter().map(|list| list.stored.len()).sum::<usize>();
-        while bytes + json.len() > RETAIN {
-            bytes -= recent.pop_back().unwrap().stored.len();
-        }
-        recent.push_front(list.clone());
-        Ok(list)
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct SendAssets(HashMap<String, Arc<AssetList>>);
-
-impl fmt::Debug for SendAssets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_tuple("SendAssets").field(&self.0.len()).finish() }
-}
-
-impl SendAssets {
-    pub(crate) fn capture(&mut self, cache: &SendAssetCache, json: &str) -> Result<serde_json::Value, StageError> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.0.insert(id.clone(), cache.capture(json)?);
-        Ok(serde_json::json!({"pinnedAssets":id}))
-    }
-
-    fn resolve(&self, reference: &serde_json::Value) -> Option<&Arc<AssetList>> {
-        self.0.get(reference["pinnedAssets"].as_str()?)
-    }
-
-    pub(crate) fn has_entries(&self, reference: &serde_json::Value) -> bool {
-        self.resolve(reference).is_some_and(|list| !list.json()[1..].trim_start().starts_with(']'))
-    }
-
-    pub(crate) fn fingerprint(&self, reference: &serde_json::Value) -> Option<&str> {
-        let list = self.resolve(reference)?;
-        Some(list.fingerprint.get_or_init(|| risunest_sync_wire::hash(list.stored.as_bytes())))
-    }
-
-    /// Two captures of the same embedded module have different list references.
-    pub(crate) fn same_module(&self, module: Option<&serde_json::Value>, other: &Self, previous: Option<&serde_json::Value>) -> bool {
-        if module == previous { return true; }
-        let (Some(module), Some(previous)) = (module, previous) else { return false };
-        let (Some(a), Some(b)) = (self.resolve(&module["assets"]), other.resolve(&previous["assets"])) else { return false };
-        if !Arc::ptr_eq(a, b) && a.stored != b.stored { return false; }
-        let mut copy = module.clone();
-        copy["assets"] = previous["assets"].clone();
-        copy == *previous
-    }
-
-    /// Before a request, issued modules can share a snapshot with the current card and personas.
-    pub(crate) fn keep_referenced(&mut self, issued: &Self, root: &serde_json::Value, character: &serde_json::Value) {
-        if self.0.is_empty() && issued.0.is_empty() { return; }
-        let mut kept = HashMap::new();
-        let mut keep = |value: &serde_json::Value| {
-            let Some(id) = value["pinnedAssets"].as_str() else { return };
-            if let Some(list) = self.0.get(id).or_else(|| issued.0.get(id)) { kept.insert(id.to_owned(), list.clone()); }
-        };
-        keep(&character["additionalAssets"]);
-        for module in root["modules"].as_array().into_iter().flatten() { keep(&module["assets"]); }
-        for persona in root["personas"].as_array().into_iter().flatten() { keep(&persona["embeddedModule"]["assets"]); }
-        self.0 = kept;
-    }
-
-    pub(crate) fn lower(&self, budget: &Budget) -> Result<PromptAssets, risunest_ir::Error> {
-        let mut pinned = HashMap::with_capacity(self.0.len());
-        for (id, list) in &self.0 {
-            // Each row can retain an offset pair and one exact name, even for an array of very short names.
-            let charge = budget.reserve_owned(list.stored.len().saturating_mul(8))?;
-            let held: Arc<dyn PromptAssetList> = Arc::new(HeldAssets { list: list.clone(), budget: budget.clone(), _charge: charge });
-            pinned.insert(id.clone(), held);
-        }
-        Ok(Arc::new(pinned))
-    }
-}
-
-struct HeldAssets {
-    list: Arc<AssetList>,
-    budget: Budget,
-    _charge: Charge,
-}
-
-impl fmt::Debug for HeldAssets {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("HeldAssets") }
-}
-
-impl PromptAssetList for HeldAssets {
-    fn path(&self, name: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
-        let Ok(name) = String::from_utf16(name) else { return Ok(None) };
-        let list = &self.list;
-        // Prompt names are case-sensitive. A matching tuple with an absent path still shadows later tuples.
-        let names = built(&list.exact, || {
-            let mut names = Vec::new();
-            for (at, entry) in (0u32..).zip(&*list.entries()?) {
-                if at % 256 == 0 { budget.check()?; }
-                let entry = list.entry(*entry);
-                if !entry.starts_with('[') { continue; }
-                let parts: Vec<&RawValue> = serde_json::from_str(entry).map_err(|_| invalid())?;
-                let Some(key) = parts.first().filter(|key| key.get().starts_with('"')) else { continue };
-                let key = serde_json::from_str::<Box<str>>(key.get()).map_err(|_| invalid())?;
-                names.push((key, at));
-            }
-            names.sort_unstable();
-            Ok(names.into())
-        })?;
-        let at = names.partition_point(|(key, _)| key.as_ref() < name.as_str());
-        let Some((_, index)) = names.get(at).filter(|(key, _)| key.as_ref() == name) else { return Ok(None) };
-        let row = list.parsed(*index, budget)?;
-        Ok(Some(row.stored_list().get(1).unwrap_or(&Value::Undefined).stored_text(budget)?.unwrap_or(Text::from_str("", budget)?)))
-    }
-
-    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> {
-        for entry in &*self.list.entries()? {
-            if !visit(&parse_json(self.list.entry(*entry), &self.budget)?) { break; }
-        }
-        Ok(())
-    }
-}
-
 impl AssetList {
     pub(crate) fn new(json: String) -> Result<Self, StageError> { Self::stored(json, ListKind::Plain) }
 
     fn stored(stored: String, kind: ListKind) -> Result<Self, StageError> {
         if stored.len() > MAX_BYTES { return Err(StageError::Limit("asset-list".into())); }
-        Ok(Self { stored, kind, loaded: OnceLock::new(), entries: Mutex::default(), names: Mutex::default(), exact: Mutex::default(), fingerprint: OnceLock::new(), similar: Mutex::default(),
+        Ok(Self { stored, kind, loaded: OnceLock::new(), entries: Mutex::default(), names: Mutex::default(), similar: Mutex::default(),
             values: Mutex::default() })
     }
 
