@@ -103,9 +103,9 @@ impl Run<'_> {
     fn read(&mut self, at: usize, projection: Projection) -> Option<Value> {
         let history = self.host.logical.as_ref()?;
         if self.failure.is_some() || !(history.floor()..history.len()).contains(&at) { return None; }
-        // A broken page at a valid index is a host failure. A trigger can catch an invalid matcher.
+        // A script may catch invalid matchers and thrown callbacks, but cannot recover a missing page.
         self.checked(history.row(at, projection, self.budget).map_err(|error| match error {
-            StageError::Invalid(code) => StageError::Host(code.encode_utf16().collect()),
+            StageError::Invalid(code) => StageError::History(code),
             other => other,
         }))
     }

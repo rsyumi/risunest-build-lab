@@ -1066,7 +1066,9 @@ impl Response {
                         })?;
                         Ok(Vec::new())
                     };
-                    let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
+                    let response = stage.history(budget).and_then(|history|
+                        output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, history.as_ref(), budget)
+                    ).and_then(|_| {
                         self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
                             Some(OutputWait { run: &mut wait, inlays }))
                     });
@@ -1386,12 +1388,13 @@ impl ListenerHistory {
                 _ => {}
             }
         }
-        if rebase || !fields.is_empty() {
-            records.rebase_listener(stage.conversation(), &fields, budget)?;
+        let history = stage.history(budget)?;
+        if rebase || !fields.is_empty() || (history.is_some() && !self.edits.is_empty()) {
+            records.rebase_listener(stage.conversation(), &fields, history.as_ref(), budget)?;
             self.edits.clear();
         }
         self.seen = pending.len();
-        records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget)?;
+        records.prepare_output(snapshot, stage.character(), stage.conversation(), view, history.as_ref(), budget)?;
         for &position in self.edits.values() {
             let ResponseEffect::Conversation(edit) = &pending[position] else { unreachable!() };
             view.effects.push(edit.copy(budget)?);
