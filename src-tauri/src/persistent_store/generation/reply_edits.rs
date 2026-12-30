@@ -1,7 +1,7 @@
 //! The message edits an output trigger makes around a stored reply.
 
 use super::*;
-use super::merge::{place, WriteRange};
+use super::merge::{place, WriteRange, RENUMBERING_RANGES};
 use crate::native_generation::preparation_effects::{EditedRow, ReplyEdits};
 
 /// Where stored message edits left the reply, and how many rows the conversation then has. Without an index they removed it.
@@ -67,7 +67,7 @@ impl PersistentStore {
         }
         let reply = if joined { messages.base.iter().position(|id| id.as_deref() == Some(output_message_id(previous))) }
             else { usize::try_from(output_index(previous)).ok().and_then(|index| index.checked_sub(messages.start)) };
-        let placed = place(&self.connection, previous, messages, reply, written)?;
+        let placed = place(&self.connection, previous, messages, reply, written, RENUMBERING_RANGES)?;
         let count = previous.fence.count + placed.added;
         let last = count.checked_sub(1).filter(|index| *index >= 0);
         let moved = placed.moved(output_index(previous));

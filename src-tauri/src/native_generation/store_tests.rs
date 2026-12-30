@@ -3703,7 +3703,7 @@ fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
     let lease = store.acquire_revision(seen).unwrap().lease;
     let source = store.take_lua_history_source("character", "conversation", &lease, 1).unwrap();
     store.release_revision(&lease).unwrap();
-    let wanted = WaitedMessages::Follow { explicit: None, paged: true, whole: true, known: None, reply: None };
+    let wanted = WaitedMessages::Follow { explicit: None, paged: true, known: None, reply: None };
     let grown = (0..256).map(|i| elsewhere(&format!("grown-{i}"))).collect();
     edit_effect_history(&mut store, 0, 2, grown);
     let first = store.generation_waited(&owner, seen, Some(&wanted), &[]).unwrap().unwrap();
@@ -3716,7 +3716,7 @@ fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
     assert_eq!(row(0), elsewhere("grown-0"));
     assert_eq!(row(255), elsewhere("grown-255"));
     assert_eq!(source.row(0).unwrap()["chatId"], "original");
-    let wanted = WaitedMessages::follow(&history, true, Some(known), None);
+    let wanted = WaitedMessages::follow(&history, Some(known), None);
     let next = store.generation_waited(&owner, first.revision, Some(&wanted), &[]).unwrap().unwrap();
     let (_, empty, _) = next.messages.unwrap();
     assert_eq!(empty.required_source(b).unwrap().len(), 0);
@@ -9328,7 +9328,7 @@ fn trigger_plan(store: &mut PersistentStore, intent: &OllamaIntent, effects: &dy
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let budget = plan_budget();
-    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &effects(&budget));
+    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables_with_view(&snapshot, &effects(&budget), &budget, None);
     result.unwrap();
     (owner, written_first(plan))
 }

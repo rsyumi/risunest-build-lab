@@ -17,7 +17,7 @@ fn recorded(id: &str) -> (Value, Value) {
 }
 
 // The replies of a case as the provider sends them.
-pub(super) fn tape(case: &Value) -> Vec<Reply> {
+fn tape(case: &Value) -> Vec<Reply> {
     case["replies"].as_array().unwrap().iter().map(|answer| {
         if let Some(chunks) = answer["stream"].as_array() {
             return Reply::Stream(chunks.iter().enumerate().map(|(index, text)|
@@ -32,7 +32,7 @@ pub(super) fn tape(case: &Value) -> Vec<Reply> {
     }).collect()
 }
 
-pub(super) fn case_harness(origin: &str, case: &Value) -> Harness {
+fn case_harness(origin: &str, case: &Value) -> Harness {
     let answers = |kind: &str| case["replies"].as_array().unwrap().iter().any(|answer| answer.get(kind).is_some());
     let (choices, streaming) = (answers("multiline"), answers("stream"));
     let mut root = json!({"useStreaming":streaming});
@@ -142,7 +142,7 @@ fn wire(server: &loopback::Server) -> Vec<Value> {
     server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect()
 }
 
-pub(super) fn resends(harness: &Harness, ticket: &Ticket) -> bool {
+fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     let terminal = harness.store.generation_execution(ticket).unwrap().unwrap().terminal;
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
@@ -178,7 +178,7 @@ async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
 enum Read { Complete, Paged, Window(usize) }
 
 /// The case as the page leaves the conversation when it asks for another candidate of the last answer.
-pub(super) fn begin_reroll(case: &Value) -> Value {
+fn begin_reroll(case: &Value) -> Value {
     let mut case = case.clone();
     let messages = case["messages"].as_array_mut().unwrap();
     let original = messages.pop().unwrap();
