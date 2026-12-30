@@ -2164,12 +2164,7 @@ impl PersistentStore {
                 crate::nlog!("warn", "stale asset owner heads pending: {}", error);
             }
         }
-        if startup {
-            snapshot::checkpoint(&store.connection, CheckpointMode::Truncate)?;
-        } else {
-            // A send that device maintenance stops may still read the store it closed.
-            store.checkpoint_or_passive(CheckpointMode::Truncate)?;
-        }
+        snapshot::checkpoint(&store.connection, CheckpointMode::Truncate)?;
         if store.device_store.is_ok() {
             if let Err(error) = store.server_repair_residency_access() {
                 crate::nlog!("warn", "server sync residency repair pending: {}", error.code);

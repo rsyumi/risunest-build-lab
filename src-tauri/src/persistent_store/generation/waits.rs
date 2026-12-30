@@ -11,14 +11,14 @@ pub(crate) struct MessagesRead { messages: Option<UnitFence>, count: i64 }
 #[derive(Debug)]
 pub(crate) enum WaitedMessages {
     Reroll,
-    Follow { explicit: Option<StoredWindow>, paged: bool, known: Option<MessagesRead>, reply: Option<String> },
+    Follow { explicit: Option<StoredWindow>, paged: bool, whole: bool, known: Option<MessagesRead>, reply: Option<String> },
 }
 
 impl WaitedMessages {
     pub(crate) fn none() -> Self { Self::Reroll }
 
-    pub(crate) fn follow(history: &StoredHistory, known: Option<MessagesRead>, reply: Option<&str>) -> Self {
-        Self::Follow { explicit: history.explicit_window(), paged: history.window.is_some(), known, reply: reply.map(str::to_owned) }
+    pub(crate) fn follow(history: &StoredHistory, whole: bool, known: Option<MessagesRead>, reply: Option<&str>) -> Self {
+        Self::Follow { explicit: history.explicit_window(), paged: history.window.is_some(), whole, known, reply: reply.map(str::to_owned) }
     }
 }
 
@@ -40,13 +40,6 @@ pub(crate) struct Waited {
 }
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
-
-const UNREAD_MESSAGES: &str = "unread-messages";
-
-impl Waited {
-    /// Whether a wait found other messages and could not read them.
-    pub(crate) fn left_unread(error: &StoreError) -> bool { *error == invalid(UNREAD_MESSAGES) }
-}
 
 /// The revisions before and after a waiting send stored what it wrote, equal when the store held that already.
 #[derive(Debug, Clone, Copy)]
@@ -126,26 +119,24 @@ impl PersistentStore {
             let mut field = |name| history.conversation.as_object_mut().and_then(|fields| fields.remove(name));
             let mut waited = Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"),
                 globals: [globals, field("GLGlobalVariables")], note: [field("note"), field("authorNotePreset")], note_presets, records, messages: None };
-            if let Some(WaitedMessages::Follow { explicit, paged, known, reply }) = messages.filter(|_| foreign) {
-                let same = known.as_ref() == Some(&read);
-                let follow = || -> StoreResult<_> {
+            if let Some(WaitedMessages::Follow { explicit, paged, whole, known, reply }) = messages {
+                if foreign && known.as_ref() != Some(&read) {
                     let reply_at = match reply {
                         Some(id) => {
-                            let Some(index) = reroll::output_position(store.read_view(lease)?.0, target, id)? else { return Ok(None) };
+                            let Some(index) = reroll::output_position(store.read_view(lease)?.0, target, id)? else { return Ok(Some(waited)) };
                             let index = usize::try_from(index).map_err(|_| invalid("history-gap"))?;
                             if index >= end { return Err(invalid("history-gap")); }
-                            if explicit.is_some_and(|window| index < window.start) { return Ok(None); }
+                            if explicit.is_some_and(|window| index < window.start) { return Ok(Some(waited)); }
                             Some(index)
                         }
                         None => None,
                     };
-                    // A physical suffix is disposable. An explicit window alone limits visibility. Whole messages need no reader
-                    // for their other fields while a script waits again.
+                    // A physical suffix is disposable. An explicit window alone limits visibility.
                     if let Some(window) = explicit {
                         let start = window.start.min(end);
                         history.window = Some(StoredWindow { start, ..*window });
                         history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
-                            lease, start..end, true, MAX_HISTORY_BYTES)?;
+                            lease, start..end, *whole, MAX_HISTORY_BYTES)?;
                     } else if *paged || query::message_bytes(store.read_view(lease)?.0, &target.library_identity, &target.character_id,
                         &target.conversation_id, 0..read.count)? > store.history_paging.map_or(COMPLETE_HISTORY_BYTES, |paging| paging.complete) {
                         let (start, rows) = store.generation_tail(&target.character_id, &target.conversation_id, lease, end, MAX_HISTORY_BYTES)?;
@@ -153,14 +144,11 @@ impl PersistentStore {
                         history.messages = rows;
                     } else {
                         history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
-                            lease, 0..end, true, COMPLETE_HISTORY_BYTES)?;
+                            lease, 0..end, *whole, COMPLETE_HISTORY_BYTES)?;
                     }
                     if history.total() != end { return Err(invalid("history-gap")); }
                     store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, lease, explicit.is_some())?;
-                    Ok(Some((read, history, reply_at)))
-                };
-                if !same {
-                    waited.messages = follow().map_err(|error| if past_history_limit(&error) || error.is_busy() { error } else { invalid(UNREAD_MESSAGES) })?;
+                    waited.messages = Some((read, history, reply_at));
                 }
             }
             Ok(Some(waited))

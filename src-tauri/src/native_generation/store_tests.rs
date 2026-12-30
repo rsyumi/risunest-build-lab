@@ -3703,7 +3703,7 @@ fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
     let lease = store.acquire_revision(seen).unwrap().lease;
     let source = store.take_lua_history_source("character", "conversation", &lease, 1).unwrap();
     store.release_revision(&lease).unwrap();
-    let wanted = WaitedMessages::Follow { explicit: None, paged: true, known: None, reply: None };
+    let wanted = WaitedMessages::Follow { explicit: None, paged: true, whole: true, known: None, reply: None };
     let grown = (0..256).map(|i| elsewhere(&format!("grown-{i}"))).collect();
     edit_effect_history(&mut store, 0, 2, grown);
     let first = store.generation_waited(&owner, seen, Some(&wanted), &[]).unwrap().unwrap();
@@ -3716,7 +3716,7 @@ fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
     assert_eq!(row(0), elsewhere("grown-0"));
     assert_eq!(row(255), elsewhere("grown-255"));
     assert_eq!(source.row(0).unwrap()["chatId"], "original");
-    let wanted = WaitedMessages::follow(&history, Some(known), None);
+    let wanted = WaitedMessages::follow(&history, true, Some(known), None);
     let next = store.generation_waited(&owner, first.revision, Some(&wanted), &[]).unwrap().unwrap();
     let (_, empty, _) = next.messages.unwrap();
     assert_eq!(empty.required_source(b).unwrap().len(), 0);
