@@ -472,7 +472,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     response.waits = Some({
         let (access, owner) = (access.clone(), owner.clone());
         Arc::new(move |seen: i64, messages: Option<&WaitedMessages>, fences: &[_]|
-            run_segment(&*access, |store| store.generation_waited(&owner, seen, messages, fences)))
+            run_segment(&*access, |store| store.generation_waited(&owner, seen, messages, fences)).ok().flatten())
     });
     let mut schema_variables = if prepared.schema.is_some() && (response.has_before_request() || fallbacks.after_request) {
         Some(response.take_schema_variables(variables))

@@ -3,33 +3,13 @@
 //! have arrived.
 use super::*;
 use futures::{future::BoxFuture, stream::{FuturesUnordered, StreamExt}};
-use risunest_ir::{chat::{MessageRole, PromptMessage}, history::PreparedBatch, provider::OutputShape, stage::{Effect, SubRequest}};
+use risunest_ir::{chat::PromptMessage, history::PreparedBatch, stage::{Effect, SubRequest}};
 use risunest_memory::summary::hypa_v3_reply_fails;
 use std::collections::{BTreeMap, VecDeque};
 
 struct Answered { index: usize, config: AuxConfig, reply: Result<HostReply, OwnerError>, slot: Charge }
 
-struct Answer { reply: Result<HostReply, OwnerError>, failed: bool, _slot: Charge, _extra: Option<Charge> }
-
-impl Answer {
-    fn capture(reply: Result<HostReply, OwnerError>, slot: Charge, operation: &Operation) -> Self {
-        let mut failed = true;
-        let mut extra = None;
-        let reply = reply.or_else(|error| failed_memory_call(error, operation)).and_then(|reply| {
-            if let HostReply::Llm(Ok(output)) = &reply {
-                // One text is prepaid. A multiline reply can wait here until earlier requests have settled.
-                let mut bytes = output.texts.capacity().saturating_sub(1).saturating_mul(size_of::<Text>());
-                if let OutputShape::Multiline(roles) = &output.shape {
-                    bytes = bytes.saturating_add(roles.capacity().saturating_mul(size_of::<MessageRole>()));
-                }
-                if bytes > 0 { extra = Some(operation.budget().reserve_owned(bytes)?); }
-            }
-            failed = hypa_v3_reply_fails(&reply, operation.budget())?;
-            Ok(reply)
-        });
-        Self { reply, failed, _slot: slot, _extra: extra }
-    }
-}
+struct Answer { reply: Result<HostReply, OwnerError>, failed: bool, _slot: Charge }
 
 enum Event { Stopped, PageClosed, Start(Result<bool, OwnerError>), Read, Answered(Answered) }
 
@@ -164,10 +144,14 @@ impl SummaryBatch {
                 }
                 Event::Answered(Answered { index, config, reply, slot }) => {
                     self.idle.push(config);
-                    let answer = Answer::capture(reply, slot, &operation);
+                    let answer = reply.or_else(|error| failed_memory_call(error, &operation)).and_then(|reply| {
+                        let failed = hypa_v3_reply_fails(&reply, operation.budget())?;
+                        Ok((reply, failed))
+                    });
                     operation.check()?;
-                    if answer.failed { self.end(resources.host.as_ref(), queue); }
-                    self.answers.insert(index, answer);
+                    let failed = !matches!(answer, Ok((_, false)));
+                    if failed { self.end(resources.host.as_ref(), queue); }
+                    self.answers.insert(index, Answer { reply: answer.map(|(reply, _)| reply), failed, _slot: slot });
                 }
             }
         }
@@ -183,7 +167,7 @@ impl SummaryBatch {
     fn start(&mut self, request: SubRequest, resources: &mut Resources, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>)
         -> Result<(), OwnerError> {
         // A slow first answer can leave many later ones buffered. Reserve each slot before starting its paid call.
-        let slot = resources.operation.budget().reserve_owned(size_of::<(usize, Answer)>() + size_of::<Text>())?;
+        let slot = resources.operation.budget().reserve_owned(size_of::<(usize, Answer)>())?;
         let bytes = request.messages.iter().fold(request.messages.capacity().saturating_mul(size_of::<PromptMessage>()),
             |bytes, message| bytes.saturating_add(message.retained_vec_bytes()));
         let messages = resources.operation.budget().reserve_owned(bytes)?;

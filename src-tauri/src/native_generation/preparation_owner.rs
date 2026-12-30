@@ -145,7 +145,7 @@ pub(super) enum Work {
     Resume { core: MachineCore, reply: HostReply },
     ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
     ResumeHttp { core: MachineCore, executor: Executor, reply: ReplyEnvelope },
-    Finalize { raw: RawMachineCompletion, snapshot: PreparationSnapshot, names: Names, prepared_inlays: Vec<String>, preview_body: bool },
+    Finalize { raw: RawMachineCompletion, snapshot: PreparationSnapshot, names: Names, prepared_inlays: Vec<String> },
 }
 
 pub(super) enum HttpResume {
@@ -208,8 +208,8 @@ impl StepTask {
                     };
                     TaskValue::Http { executor, result }
                 }
-                Work::Finalize { raw, snapshot, names, prepared_inlays, preview_body } => {
-                    let mut attempt = raw.finish(&snapshot, names, operation.budget(), preview_body);
+                Work::Finalize { raw, snapshot, names, prepared_inlays } => {
+                    let mut attempt = raw.finish(&snapshot, names, operation.budget());
                     if attempt.variables.messages.is_some() { attempt.variables.prepared_inlays = prepared_inlays; }
                     TaskValue::Finalized { snapshot, attempt }
                 }
@@ -813,7 +813,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 Err(error) => {
                     abandonment.armed = false;
                     return Completion::finished(CompletionValue::Prepared { snapshot, attempt: PreparationAttempt {
-                        result: Err(error), variables: Default::default(), preview_history: None, #[cfg(test)] process_emotions: Vec::new(),
+                        result: Err(error), variables: Default::default(), #[cfg(test)] process_emotions: Vec::new(),
                         stoppable_embedding_failure: false, dynamic_assets: false } }, resources);
                 }
             },
@@ -852,8 +852,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         if let Ok(risunest_prompt::machine::PromptOutcome::Ready(output)) = &mut raw.outcome { output.biases.clear(); }
                     }
                     let prepared_inlays = page.as_ref().map(HostPort::prepared_inlays).unwrap_or_default();
-                    let preview_body = resources.preview && !resources.prompt_only;
-                    work = Work::Finalize { raw, snapshot, names, prepared_inlays, preview_body };
+                    work = Work::Finalize { raw, snapshot, names, prepared_inlays };
                     continue;
                 }
                 abandonment.armed = false;

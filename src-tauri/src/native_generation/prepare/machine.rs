@@ -256,16 +256,14 @@ impl RawMachineCompletion {
         Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, made: trace.made, text, bias_counter: trace.bias_counter,
             schema: trace.schema }
     }
-    pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget, preview_body: bool) -> PreparationAttempt {
+    pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report();
         let mut variables = PreparedVariablePlan::default();
         let dynamic_assets = names.dynamic_assets;
-        let mut preview_history = None;
-        let view = (preview_body && names.request_triggers).then_some(&mut preview_history);
-        let result = finish_preparation(snapshot, machine, names, &mut variables, budget, view);
-        PreparationAttempt { result, variables, preview_history, #[cfg(test)] process_emotions: Vec::new(), stoppable_embedding_failure, dynamic_assets }
+        let result = finish_preparation(snapshot, machine, names, &mut variables, budget);
+        PreparationAttempt { result, variables, #[cfg(test)] process_emotions: Vec::new(), stoppable_embedding_failure, dynamic_assets }
     }
 }
 
@@ -423,6 +421,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let entries = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
+        let plain_scripts = entries.is_empty() && !snapshot.host.as_ref().is_some_and(|host| host.has_edit_process());
         let mut scripts = RouteScripts::new(&entries, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let limits = emotions.limits.clone();
         if !entries.is_empty() { scripts.set_process_emotions(emotions); }
@@ -449,7 +448,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let mut machine = PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules);
         if paged {
             if let Some(root) = &snapshot.scratch_root {
-                machine = machine.with_prepared_history(root.writer(budget)?, reuse_counts);
+                machine = machine.with_prepared_history(root.writer(budget)?, reuse_counts, plain_scripts);
             }
         }
         Ok((machine, accounting.inlay_images, lua_seed))
