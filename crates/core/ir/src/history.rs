@@ -17,6 +17,14 @@ pub enum Projection {
     Full,
 }
 
+/// Properties replaced by a later edit. Keep their slots in object order without loading old values.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryMask {
+    pub role: bool,
+    pub data: bool,
+    pub chat_id: bool,
+}
+
 /// A nonempty prefix of a requested range, with an exclusive end and absolute reset position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistorySpan {
@@ -50,6 +58,10 @@ pub trait HistorySource: Send + Sync + Debug {
     fn floor(&self) -> usize { 0 }
     fn is_empty(&self) -> bool { self.len() == self.floor() }
     fn read(&self, index: usize, projection: Projection, b: &Budget) -> Result<Value, StageError>;
+    /// A Prompt or Full read whose masked fields will be overwritten by the caller.
+    fn read_masked(&self, index: usize, projection: Projection, _omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
+        self.read(index, projection, b)
+    }
     /// Whether an in-range row accepts field edits. Storage can test this without loading the body.
     fn is_record(&self, index: usize, b: &Budget) -> Result<bool, StageError> {
         Ok(self.read(index, Projection::Prompt, b)?.object().is_some())

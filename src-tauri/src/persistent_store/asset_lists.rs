@@ -6,7 +6,7 @@ use super::root_store::{self, RootFieldKind, RootFieldValue};
 use super::stored_json::{self, Depth};
 use super::named_fields::FieldRecord;
 use super::{query, ConversationSelection, PersistentStore, ReadTarget, StoreError, StoreResult};
-use crate::asset_lists::{AssetOwner, INLINE_BYTES};
+use crate::asset_lists::{AssetOwner, SendAssets, INLINE_BYTES};
 use rusqlite::Connection;
 use serde_json::{value::RawValue, Map, Value};
 use std::{borrow::Cow, ops::Range};
@@ -43,10 +43,10 @@ fn module_beside_lists(module: &str, position: usize) -> StoreResult<Value> {
 
 fn text(bytes: &[u8]) -> StoreResult<&str> { std::str::from_utf8(bytes).map_err(|_| damaged()) }
 
-/// Passes the stored modules `wanted` selects, or all, to `visit` with their positions; false without a list of them.
-fn visit_modules(connection: &Connection, generation: &str, wanted: Option<usize>, mut visit: impl FnMut(usize, &str) -> StoreResult<()>)
+/// Passes the stored members `wanted` selects, or all, to `visit` with their positions; false without a list of them.
+fn visit_collection(connection: &Connection, generation: &str, field: &str, wanted: Option<usize>, mut visit: impl FnMut(usize, &str) -> StoreResult<()>)
     -> StoreResult<bool> {
-    match root_store::read_field(connection, generation, "modules")? {
+    match root_store::read_field(connection, generation, field)? {
         RootFieldValue::Json(bytes) => {
             let Ok(modules) = serde_json::from_slice::<Vec<&RawValue>>(&bytes) else { return Ok(false) };
             for (position, module) in modules.iter().enumerate().filter(|(position, _)| wanted.is_none_or(|wanted| wanted == *position)) {
@@ -54,7 +54,7 @@ fn visit_modules(connection: &Connection, generation: &str, wanted: Option<usize
             }
         }
         RootFieldValue::Members { kind: RootFieldKind::Collection, order } => {
-            let sizes = root_store::member_sizes(connection, generation, "modules")?.filter(|sizes| sizes.len() == order.len()).ok_or_else(damaged)?;
+            let sizes = root_store::member_sizes(connection, generation, field)?.filter(|sizes| sizes.len() == order.len()).ok_or_else(damaged)?;
             let mut start = wanted.unwrap_or(0);
             let end = wanted.map_or(order.len(), |wanted| order.len().min(wanted.saturating_add(1)));
             while start < end {
@@ -64,7 +64,7 @@ fn visit_modules(connection: &Connection, generation: &str, wanted: Option<usize
                     next += 1;
                 }
                 let names: Vec<&str> = order[start..next].iter().map(String::as_str).collect();
-                for (offset, body) in root_store::read_members(connection, generation, "modules", &names)?.into_iter().enumerate() {
+                for (offset, body) in root_store::read_members(connection, generation, field, &names)?.into_iter().enumerate() {
                     visit(start + offset, text(&body.ok_or_else(damaged)?)?)?;
                 }
                 start = next;
@@ -76,6 +76,48 @@ fn visit_modules(connection: &Connection, generation: &str, wanted: Option<usize
 }
 
 impl PersistentStore {
+    fn pin_list(&self, body: &str, range: Range<usize>, lists: &mut SendAssets) -> StoreResult<Value> {
+        let reference = lists.capture(&self.send_assets, &body[range.clone()]).map_err(|_| damaged())?;
+        let projected = [&body[..range.start], &reference.to_string(), &body[range.end..]].concat();
+        Ok(serde_json::from_str(&projected)?)
+    }
+
+    pub(crate) fn generation_character(&self, id: &str, lease: &str, assets: &mut SendAssets) -> StoreResult<Option<Value>> {
+        let (db, read) = self.read_view(lease)?;
+        Ok(query::read_character_with(db, id, &read, || {
+            let mut card = Value::Null;
+            // Character fields are JSON values. Only conversation variables use the entry map representation.
+            record_fields::visit_record_values(db, &read.generation, query::character_owner(id), |field, body| {
+                match field {
+                    None => card = serde_json::from_slice(body)?,
+                    Some("additionalAssets") if body.len() > INLINE_BYTES && body.starts_with(b"[") => {
+                        card["additionalAssets"] = assets.capture(&self.send_assets, text(body)?).map_err(|_| damaged())?;
+                    }
+                    Some(name) => card[name] = serde_json::from_slice(body)?,
+                }
+                Ok(())
+            })?;
+            Ok(card)
+        })?.map(|card| card.value))
+    }
+
+    pub(super) fn generation_collection(&self, db: &Connection, generation: &str, field: &str, lists: &mut SendAssets)
+        -> StoreResult<Option<Value>> {
+        let mut members = Vec::new();
+        let listed = visit_collection(db, generation, field, None, |_, body| {
+            let list = if body.len() <= INLINE_BYTES { None } else if field == "personas" {
+                member(body, "embeddedModule").and_then(|module| long_list(&body[module.clone()], "assets")
+                    .map(|list| list.start + module.start..list.end + module.start))
+            } else { long_list(body, "assets") };
+            members.push(match list {
+                Some(range) => self.pin_list(body, range, lists)?,
+                None => serde_json::from_str(body)?,
+            });
+            Ok(())
+        })?;
+        Ok(listed.then_some(Value::Array(members)))
+    }
+
     /// As [`Self::read_named_fields`], with a reference in place of each long list.
     pub(crate) fn read_fields_beside_lists(&self, record: FieldRecord<'_>, names: &[&str], lease: Option<&str>)
         -> StoreResult<Option<Map<String, Value>>> {
@@ -93,7 +135,7 @@ impl PersistentStore {
             }
             FieldRecord::Root if names.contains(&"modules") => {
                 let mut modules = Vec::new();
-                let listed = visit_modules(connection, generation, None, |position, module| {
+                let listed = visit_collection(connection, generation, "modules", None, |position, module| {
                     modules.push(module_beside_lists(module, position)?);
                     Ok(())
                 })?;
@@ -131,7 +173,7 @@ impl PersistentStore {
                 _ => None,
             } {
                 let mut found = None;
-                visit_modules(connection, generation, Some(position), |_, module| {
+                visit_collection(connection, generation, "modules", Some(position), |_, module| {
                     found = long_list(module, field).map(|list| module[list].to_owned());
                     Ok(())
                 })?;

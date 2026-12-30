@@ -42,6 +42,7 @@ fn ir(value: &Json, budget: &Budget) -> Value { parse_json(&value.to_string(), b
 fn replay(root: &Json, preset: &Json, case: &Json, base: &Json) -> Json {
     let budget = budget();
     let input = PromptInput {
+        assets: Default::default(),
         root: ir(root, &budget),
         preset: Some(ir(preset, &budget)),
         character: ir(&merged(&base["character"], &case["character"]), &budget),

@@ -132,10 +132,18 @@ async fn editoutput_dynamic_assets_resolve_plugin_aliases_and_honor_stop() {
         if !stop {
             messages.as_array_mut().unwrap().push(json!({"role":"char","data":"Night","chatId":"continue-base","saying":"character","time":100}));
         }
+        let list = |name: &str, path: &str| {
+            let mut entries = vec![json!([name,path,"png"])];
+            if !stop {
+                // Long lists are pinned. Unnamed entries must not affect the search or its order.
+                entries.extend((0..512).map(|i| json!(["",format!("assets/{name}-unnamed-{i}.png"),"png"])));
+            }
+            entries
+        };
         let harness = setup_character(&server.origin, json!({"dynamicAssets":true,"enabledModules":["selected"],"modules":[
             {"id":"unused","assets":[["Hidden","assets/hidden.png","png"]]},
-            {"id":"selected","assets":[["Stars","assets/stars.png","png"]]}
-        ]}), Some(messages), json!({"additionalAssets":[["Sun","assets/sun.png","png"]],
+            {"id":"selected","assets":list("Stars","assets/stars.png")}
+        ]}), Some(messages), json!({"additionalAssets":list("Sun","assets/sun.png"),
             "customscript":[{"type":"editinput","in":"absent","out":"unused"}]}));
         let before = harness.messages();
         let mut request = harness.reserve_request();
