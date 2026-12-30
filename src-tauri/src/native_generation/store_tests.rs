@@ -1378,7 +1378,8 @@ fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_a_record_needs_
         ("macro", 3, json!({"desc":"It began with {{ previous_chat_log::0 }}"}), false),
         ("message", 3, json!({}), false),
         ("trigger", 3, trigger(json!({"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"first","indent":0})), false),
-        ("lua", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) getChat(id, 0) end"})), false),
+        ("lua", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) getChat(id, 0) end"})), true),
+        ("writer", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) setChat(id, 0, 'edit') end"})), false),
     ] {
         let mut messages: Vec<_> = (0..large).map(|index| json!({"role":"user","data":"a".repeat(6 * 1024 * 1024),"chatId":format!("large-{index}")}))
             .chain((0..3).map(|index| json!({"role":"user","data":"A short question.","chatId":format!("small-{index}")}))).collect();
@@ -1391,11 +1392,103 @@ fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_a_record_needs_
         assert_eq!(snapshot.history.total(), messages.len());
         assert!(snapshot.history.messages == messages[snapshot.history.offset()..], "{name}");
         assert_eq!(snapshot.history.offset() >= large, window, "{name}");
-        if name != "lua" { continue; }
-        // A script gets every message, or the send ends as a memory's does.
+        if name == "lua" {
+            let source = snapshot.history.lua_history.as_ref().unwrap();
+            assert_eq!(source.row(0).unwrap()["data"], messages[0]["data"]);
+            assert_eq!(source.row(large - 1).unwrap()["chatId"], messages[large - 1]["chatId"]);
+            drop(snapshot);
+            crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+            let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES).unwrap();
+            let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("not started") };
+            store.generation_ensure_history_ids(&owner).unwrap();
+            let limited = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+            assert_eq!(limited.history.lua_history.unwrap().row(0).unwrap()["chatId"], "large-0");
+        }
+        if name != "writer" { continue; }
+        // An edit cannot address a hidden row, so the entire conversation still has to fit.
         let result = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES);
         assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"),
             "{result:?}");
+    }
+}
+
+#[test]
+fn a_send_keeps_its_lua_history_when_another_writer_commits_during_a_read() {
+    fn commit_during_read(store: &PersistentStore, value: &'static str) -> i64 {
+        let revision = store.revision().unwrap();
+        let mut other = store.open_native_job_store().unwrap();
+        BEFORE_LUA_HISTORY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            other.commit(&WorkingSetCommit {
+                expected_revision: revision,
+                root_mutations: Some(vec![RootMutation::Set { key: "globalChatVariables".into(), value: json!({"other": value}) }]),
+                ..Default::default()
+            }).unwrap();
+        })));
+        revision
+    }
+
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let (_directory, mut store, intents) = owned_fixture_with(1, &json!({
+        "messages":[{"role":"char","data":"A".repeat(10_000),"chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
+        "preset":{"maxContext":1}, "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
+            {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
+    }));
+    let mut intent = intents[0].clone();
+    let revision = commit_during_read(&store, "reserve");
+    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, 1024).unwrap();
+    assert_eq!(snapshot.history.revision, revision);
+    assert_eq!(snapshot.history.lua_history.unwrap().row(0).unwrap()["chatId"], "first");
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    intent.target.expected_revision = revision + 1;
+    let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, 1024).unwrap();
+    let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("not started") };
+    store.generation_ensure_history_ids(&owner).unwrap();
+    let revision = commit_during_read(&store, "prepare");
+    let prepared = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    assert_eq!(prepared.history.revision, revision);
+    assert_eq!(prepared.history.lua_history.unwrap().row(0).unwrap()["chatId"], "first");
+    assert_eq!(store.revision().unwrap(), revision + 1);
+
+    let lifecycle = uuid::Uuid::new_v4().to_string();
+    store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
+    store.generation_send_variables(&owner, &lifecycle, &PreparedVariablePlan::default()).unwrap();
+    store.generation_send_memory(&owner, &lifecycle, None).unwrap();
+    assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+    let revision = commit_during_read(&store, "output");
+    let (response, _) = store.generation_live_response_snapshot(&owner, None).unwrap().unwrap();
+    assert_eq!(response.history.revision, revision);
+    assert_eq!(response.history.lua_history.unwrap().row(0).unwrap()["chatId"], "first");
+    assert_eq!(response.history.messages.last().unwrap()["chatId"], "last");
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    let output = checkpoint(1, "Synthetic reply.");
+    store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
+    assert_eq!(stored_rows(&store).last().unwrap()["data"], output.text);
+}
+
+#[test]
+fn a_read_only_lua_trigger_does_not_hide_old_message_effects() {
+    let reader = json!({"comment":"rows","type":"start","conditions":[],"effect":[
+        {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]});
+    for effect in ["plain", "variable", "missing-id", "inject"] {
+        let mut oldest = json!({"role":"user","data":"A".repeat(10_000),"chatId":"one"});
+        let mut character = json!({"triggerscript":[reader]});
+        match effect {
+            "variable" => oldest["data"] = json!(format!("{}{}", "{{setvar::key::value}}", "A".repeat(10_000))),
+            "missing-id" => oldest["chatId"] = Value::Null,
+            "inject" => character["customscript"] = json!([{"type":"editprocess","in":"A","out":"@@inject"}]),
+            _ => {}
+        }
+        let (_dir, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "messages":[oldest, {"role":"user","chatId":"two","data":"Last visible message."}],
+            "preset":{"maxContext":1}, "character":character,
+        })));
+        let result = store.generation_reservation_snapshot(&intent, 1024);
+        if effect == "plain" {
+            assert_eq!(result.unwrap().0.history.offset(), 1);
+        } else {
+            assert!(matches!(result, Err(GenerationError::Store(error)) if error == invalid("history-limit")), "{effect}");
+        }
     }
 }
 
@@ -3587,6 +3680,26 @@ fn a_streamed_reply_keeps_the_place_it_had_when_its_response_began() {
 }
 
 #[test]
+fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
+    let rows = |first: &str, last: &str| vec![elsewhere(first), elsewhere(last)];
+    let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"messages": rows("original", "tail")}));
+    let owner = effects_owner(&mut store, &intents[0]);
+    store.generation_ensure_history_ids(&owner).unwrap();
+    let seen = store.revision().unwrap();
+    let lease = store.acquire_revision(seen).unwrap().lease;
+    let source = store.take_lua_history_source("character", "conversation", &lease, 1).unwrap();
+    store.release_revision(&lease).unwrap();
+    let wanted = WaitedMessages { start: 1, whole: true, known: None, lua_history: Some(source.clone()) };
+    edit_effect_history(&mut store, 0, 2, rows("first", "second"));
+    let (suffix, update) = store.generation_waited(&owner, seen, Some(&wanted), &[]).unwrap().unwrap().messages.unwrap();
+    assert_eq!(source.row(0).unwrap()["chatId"], "original");
+    edit_effect_history(&mut store, 0, 2, rows("later", "latest"));
+    update.adopt().unwrap();
+    assert_eq!(source.row(0).unwrap()["chatId"], "first");
+    assert_eq!(suffix, vec![elsewhere("second")]);
+}
+
+#[test]
 fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
     use crate::native_generation::preparation_effects::PreparedMessages;
     // What others added while the start trigger waited belongs to it too.
@@ -3603,7 +3716,7 @@ fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
         store.generation_ensure_history_ids(&owner).unwrap();
         if awaited {
             edit_effect_history(&mut store, 2, 0, vec![elsewhere("awaited")]);
-            store.generation_waited(&owner, 0, Some(&WaitedMessages { start: 0, whole: true, known: None }), &[]).unwrap().unwrap();
+            store.generation_waited(&owner, 0, Some(&WaitedMessages { start: 0, whole: true, known: None, lua_history: None }), &[]).unwrap().unwrap();
         }
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();

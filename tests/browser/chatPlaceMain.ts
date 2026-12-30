@@ -30,7 +30,6 @@ const owner = { type: 'character', name: 'Synthetic', chaId: 'synthetic-characte
     chats: ['synthetic-chat', 'other-chat'].map(id => ({ id, message: [], note: '', name: '', localLore: [] })) } as unknown as character
 // With `?whole` the page holds the whole chat, and a changed message keeps its row.
 const conversation = owner.chats[0]
-if (query.has('whole')) conversation.message = rows
 const session = query.has('whole') ? new ActiveConversationSession({
     characterId: owner.chaId, conversationId: conversation.id!, conversation, storeRevision: revision, measureMessage: () => 1,
 }) : null
@@ -44,7 +43,7 @@ let drawLast: (() => void) | undefined
 let held: Promise<void> | undefined
 const resolver = slow ? { resolve: async ({ row, totalMessages }) => {
     const above = totalMessages - 1 - row.absoluteIndex
-    await new Promise(resolve => setTimeout(resolve, slow === 'quick' ? 5 : slow === 'last' ? Math.max(0, 150 - above * 50) : Math.min(150, above * 50)))
+    await new Promise(resolve => setTimeout(resolve, slow === 'last' ? Math.max(0, 150 - above * 50) : Math.min(150, above * 50)))
     if (!above && totalMessages > other.length) await held
     return { kind: 'bounded' } as Awaited<ReturnType<LiveChatParserProjectionResolver['resolve']>>
 } } satisfies LiveChatParserProjectionResolver : undefined
@@ -72,14 +71,6 @@ export const chatPlace = {
     drawLast() {
         held = undefined
         drawLast?.()
-    },
-    /** What a commit of variables does to the page: in the base every row is drawn again, with the change none by itself. */
-    variables(everyRow: boolean) {
-        if (query.has('pointers')) return true
-        revision++
-        if (session) return session.adoptPersistedMetadata(conversation, revision, !everyRow)
-        source.installProjection(revision, rows.length, everyRow)
-        return true
     },
     /** Shows another screen, as the settings do. */
     leave: () => flushSync(() => host.leave()),

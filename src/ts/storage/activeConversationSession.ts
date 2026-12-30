@@ -118,6 +118,8 @@ export interface ActiveConversationMutationEvent {
     displayVariableUpdate?: boolean
     /** Set only for chat-variable commits, which leave every message unchanged. */
     variableUpdate?: ActiveConversationVariableUpdate
+    /** A native projection changed only variables. The owner refreshes their readers. */
+    projectedVariablesOnly?: true
     characterId: string
     conversationId: string
     sessionToken: ConversationSessionToken
@@ -1263,7 +1265,7 @@ export class ActiveConversationSession {
         )
     }
 
-    adoptPersistedMetadata(replacement: Chat, revision: DataRevision): boolean {
+    adoptPersistedMetadata(replacement: Chat, revision: DataRevision, variablesOnly = false): boolean {
         this.assertActive()
         if (
             this.transactionActive ||
@@ -1315,6 +1317,7 @@ export class ActiveConversationSession {
             sessionToken: this.locatorRegistry.sessionToken,
             previousVersion: version - 1,
             sessionVersion: version,
+            ...(variablesOnly && replacement === this.conversation ? { projectedVariablesOnly: true as const } : {}),
             commands: ['update-metadata'],
             mutations: [],
             conversation: metadata,

@@ -61,6 +61,19 @@ pub(super) fn read_row(text: &str, index: i64) -> StoreResult<Value> {
     Ok(Value::Object(fields))
 }
 
+/// Prompt preparation assigns missing IDs and evaluates CBS with variable writes, even in
+/// messages the context will drop. Inspect borrowed fields without building another chat.
+pub(super) fn needs_preparation(text: &str) -> bool {
+    let Ok(row) = serde_json::from_str::<ReadRow>(text) else { return true };
+    let field = |key| row.fields.iter().find(|(name, _)| *name == key).map(|(_, raw)| raw.get());
+    if field("chatId").is_none_or(|id| id == "null" || id == "\"\"") { return true; }
+    let Some(data) = field("data") else { return true };
+    if !data.starts_with('"') { return true; }
+    let has_cbs = crate::native_generation::prepare::has_message_cbs;
+    if !data.contains("\\u") { return has_cbs(data); }
+    data.len() > MAX_HISTORY_BYTES || serde_json::from_str::<String>(data).map_or(true, |value| has_cbs(&value))
+}
+
 /// The size of what [`read_row`] reads of `text`.
 pub(super) fn read_size(text: &str) -> usize {
     serde_json::from_str::<ReadRow>(text)
