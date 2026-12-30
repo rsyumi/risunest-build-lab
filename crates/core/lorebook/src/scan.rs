@@ -31,22 +31,77 @@ pub fn slice_start(length: usize, depth: f64) -> usize {
     integer.min(length_f) as usize
 }
 
-/// `getBaseMessageViews`: views of `messages[start..]`, numbered from the slice start.
-pub fn message_views(messages: &[LoreMessage], start: usize, username: &Text, budget: &Budget) -> Result<OwnedVec<MessageView>, StageError> {
-    let mut views = OwnedVec::new(budget)?;
-    for (index, message) in messages[start.min(messages.len())..].iter().enumerate() {
-        budget.work(1)?;
-        let data = &message.data;
-        let (source, speaker) = if message.user { ("user", username) } else { ("char", &message.name) };
+impl LoreMessage {
+    pub(crate) fn view(&self, index: usize, username: &Text, budget: &Budget) -> Result<MessageView, StageError> {
+        let (source, speaker) = if self.user { ("user", username) } else { ("char", &self.name) };
         let source = Text::from_str(&format!("message {index} by {source}"), budget)?;
         let mut prompt = Text::from_str("\u{1}{{", budget)?;
         prompt.append(speaker)?;
         prompt.append(&Text::from_str("}}:", budget)?)?;
-        prompt.append(data)?;
+        prompt.append(&self.data)?;
         prompt.append(&Text::from_str("\u{1}", budget)?)?;
-        views.push(MessageView::new(source, prompt, data.copy(budget)?, budget)?)?;
+        MessageView::new(source, prompt, self.data.copy(budget)?, budget)
     }
-    Ok(views)
+}
+
+// Reuse the usual short scans across keys and passes. Different slice starts
+// have different source numbers. Deep scans and oversized rows stream instead.
+const CACHE_ROWS: usize = 128;
+const CACHE_UNITS: usize = 128 * 1024;
+
+#[derive(Default)]
+pub(crate) struct BaseViews {
+    windows: Vec<(usize, OwnedVec<MessageView>)>,
+    rows: usize,
+    units: usize,
+}
+
+impl BaseViews {
+    pub(crate) fn search(&mut self, range: std::ops::Range<usize>, budget: &Budget,
+        mut read: impl FnMut(usize, usize) -> Result<MessageView, StageError>,
+        mut matches: impl FnMut(&MessageView) -> Result<bool, StageError>) -> Result<bool, StageError> {
+        let mut window = if !range.is_empty() && range.len() <= CACHE_ROWS {
+            let start = range.start;
+            let i = match self.windows.iter().position(|(cached, _)| *cached == start) {
+                Some(i) => i,
+                None => {
+                    self.windows.push((start, OwnedVec::new(budget)?));
+                    self.windows.len() - 1
+                }
+            };
+            Some(&mut self.windows[i].1)
+        } else { None };
+        // Leave room for prompt copies, normalized buffers, word offsets and the next row.
+        let unit_limit = CACHE_UNITS.min(budget.limits().max_owned_bytes / 64);
+        for (offset, index) in range.enumerate() {
+            budget.work(1)?;
+            if let Some(view) = window.as_ref().and_then(|views| views.as_slice().get(offset)) {
+                if matches(view)? { return Ok(true); }
+                continue;
+            }
+            let view = read(index, offset)?;
+            let found = matches(&view)?;
+            if let Some(views) = &mut window {
+                let units = view.prompt.len_units();
+                if self.rows < CACHE_ROWS && units <= unit_limit.saturating_sub(self.units) {
+                    use risunest_ir::budget::Error;
+                    match views.push(view) {
+                        Ok(()) => {
+                            self.rows += 1;
+                            self.units += units;
+                        }
+                        Err(Error::Limit("owned-bytes") | Error::Allocation) => window = None,
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    // Only a contiguous prefix may be indexed by offset.
+                    window = None;
+                }
+            }
+            if found { return Ok(true); }
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

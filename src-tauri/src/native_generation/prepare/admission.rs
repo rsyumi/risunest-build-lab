@@ -95,13 +95,10 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
 
 pub(super) fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan) -> Result<(), PreparationError> {
     let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
-    let offset = snapshot.history.offset();
-    // The failure still keeps the writes that removed the target.
-    if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
-    if edits.start + edits.base.len() != edits.base_count { return Ok(()); }
-    edits.rows.last().or_else(|| {
-        edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
-    }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
+    // A cut can leave a valid target before the resident tail.
+    if edits.count() <= snapshot.history.visibility_floor() {
+        return Err(PreparationError::Invalid("continue-empty-conversation".into()));
+    }
     Ok(())
 }
 

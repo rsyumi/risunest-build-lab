@@ -120,6 +120,20 @@ pub struct PromptMessage {
     pub extra: Vec<(Text, Value)>,
 }
 impl PromptMessage {
+    /// Storage for the ordinary vectors owned by this row. The containing list is separate,
+    /// and Text and Value already account for their allocations.
+    pub fn retained_vec_bytes(&self) -> usize {
+        fn bytes<T>(items: &Vec<T>) -> usize { items.capacity().saturating_mul(std::mem::size_of::<T>()) }
+        let mut total = bytes(&self.extra)
+            .saturating_add(self.attr.as_ref().map_or(0, bytes))
+            .saturating_add(self.thoughts.as_ref().map_or(0, bytes));
+        if let Some(media) = &self.multimodals {
+            total = total.saturating_add(bytes(media));
+            for entry in media { total = total.saturating_add(bytes(&entry.extra)); }
+        }
+        total
+    }
+
     pub fn new(role: Role, content: Text) -> Self {
         Self {
             role, content, memo: None, name: None, removable: None, attr: None, multimodals: None, thoughts: None,

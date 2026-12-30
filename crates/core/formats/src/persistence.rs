@@ -281,13 +281,20 @@ fn personas(data: &mut Value, ids: &mut dyn Ids, budget: &Budget) -> Result<(), 
     Ok(())
 }
 
-/// The asset path cleanup of a save without `formatversion`: the background, the user icon, the background of each
-/// appearance preset, each character image and the second item of each emotion image.
+/// Clean legacy paths for root images, module folders, appearance presets, characters and emotions.
 fn clean_asset_paths(data: &mut Value, budget: &Budget) -> Result<(), StageError> {
     for key in ["customBackground", "userIcon"] {
         let Some(Value::Text(path)) = field(data, key, budget)? else { return Err(unsupported(key)) };
         let path = clean_asset_path(path, budget)?;
         set(data, key, Value::Text(path), budget)?;
+    }
+    if let Some(Value::Array(groups)) = field_mut(data, "moduleFolders", budget)? {
+        for group in groups.as_mut_slice() {
+            budget.work(1)?;
+            if let Some(Value::Text(path)) = field_mut(group, "imgFile", budget)? {
+                *path = clean_asset_path(path, budget)?;
+            }
+        }
     }
     let presets = match field_mut(data, "appearancePresets", budget)? {
         None | Some(Value::Undefined | Value::Null) => &mut [],

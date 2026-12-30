@@ -1,8 +1,9 @@
 //! Chat history formatting and selection.
 
 use crate::items::{closing, Template};
-use crate::machine::{js, message, Ctx, Prompt};
+use crate::machine::{js, message, pinned_assets, Ctx, Prompt, PromptAssets};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
+use risunest_ir::history::{HistorySource, PreparedWriter, Projection};
 use risunest_ir::thoughts::take_thoughts;
 use risunest_ir::rng::{uuid_v4, OsEntropy};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, InlayAnswer, InlayMedia, InlayRead,
@@ -10,8 +11,9 @@ use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, InlayAns
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
+use risunest_records::history::History;
 use risunest_records::message::{Disabled, Message};
-use risunest_records::root::{is_text, Fields};
+use risunest_records::root::{copy, is_text, Fields};
 use risunest_records::settings::Settings;
 
 /// CBS runs over all loaded rows, including disabled ones. A complete chat exposes each changed row to the next
@@ -19,16 +21,36 @@ use risunest_records::settings::Settings;
 pub(crate) fn parse_current_chat(ctx: &mut Ctx, rows: &[Message<'_>], history_start: Option<usize>) -> Result<(), StageError> {
     let budget = ctx.budget();
     let mut pending = Vec::new();
-    for (local_index, row) in rows.iter().enumerate() {
-        if row.fields().value().object().is_none() { continue; }
-        let data = js::stored_units(row.data(&budget)?, &budget)?;
+    let mut parse = |ctx: &mut Ctx, local_index: usize, data: Option<&Value>| -> Result<(), StageError> {
+        let data = js::stored_units(data, &budget)?;
         let parsed = ctx.parse(&data, TextContext { run_var: true, ..TextContext::default() })?;
-        if parsed == data { continue; }
+        if parsed == data { return Ok(()); }
         let index = history_start.unwrap_or_default().checked_add(local_index)
             .ok_or_else(|| crate::machine::invalid("history-start"))?;
         let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(js::text(&parsed, &budget)?) });
         if history_start.is_some() { pending.push(edit); }
         else { ctx.absorb(Some(edit), false)?; }
+        Ok(())
+    };
+    if let Some(history) = &ctx.history {
+        let rows = history.fork(&budget)?;
+        let mut index = rows.floor();
+        while index < rows.len() {
+            let span = rows.span(index..rows.len(), &budget)?;
+            if !span.parse_identity {
+                for at in index..span.end {
+                    if rows.is_record(at, &budget)? {
+                        let data = rows.row(at, Projection::Field("data"), &budget)?;
+                        parse(ctx, at - rows.floor(), Some(&data))?;
+                    }
+                }
+            }
+            index = span.end;
+        }
+    } else {
+        for (local_index, row) in rows.iter().enumerate() {
+            if row.fields().value().object().is_some() { parse(ctx, local_index, row.data(&budget)?)?; }
+        }
     }
     ctx.absorb(pending, false)
 }
@@ -51,6 +73,23 @@ pub(crate) fn select(rows: &[Message<'_>], budget: &Budget) -> Result<Selection,
             Disabled::AllBefore => { selection.start = index + 1; selection.reset_by_all_before = true; break; }
             Disabled::No => selection.message_count += 1,
         }
+    }
+    Ok(selection)
+}
+
+pub(crate) fn select_history(history: &History, budget: &Budget) -> Result<Selection, StageError> {
+    let mut selection = Selection { start: 0, reset_by_all_before: false, message_count: 0 };
+    let mut index = history.floor();
+    while index < history.len() {
+        let span = history.span(index..history.len(), budget)?;
+        if let Some(reset) = span.last_reset {
+            selection.start = reset + 1 - history.floor();
+            selection.reset_by_all_before = true;
+            selection.message_count = 0;
+        }
+        selection.message_count = selection.message_count.checked_add(span.enabled)
+            .ok_or_else(|| crate::machine::invalid("history-count"))?;
+        index = span.end;
     }
     Ok(selection)
 }
@@ -130,21 +169,25 @@ fn asset_prompts(text: &[u16]) -> Vec<(usize, usize, js::S)> {
     output
 }
 
-fn asset<'a>(name: &[u16], assets: &'a [Value], modules: &'a [Value], budget: &Budget) -> Result<Option<&'a [Value]>, StageError> {
-    let find = |rows: &'a [Value]| -> Result<Option<&'a [Value]>, StageError> {
-        for entry in rows {
+fn asset(name: &[u16], character: Character<'_>, assets: &PromptAssets, modules: &[Value], budget: &Budget) -> Result<Option<Text>, StageError> {
+    let path = |value: Option<&Value>| -> Result<Option<Text>, StageError> {
+        Ok(Some(value.unwrap_or(&Value::Undefined).stored_text(budget)?.unwrap_or(Text::from_str("", budget)?)))
+    };
+    let find = |value: Option<&Value>| -> Result<Option<Text>, StageError> {
+        if let Some(list) = pinned_assets(assets, value, budget)? { return list.path(name, budget); }
+        for entry in value.map_or(&[][..], Value::stored_list) {
             budget.work(1)?;
             let row = entry.stored_list();
             let Some(Value::Text(key)) = row.first() else { continue };
-            if key.len_units() == name.len() && key.units().eq(name.iter().copied()) { return Ok(Some(row)); }
+            if key.len_units() == name.len() && key.units().eq(name.iter().copied()) { return path(row.get(1)); }
         }
         Ok(None)
     };
-    if let Some(row) = find(assets)? { return Ok(Some(row)); }
+    if let Some(path) = find(character.get("additionalAssets", budget)?)? { return Ok(Some(path)); }
     for module in modules {
-        let Some(rows) = module.get(b"assets", budget)? else { continue };
-        if let Some(row) = find(rows.stored_list())? { return Ok(Some(row)); }
+        if let Some(path) = find(module.get(b"assets", budget)?)? { return Ok(Some(path)); }
     }
+    if js::equals(name, "icon") { return path(character.get("image", budget)?); }
     Ok(None)
 }
 
@@ -213,16 +256,13 @@ async fn resolve_inlays(ctx: &mut Ctx, input: js::S, is_character: bool, media: 
     Ok(content)
 }
 
-async fn resolve_assets(ctx: &mut Ctx, input: js::S, character: Character<'_>, assets: &[Value], modules: &[Value], media: &mut Vec<Multimodal>)
+async fn resolve_assets(ctx: &mut Ctx, input: js::S, character: Character<'_>, assets: &PromptAssets, modules: &[Value], media: &mut Vec<Multimodal>)
     -> Result<js::S, StageError> {
     let prompts = asset_prompts(&input);
     if prompts.is_empty() { return Ok(input); }
     for (_, _, name) in &prompts {
         let budget = ctx.budget();
-        let path = if let Some(row) = asset(name, assets, modules, &budget)? { row.get(1) }
-            else if js::equals(name, "icon") { character.get("image", &budget)? }
-            else { continue };
-        let path = path.unwrap_or(&Value::Undefined).stored_text(&budget)?.unwrap_or(Text::from_str("", &budget)?);
+        let Some(path) = asset(name, character, assets, modules, &budget)? else { continue };
         match read(ctx, InlayRead::AssetImage { path }).await? {
             InlayAnswer::Image { data, .. } => media.push(inline(MultimodalKind::Image, data, None, None)),
             InlayAnswer::Missing => {}
@@ -251,6 +291,7 @@ fn remove(text: &[u16], ranges: impl Iterator<Item = (usize, usize)>) -> js::S {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScriptHistory<'a> {
+    pub(crate) source: Option<&'a History>,
     pub(crate) conversation: Conversation<'a>,
     pub(crate) character: Character<'a>,
     pub(crate) adopted: Option<&'a Value>,
@@ -265,8 +306,11 @@ pub(crate) struct ScriptHistory<'a> {
 impl ScriptHistory<'_> {
     pub(crate) fn repeat_back(self, chat_index: i64, effects: &[Effect], budget: &Budget) -> Result<HostReply, StageError> {
         let offset = self.offset;
-        let (row, reply) = crate::response::repeat_back_source(self.conversation.value(), self.character.value(), self.adopted,
-            chat_index - offset as i64, budget)?;
+        let target = chat_index - offset as i64;
+        let (row, reply) = match self.source {
+            Some(source) => crate::response::history_repeat_back(self.conversation.value(), self.character.value(), source, Some(target), budget)?,
+            None => crate::response::repeat_back_source(self.conversation.value(), self.character.value(), self.adopted, target, budget)?,
+        };
         // The adopted rows already contain the start trigger's writes. Overlay only later injections.
         if let Some(row) = row {
             for effect in effects[self.effects_start..].iter().rev() {
@@ -285,22 +329,32 @@ impl ScriptHistory<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
     rows: &[Message<'a>], selection: &Selection, history: ScriptHistory<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
-    max_thought_depth: f64, modules: &[Value])
+    max_thought_depth: f64, assets: &PromptAssets, modules: &[Value], mut writer: Option<&mut dyn PreparedWriter>, reuse_counts: bool,
+    owned_memos: &mut OwnedVec<(usize, Value)>)
     -> Result<f64, StageError> {
     let ScriptHistory { character, offset, ordinal_start, .. } = history;
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
-    let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
     let mut tokens = 0.0;
-    let message_count = offset.checked_add(rows.len()).ok_or_else(|| crate::machine::invalid("history-start"))?;
+    let message_count = match history.source {
+        Some(source) => source.len(),
+        None => offset.checked_add(rows.len()).ok_or_else(|| crate::machine::invalid("history-start"))?,
+    };
     let covered = ordinal_start.unwrap_or_default();
     let mut relative = covered;
-    for (local_index, row) in rows.iter().enumerate().skip(selection.start) {
+    for absolute in offset + selection.start..message_count {
+        let local_index = absolute - offset;
+        let loaded;
+        let row = if let Some(source) = history.source {
+            let disabled = source.row(absolute, Projection::Field("disabled"), &budget)?;
+            if matches!(disabled, Value::Bool(true)) { continue; }
+            loaded = source.row(absolute, Projection::Prompt, &budget)?;
+            Message::new(&loaded)?
+        } else { rows[local_index] };
         if row.disabled(&budget)? != Disabled::No { continue; }
         let index = relative;
         relative += 1;
         let budget = ctx.budget();
-        let absolute = offset + local_index;
         // Start can replace the history. Assign only the row reached, before CBS reads it, at its stored position.
         let memo = row.id(&budget)?;
         let entry_memo = if row.fields().value().object().is_some() && (memo.is_none() || is_text(memo, "")) {
@@ -347,11 +401,17 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         entry.attr = Some(Vec::new());
         if !media.is_empty() { entry.multimodals = Some(media); }
         entry.thoughts = Some(thoughts);
-        tokens += ctx.count(&entry).await?;
+        let counted = ctx.count(&entry).await?;
+        tokens += counted;
+        if let Some(writer) = writer.as_deref_mut() {
+            let raw = memo.filter(|value| !matches!(value, Value::Text(_))).map(|value| copy(value, &budget)).transpose()?;
+            writer.append(entry, raw, reuse_counts.then_some(counted as u32), &budget)?;
+            continue;
+        }
         let index = prompt.add(entry);
         if let Some(raw) = memo.filter(|value| !matches!(value, Value::Text(_))) {
-            budget.work(1)?;
-            raw_memos.push((index, raw))?;
+            if history.source.is_some() { owned_memos.push((index, copy(raw, &budget)?))?; }
+            else if let Some(raw) = rows[local_index].id(&budget)? { raw_memos.push((index, raw))?; }
         }
         chats.push(index);
     }

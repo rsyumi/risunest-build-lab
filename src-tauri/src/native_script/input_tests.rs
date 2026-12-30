@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_generation::prepare::cbs_stored_rows;
 use crate::native_generation::operation::{Start, Target as GenerationTarget};
 use crate::persistent_store::{generation::test_rows::{add_unread, take_unread}, lww, WorkingSetCommit};
 use risunest_ir::clock::Fixed;
@@ -91,6 +92,38 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
     assert_eq!(serde_json::to_value(&reply).unwrap()["appended"], json!({ "index": 3, "message": rows[3] }));
     assert_eq!(serde_json::to_string(&rows[3]).unwrap(),
         r#"{"role":"user","data":"hi Fixture User","time":1765000000123,"name":null,"chatId":"id-1"}"#);
+}
+
+#[test]
+fn input_lists_are_pinned_until_the_prepared_call_finishes() {
+    let assets = |prefix: &str| (0..512).map(|i| json!([format!("{prefix}-{i}"), "assets/mountain.png", "png"])).collect::<Vec<_>>();
+    let (_directory, mut store) = fixture_with(|db| {
+        db["characters"][0]["additionalAssets"] = json!(assets("card"));
+        db["modules"] = json!([{"id":"gallery","namespace":"photos","assets":assets("old")}]);
+        db["enabledModules"] = json!(["gallery"]);
+    });
+    let text = "{{assetlist}}|{{moduleassetlist::photos}}";
+    let read = |store: &mut PersistentStore, budget: &Budget| {
+        let req = request(store, text);
+        let lease = store.acquire_revision(req.expected_revision).unwrap().lease;
+        let records = read_records(store, &req, &lease, HISTORY_BYTES, budget).ok().unwrap();
+        store.release_revision(&lease).unwrap();
+        records.input
+    };
+    let b = budget(Arc::new(AtomicBool::new(false)));
+    let before = read(&mut store, &b);
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        root_mutations: Some(vec![crate::persistent_store::RootMutation::Set {
+            key: "modules".into(), value: json!([{"id":"gallery","namespace":"photos","assets":assets("new")}]),
+        }]), ..Default::default()
+    }).unwrap();
+    let after = read(&mut store.open_native_job_store().unwrap(), &b);
+    let names = |prefix: &str| Value::Array(assets(prefix).into_iter().map(|row| row[0].clone()).collect());
+    for (input, prefix) in [(after, "new"), (before, "old")] {
+        let (data, _, _) = process(&input, &host(), text, Tape::new(vec![]), Arc::new(Fixed(NOW)), &b).unwrap();
+        assert_eq!(data, format!("{}|{}", names("card"), names(prefix)));
+    }
 }
 
 #[test]
@@ -321,62 +354,66 @@ fn a_chat_of_any_number_of_messages_takes_the_input() {
 }
 
 #[test]
-fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages() {
-    const WHOLE: usize = 4096;
-    const MOST: usize = 1 << 20;
+fn typed_cbs_and_triggers_share_the_full_history_unless_the_window_is_explicit() {
+    const BOUND: usize = 4096;
     let first = |value: Value| stored_trigger(json!([value]));
     let by_index = first(json!({ "type": "v2GetMessageAtIndex", "index": "0", "indexType": "value", "outputVar": "first", "indent": 0 }));
-    let lua = first(json!({ "type": "triggerlua", "code": "function onInput(id) setChat(id, 0, 'edit') end" }));
     let count = first(json!({ "type": "v2GetMessageCount", "outputVar": "count", "indent": 0 }));
+    let (_directory, mut store) = long_chat(200, |database| {
+        database["characters"][0]["triggerscript"] = json!([by_index, count]);
+        database["characters"][0]["chats"][0]["message"][0]["extra"] = json!({"preserved":true});
+    });
+    let mut asked = request(&store, "{{lastmessageid}} {{lastmessage}} {{getvar::count}} {{getvar::first}} {{previous_chat_log::0}}");
+    let records = read_with(&mut store, &asked, (BOUND, BOUND)).unwrap();
+    assert!(records.snapshot.history.messages.len() < records.total);
+    assert_eq!(records.snapshot.history.total(), 200);
+    drop(records);
+    assert!(matches!(run(&mut store, &asked).unwrap(), InputReply::Committed { .. }));
+    let saved = rows(&store);
+    assert_eq!(saved[200]["data"], "199 message-199 200 message-000 message-000");
+    assert!(saved[..200].iter().all(|row| row.get("chatId").is_none()));
 
-    let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([count]));
-    let mut asked = request(&store, "{{lastmessageid}} {{lastmessage}} {{getvar::count}}");
-    let mut records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
-    let (window, kept) = (records.snapshot.history.window.unwrap(), records.snapshot.history.messages.len());
-    assert!((1..200).contains(&kept));
-    assert_eq!((window.start + kept, records.total), (200, 200));
+    asked = request(&store, "{{userhistory}}");
+    let mut records = read_with(&mut store, &asked, (BOUND, BOUND)).unwrap();
     let prepared = prepare(&mut records, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(), None,
         &mut InputLua::default(), &budget(Arc::new(AtomicBool::new(false)))).unwrap();
-    assert_eq!(prepared.row.unwrap()["data"], "199 message-199 200");
-    // Only the window of the option gives its messages IDs.
-    assert!(prepared.edits.is_empty());
+    let expected: Vec<_> = saved.iter().filter(|row| row["role"] == "user").map(|row| row.to_string()).collect();
+    assert_eq!(prepared.row.unwrap()["data"], json!(expected).to_string());
+    drop(records);
+    let mut limited = request(&store, "{{previouschatlog::0}}");
+    limited.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    assert!(matches!(run(&mut store, &limited).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store)[201]["data"], "Out of range");
+}
 
-    // The text itself names every message.
-    asked.text = "{{history}}".into();
-    let records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
-    assert_eq!((records.snapshot.history.window.is_none(), records.snapshot.history.messages.len()), (true, 200));
-
+#[test]
+fn the_typed_row_follows_distant_lua_edits_and_uses_them_for_cbs() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let reader = first(json!({ "type": "triggerlua", "code": "listenEdit('editInput', function(id, text) return getChat(id, 0).data .. ':' .. getChatData(id, 199) end)" }));
-    let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([reader]));
-    let asked = request(&store, "hello");
-    let mut limited = read_with(&mut store, &asked, (WHOLE, WHOLE)).unwrap();
-    assert!(limited.snapshot.history.offset() > 0);
-    let scope = budget(Arc::new(AtomicBool::new(false)));
-    let listeners = admit_input(&limited, &scope).unwrap().unwrap();
-    let mut state = InputLua { text: Some(asked.text.clone()), ..Default::default() };
-    let prepared = prepare(&mut limited, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(),
-        Some(&listeners), &mut state, &scope).unwrap();
-    assert_eq!(prepared.row.unwrap()["data"], "message-000:message-199");
-    // The text itself is expanded by CBS, which cannot see the Lua-only prefix.
-    let all = request(&store, "{{history}}");
-    assert_eq!(read_with(&mut store, &all, (WHOLE, WHOLE)).err(),
-        Some(InputReply::Interactive { name: Cow::Borrowed("history-limit") }));
-
-    for (trigger, limited) in [(by_index, None), (lua, Some("history-limit"))] {
-        let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([trigger]));
-        let mut asked = request(&store, "hello");
-        assert_eq!(read_with(&mut store, &asked, (WHOLE, MOST)).unwrap().snapshot.history.messages.len(), 200);
-        // Past the larger bound a trigger misses the older messages, and a script does not run without them.
-        let read = read_with(&mut store, &asked, (WHOLE, WHOLE));
-        let Some(name) = limited else {
-            assert!(read.unwrap().snapshot.history.window.is_some());
-            continue;
-        };
-        assert_eq!(read.err(), Some(InputReply::Interactive { name: Cow::Borrowed(name) }));
-        asked.phase = InputPhase::Chained;
-        assert_eq!(read_with(&mut store, &asked, (WHOLE, WHOLE)).err(), Some(failed(name)));
-    }
+    let code = "
+        function onInput(id)
+            setChat(id, 0, 'edited first')
+            setChat(id, 198, 'edited near the end')
+        end
+        listenEdit('editInput', function(id, text)
+            return getChatData(id, 0) .. '|' .. getChatData(id, 199) .. '|' .. text
+        end)";
+    let (_directory, mut store) = long_chat(200, |database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type":"triggerlua","code":code}]))]);
+        let rows = &mut database["characters"][0]["chats"][0]["message"];
+        for i in [0usize, 87, 198] { rows[i]["extra"] = json!({"position":i, "number":9007199254740993u64}); }
+    });
+    let before = rows(&store);
+    let asked = request(&store, "{{previouschatlog::0}}|{{previouschatlog::198}}");
+    let reply = run(&mut store, &asked).unwrap();
+    assert!(matches!(reply, InputReply::Committed { appended: None, .. }), "{reply:?}");
+    let mut expected = before;
+    expected[0]["data"] = json!("edited first");
+    expected[198]["data"] = json!("edited near the end");
+    let saved = rows(&store);
+    assert_eq!(saved[..200], expected);
+    assert_eq!(saved[200]["data"], "edited first|message-199|edited first|edited near the end");
+    assert_eq!(run(&mut store, &asked).unwrap(), reply);
+    assert_eq!(rows(&store), saved);
 }
 
 #[test]
