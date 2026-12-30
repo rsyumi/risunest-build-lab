@@ -267,7 +267,7 @@ async function sendLeft(runtime: PersistentDataRuntime, selection: Selection, se
     }
 }
 
-interface InteractionOptions { readonly generation?: Generation; readonly effectivePresetId?: string }
+interface InteractionOptions { readonly generation?: Generation }
 
 /** Runs `interaction` natively in the selected conversation, or `declined` in its place where the native engine does not run it. */
 async function perform<T>(interaction: ChatInteraction | InputInteraction, options: InteractionOptions,
@@ -281,7 +281,7 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
         const decline = async (name: string) => ({ kind: 'declined' as const, value: await declined(name) })
         for (let attempt = 1; ; attempt++) {
             if (!isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
-            const effectivePresetId = options.effectivePresetId ?? getEffectivePresetId(getDatabase())
+            const effectivePresetId = getEffectivePresetId(getDatabase())
             if (!effectivePresetId) return decline('capture')
             const outcome = await runNative(runtime, selection, interaction, effectivePresetId, options.generation?.signal)
             if (outcome.kind === 'ended') return outcome
@@ -337,7 +337,7 @@ export async function runTriggerCommand(name: string, generation: CommandGenerat
 export type InputInteractionOutcome = { readonly kind: 'ended'; readonly text: string } | { readonly kind: 'declined'; readonly name: string }
 
 /** Runs the input trigger and the `editInput` listeners of a composer send, which holds the generation reservation, and sends what they ask for. */
-export function runInputInteraction(text: string, generation: Generation | undefined, effectivePresetId?: string): Promise<InputInteractionOutcome> {
-    return perform<InputInteractionOutcome>({ kind: 'input', text }, { generation, effectivePresetId },
+export function runInputInteraction(text: string, generation: Generation | undefined): Promise<InputInteractionOutcome> {
+    return perform<InputInteractionOutcome>({ kind: 'input', text }, { generation },
         end => ({ kind: 'ended', text: end.text ?? text }), async name => ({ kind: 'declined', name }))
 }

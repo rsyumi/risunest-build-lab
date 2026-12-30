@@ -79,7 +79,8 @@ impl ViewRecords {
                 for row in &records.messages { messages.push(prepare::ir_value(row, 2, budget)?)?; }
                 input.conversation.define(key("message")?, Value::Array(messages), budget)?;
                 if let Some(variables) = variables { input.conversation.define(key("scriptstate")?, variables, budget)?; }
-                if records.history_start != 0 { input.history_start = Some(records.history_start); }
+                input.history_start = Some(records.lua_history.as_ref().map_or(records.history_start, |source| source.floor())).filter(|start| *start != 0);
+                input.history = records.lua_history.clone();
             }
             Self::Reply { character, conversation, history_source } => {
                 if let Some(source) = &history_source { input.history_start = (source.floor() != 0).then_some(source.floor()); }

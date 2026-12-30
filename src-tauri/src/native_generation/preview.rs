@@ -10,7 +10,7 @@ use super::{
     profile::SendTarget,
     service, tool_driver, tools::Tools,
 };
-use super::request_triggers::{RequestView, Rules, ViewRecords};
+use super::request_triggers::{RequestView, Rules};
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{chat::PromptMessage, json, provider::ToolSpec, Budget, OwnedVec, Value as Ir};
@@ -46,18 +46,17 @@ struct PreviewVariables<F> {
     revision: i64,
     previous: Option<Value>,
     after_request: bool,
-    history: Option<risunest_ir::history::HistoryRef>,
 }
 
 impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
     // Request rules see the effects of Start and editprocess. This snapshot is never committed.
-    fn stage(&mut self, snapshot: &mut PreparationSnapshot, plan: PreparedVariablePlan) -> Result<(), Diagnostic> {
+    fn stage(&mut self, snapshot: &mut PreparationSnapshot, plan: PreparedVariablePlan) {
         let history = &mut snapshot.history;
-        // The captured view already includes edits across page boundaries, with their original stored fields.
-        if let Some(edit) = plan.messages.filter(|_| self.history.is_none()) {
-            let offset = history.offset();
-            edit.apply(&mut history.messages, offset).ok_or_else(||
-                owner::EditFailure::Trigger(risunest_ir::stage::StageError::Invalid("history-gap".into())).diagnostic())?;
+        if let Some(edit) = plan.messages {
+            for change in edit.ranges.into_iter().rev() {
+                let start = change.start - history.offset();
+                history.messages.splice(start..start + change.base.len(), change.rows);
+            }
         }
         if let Some(note) = plan.note { history.conversation["note"] = note.value; }
         for record in plan.records {
@@ -83,7 +82,6 @@ impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
                 else { state[key] = value; }
             }
         }
-        Ok(())
     }
 
     async fn refresh(&mut self, schema: Option<&mut RequestSchema>, state: &mut Value, budget: &Budget) -> Result<(), Failure> {
@@ -116,11 +114,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
-    };
-    let id_bytes = snapshot.history.lua_history.as_ref().map_or(0, |source| source.preview_id_bytes());
-    let _id_charge = match operation.budget().reserve_owned(id_bytes) {
-        Ok(charge) => charge,
-        Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::from(error))),
     };
     let cancel = operation.cancel().clone();
     let resources = match Resources::for_snapshot(operation, OwnerLimits::production().transport, host, None, Some(cache.read_only())) {
@@ -171,9 +164,8 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     let mut snapshot = Box::new(snapshot);
     let rendering = async {
         let failed = |failure| owner::transport_failure(&failure);
-        let mut variables = PreviewVariables { read: read_variables, revision: snapshot.history.revision, previous: None,
-            after_request: false, history: attempt.preview_history };
-        if prepared.request_triggers { variables.stage(&mut snapshot, attempt.variables)?; }
+        let mut variables = PreviewVariables { read: read_variables, revision: snapshot.history.revision, previous: None, after_request: false };
+        if prepared.request_triggers { variables.stage(&mut snapshot, attempt.variables); }
         // `getTools()` runs once, before the first model's hooks.
         let mut offered = list_tools(std::mem::take(&mut prepared.tools), mcp, port.clone(), &context).await.map_err(failed)?;
         config.offer_tools(&mut offered);
@@ -257,8 +249,7 @@ async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<Prepara
                 variables.refresh(prepared.schema.as_mut(), &mut snapshot.history.conversation["scriptstate"], budget).await
                     .map_err(|failure| owner::transport_failure(&failure))?;
             }
-            let records = variables.history.clone().map(ViewRecords::History);
-            let rules = Rules::capture(&snapshot, RequestView { records, ..Default::default() }, budget)
+            let rules = Rules::capture(&snapshot, RequestView::default(), budget)
                 .map_err(|error| owner::EditFailure::Trigger(error).diagnostic())?;
             Some(edit.finish(rules, false).await.map_err(|error| error.diagnostic())?.0)
         }

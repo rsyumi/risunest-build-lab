@@ -225,9 +225,6 @@ impl PersistentStore {
     pub(crate) fn generation_read_rows(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
         let (db, read) = self.read_view(lease)?;
-        if range.start == 0 && self.history_facts.exceeds(db, &read.generation, character_id, conversation_id, range.end, max_bytes)? {
-            return Err(invalid("history-limit"));
-        }
         read_rows(db, &read.generation, character_id, conversation_id, range, whole, max_bytes)
     }
 
@@ -451,15 +448,11 @@ impl PersistentStore {
             defer = older.defer_lua && older.start >= window.start;
             if defer && prompt {
                 let (db, read) = self.read_view(lease)?;
-                if let Some(facts) = self.history_facts.load(db, &read.generation, character_id, conversation_id, total)? {
-                    defer = facts.can_defer(window.start);
-                } else {
-                    query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
-                        |_, text| {
-                            defer = !super::partial_rows::needs_preparation(text);
-                            Ok(defer)
-                        })?;
-                }
+                query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
+                    |_, text| {
+                        defer = !super::partial_rows::needs_preparation(text);
+                        Ok(defer)
+                    })?;
             }
             if !defer && (older.start < window.start || older.defer_lua) {
                 match self.generation_read_rows(character_id, conversation_id, lease, 0..total, stored, max_bytes) {
@@ -554,10 +547,6 @@ impl PersistentStore {
     fn generation_try_hypa_v3_memos(&self, target: &Target, lease: &str, total: usize, check_boundary: bool)
         -> StoreResult<Option<risunest_memory::hypa_v3::HistoryWindowMemos>>
     {
-        let (db, read) = self.read_view(lease)?;
-        if let Some(facts) = self.history_facts.load(db, &read.generation, &target.character_id, &target.conversation_id, total)? {
-            return Ok(facts.memos(check_boundary));
-        }
         let mut memos = risunest_memory::hypa_v3::HistoryWindowMemos::default();
         let mut ids = std::collections::HashSet::new();
         let mut start = 0;

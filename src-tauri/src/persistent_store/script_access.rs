@@ -429,28 +429,14 @@ impl PersistentStore {
     pub(crate) fn script_resolve(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
-        let request = attempt.commit.request_id.as_deref().ok_or_else(|| error("missing-request"))?;
-        self.script_receipt(request, attempt.commit.expected_revision, Some(&attempt.digest))
-    }
-
-    pub(crate) fn script_input_current(&self, character: &str, conversation: &str, request: &str) -> StoreResult<bool> {
-        Ok(fence(&self.connection, &["messages", character, conversation])?.is_some_and(|unit| unit.version == request))
-    }
-
-    /// A manual retry whose detailed input receipt was evicted may still identify the original
-    /// reservation by its UUID and revision. Never issue a new attempt from that information.
-    pub(crate) fn script_input_receipt(&mut self, request: &str, expected_revision: i64) -> StoreResult<Resolution> {
-        self.script_receipt(request, expected_revision, None)
-    }
-
-    fn script_receipt(&mut self, request: &str, expected_revision: i64, expected_digest: Option<&str>) -> StoreResult<Resolution> {
         let recovered = self.lww_recover_intents();
+        let request = attempt.commit.request_id.as_deref().ok_or_else(|| error("missing-request"))?;
         let receipt: Option<(String, i64)> = self.connection.query_row(
             "SELECT digest,revision FROM lww_requests WHERE request_id=?1", [request], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let device = self.device_store()?.connection();
         let pending: bool = device.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request], |row| row.get(0))?;
         if let Some((digest, revision)) = receipt {
-            if expected_digest.is_some_and(|expected| expected != digest) || expected_revision.checked_add(1) != Some(revision) {
+            if digest != attempt.digest || attempt.commit.expected_revision.checked_add(1) != Some(revision) {
                 return Ok(Resolution::Unresolved(RecoveryIssue::Integrity));
             }
             if !pending { return Ok(Resolution::Committed(revision)); }

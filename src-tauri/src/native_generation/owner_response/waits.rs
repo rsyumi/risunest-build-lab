@@ -2,18 +2,16 @@
 //! each wait.
 
 use super::{ListenerWrites, PreparationSnapshot};
-use crate::native_generation::{lua_admission::LuaRecords, preparation_effects::saved_text, prepare,
-    wait_reads::{beside_trigger, global_variables, globals, read_wait, replace_observed, rewritten, variable, FieldReads, FieldsRead,
-        Globals, OwnEdits, OwnFields, StoreWaits}};
+use crate::native_generation::{lua_admission::LuaRecords, preparation_effects::{saved_text, stored}, prepare,
+    wait_reads::{beside_trigger, global_variables, globals, ir, rewritten, variable, FieldReads, FieldsRead, Globals, OwnEdits, OwnFields, StoreWaits}};
 use crate::native_script::bound_elsewhere;
 use crate::persistent_store::generation::{MessagesRead, Waited, WaitedMessages};
-use risunest_ir::history::{HistoryMask, HistoryRef, HistorySource, Projection};
 use risunest_ir::stage::{Effect, HostReply, LuaView, StageError};
-use risunest_ir::{writes::same_name, Budget, OwnedVec, Text, Value as Ir};
+use risunest_ir::{writes::same_name, Budget, Text, Value as Ir};
 use risunest_prompt::response::{ResponseEffect, ResponseStage};
 use risunest_records::root::copy;
 use serde_json::{Map, Value};
-use std::sync::Arc;
+use std::borrow::Cow;
 
 pub(super) struct OutputReads<'a> {
     store: Option<&'a StoreWaits>,
@@ -30,7 +28,6 @@ pub(super) struct OutputReads<'a> {
     /// What the trigger still has to read, and its own message edits as they stand in the messages it then reads.
     changed: Vec<Effect>,
     held: Option<Vec<Effect>>,
-    pending: Option<(HistoryRef, Option<usize>)>,
     /// The changes that the macros of the trigger's scripts still have to read.
     unread: Vec<Effect>,
     /// The persona prompt that changed while a listener waited, and whether the chat reads another persona.
@@ -42,7 +39,7 @@ impl<'a> OutputReads<'a> {
     pub(super) fn new(store: Option<&'a StoreWaits>, snapshot: &PreparationSnapshot, reply: Option<&'a str>, budget: &Budget) -> Result<Self, StageError> {
         let globals = globals(snapshot.root.get("globalChatVariables").cloned(), snapshot.history.conversation.get("GLGlobalVariables").cloned());
         Ok(Self { store, reply, revision: snapshot.history.revision, listened: snapshot.history.revision, globals, fields: FieldReads::new(snapshot, budget)?, messages: None, whole: None,
-            changed: Vec::new(), held: None, pending: None, unread: Vec::new(), persona: None,
+            changed: Vec::new(), held: None, unread: Vec::new(), persona: None,
             bound_elsewhere: bound_elsewhere(&snapshot.root, &snapshot.history.conversation) })
     }
 
@@ -52,38 +49,21 @@ impl<'a> OutputReads<'a> {
         lore: bool, budget: &Budget) -> Result<Vec<Effect>, StageError> {
         let Some(store) = self.store else { return Ok(Vec::new()) };
         let (pending, held) = (stage.pending_effects(), stage.held());
-        let edits = script.map(|script| OwnEdits { held: self.held.as_ref().map_or(held, |moved| moved.iter().collect()), script: script.iter().collect() })
+        let offset = snapshot.history.offset();
+        let moved = self.held.take();
+        let edits = script.map(|script| OwnEdits { held: moved.as_ref().map_or_else(|| held.clone(), |moved| moved.iter().collect()), script: script.iter().collect() })
             // Another list would not have the places of every edit.
             .filter(OwnEdits::follow);
         let whole = &mut self.whole;
-        let wanted = edits.is_some().then(|| WaitedMessages::follow(&snapshot.history,
-            *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
-                &snapshot.history.conversation])), self.messages.clone(), self.reply));
+        let wanted = edits.is_some().then(|| WaitedMessages { start: offset, known: self.messages.clone(), lua_history: snapshot.history.lua_history.clone(),
+            whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
+                &snapshot.history.conversation])) });
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
-            read_wait(store, self.revision, wanted.as_ref(), self.fields.fences(), budget)? else { return Ok(Vec::new()) };
-        let followed = if let (Some((read, history, reply)), Some(edits)) = (messages, edits) {
-            let stored = history.required_source(budget)?;
-            let (before, position) = if let Some((base, at)) = &self.pending {
-                (base.clone(), *at)
-            } else if reply.is_none() && edits.is_empty() {
-                (stored.clone(), None)
-            } else {
-                let source = match stage.history(budget)? {
-                    Some(source) => source,
-                    None => {
-                        let list = stage.conversation().get(b"message", budget)?.ok_or_else(history_error)?;
-                        risunest_records::history::stored(copy(list, budget)?, snapshot.history.visibility_floor())
-                    }
-                };
-                (source, stage.output_position())
-            };
-            let source = match reply {
-                Some(at) => ReplyView::view(&before, position.ok_or_else(history_error)?, &stored, at, budget)?,
-                None => stored.clone(),
-            };
-            let edits = edits.over(&before, &source, budget)?;
-            Some((read, stored, source, reply, edits))
-        } else { None };
+            store(self.revision, wanted.as_ref(), self.fields.fences()) else {
+            self.held = moved;
+            return Ok(Vec::new());
+        };
+        self.revision = revision;
         let mut effects = Vec::new();
         let variables = match scriptstate { Some(Value::Object(variables)) => variables, _ => Map::new() };
         for (key, value) in writes.saved.observe_variables(snapshot, &variables) {
@@ -100,16 +80,21 @@ impl<'a> OutputReads<'a> {
         }
         effects.extend(self.take(stage, snapshot, writes, lore, &conversation_id, FieldsRead { note, presets: note_presets, records }, budget)?);
         for effect in &effects { self.changed.push(effect.copy(budget)?); }
-        if let Some((read, stored, source, reply, edits)) = followed {
-            writes.saved.rebase_history(stored, reply, pending.len(), budget)?;
-            replace_observed(&mut self.changed, source.clone());
-            self.changed.extend(edits.trigger);
-            effects.extend(edits.script);
-            self.pending = Some((source, reply));
-            self.messages = Some(read);
-            self.held = Some(edits.held);
+        let mut followed = None;
+        if let (Some((rows, update)), Some(edits)) = (messages, &edits) {
+            if let Some((list, rows, reply)) = self.with_reply(stage, rows, budget)? {
+                let started = if moved.is_some() { Cow::Borrowed(writes.saved.messages(snapshot)) } else if edits.is_empty() { Cow::Owned(Vec::new()) } else {
+                    match stage.conversation().get(b"message", budget)?.and_then(stored) { Some(Value::Array(rows)) => Cow::Owned(rows), _ => Cow::Owned(Vec::new()) }
+                };
+                let edits = edits.over(&started, &rows, list, offset, budget)?;
+                self.messages = Some(update.adopt().map_err(|_| StageError::Invalid("lua-history".into()))?);
+                self.changed.extend(edits.trigger);
+                effects.extend(edits.script);
+                followed = Some(edits.held);
+                writes.saved.rebase(rows, reply, pending.len());
+            }
         }
-        self.revision = revision;
+        self.held = followed.or(moved);
         Ok(effects)
     }
 
@@ -129,15 +114,14 @@ impl<'a> OutputReads<'a> {
     /// Reads the variables and fields after a wait of an `editOutput` listener, as [`Self::read`] does for the trigger.
     pub(super) fn listen(&mut self, stage: &ResponseStage, snapshot: &PreparationSnapshot, writes: &mut ListenerWrites, lore: bool, budget: &Budget)
         -> Result<Vec<Effect>, StageError> {
-        let Some(store) = self.store else { return Ok(Vec::new()) };
-        let Some(waited) = read_wait(store, self.listened, None, self.fields.fences(), budget)? else { return Ok(Vec::new()) };
+        let Some(waited) = self.store.and_then(|store| store(self.listened, None, self.fields.fences())) else { return Ok(Vec::new()) };
+        self.listened = waited.revision;
         let variables = match waited.scriptstate { Some(Value::Object(variables)) => variables, _ => Map::new() };
         let mut effects = Vec::new();
         for (key, value) in writes.saved.observe_variables(snapshot, &variables) { effects.extend(variable(&key, value.as_ref(), budget)?); }
         effects.extend(self.take(stage, snapshot, writes, lore, &waited.conversation_id,
             FieldsRead { note: waited.note, presets: waited.note_presets, records: waited.records }, budget)?);
         for effect in &effects { self.changed.push(effect.copy(budget)?); }
-        self.listened = waited.revision;
         Ok(effects)
     }
 
@@ -172,6 +156,27 @@ impl<'a> OutputReads<'a> {
         Ok(())
     }
 
+    /// The stored messages with the reply as the trigger reads it, and its place. Nothing when the reply is not among them,
+    /// which the next commit of the send finds too.
+    #[allow(clippy::type_complexity)]
+    fn with_reply(&self, stage: &ResponseStage, rows: Vec<Value>, budget: &Budget) -> Result<Option<(Ir, Vec<Value>, Option<usize>)>, StageError> {
+        let rows = Value::Array(rows);
+        let mut list = ir(&rows, budget)?;
+        let Value::Array(rows) = rows else { unreachable!("a message list") };
+        let Some(reply) = self.reply else { return Ok(Some((list, rows, None))) };
+        let mut places = rows.iter().enumerate().filter(|(_, row)| row["chatId"] == reply).map(|(at, _)| at);
+        let (Some(at), None) = (places.next(), places.next()) else { return Ok(None) };
+        let own = stage.output_index().zip(stage.conversation().get(b"message", budget)?.and_then(Ir::array)).and_then(|(at, rows)| rows.get(at));
+        let (Some(own), Ir::Array(list_rows)) = (own, &mut list) else { return Ok(None) };
+        let mut own = copy(own, budget)?;
+        let text = rows[at]["data"].as_str().unwrap_or_default();
+        if !matches!(own.get(b"data", budget)?, Some(Ir::Text(data)) if saved_text(data) == text) {
+            own.define(Text::from_str("data", budget)?, Ir::Text(Text::from_str(text, budget)?), budget)?;
+        }
+        list_rows.as_mut_slice()[at] = own;
+        Ok(Some((list, rows, Some(at))))
+    }
+
     /// Hands the trigger the variables that its script stored at a wait and wrote again after it.
     pub(super) fn rewritten(&mut self, script: &[Effect], writes: &ListenerWrites, budget: &Budget) -> Result<(), StageError> {
         self.changed.extend(rewritten(script, |name| writes.saved.variable(name), budget)?);
@@ -183,17 +188,9 @@ impl<'a> OutputReads<'a> {
     pub(super) fn apply(&mut self, stage: &mut ResponseStage, records: &mut LuaRecords, seeded: bool, budget: &Budget) -> Result<bool, StageError> {
         let changed = std::mem::take(&mut self.changed);
         self.held = None;
-        let position = self.pending.take().and_then(|(_, at)| at);
-        for effect in &changed {
-            stage.observe(effect, budget)?;
-            if let (Effect::ObservedHistory { .. }, Some(at)) = (effect, position) { stage.relocate_output(at)?; }
-        }
+        for effect in &changed { stage.observe(effect, budget)?; }
         records.outdate(&changed);
         for effect in beside_trigger(&changed) {
-            if let Effect::ObservedHistory { source } = effect {
-                replace_observed(&mut self.unread, source.clone());
-                continue;
-            }
             let whole = matches!(effect, Effect::Message(_) | Effect::GlobalVariables { .. });
             self.unread.retain(|older| !same_name(older, effect) && !(whole && std::mem::discriminant(older) == std::mem::discriminant(effect)));
             self.unread.push(effect.copy(budget)?);
@@ -208,51 +205,4 @@ impl<'a> OutputReads<'a> {
         let unread = std::mem::take(&mut self.unread);
         records.observe(&unread.iter().collect::<Vec<_>>(), budget)
     }
-}
-
-fn history_error() -> StageError { StageError::Invalid("history-reply".into()) }
-
-/// The trigger owns the reply it has parsed. A wait refreshes its stored text and position.
-/// Persistence still compares to the actual stored source, without this override.
-struct ReplyView {
-    stored: HistoryRef,
-    position: usize,
-    own: HistoryRef,
-}
-
-impl std::fmt::Debug for ReplyView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("ReplyView").finish_non_exhaustive() }
-}
-
-impl ReplyView {
-    fn view(before: &HistoryRef, previous: usize, stored: &HistoryRef, position: usize, budget: &Budget) -> Result<HistoryRef, StageError> {
-        let mut row = before.read(previous, Projection::Full, budget)?;
-        let data = match stored.read(position, Projection::Field("data"), budget)? {
-            Ir::Text(data) => data,
-            _ => Text::from_str("", budget)?,
-        };
-        if !matches!(row.get(b"data", budget)?, Some(Ir::Text(own)) if own.equals(&data) || saved_text(own) == saved_text(&data)) {
-            row.define(Text::from_str("data", budget)?, Ir::Text(data), budget)?;
-        }
-        let mut rows = OwnedVec::new(budget)?;
-        rows.push(row)?;
-        let own = risunest_records::history::stored(Ir::Array(rows), position);
-        Ok(Arc::new(Self { stored: stored.clone(), position, own }))
-    }
-
-    fn at(&self, index: usize) -> &HistoryRef {
-        if index == self.position { &self.own } else { &self.stored }
-    }
-}
-
-impl HistorySource for ReplyView {
-    fn len(&self) -> usize { self.stored.len() }
-    fn floor(&self) -> usize { self.stored.floor() }
-    fn read(&self, index: usize, projection: Projection, budget: &Budget) -> Result<Ir, StageError> {
-        self.at(index).read(index, projection, budget)
-    }
-    fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, budget: &Budget) -> Result<Ir, StageError> {
-        self.at(index).read_masked(index, projection, omit, budget)
-    }
-    fn is_record(&self, index: usize, budget: &Budget) -> Result<bool, StageError> { self.at(index).is_record(index, budget) }
 }

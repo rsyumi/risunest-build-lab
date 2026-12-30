@@ -112,57 +112,6 @@ fn stored_conversation_reads_keep_the_detail_shape_without_messages() {
 }
 
 #[test]
-fn generation_spans_follow_same_id_edits_and_keep_the_pinned_revision() {
-    let (_directory, mut store, _) = open_fixture();
-    let mut job = store.open_native_job_store().unwrap();
-    let query = window_query("conv-short");
-    let count = store.read_stored_conversation_window(&query, None).unwrap().unwrap().value.total_messages;
-    let mut replace = |start, delete_count, messages: Vec<Value>| {
-        let mut commit = empty_working_set_commit(job.revision().unwrap());
-        commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
-            character_id: "char-a".into(), conversation_id: "conv-short".into(), start, delete_count, messages,
-            conversation: None, patch: None, configured_index: None,
-        }]);
-        job.commit(&commit).unwrap();
-    };
-    replace(0, count, vec![
-        json!({"role":"user","data":"Plain","chatId":"a"}),
-        json!({"role":"char","data":"Older".repeat(1000),"chatId":"b","disabled":true}),
-        json!({"role":"user","data":"Reset","chatId":"c","disabled":"allBefore"}),
-        json!({"role":"char","data":"Recent","chatId":"d"}),
-    ]);
-    let load = |store: &PersistentStore, lease: &str, count| {
-        let (db, read) = store.read_view(lease).unwrap();
-        store.history_facts.load(db, &read.generation, "char-a", "conv-short", count).unwrap()
-    };
-    let original = store.pin_revision(None).unwrap().lease;
-    let span = load(&store, &original, 4).unwrap().span(0..4).unwrap();
-    assert_eq!((span.end, span.enabled, span.last_reset), (4, 1, Some(2)));
-    assert!(span.parse_identity && span.plain_body);
-    replace(1, 1, vec![json!({"role":"char","data":"{{setvar::seen::1}}","chatId":"b","disabled":true})]);
-    let changed = store.pin_revision(None).unwrap().lease;
-    // The old page is still cached when the shorter replacement first fits in a whole read.
-    let shorter = store.generation_read_rows("char-a", "conv-short", &changed, 0..4, false, 512);
-    let facts = load(&store, &changed, 4).unwrap();
-    let span = facts.span(0..4).unwrap();
-    assert_eq!((shorter.is_ok(), span.parse_identity, facts.id(1)), (true, false, Some("b")));
-    assert_eq!(shorter.unwrap()[1]["data"], "{{setvar::seen::1}}");
-    assert!(span.plain_body);
-    assert!(facts.span(2..4).unwrap().parse_identity);
-    assert!(load(&store, &original, 4).unwrap().span(0..4).unwrap().parse_identity);
-    replace(4, 0, vec![json!({"role":"user","data":"<Thoughts>New</Thoughts>","chatId":"e"})]);
-    let appended = store.pin_revision(None).unwrap().lease;
-    let span = load(&store, &appended, 5).unwrap().span(3..5).unwrap();
-    assert_eq!(span.enabled, 2);
-    assert!(span.parse_identity && !span.plain_body);
-    store.connection.execute("DELETE FROM message_page_indexes WHERE character_id='char-a' AND conversation_id='conv-short'", []).unwrap();
-    let unindexed = store.pin_revision(None).unwrap().lease;
-    assert!(load(&store, &unindexed, 5).is_none());
-    assert_eq!(store.generation_read_rows("char-a", "conv-short", &unindexed, 0..5, false, 4096).unwrap()[4]["chatId"], "e");
-    for lease in [original, changed, appended, unindexed] { store.release_revision(&lease).unwrap(); }
-}
-
-#[test]
 fn an_unleased_window_is_one_revision_when_another_connection_commits_during_the_read() {
     let (_directory, store, _) = open_fixture();
     let query = window_query("conv-short");
