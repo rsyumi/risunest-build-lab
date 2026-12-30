@@ -1,8 +1,8 @@
 //! The message edits an output trigger makes around a stored reply.
 
 use super::*;
-use super::merge::{place, positions, PlannedRange, PlannedRow, WriteRange};
-use crate::native_generation::preparation_effects::{EditedRow, ReplyEdits, ReplyRange};
+use super::merge::{place, PlannedRange, PlannedRow};
+use crate::native_generation::preparation_effects::{EditedRow, ReplyEdits};
 
 /// Where stored message edits left the reply, and how many rows the conversation then has. Without an index they removed it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -18,19 +18,25 @@ impl ReplyPlace {
     pub(super) fn valid(&self) -> bool { self.count >= 0 && self.index.is_none_or(|index| (0..self.count).contains(&index)) }
 }
 
-/// Replacements in descending order of their original positions.
+/// The range one commit writes. `reply_at` is the row the caller replaces with the reply, when the range holds it.
 pub(super) struct EditedRows {
-    pub(super) ranges: Vec<WriteRange>,
+    pub(super) start: i64,
+    pub(super) delete_count: i64,
+    pub(super) rows: Vec<Value>,
+    pub(super) reply_at: Option<usize>,
     pub(super) reply_role: Option<Value>,
     pub(super) place: ReplyPlace,
 }
 
 /// What `edits` put behind the reply of a reroll, with what earlier edits of the send put there. A message of another
 /// writer that was behind the reply before is none of them, also when the edits move or rewrite it.
-fn added_behind(previous: &Record, added: &mut Vec<String>, edits: &ReplyRange, first: usize, reply: usize) {
+fn added_behind(previous: &Record, edits: &ReplyEdits) -> Vec<String> {
+    let mut added = previous.reply_place.as_ref().map_or_else(Vec::new, |place| place.added.clone());
+    let rerolls = previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
+    let Some(reply) = edits.reply.filter(|_| rerolls) else { return added };
     let known = |base: usize| edits.base.get(base).and_then(Option::as_deref);
     let reply_was = edits.base.iter().position(|id| id.as_deref() == Some(output_message_id(previous))).unwrap_or(0);
-    for row in edits.rows.iter().skip((reply + 1).saturating_sub(first)) {
+    for row in edits.rows.iter().skip((reply + 1).saturating_sub(edits.start)) {
         let (base, id) = match row {
             EditedRow::New { row, base } => (*base, row.get("chatId").and_then(Value::as_str)),
             EditedRow::Stored { index, changes } => {
@@ -42,81 +48,43 @@ fn added_behind(previous: &Record, added: &mut Vec<String>, edits: &ReplyRange, 
         let own = base.is_none_or(|base| base < reply_was || known(base).is_some_and(|id| added.iter().any(|added| added == id)));
         if let Some(id) = id.filter(|id| own && !id.is_empty() && !added.iter().any(|added| added == id)) { added.push(id.to_owned()); }
     }
+    added
 }
 
 impl PersistentStore {
     /// Reads the kept rows again, so a plugin's change to one of them stays. The commit's expected revision guards the
     /// read. `None` when a row is gone.
     pub(super) fn generation_edited_rows(&self, previous: &Record, edits: &ReplyEdits, empty_choices: bool) -> StoreResult<Option<EditedRows>> {
+        if previous.joined.is_some() { return self.generation_placed_rows(previous, edits, empty_choices); }
         let refused = || invalid("output-edits");
         let integer = |value: usize| i64::try_from(value).map_err(|_| refused());
-        let original = integer(edits.base_count)?;
-        let joined = previous.joined.is_some();
-        if !joined && original != previous.fence.count || edits.ranges.is_empty() { return Err(refused()); }
-        let mut ranges = Vec::new();
-        let mut end = 0;
-        let mut count = original;
-        let mut added = previous.reply_place.as_ref().map_or_else(Vec::new, |place| place.added.clone());
-        let mut includes_reply = false;
-        for range in &edits.ranges {
-            let (start, delete_count) = (integer(range.start)?, integer(range.base.len())?);
-            if start < end || start > original - delete_count { return Err(refused()); }
-            end = start + delete_count;
-            if !joined && previous.preparation.as_ref().and_then(|value| value.window).is_some_and(|window| range.start < window.start) {
-                return Err(invalid("window-edits"));
-            }
-            let first = usize::try_from(start + (count - original)).map_err(|_| refused())?;
-            count = count.checked_add(integer(range.rows.len())? - delete_count).ok_or_else(refused)?;
-            let written = edits.reply.and_then(|index| index.checked_sub(first)).filter(|at| *at < range.rows.len());
-            if !empty_choices {
-                if range.rows.iter().enumerate().any(|(at, row)| matches!(row, EditedRow::Reply) != (written == Some(at))) {
-                    return Err(refused());
-                }
-                if written.is_some() && !joined && !(start..end).contains(&output_index(previous)) { return Err(refused()); }
-            }
-            includes_reply |= written.is_some();
-            if let Some(reply) = edits.reply.filter(|_| previous.preparation.as_ref().is_some_and(|plan| plan.reroll_attempt.is_some())) {
-                added_behind(previous, &mut added, range, first, reply);
-            }
-            if joined {
-                let rows: Vec<_> = range.rows.iter().map(|row| Ok(match row {
-                    EditedRow::New { base: Some(base), .. } if *base >= range.base.len() => return Err(refused()),
-                    EditedRow::New { row, base } => PlannedRow::New { row, base: *base },
-                    EditedRow::Stored { index, changes } => PlannedRow::Kept {
-                        base: index.checked_sub(range.start).filter(|at| *at < range.base.len()).ok_or_else(refused)?,
-                        set: changes.iter().collect(), removed: Vec::new() },
-                    EditedRow::Reply => PlannedRow::Kept {
-                        base: range.base.iter().position(|id| id.as_deref() == Some(output_message_id(previous))).ok_or_else(refused)?,
-                        set: Vec::new(), removed: Vec::new() },
-                })).collect::<StoreResult<_>>()?;
-                let (placed, _) = place(&self.connection, &previous.target, previous.fence.count, &PlannedRange { start, count: original,
-                    before: range.before.as_deref(), base: range.base.iter().map(Option::as_deref).collect(), rows, written })?;
-                ranges.extend(placed);
-            } else {
-                let Some(rows) = self.edited_values(&previous.target, range)? else { return Ok(None) };
-                ranges.push(WriteRange { start, delete_count, rows, written });
+        let (start, delete_count) = (integer(edits.start)?, integer(edits.base.len())?);
+        let count = integer(edits.base_count)?;
+        if count != previous.fence.count || edits.start.checked_add(edits.base.len()).is_none_or(|end| end > edits.base_count) { return Err(refused()); }
+        if previous.preparation.as_ref().and_then(|value| value.window).is_some_and(|window| edits.start < window.start) {
+            return Err(invalid("window-edits"));
+        }
+        let place = ReplyPlace { index: edits.reply.map(integer).transpose()?, count: count - delete_count + integer(edits.rows.len())?,
+            added: added_behind(previous, edits) };
+        if !place.valid() { return Err(refused()); }
+        let reply_at = edits.reply.and_then(|index| index.checked_sub(edits.start)).filter(|at| *at < edits.rows.len());
+        if !empty_choices {
+            let stored = output_index(previous);
+            let replaced = (start..start + delete_count).contains(&stored);
+            let moved = if stored < start { stored } else { stored - delete_count + integer(edits.rows.len())? };
+            let consistent = match (place.index, reply_at) {
+                (_, Some(at)) => replaced && matches!(edits.rows[at], EditedRow::Reply),
+                (Some(index), None) => !replaced && index == moved,
+                (None, None) => replaced,
+            };
+            if !consistent || edits.rows.iter().filter(|row| matches!(row, EditedRow::Reply)).count() != usize::from(reply_at.is_some()) {
+                return Err(refused());
             }
         }
-        let placed = positions(&mut ranges, previous.fence.count, output_index(previous))?;
-        let index = match edits.reply {
-            None => None,
-            Some(index) if empty_choices && !joined => Some(integer(index)?),
-            Some(_) if empty_choices => placed.written.or_else(|| (placed.count > 0).then_some(placed.count - 1)),
-            Some(_) if includes_reply => match placed.written { Some(index) => Some(index), None => return Ok(None) },
-            Some(_) => match placed.moved { Some(index) => Some(index), None => return Ok(None) },
-        };
-        if !empty_choices && edits.reply.is_none() && placed.moved.is_some() { return Err(refused()); }
-        if !joined && (count != placed.count || index != edits.reply.map(integer).transpose()?) { return Err(refused()); }
-        let place = ReplyPlace { index, count: placed.count, added };
-        if !place.valid() { return Err(refused()); }
-        Ok(Some(EditedRows { ranges, reply_role: edits.reply_role.clone(), place }))
-    }
-
-    fn edited_values(&self, target: &Target, edits: &ReplyRange) -> StoreResult<Option<Vec<Value>>> {
-        let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("output-edits"));
         let indices: Vec<_> = edits.rows.iter().filter_map(|row| match row { EditedRow::Stored { index, .. } => Some(*index), _ => None }).collect();
         let mut stored = BTreeMap::new();
         if !indices.is_empty() {
+            let target = &previous.target;
             let mut read = self.connection.prepare_cached(
                 "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
                  AND message_index IN (SELECT value FROM json_each(?4))")?;
@@ -142,7 +110,46 @@ impl PersistentStore {
                 }
             });
         }
+        let target = &previous.target;
         complete_rows(&self.connection, &target.library_identity, &target.character_id, &target.conversation_id, &mut rows)?;
-        Ok(Some(rows))
+        Ok(Some(EditedRows { start, delete_count, rows, reply_at, reply_role: edits.reply_role.clone(), place }))
+    }
+
+    // The same edits once another writer changed the messages.
+    fn generation_placed_rows(&self, previous: &Record, edits: &ReplyEdits, empty_choices: bool) -> StoreResult<Option<EditedRows>> {
+        let refused = || invalid("output-edits");
+        let integer = |value: usize| i64::try_from(value).map_err(|_| refused());
+        if edits.start.checked_add(edits.base.len()).is_none_or(|end| end > edits.base_count) { return Err(refused()); }
+        let reply_id = output_message_id(previous);
+        let rows: Vec<_> = edits.rows.iter().map(|row| Ok(match row {
+            EditedRow::New { base: Some(base), .. } if *base >= edits.base.len() => return Err(refused()),
+            EditedRow::New { row, base } => PlannedRow::New { row, base: *base },
+            EditedRow::Stored { index, changes } => PlannedRow::Kept {
+                base: index.checked_sub(edits.start).filter(|at| *at < edits.base.len()).ok_or_else(refused)?,
+                set: changes.iter().collect(), removed: Vec::new() },
+            EditedRow::Reply => PlannedRow::Kept {
+                base: edits.base.iter().position(|id| id.as_deref() == Some(reply_id)).ok_or_else(refused)?,
+                set: Vec::new(), removed: Vec::new() },
+        })).collect::<StoreResult<_>>()?;
+        // The row the caller fills in: the reply, or the message a reply without choices writes its timings on.
+        let written = edits.reply.and_then(|index| index.checked_sub(edits.start)).filter(|at| *at < rows.len());
+        let placed = place(&self.connection, &previous.target, previous.fence.count, &PlannedRange { start: integer(edits.start)?,
+            count: integer(edits.base_count)?, before: edits.before.as_deref(), base: edits.base.iter().map(Option::as_deref).collect(), rows, written })?;
+        let count = previous.fence.count + placed.added();
+        let index = match (edits.reply, written) {
+            (None, _) => None,
+            (Some(_), Some(at)) => match placed.positions[at] {
+                Some(index) => Some(index),
+                None if empty_choices => count.checked_sub(1).filter(|index| *index >= 0),
+                None => return Ok(None),
+            },
+            (Some(_), None) if empty_choices => count.checked_sub(1).filter(|index| *index >= 0),
+            (Some(_), None) => Some(placed.moved(output_index(previous))),
+        };
+        let place = ReplyPlace { index, count, added: added_behind(previous, edits) };
+        if !place.valid() { return Err(refused()); }
+        let reply_at = written.and_then(|at| usize::try_from(placed.positions[at]? - placed.start).ok()).filter(|at| *at < placed.rows.len());
+        Ok(Some(EditedRows { start: placed.start, delete_count: placed.delete_count, rows: placed.rows, reply_at,
+            reply_role: edits.reply_role.clone(), place }))
     }
 }

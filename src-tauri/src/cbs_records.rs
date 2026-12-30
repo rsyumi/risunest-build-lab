@@ -7,8 +7,7 @@ use risunest_cbs_experimental::cbs::processor::{text_units, AssetEntries, Charac
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
-use risunest_prompt::machine::{pinned_assets, PromptAssetList, PromptInput};
-use std::sync::Arc;
+use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
@@ -188,26 +187,16 @@ pub(crate) fn values(value: Option<&Value>, budget: &Budget) -> Result<Option<Ve
 }
 
 /// An asset list or a lorebook, which stays unread when the record only refers to it.
-#[derive(Debug)]
-struct Pinned(Arc<dyn PromptAssetList>);
-
-impl risunest_cbs_experimental::cbs::processor::AssetReader for Pinned {
-    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError> { self.0.read(visit) }
-}
-
-fn assets(input: &PromptInput, value: Option<&Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Option<AssetEntries>, StageError> {
-    if let Some(list) = pinned_assets(&input.assets, value, budget)? {
-        return Ok(Some(AssetEntries::Stored(Arc::new(Pinned(list.clone())))));
-    }
+pub(crate) fn assets(value: Option<&Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Option<AssetEntries>, StageError> {
     if let Some(entries) = stored_entries(value, lists, budget)? { return Ok(Some(entries)); }
     Ok(values(value, budget)?.map(AssetEntries::Loaded))
 }
 
 /// Only the fields read by moduleenabled and moduleassetlist, in getModules() order.
-fn modules<'a>(input: &PromptInput, selected: impl IntoIterator<Item = &'a Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Vec<Module>, StageError> {
+pub(crate) fn modules<'a>(selected: impl IntoIterator<Item = &'a Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Vec<Module>, StageError> {
     selected.into_iter().map(|module| {
         let namespace = module.get(b"namespace", budget)?.map(|value| copy(value, budget)).transpose()?;
-        Ok(Module { namespace: namespace.unwrap_or(Value::Undefined), assets: assets(input, module.get(b"assets", budget)?, lists, budget)? })
+        Ok(Module { namespace: namespace.unwrap_or(Value::Undefined), assets: assets(module.get(b"assets", budget)?, lists, budget)? })
     }).collect()
 }
 
@@ -260,7 +249,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?;
     let alternate_greetings = character.alternate_greetings(budget)?.iter()
         .map(|greeting| optional(Some(greeting), budget).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
-    let lorebook = |value: Option<&Value>| if lore { assets(input, value, lists, budget).map(Option::unwrap_or_default) } else { Ok(AssetEntries::default()) };
+    let lorebook = |value: Option<&Value>| if lore { assets(value, lists, budget).map(Option::unwrap_or_default) } else { Ok(AssetEntries::default()) };
     let card = Card {
         id: field_text("chaId")?.unwrap_or_default(),
         name: field_text("name")?.unwrap_or_default(),
@@ -273,8 +262,8 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         alternate_greetings,
         default_variables: field_text("defaultVariables")?.unwrap_or_default(),
         global_lore: lorebook(field("globalLore")?)?,
-        emotion_images: assets(input, field("emotionImages")?, lists, budget)?,
-        additional_assets: assets(input, field("additionalAssets")?, lists, budget)?,
+        emotion_images: assets(field("emotionImages")?, lists, budget)?,
+        additional_assets: assets(field("additionalAssets")?, lists, budget)?,
         prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
         prebuilt_asset_exclude: values(field("prebuiltAssetExclude")?, budget)?,
         chat: Chat {
@@ -285,7 +274,6 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
             messages,
-            history_source: None,
             local_lore: lorebook(conversation.get("localLore", budget)?)?,
             window_start: input.history_start,
         },
@@ -297,7 +285,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
     let selected = select_conversation_modules_with_integration(&sources, setting("moduleIntergration")?, budget)?;
     let module_lorebooks = selected.iter().map(|module| lorebook(module.get(b"lorebook", budget)?)).collect::<Result<_, StageError>>()?;
     let database = Database {
-        modules: modules(input, selected, lists, budget)?,
+        modules: modules(selected, lists, budget)?,
         module_lorebooks,
         character: Some(card),
         persona_prompt,

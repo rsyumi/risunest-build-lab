@@ -10,14 +10,13 @@ export type NativeScriptTarget = Pick<NativeScriptCommit, 'characterId' | 'conve
  * What a native script command is called with: the revision and storage authority epoch the save
  * before it reached, and the library identity and sync binding read then.
  */
-export type NativeScriptCall = Omit<NativeScriptCommit, 'revision' | 'affectedUnitKeys' | 'appended'>
+export type NativeScriptCall = Omit<NativeScriptCommit, 'revision' | 'affectedUnitKeys'>
 
 /** A native script command's `committed` reply: the revision it committed and every unit it changed. */
 export interface NativeScriptCommitted {
     readonly kind: 'committed'
     readonly revision: DataRevision
     readonly affectedUnitKeys: readonly string[]
-    readonly appended?: NativeScriptCommit['appended']
 }
 
 /** A native script command's reply. Only a `committed` reply wrote to the store. */
@@ -74,14 +73,15 @@ export async function runNativeScriptCommand<Reply extends NativeScriptReply>(
             const authorityEpoch = runtime.getStorageAuthorityEpoch()
             const { store } = runtime
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native script storage is unavailable')
-            const [libraryIdentity, binding] = await Promise.all([store.readLibraryIdentity(), store.lwwBindingState()])
+            const libraryIdentity = await store.readLibraryIdentity()
+            const binding = await store.lwwBindingState()
             runtime.assertPersistentMutationAllowed(authorityEpoch)
             const call: NativeScriptCall = {
                 characterId: target.characterId, conversationId: target.conversationId, expectedRevision: token.revision,
                 libraryIdentity, bindingAuthority: binding.targetAuthority, authorityEpoch,
             }
             const reply = await command(call)
-            const commit = isCommitted(reply) ? { ...call, revision: reply.revision, affectedUnitKeys: [...reply.affectedUnitKeys], appended: reply.appended } : null
+            const commit = isCommitted(reply) ? { ...call, revision: reply.revision, affectedUnitKeys: [...reply.affectedUnitKeys] } : null
             answered.value = { reply, commit }
             return commit && attemptAdoption(runtime, token, commit, false)
         })

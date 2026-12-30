@@ -415,19 +415,8 @@ struct Writer {
     rows: OwnedVec<Row>,
 }
 
-#[derive(Clone)]
-pub(crate) struct ScratchRoot(Arc<Path>);
-
-impl fmt::Debug for ScratchRoot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("ScratchRoot") }
-}
-
-impl ScratchRoot {
-    pub(crate) fn new(root: &Path) -> Self { Self(root.into()) }
-
-    pub(super) fn writer(&self, b: &Budget) -> Result<Box<dyn PreparedWriter>, StageError> {
-        Ok(Box::new(Writer { store: Scratch::new(self.0.to_path_buf()), rows: OwnedVec::new(b)? }))
-    }
+pub(super) fn writer(root: PathBuf, b: &Budget) -> Result<Box<dyn PreparedWriter>, StageError> {
+    Ok(Box::new(Writer { store: Scratch::new(root), rows: OwnedVec::new(b)? }))
 }
 
 impl PreparedWriter for Writer {
@@ -600,7 +589,7 @@ mod tests {
         let mut limits = PREPARATION_LIMITS;
         limits.max_owned_bytes = Budget::context_bytes() + size_of::<Row>() * 2;
         let b = Budget::new(limits, Arc::default()).unwrap();
-        let mut writer = ScratchRoot::new(Path::new("")).writer(&b).unwrap();
+        let mut writer = writer(PathBuf::new(), &b).unwrap();
         let row = || PromptMessage::new(Role::User, text("test", &b));
         writer.append(row(), None, Some(1), &b).unwrap();
         assert!(matches!(writer.append(row(), None, Some(1), &b), Err(StageError::Limit(_))));
@@ -733,9 +722,7 @@ mod tests {
     #[test]
     fn small_requests_need_no_file_and_a_failed_take_does_not_advance() {
         let b = budget();
-        let root = ScratchRoot::new(Path::new("private-root"));
-        assert!(!format!("{root:?}").contains("private-root"));
-        let writer = root.writer(&b).unwrap();
+        let writer = writer(PathBuf::new(), &b).unwrap();
         let history = writer.finish(&b).unwrap();
         let mut batch = history.batch(&b).unwrap();
         for name in ["first", "second"] {
