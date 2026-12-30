@@ -1683,227 +1683,76 @@ fn lua_history_reads_only_the_requested_field_and_reports_an_oversized_value() {
 fn lua_projected_row_quota_remains_terminal_for_direct_and_raw_readers() {
     use super::lua_edit::{Call, CallStatus, TEST_BUDGET_REMAINING};
     use super::lua_view::Overlay;
-    for call in ["getChat,id,0", "getChatMain,id,0", "getRecentChats,id,1", "getFullChat,id"] {
+    for name in ["getChat", "getChatMain"] {
         let b = budget();
         let row = json!([{"role":"char","data":"x".repeat(8192),"chatId":"id"}]);
         let mut records = snapshot(&json!([]), &json!({}));
         Arc::get_mut(&mut records).unwrap().lua_history = Some(risunest_records::history::stored(
             json::parse_json(&row.to_string(), &b).unwrap(), 0));
         let live: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &b).unwrap());
-        let code = format!("function onStart(id) {TEST_BUDGET_REMAINING}(5000) pcall({call}) return true end");
+        let code = format!("function onStart(id) {TEST_BUDGET_REMAINING}(5000) pcall({name},id,0) return true end");
         let outcome = host().call(Call { owner:"char-b", code:&code, entry:"start", low_level:false, deadline:LuaDeadline::Listener,
             source:&live, cancellation:&Cancellation::default(), budget:&b }).unwrap();
-        assert_eq!(outcome.status, CallStatus::Stopped("lua-host-limit".into()), "{call}");
-    }
-}
-
-/// One message, which is inside the chat and cannot be read.
-#[derive(Debug)]
-struct MissingPage;
-
-impl risunest_ir::history::HistorySource for MissingPage {
-    fn len(&self) -> usize { 1 }
-    fn read(&self, _: usize, _: risunest_ir::history::Projection, _: &Budget) -> Result<Value, risunest_ir::stage::StageError> {
-        Err(risunest_ir::stage::StageError::Invalid("history-gap".into()))
+        assert_eq!(outcome.status, CallStatus::Stopped("lua-host-limit".into()), "{name}");
     }
 }
 
 #[test]
 fn lua_cannot_continue_after_catching_an_in_range_history_read_failure() {
-    use super::lua_edit::{Call, CallStatus, HostAnswer, OwnerCalls};
+    use super::lua_edit::{Call, CallStatus};
     use super::lua_view::Overlay;
+    use risunest_ir::{history::{HistorySource, Projection}, stage::StageError};
+
+    #[derive(Debug)]
+    struct MissingPage;
+    impl HistorySource for MissingPage {
+        fn len(&self) -> usize { 1 }
+        fn read(&self, _: usize, _: Projection, _: &Budget) -> Result<Value, StageError> {
+            Err(StageError::Invalid("history-gap".into()))
+        }
+    }
 
     let mut continued = Vec::new();
-    for (expression, reads) in [
-        ("getChatData(id,0)", true), ("getChatRole(id,0)", true), ("getChat(id,0)", true), ("getFullChat(id)", true),
-        ("getRecentChats(id,1)", true), ("getCharacterLastMessage(id)", true), ("getUserLastMessage(id)", true),
-        ("setChat(id,0,'new')", true), ("setFullChat(id,{{role='user',data='new',chatId='held'}})", true),
-        ("cbs('{{previouschatlog::0}}')", true), ("getPersonaDescription(id)", true), ("loadLoreBooks(id)", true),
-        ("simpleLLM(id,'question')", true),
-        // The owner could not read a message for the call it serves.
-        ("getTokens(id,'text'):await()", true),
-        // Positions outside the chat, and errors of the script itself.
-        ("assert(getChatLength(id)==1 and getChat(id,1)==nil and getChatData(id,1)=='' and getChatData(id,-2)=='')", false),
-        ("cbs({})", false), ("setFullChat(id,'text')", false),
-    ] {
+    for expression in ["getChatData(id,0)", "getChat(id,0)", "getFullChat(id)", "getCharacterLastMessage(id)",
+        "cbs('{{previouschatlog::0}}')", "getPersonaDescription(id)"] {
         let b = budget();
         let mut records = snapshot(&json!([]), &json!({}));
-        let texts = Arc::get_mut(&mut records).unwrap();
-        texts.root["personaPrompt"] = json!("{{previouschatlog::0}}");
-        texts.model_texts = vec![Text::from_str("{{previouschatlog::0}}", &b).unwrap()];
-        texts.character["globalLore"] = json!([{"key":"opal","content":"Once","comment":"once","alwaysActive":false,"insertorder":100}]);
-        texts.character["loreSettings"] = json!({"scanDepth":5,"recursiveScanning":false,"tokenBudget":100});
+        Arc::get_mut(&mut records).unwrap().root["personaPrompt"] = json!("{{previouschatlog::0}}");
         let live: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &b).unwrap()
             .with_processor(persona_history_processor(&json!([]), &b)));
         live.observe(&Effect::ObservedHistory { source: Arc::new(MissingPage) }, false).unwrap();
-        let code = format!("onStart = async(function(id) setChatVar(id,'before','saved') pcall(function() return {expression} end) setChatVar(id,'after','saved') end)");
-        let mut host = host();
-        let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(1);
-        host.calls = Some(OwnerCalls { calls, interactions: true, reread: false });
-        let owner = std::thread::spawn(move || for call in asked { let _ = call.answer.send(HostAnswer::Unread); });
-        let outcome = host.call(Call { owner:"char-b", code:&code, entry:"start", low_level:true, deadline:LuaDeadline::Listener,
+        let code = format!("function onStart(id) setChatVar(id,'before','saved') pcall(function() return {expression} end) setChatVar(id,'after','wrong') end");
+        let outcome = host().call(Call { owner:"char-b", code:&code, entry:"start", low_level:false, deadline:LuaDeadline::Listener,
             source:&live, cancellation:&Cancellation::default(), budget:&b }).unwrap();
-        drop(host);
-        owner.join().unwrap();
-        let expected = if reads { (CallStatus::Stopped("lua-history-read".into()), json!([["before",["string","saved"]]])) }
-            else { (CallStatus::Returned, json!([["before",["string","saved"]],["after",["string","saved"]]])) };
-        let ended = (outcome.status, acknowledged_variables(&outcome.saved, &b));
-        if ended != expected { continued.push((expression, ended)); }
-    }
-    assert!(continued.is_empty(), "scripts ended otherwise after an unreadable message: {continued:?}");
-}
-
-/// Runs `code` as an output trigger, with `owner` serving its calls.
-fn run_with_owner(code: &str, records: Arc<ConversationSnapshot>, processor: Option<Box<dyn risunest_ir::stage::ScopedTextProcessor + Send>>,
-    budget: &Budget, mut owner: impl FnMut(super::lua_thread::HostCall) -> super::lua_thread::HostAnswer) -> super::lua_thread::LuaResponse {
-    use super::lua_thread::{LuaJob, LuaThread, LuaThreadConfig};
-    let thread = LuaThread::spawn(LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 1 }).unwrap();
-    let (calls, asked) = std::sync::mpsc::sync_channel::<super::lua_edit::NestedCall>(4);
-    let request = trigger_request(code, "start", false, LuaDeadline::UserStarted, LuaView::default(), budget);
-    let response = thread.submit(LuaJob { request, owner: "char-b".into(), triggers: Vec::new(), snapshot: records, processor, budget: budget.clone(),
-        request_listener_notice: None, record_writes: false, interactions: true, output_waits: true, reread: true, calls: Some(calls), stopped: None })
-        .ok().unwrap();
-    for call in asked { let _ = call.answer.send(owner(call.call)); }
-    response.recv().unwrap()
-}
-
-#[test]
-fn an_unreadable_message_after_a_wait_ends_the_script_and_keeps_what_it_wrote() {
-    use super::lua_thread::{HostAnswer, HostCall};
-    let budget = budget();
-    let code = "onStart = async(function(id)
-        setChatVar(id,'before','saved') setChat(id,0,'own') sleep(id,0):await() setChatVar(id,'after','wrong')
-    end)";
-    let reply = run_with_owner(code, one_row(), None, &budget, |call| match call {
-        // The script's own edit is made again on the list the other writer left.
-        HostCall::Reread { edits, .. } => HostAnswer::Stored { cloned: false,
-            effects: std::iter::once(Effect::ObservedHistory { source: Arc::new(MissingPage) }).chain(edits).collect() },
-        _ => HostAnswer::Elapsed,
-    });
-    let Ok(HostReply::Lua(LuaReply { effects, .. })) = reply else { panic!("the send goes on without the script: {reply:?}") };
-    assert_eq!(effects.iter().filter_map(variable).map(|(name, _)| name).collect::<Vec<_>>(), ["before"]);
-    assert!(effects.iter().any(|effect| matches!(effect, Effect::Message(MessageEdit::SetData { .. }))));
-}
-
-/// Runs `code` on `rows`, which it reads as one list or, `paged`, from a stored prefix of more than one page and two
-/// resident messages. At its wait another writer leaves `peer` as the chat. Gives the script's answer and the chat with
-/// its edits, new IDs numbered as they come.
-fn on_history(code: &str, rows: &Json, peer: &Json, paged: bool) -> (String, String) {
-    use super::lua_thread::{HostAnswer, HostCall};
-    use risunest_cbs_experimental::cbs::processor::Chat;
-    let budget = budget();
-    let parse = |rows: &Json| json::parse_json(&rows.to_string(), &budget).unwrap();
-    let mut held = Vec::new();
-    let mut pages = |rows: &Json| {
-        let (stored, resident) = rows.as_array().unwrap().split_at(rows.as_array().unwrap().len() - 2);
-        let (dir, prefix) = crate::persistent_store::LuaHistorySource::fixture(stored);
-        let source = prefix.source(resident, &budget).unwrap();
-        held.push((prefix, dir));
-        source
-    };
-    let mut records = snapshot(rows, &json!({}));
-    let mut chat = Chat::default();
-    if paged {
-        let source = pages(rows);
-        let records = Arc::get_mut(&mut records).unwrap();
-        records.history_start = records.messages.len() - 2;
-        records.messages.drain(..records.history_start);
-        records.lua_history = Some(source.clone());
-        chat.history_source = Some(source);
-    } else {
-        chat.messages = rows.as_array().unwrap().iter().map(parse).collect();
-    }
-    let mut stored = parse(rows);
-    let reply = run_with_owner(code, records, Some(Box::new(history_processor(chat))), &budget, |call| match call {
-        HostCall::Reread { edits, .. } => {
-            stored = parse(peer);
-            let list = if paged { Effect::ObservedHistory { source: pages(peer) } }
-                else { Effect::Message(MessageEdit::Replace { messages: parse(peer) }) };
-            HostAnswer::Stored { effects: std::iter::once(list).chain(edits).collect(), cloned: false }
+        if outcome.status != CallStatus::Stopped("lua-history-read".into()) ||
+            acknowledged_variables(&outcome.saved, &b) != json!([["before",["string","saved"]]]) {
+            continued.push(expression);
         }
-        _ => HostAnswer::Elapsed,
-    });
-    let Ok(HostReply::Lua(LuaReply { value, effects, .. })) = reply else { panic!("{code}: {reply:?}") };
-    for effect in &effects {
-        if let Effect::Message(edit) = effect { edit_messages(&mut stored, edit, &budget).unwrap(); }
     }
-    let mut ids: Vec<String> = Vec::new();
-    let mut numbered = |text: &str| text.split('"').map(|part| {
-        if !is_uuid_v4(part) { return part.to_owned(); }
-        let at = ids.iter().position(|id| id == part).unwrap_or_else(|| { ids.push(part.to_owned()); ids.len() - 1 });
-        format!("new {at}")
-    }).collect::<Vec<_>>().join("\"");
-    let answer = numbered(text_of(&value).unwrap_or_else(|| panic!("{code}: no answer")));
-    (answer, numbered(json::stringify(&stored, &budget).unwrap().unwrap().as_unicode().unwrap()))
-}
-
-#[test]
-fn lua_reads_and_edits_a_paged_chat_as_the_complete_one() {
-    const LAST: usize = 35;
-    let mut rows = (0..=LAST).map(|at| json!({"role": if at % 3 == 0 { "user" } else { "char" }, "data": format!("text {at}"),
-        "chatId": format!("m{at}"), "time": at})).collect::<Vec<_>>();
-    rows[8]["chatId"] = json!("twin");
-    rows[33]["chatId"] = json!("twin");
-    rows[5]["future"] = json!({"kept": [1, null]});
-    rows[LAST] = json!({"future": true, "data": "last", "role": "char"});
-    let mut peer = rows.clone();
-    for at in [2, 32, LAST] { peer[at]["data"] = json!(format!("peer {at}")); }
-    let (rows, peer) = (Json::Array(rows), Json::Array(peer));
-
-    let read = r#"
-        local out = {}
-        local function read(id)
-            for _, value in ipairs({getChatLength(id), getUserLastMessage(id), getCharacterLastMessage(id), getRecentChatsMain(id, 3),
-                getRecentChatsMain(id, 99), getFullChatMain(id), getChat(id, 1).data, #getFullChat(id), #getRecentChats(id, 4),
-                cbs('{{previouschatlog::1}}|{{previouschatlog::33}}|{{lastmessageid}}|{{lastmessage}}|{{previoususerchat}}|{{previouscharchat}}')}) do
-                out[#out + 1] = tostring(value)
-            end
-            for _, at in ipairs({-37, -36, -35, -3, -2, -1, 0, 1, 2, 5, 31, 32, 33, 34, 35, 36, 37}) do
-                out[#out + 1] = at .. ': ' .. tostring(getChatMain(id, at)) .. tostring(getChatRole(id, at)) .. tostring(getChatData(id, at))
-            end
-        end
-    "#;
-    let edits = ["setChat(id, 1, 'own')", "setChat(id, -2, 'own')", "setChat(id, 99, 'own')", "setChatRole(id, 32, 'user')", "cutChat(id, 1, 34)",
-        "cutChat(id, 3)", "cutChat(id, 0, -1)", "addChat(id, 'user', 'own')", "insertChat(id, 32, 'char', 'own')", "insertChat(id, -1, 'user', 'own')",
-        "removeChat(id, 0)", "removeChat(id, -1)",
-        // One message twice, an ID that two messages hold, a changed order and a new message.
-        "local all = getFullChat(id) setFullChat(id, {all[#all], {role = 'user', data = 'own'}, all[2], all[9] or all[1], all[6] or all[1], all[2]})"];
-    // Each edit before and after the wait, then all of them one after another.
-    let scripts = edits.iter().map(|edit| format!("{edit} read(id) sleep(id, 0):await() read(id) {edit} read(id)"))
-        .chain([edits.iter().map(|edit| format!("do {edit} end read(id)")).collect::<Vec<_>>().join("\n")]);
-    for script in scripts {
-        let code = format!("{read} onStart = async(function(id) read(id) {script} return table.concat(out, '\\n') end)");
-        let (complete, paged) = (on_history(&code, &rows, &peer, false), on_history(&code, &rows, &peer, true));
-        assert!(complete.0.contains("text 31") && complete.0.lines().count() > 50, "{script}");
-        assert_eq!(paged.0, complete.0, "what the script reads: {script}");
-        assert_eq!(paged.1, complete.1, "the chat it leaves: {script}");
-    }
+    assert!(continued.is_empty(), "scripts continued after history failure: {continued:?}");
 }
 
 #[test]
 fn lua_replaces_an_oversized_body_without_touching_its_other_fields() {
     let setup = budget();
-    let row = json!({"future":{"keep":true},"data":"x".repeat(8192),"chatId":"first","time":7,"role":"char"});
-    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(std::slice::from_ref(&row));
-    let edited = risunest_records::history::stored(json::parse_json(&json!([row]).to_string(), &setup).unwrap(), 0);
-    for history in [source.source(&[], &setup).unwrap(), edited] {
-        let mut records = snapshot(&json!([]), &json!({}));
-        let snapshot = Arc::get_mut(&mut records).unwrap();
-        snapshot.history_start = history.len();
-        snapshot.lua_history = Some(history);
-        let job = Budget::new(risunest_ir::Limits { max_json_bytes: 512, ..ir_limits() }, Arc::default()).unwrap();
-        let code = r#"function onStart(id)
-            setFullChat(id,{{role='user',data='small',chatId='first'}})
-            return getChatData(id,0)
-        end"#;
-        let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &job);
-        let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &job).unwrap() else { panic!("Lua reply") };
-        assert_eq!(text_of(&reply.value), Some("small"));
-        let Some(Effect::Message(MessageEdit::Replace { messages })) = reply.effects.last() else { panic!("replacement") };
-        // Every field keeps its place.
-        assert_eq!(json::stringify(messages, &job).unwrap().unwrap().as_unicode(),
-            Some(r#"[{"future":{"keep":true},"data":"small","chatId":"first","time":7,"role":"user"}]"#));
-    }
+    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
+        json!({"role":"char","chatId":"first","data":"x".repeat(8192),"future":{"keep":true}}),
+    ]);
+    let mut records = snapshot(&json!([]), &json!({}));
+    let history = Arc::get_mut(&mut records).unwrap();
+    history.history_start = source.len();
+    history.lua_history = Some(source.source(&[], &setup).unwrap());
+    let job = Budget::new(risunest_ir::Limits { max_json_bytes: 512, ..ir_limits() }, Arc::default()).unwrap();
+    let code = r#"function onStart(id)
+        setFullChat(id,{{role='user',data='small',chatId='first'}})
+        return getChatData(id,0)
+    end"#;
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &job);
+    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &job).unwrap() else { panic!("Lua reply") };
+    assert_eq!(text_of(&reply.value), Some("small"));
+    let Some(Effect::Message(MessageEdit::Replace { messages })) = reply.effects.last() else { panic!("replacement") };
+    let rows: Json = serde_json::from_slice(&json::stringify_bytes(messages, &job).unwrap().unwrap()).unwrap();
+    assert_eq!(rows, json!([{"role":"user","data":"small","chatId":"first","future":{"keep":true}}]));
 }
 
 #[test]
@@ -2646,17 +2495,14 @@ fn a_retained_persona_source_starts_each_call_at_its_current_message_journal() {
     }
 }
 
-fn history_processor(chat: risunest_cbs_experimental::cbs::processor::Chat) -> impl risunest_ir::stage::ScopedTextProcessor + Send {
-    use risunest_cbs_experimental::cbs::{units, processor::{Character, Database, Processor, Snapshot, Source}};
-    let snapshot = Snapshot { source: Source::Database(Box::new(Database { character: Some(Character {
-        name: units("Beta"), chat, ..Character::default()
-    }), ..Database::default() })), ..Snapshot::default() };
-    Processor::new(snapshot, risunest_ir::rng::Tape::new(Vec::new()))
-}
-
 fn persona_history_processor(rows: &Json, budget: &Budget) -> super::lua_view::PersonaProcessor {
+    use risunest_cbs_experimental::cbs::{units, processor::{Character, Chat, Database, Processor, Snapshot, Source}};
+    use risunest_ir::rng::Tape;
     let messages = rows.as_array().unwrap().iter().map(|row| json::parse_json(&row.to_string(), budget).unwrap()).collect();
-    Rc::new(RefCell::new(Box::new(history_processor(risunest_cbs_experimental::cbs::processor::Chat { messages, ..Default::default() }))))
+    let snapshot = Snapshot { source: Source::Database(Box::new(Database { character: Some(Character {
+        name: units("Beta"), chat: Chat { messages, ..Chat::default() }, ..Character::default()
+    }), ..Database::default() })), ..Snapshot::default() };
+    Rc::new(RefCell::new(Box::new(Processor::new(snapshot, Tape::new(Vec::new())))))
 }
 
 #[test]

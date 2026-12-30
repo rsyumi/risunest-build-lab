@@ -148,6 +148,9 @@ pub(super) enum HypaProgress { Summary(usize), Similarity(usize), Stored(i64) }
 
 pub(super) type HypaProgressSink = Arc<dyn Fn(Option<HypaProgress>) + Send + Sync>;
 
+#[cfg(test)]
+pub(super) type StageSummaries = fn(Vec<risunest_ir::stage::SubRequest>) -> Box<dyn risunest_ir::history::PreparedBatch>;
+
 // Raw navigator metadata captured once at native host initialization.
 #[derive(Clone)]
 pub(crate) struct OwnerHost {
@@ -168,6 +171,8 @@ pub(crate) struct OwnerHost {
     pub(super) openai_test_url: Option<String>,
     #[cfg(test)]
     pub(super) receive_wait: Option<Duration>,
+    #[cfg(test)]
+    pub(super) stage_summaries: Option<StageSummaries>,
 }
 
 impl OwnerHost {
@@ -234,7 +239,8 @@ impl OwnerHost {
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
             speech: None, regex_limits: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
-            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None, #[cfg(test)] receive_wait: None })
+            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None, #[cfg(test)] receive_wait: None,
+            #[cfg(test)] stage_summaries: None })
     }
 }
 

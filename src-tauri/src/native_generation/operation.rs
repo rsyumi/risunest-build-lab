@@ -159,18 +159,6 @@ impl StoredHistory {
         }
         self.lua_history.as_ref().ok_or(crate::persistent_store::StoreError::SnapshotReleased)?.id_at(absolute)
     }
-
-    /// The visible suffix may have new IDs, or no longer contain the original last reply.
-    pub(crate) fn unique_id(&self, absolute: usize) -> crate::persistent_store::StoreResult<Option<String>> {
-        let Some(id) = self.id_at(absolute)?.filter(|id| !id.is_empty()) else { return Ok(None) };
-        let resident = self.messages.iter().filter(|row| row["chatId"].as_str() == Some(id.as_str())).take(2).count();
-        if resident > 1 { return Ok(None); }
-        let prefix = match &self.lua_history {
-            Some(source) if self.visibility_floor() < self.offset() => source.occurrences(&id)?,
-            _ => 0,
-        };
-        Ok((resident + prefix == 1).then_some(id))
-    }
 }
 
 pub(crate) fn history_value(value: &Value, b: &Budget) -> Result<risunest_ir::Value, risunest_ir::Error> {

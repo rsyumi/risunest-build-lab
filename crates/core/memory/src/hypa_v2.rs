@@ -46,6 +46,11 @@ pub trait SummaryService {
     fn summarize_all(&mut self, _inputs: Vec<Text>, _budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         Err(invalid("summary-batch"))
     }
+    /// Like summarize_all, but renders each request into a bounded writer before yielding the batch.
+    fn summarize_staged(&mut self, _inputs: &mut dyn Iterator<Item = Result<Text, StageError>>,
+        _writer: Box<dyn risunest_ir::history::PreparedBatchWriter>, _budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        Err(invalid("summary-batch"))
+    }
     fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> { Err(invalid("summary-batch")) }
 }
 

@@ -15,7 +15,7 @@ import { loadPlugins, pluginV2, type RisuPlugin } from '../plugins/plugins.svelt
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
-import { captureNativeInputHost, runNativeInput, submitNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
+import { captureNativeInputHost, hasPendingNativeInput, runNativeInput, submitNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
 import type { CommandGeneration } from '../process/command'
 import { ConversationSessionInactiveError } from './activeConversationSession'
 import type { PersistentDataStore } from './persistentDataStore'
@@ -48,7 +48,8 @@ afterEach(() => {
 })
 beforeEach(() => { workingSetResidency.setEvictionAllowed(false) })
 
-async function inputRuntime() {
+async function inputRuntime(windowed = false) {
+    workingSetResidency.setEvictionAllowed(windowed)
     const initial = normalizeDatabaseDefaults({} as Database)
     initial.botPresets[0].id = 'preset'
     initial.characters = [
@@ -108,6 +109,37 @@ describe('runNativeInput', () => {
         expect(recordedAt).toEqual([before + 1])
         expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
         expect(backgroundErrors).toEqual([])
+    })
+
+    it('publishes the saved row with its resident neighbours on the first window notification', async () => {
+        const { store, runtime } = await inputRuntime(true)
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        const source = runtime.getActiveConversationViewportSource()!
+        await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
+        const visible: unknown[] = []
+        const unsubscribe = source.subscribe(() => {
+            const view = source.snapshot()
+            if (view.totalMessages === 3) visible.push([view.storeRevision, ...[0, 1, 2].map(index => view.rowAt(index)?.message.data)])
+        })
+        native.invoke.mockImplementation(async (_command, { request }) => {
+            const reply = await commitInput(store, request)
+            const stored = await store.readConversation(TARGET.characterId, TARGET.conversationId)
+            expect(visible).toEqual([])
+            return { ...reply, appended: { index: 2, message: stored!.value.message[2] } }
+        })
+        try {
+            await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
+            expect(visible[0]).toEqual([runtime.revision, 'm1 row', 'm2 row', 'hello User'])
+        } finally { unsubscribe() }
+    })
+
+    it('uses the input rules of the captured preset if the active one changed while waiting', async () => {
+        const { runtime } = await inputRuntime(true)
+        native.invoke.mockResolvedValue({ kind: 'unchanged', revision: runtime.revision })
+        const press = { ...SUBMIT, text: 'plain', effectivePresetId: 'before-switch', canAppend: () => true }
+        await expect(runNativeInput(runtime, press)).resolves.toEqual({ kind: 'stored' })
+        const [request] = requests()
+        expect([request.effectivePresetId, request.phase ?? 'whole']).toEqual(['before-switch', 'whole'])
     })
 
     it('asks again for a lost reply under the same request ID and adopts the one commit', async () => {
@@ -249,7 +281,7 @@ describe('runNativeInput with scripts that need the page', () => {
         native.scripts.mockResolvedValue({ kind: 'ended', text: '' })
         const send = generation(new AbortController().signal)
         await expect(runNativeInput(runtime, { ...SUBMIT, generation: send })).resolves.toEqual({ kind: 'stored' })
-        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', send]])
+        expect(native.scripts).toHaveBeenCalledExactlyOnceWith('hello {{user}}', send, SUBMIT.effectivePresetId)
         expect(requests().map(request => [request.phase, request.text])).toEqual([[undefined, 'hello {{user}}'], ['chained', '']])
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
     })
@@ -272,7 +304,7 @@ describe('runNativeInput with scripts that need the page', () => {
             .mockImplementation(async (_command, { request }) => commitInput(store, request))
         native.scripts.mockResolvedValue({ kind: 'ended', text: 'scripted' })
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-        expect(native.scripts).toHaveBeenCalledOnce()
+        expect(native.scripts).toHaveBeenCalledExactlyOnceWith(SUBMIT.text, undefined, SUBMIT.effectivePresetId)
         expect(requests().map(request => request.text)).toEqual(['hello {{user}}', 'scripted', 'scripted', 'scripted'])
     })
 
@@ -531,6 +563,46 @@ describe('runNativeInput with editinput plugin handlers', () => {
         expect(refusals).toBe(3)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(left === 'open' ? before : null)
         expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message).toHaveLength(2)
+    })
+
+    it.each(['trigger', 'chained', 'expired'] as const)('resolves a lost %s commit without repeating the handler or swallowing a later identical send', async lostPhase => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        const invoke = native.invoke.getMockImplementation()!
+        const seen: string[] = []
+        pluginV2.editinput.add(text => { seen.push(text); return text })
+        let lost: { id: string; reply: NativeInputReply } | undefined
+        let losing = true
+        native.invoke.mockImplementation(async (command, args) => {
+            const request = args.request as InputRequest | undefined
+            if (request?.phase !== (lostPhase === 'trigger' ? 'trigger' : 'chained')) return invoke(command, args)
+            const reply = request.requestId === lost?.id ? lost.reply : lostPhase === 'trigger'
+                ? await commitTrigger(store, request) : await commitInput(store, request)
+            if (losing) {
+                lost = { id: request.requestId, reply }
+                throw new Error('Synthetic lost acknowledgement')
+            }
+            if (lostPhase === 'expired' && request.requestId === lost?.id) {
+                return { kind: 'recovered', revision: request.expectedRevision + 1 }
+            }
+            return reply
+        })
+        const press = { ...withHandlers(1), draft: {} }
+        await expect(runNativeInput(runtime, press)).resolves.toMatchObject({ kind: 'ended', stored: false })
+        expect(hasPendingNativeInput(press.draft)).toBe(true)
+        losing = false
+        await runtime.retryCommittedWorkingSetRefresh()
+        const retry = withHandlers(0, { draft: press.draft, effectivePresetId: 'different' })
+        await expect(runNativeInput(runtime, retry)).resolves.toEqual({ kind: 'stored' })
+        expect(hasPendingNativeInput(press.draft)).toBe(false)
+        expect(seen).toEqual([SUBMIT.text])
+        expect(inputRequests().at(-1)).toMatchObject({ effectivePresetId: press.effectivePresetId, host: { plugins: { editInput: 1 } } })
+        const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message.map(message => message.data)
+        const before = ['m1 row', lostPhase === 'trigger' ? 'Edited.' : 'm2 row']
+        expect(await stored()).toEqual([...before, 'hello User'])
+        await expect(runNativeInput(runtime, press)).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([SUBMIT.text, SUBMIT.text])
+        expect(await stored()).toEqual([...before, 'hello User', 'hello User'])
     })
 
     it('keeps empty Lua text and reports the listener error before plugins without a trigger commit', async () => {
