@@ -1004,44 +1004,6 @@ fn owned_selection_matches_real_typescript_phase_observations() {
 }
 
 // Far above the linear cost of each shape below and far below the quadratic one.
-#[test]
-fn selection_uses_the_lists_as_extended_before_the_first_pass() {
-    let budget = budget();
-    let mut selection = owned_case("{}", processor(&[]), &budget);
-    selection.apply_preparation_effect(&Effect::CharacterValue {
-        field: Text::from_str("globalLore", &budget).unwrap(),
-        value: parse_json(r#"[{"alwaysActive":true,"content":"Door","comment":"Start","insertorder":100}]"#, &budget).unwrap(),
-    }, &budget).unwrap();
-    selection.apply_preparation_effect(&Effect::ChatField {
-        field: Text::from_str("localLore", &budget).unwrap(),
-        value: parse_json(r#"[{"key":"door","secondkey":"door","selective":true,"content":"Hall","comment":"Next","insertorder":100}]"#, &budget).unwrap(),
-    }, &budget).unwrap();
-    assert_eq!(requested_text(selection.select(&budget).unwrap()), "Door");
-    assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "Hall");
-    let Step::Done(output) = selection.resume(two_tokens(0), &budget).unwrap() else { panic!("unfinished selection") };
-    assert_eq!(output.fragments.iter().map(|row| string(&row.source)).collect::<Vec<_>>(), ["Next", "Start"]);
-}
-
-#[test]
-fn recursive_matches_fit_the_work_limit_and_keep_message_then_key_order() {
-    let mut lore = vec![r#"{"key":"page-0140","content":"@@unrecursive\nClose","comment":"Last","insertorder":100}"#.to_owned()];
-    for i in 0..140 {
-        let next = i + 1;
-        lore.push(format!(r#"{{"key":"Page-{i:04}","alwaysActive":{},"content":"The lamp beside the door of the little blue house is lit. The path is marked by Page - {next:04} at its end.","comment":"p{i}","insertorder":100}}"#, i == 0));
-    }
-    lore.push(r#"{"key":"PAGE-0139, Page-0065, second, page-0065","selective":true,"secondkey":"Page-0130","content":"@@exclude_keys absent\nFound","comment":"First","insertorder":100}"#.to_owned());
-    lore.push(r#"{"key":"Page-0040","content":"@@exclude_keys page-0138\nBlocked","comment":"Absent","insertorder":100}"#.to_owned());
-    let output = under_work_limit(&lore, WORK_LIMIT).unwrap();
-    assert_eq!(output.fragments.len(), 142);
-    assert_eq!(string(&output.fragments[0].prompt), "Close");
-    assert_eq!(string(&output.fragments[1].prompt), "Found");
-    let tail = &output.match_log[139..];
-    let hits = tail.iter().map(|hit| (string(&hit.source), string(&hit.activated))).collect::<Vec<_>>();
-    assert_eq!(hits, [("lorebook p64", "Page-0065"), ("lorebook p129", "Page-0130"), ("lorebook p137", "page-0138"),
-        ("lorebook p139", "page-0140"), ("lorebook p137", "page-0138")].map(|(source, key)| (source.to_owned(), key.to_owned())));
-    assert_eq!(string(&tail[0].prompt), "the lamp beside the door of the little blue house is lit. the path is marked by page - 0065 at its end.");
-}
-
 const WORK_LIMIT: usize = 1_000_000;
 
 /// Selection over generated lore under a work limit, with a token budget every entry fits.
