@@ -48,8 +48,7 @@ afterEach(() => {
 })
 beforeEach(() => { workingSetResidency.setEvictionAllowed(false) })
 
-async function inputRuntime(windowed = false) {
-    workingSetResidency.setEvictionAllowed(windowed)
+async function inputRuntime() {
     const initial = normalizeDatabaseDefaults({} as Database)
     initial.botPresets[0].id = 'preset'
     initial.characters = [
@@ -109,37 +108,6 @@ describe('runNativeInput', () => {
         expect(recordedAt).toEqual([before + 1])
         expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
         expect(backgroundErrors).toEqual([])
-    })
-
-    it('publishes the saved row with its resident neighbours on the first window notification', async () => {
-        const { store, runtime } = await inputRuntime(true)
-        expect(runtime.getSelectedConversationMode()).toBe('windowed')
-        const source = runtime.getActiveConversationViewportSource()!
-        await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
-        const visible: unknown[] = []
-        const unsubscribe = source.subscribe(() => {
-            const view = source.snapshot()
-            if (view.totalMessages === 3) visible.push([view.storeRevision, ...[0, 1, 2].map(index => view.rowAt(index)?.message.data)])
-        })
-        native.invoke.mockImplementation(async (_command, { request }) => {
-            const reply = await commitInput(store, request)
-            const stored = await store.readConversation(TARGET.characterId, TARGET.conversationId)
-            expect(visible).toEqual([])
-            return { ...reply, appended: { index: 2, message: stored!.value.message[2] } }
-        })
-        try {
-            await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-            expect(visible[0]).toEqual([runtime.revision, 'm1 row', 'm2 row', 'hello User'])
-        } finally { unsubscribe() }
-    })
-
-    it('uses the input rules of the captured preset if the active one changed while waiting', async () => {
-        const { runtime } = await inputRuntime(true)
-        native.invoke.mockResolvedValue({ kind: 'unchanged', revision: runtime.revision })
-        const press = { ...SUBMIT, text: 'plain', effectivePresetId: 'before-switch', canAppend: () => true }
-        await expect(runNativeInput(runtime, press)).resolves.toEqual({ kind: 'stored' })
-        const [request] = requests()
-        expect([request.effectivePresetId, request.phase ?? 'whole']).toEqual(['before-switch', 'whole'])
     })
 
     it('asks again for a lost reply under the same request ID and adopts the one commit', async () => {
@@ -563,37 +531,6 @@ describe('runNativeInput with editinput plugin handlers', () => {
         expect(refusals).toBe(3)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(left === 'open' ? before : null)
         expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message).toHaveLength(2)
-    })
-
-    it('resolves a lost final commit on retry without repeating the handler or swallowing a later identical send', async () => {
-        const { store, runtime } = await inputRuntime()
-        handlersNative(store)
-        const invoke = native.invoke.getMockImplementation()!
-        const seen: string[] = []
-        pluginV2.editinput.add(text => { seen.push(text); return text })
-        let lost: { id: string; reply: NativeInputReply } | undefined
-        let losing = true
-        native.invoke.mockImplementation(async (command, args) => {
-            const request = args.request as InputRequest | undefined
-            if (request?.phase !== 'chained') return invoke(command, args)
-            const reply = request.requestId === lost?.id ? lost.reply : await commitInput(store, request)
-            if (losing) {
-                lost = { id: request.requestId, reply }
-                throw new Error('Synthetic lost acknowledgement')
-            }
-            return reply
-        })
-        const press = { ...withHandlers(1), draft: {} }
-        await expect(runNativeInput(runtime, press)).resolves.toMatchObject({ kind: 'ended', stored: false })
-        losing = false
-        await runtime.retryCommittedWorkingSetRefresh()
-        await expect(runNativeInput(runtime, press)).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([SUBMIT.text])
-        const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.message.map(message => message.data)
-        expect(await stored()).toEqual(['m1 row', 'm2 row', 'hello User'])
-        await expect(runNativeInput(runtime, press)).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([SUBMIT.text, SUBMIT.text])
-        expect(await stored()).toEqual(['m1 row', 'm2 row', 'hello User', 'hello User'])
     })
 
     it('keeps empty Lua text and reports the listener error before plugins without a trigger commit', async () => {

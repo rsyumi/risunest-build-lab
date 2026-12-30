@@ -450,27 +450,19 @@
         try {
             const useInputWindow = !submittedInput.startsWith('/') && historyLimitApplies()
             const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
-            let canAppend: ((revision: number) => boolean) | undefined
             if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
                 (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
                 const target = persistentRuntime.captureSelectedConversationTarget()
                 const nativeRoute = target && submittedInput !== '' && (!continueResponse || useInputWindow) &&
                     await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continueResponse, historyLimit: true }, selectedChat) === 'native'
                 if (generation.signal.aborted || (target && !isSelectedConversationTarget(target))) return
-                const noInputRules = () => !pluginV2.editinput?.size &&
-                    ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
-                        .some((script) => script.type === 'editinput')
-                const noInputTriggers = () => ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
+                // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
+                const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
                     .some(trigger => trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
-                const native = nativeInputAvailable()
-                if (native && target && nativeRoute) {
-                    // Check the saved revision after waiting for other writes. Lua can handle input on any trigger.
-                    canAppend = revision => isSelectedConversationTarget(target) &&
-                        persistentRuntime.captureSelectedConversationAuthority()?.storeRevision === revision &&
-                        noInputRules() && noInputTriggers()
-                }
-                const authority = target && (!native || submittedInput === '') && (nativeRoute && noInputTriggers() ||
-                    !useInputWindow && getSelectedBoundedGenerationFallbackReason() === null) && noInputRules() &&
+                const authority = target && (nativeAppend || (!useInputWindow && getSelectedBoundedGenerationFallbackReason() === null)) &&
+                    !pluginV2.editinput?.size &&
+                    ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
+                        .some((script) => script.type === 'editinput') &&
                     persistentRuntime.captureSelectedConversationAuthority()
                 if (target && authority) {
                     if (submittedInput !== '') {
@@ -500,10 +492,9 @@
             }
             const inputTarget = nativeInputAvailable() ? persistentRuntime.captureSelectedConversationTarget() : null
             const nativeInputText = submittedInput + submittedFiles.map((file) => `{{inlayed::${file}}}`).join('')
-            const blankContinue = nativeInputText === '' && continueResponse && useInputWindow
-            const nativeInput = inputTarget && currentCharacter && (!blankContinue || DBState.db.useSayNothing)
+            // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
+            const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
                 ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow,
-                    ...(canAppend && { canAppend }), ...(blankContinue && { blankContinue }),
                     generation: appGeneration, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
                 : null
             if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
