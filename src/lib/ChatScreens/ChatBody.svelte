@@ -766,12 +766,8 @@
         if (externalSignal?.aborted) abort()
         else externalSignal?.addEventListener('abort', abort, { once: true })
         const reads = displayRow ? new DisplayReadRecord() : undefined
-        if (reads) {
-            // The page records reads as it goes. The core only reports them with the result.
-            const pending = parserProjection?.context.parserContext.displayHistory ? new DisplayReadRecord() : reads
-            if (pending !== reads) pending.markUntracked()
-            displayRow.track('body-pending', pending)
-        }
+        // The pending parse counts until it is shown, so a change it already read refreshes it.
+        if (reads) displayRow.track('body-pending', reads)
         const job:ChatBodyParseJob = {
             controller,
             removeExternalAbortListener: () => externalSignal?.removeEventListener('abort', abort),
@@ -897,10 +893,7 @@
             }
             displayedParseJob = job
             displayedHtml = html
-            if (job.reads) {
-                displayRow?.track('body', job.reads)
-                displayRow?.track('body-pending', job.reads)
-            }
+            if (job.reads) displayRow?.track('body', job.reads)
             pendingPreview = null
             await domSettled()
             if (previousDisplay !== job) disposeParseJob(previousDisplay)
