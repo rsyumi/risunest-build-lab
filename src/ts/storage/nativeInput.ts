@@ -19,7 +19,7 @@ import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
 import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice, type NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
-import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
+import { runNativeScriptCommand, type NativeScriptCommitted, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 import { isStoreBusy, onceStoreFree } from './storeBusy'
 
@@ -38,7 +38,7 @@ export type NativeInputReply = {
     readonly luaInputNotice?: NativeLuaNotice
     readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
-    | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
+    | NativeScriptCommitted & { readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[]
         /** A limit stopped an `editinput` rule, and the row went on without it. */
         readonly regexTimeoutNotice?: boolean }
@@ -64,6 +64,8 @@ export interface NativeInputSubmit {
     /** The send's history window; null reads the whole conversation. */
     readonly historyWindow: { readonly multiplier: number } | null
     readonly host: NativeInputHost
+    /** Rechecks a plain composer's window and rules immediately before issuing its first request. */
+    readonly canAppend?: (revision: number) => boolean
     /** The send this input belongs to. Its Stop withdraws a plugin handler call no handler has received yet. */
     readonly generation?: CommandGeneration
     /** Whether the send stopped or left the conversation during the input stage. */
@@ -174,7 +176,15 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
         let result
         try {
             result = await onceStoreFree(() => runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
-                if (phase === 'trigger' && stopped(submit)) return { kind: 'cancelled', emotions: [] }
+                if ((!phase || phase === 'trigger') && stopped(submit)) return { kind: 'cancelled', emotions: [] }
+                let append = false
+                if (!phase && submit.canAppend) {
+                    const editInput = pluginV2.editinput.size
+                    if (editInput) {
+                        submit = { ...submit, host: { ...submit.host, plugins: { ...submit.host.plugins, editInput } } }
+                        phase = 'trigger'
+                    } else append = submit.canAppend(call.expectedRevision)
+                }
                 if (phase === 'chained' && stopped(submit)) phase = 'stopped'
                 expectedRevision = call.expectedRevision
                 authorityEpoch = call.authorityEpoch
@@ -182,7 +192,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                     requestId: crypto.randomUUID(), characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
                     effectivePresetId: submit.effectivePresetId, text, historyWindow: submit.historyWindow,
-                    host: submit.host, ...(phase && { phase }),
+                    host: submit.host, ...(append ? { phase: 'append' } : phase && { phase }),
                 }
                 const ask = () => invoke<NativeInputReply>(COMMAND, { request })
                 try {
@@ -344,7 +354,7 @@ export function nativeInputAvailable(): boolean {
  * and the TypeScript stage runs. Text that starts with `/` comes here once no command has taken it.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
-    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'generation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
+    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'generation' | 'stopped' | 'canAppend'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
     await waitForPluginStart(submit.generation?.signal)
     if (submit.generation?.signal.aborted || submit.stopped?.()) return ended(null)
