@@ -987,3 +987,52 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
     });
 }
+
+// Throwaway probe of the review: ordered rows with a display listener, on the base and on the change.
+#[test]
+fn review_probe_display() {
+    on_stack(|| {
+        let mut out = String::new();
+        let text = json!("Hi.");
+        for (name, count, bytes, code) in [
+            ("small chat", 5usize, 10usize, "return value .. '!'"),
+            ("400 x 2 KB", 400, 2000, "return value .. '!'"),
+            ("400 x 2 KB, reads getChat", 400, 2000, "local r = getChat(id, -1) return value .. '!'"),
+            ("400 x 2 KB, reads getFullChat", 400, 2000, "local r = getFullChat(id) return value .. '!'"),
+        ] {
+            let messages: Vec<Value> = (0..count).map(|i| json!({"role":if i % 2 == 0 {"user"} else {"char"}, "data":format!("{i} {}", "word ".repeat(bytes / 5)), "chatId":format!("m{i}"), "time":i})).collect();
+            let mut page = Page::open(&json!({"index":1, "text":"Hi.", "messages":messages, "lua":[listen(code)]}));
+            for gap in [0u64, 60] {
+                let (mut shows, mut lists) = (Vec::new(), Vec::new());
+                for round in 0..14 {
+                    let list = Instant::now();
+                    for index in [1, 3, 1, 3, 1, 3, 1, 3, 1, 3] {
+                        let start = Instant::now();
+                        let shown = page.show(index, &text);
+                        assert_eq!(shown.value["text"], "Hi.!");
+                        if round >= 2 { shows.push(start.elapsed().as_secs_f64() * 1e3); }
+                        if gap > 0 { std::thread::sleep(Duration::from_millis(gap)); }
+                    }
+                    if round >= 2 { lists.push(list.elapsed().as_secs_f64() * 1e3); }
+                }
+                shows.sort_by(f64::total_cmp); lists.sort_by(f64::total_cmp);
+                out += &format!("{name}\tgap {gap}\trow {:.3} p95 {:.3} min {:.3}\tten rows {:.3}\n", shows[shows.len() / 2], shows[shows.len() * 95 / 100], shows[0], lists[lists.len() / 2]);
+            }
+            let revision = page.revision;
+            let mut store = page.store.lock().unwrap();
+            let (mut opened, mut closed) = (Vec::new(), Vec::new());
+            for _ in 0..60 {
+                let start = Instant::now();
+                let lease = store.acquire_revision(revision).unwrap().lease;
+                opened.push(start.elapsed().as_secs_f64() * 1e3);
+                let start = Instant::now();
+                store.release_revision(&lease).unwrap();
+                closed.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            opened.sort_by(f64::total_cmp); closed.sort_by(f64::total_cmp);
+            out += &format!("{name}\tacquire {:.3} release {:.3}\n", opened[30], closed[30]);
+        }
+        let dir = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap_or_else(|_| ".".into()));
+        std::fs::write(dir.join(format!("{}-display.tsv", std::env::var("PROBE_NAME").unwrap_or_else(|_| "x".into()))), out).unwrap();
+    });
+}

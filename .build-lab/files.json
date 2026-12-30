@@ -16749,8 +16749,8 @@
     {
       "path": "src-tauri/src/native_script/lua_edit_tests.rs",
       "mode": "100644",
-      "bytes": 165715,
-      "sha256": "4ad1e7ee695efde8809455d19f77663102c4ba4e220d6f560887a78d0d1997b6"
+      "bytes": 187129,
+      "sha256": "1f469abdf81390121ca956193b26c5c5181637cb5951b06484e8f761cf1bb262"
     },
     {
       "path": "src-tauri/src/native_script/lua_model_call.rs",
@@ -18021,8 +18021,8 @@
     {
       "path": "src-tauri/src/render_display_listeners_tests.rs",
       "mode": "100644",
-      "bytes": 60980,
-      "sha256": "cee7f2e6ce8705080469b0c899b89e5fd5b2997438d169f152a707a160e5ebaf"
+      "bytes": 63948,
+      "sha256": "0c60d5bae8ac42e2f8356b47edeb7c13238f9329aed4b3740976df3ddd8ee330"
     },
     {
       "path": "src-tauri/src/render_display_records.rs",
@@ -37182,6 +37182,20 @@
       "bytes": 72748,
       "sha256": "560e916a03898b8b595af6a5909c9cab79abe0879ac147f940bc7de280f764e0",
       "reason": "explanatory-document"
+    },
+    {
+      "path": "probe/base.patch",
+      "mode": "100644",
+      "bytes": 206886,
+      "sha256": "0979eb55b1aa74d8a23fffab655693282a3cab8dbe81592774bb63b14a442357",
+      "reason": "outside-build-inputs"
+    },
+    {
+      "path": "probe/run.sh",
+      "mode": "100644",
+      "bytes": 1414,
+      "sha256": "c67cf3e066959e202bcb651fa171be342150e82acfd068ab86b627a367b8c7b7",
+      "reason": "outside-build-inputs"
     },
     {
       "path": "release-notes/app/1.0.0.md",
