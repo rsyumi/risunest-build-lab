@@ -41,6 +41,13 @@ pub(crate) struct Waited {
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
 
+const UNREAD_MESSAGES: &str = "unread-messages";
+
+impl Waited {
+    /// Whether a wait found other messages and could not read them.
+    pub(crate) fn left_unread(error: &StoreError) -> bool { *error == invalid(UNREAD_MESSAGES) }
+}
+
 /// The revisions before and after a waiting send stored what it wrote, equal when the store held that already.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KeptWrites { pub before: i64, pub after: i64 }
@@ -119,14 +126,15 @@ impl PersistentStore {
             let mut field = |name| history.conversation.as_object_mut().and_then(|fields| fields.remove(name));
             let mut waited = Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"),
                 globals: [globals, field("GLGlobalVariables")], note: [field("note"), field("authorNotePreset")], note_presets, records, messages: None };
-            if let Some(WaitedMessages::Follow { explicit, paged, whole, known, reply }) = messages {
-                if foreign && known.as_ref() != Some(&read) {
+            if let Some(WaitedMessages::Follow { explicit, paged, whole, known, reply }) = messages.filter(|_| foreign) {
+                let same = known.as_ref() == Some(&read);
+                let follow = || -> StoreResult<_> {
                     let reply_at = match reply {
                         Some(id) => {
-                            let Some(index) = reroll::output_position(store.read_view(lease)?.0, target, id)? else { return Ok(Some(waited)) };
+                            let Some(index) = reroll::output_position(store.read_view(lease)?.0, target, id)? else { return Ok(None) };
                             let index = usize::try_from(index).map_err(|_| invalid("history-gap"))?;
                             if index >= end { return Err(invalid("history-gap")); }
-                            if explicit.is_some_and(|window| index < window.start) { return Ok(Some(waited)); }
+                            if explicit.is_some_and(|window| index < window.start) { return Ok(None); }
                             Some(index)
                         }
                         None => None,
@@ -148,7 +156,10 @@ impl PersistentStore {
                     }
                     if history.total() != end { return Err(invalid("history-gap")); }
                     store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, lease, explicit.is_some())?;
-                    waited.messages = Some((read, history, reply_at));
+                    Ok(Some((read, history, reply_at)))
+                };
+                if !same {
+                    waited.messages = follow().map_err(|error| if past_history_limit(&error) || error.is_busy() { error } else { invalid(UNREAD_MESSAGES) })?;
                 }
             }
             Ok(Some(waited))

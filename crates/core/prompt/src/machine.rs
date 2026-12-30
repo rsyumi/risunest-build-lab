@@ -915,7 +915,9 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let trigger = ctx.trigger(start_trigger()).await?;
     tokens += f64::from(trigger.tokens);
     if trigger.stop_sending { return Ok(failed(ctx, PromptFailure::StopSending)); }
-    if greeting_outside_window && loaded_messages_removed(ctx, conversation, history_offset)? {
+    // Once a wait of the trigger read the chat again, only an explicit window still leaves messages out.
+    let windowed = input.history_start.is_some_and(|start| ctx.history.as_ref().is_none_or(|history| history.floor() >= start));
+    if greeting_outside_window && (!windowed || loaded_messages_removed(ctx, conversation, history_offset)?) {
         // Nothing stands in for the greeting any more. Its own scripts can write the character and the messages, so both
         // are read again below.
         let budget = ctx.budget();
@@ -951,7 +953,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let mut selected_memos = OwnedVec::new(&budget)?;
     let mut raw_memos = OwnedVec::new(&budget)?;
     let history_start_index = chats.len();
-    if source.is_none() || input.history_start.is_some() { paging = None; }
+    if source.is_none() || windowed { paging = None; }
     let memory = notes::uses_memory(&db, character, &budget)?;
     let mut keep_from = 0;
     let mut counted_rows = OwnedVec::new(&budget)?;
@@ -981,7 +983,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     drop(stored_history);
     let budget = ctx.budget();
     let history = history::ScriptHistory { source: source.as_ref(), conversation, character, adopted: adopted.as_ref(),
-        offset: history_offset, ordinal_start: (!explicit_window).then(|| covered.unwrap_or_default()),
+        offset: history_offset, ordinal_start: (!explicit_window || !windowed).then(|| covered.unwrap_or_default()),
         effects_start: ctx.effects.len(), keep_from };
     if let Some(page) = &mut paging {
         // Examples, marker and greeting are still the trailing entries. Move them into prompt order
@@ -2293,12 +2295,17 @@ pub(crate) mod tests {
     }
 
     fn drive_machine(machine: &mut PromptMachine, budget: &Budget, mut reply: impl FnMut(HostRequest) -> HostReply) -> Result<PromptOutcome, StageError> {
+        drive_waiting(machine, budget, |_, request| reply(request))
+    }
+
+    fn drive_waiting(machine: &mut PromptMachine, budget: &Budget, mut reply: impl FnMut(&mut PromptMachine, HostRequest) -> HostReply)
+        -> Result<PromptOutcome, StageError> {
         let mut step = machine.start(budget)?;
         loop {
             step = match step {
                 Step::Done(outcome) => return Ok(outcome),
                 Step::NeedsHost(HostRequest::PluginTokenizer { .. }) => machine.resume(HostReply::Tokens(vec![0.0]), budget)?,
-                Step::NeedsHost(request) => machine.resume(reply(request), budget)?,
+                Step::NeedsHost(request) => { let reply = reply(machine, request); machine.resume(reply, budget)? }
             };
         }
     }
@@ -2846,16 +2853,18 @@ pub(crate) mod tests {
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
     }
 
-    /// A start trigger that makes these changes.
-    struct Changes(Vec<Effect>);
+    /// A start trigger that makes these changes, after a wait if it `waits`.
+    struct Changes { effects: Vec<Effect>, waits: bool }
     impl TriggerRunner for Changes {
         fn run(&mut self, _: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
+            if self.waits { Ok(Step::NeedsHost(HostRequest::Wait { milliseconds: 1 })) } else { self.resume(HostReply::Cancelled, budget) }
+        }
+        fn resume(&mut self, _: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
             let empty = || Text::from_str("", budget);
             Ok(Step::Done(TriggerOutput { system_prompt_start: empty()?, system_prompt_history_end: empty()?, system_prompt_end: empty()?,
-                effects: std::mem::take(&mut self.0), tokens: 2, stop_sending: false, send_ai_prompt: false, display: None, temp_vars: None,
+                effects: std::mem::take(&mut self.effects), tokens: 2, stop_sending: false, send_ai_prompt: false, display: None, temp_vars: None,
                 current_trigger_id: None }))
         }
-        fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<TriggerOutput>, StageError> { Err(invalid("resume")) }
     }
 
     /// A memory whose summary covers the messages up to the one with the ID `c`, and that stores the tokens left. `rest`
@@ -2948,14 +2957,16 @@ pub(crate) mod tests {
             ("a variable of the start trigger", r#"{"role":"user","data":"First.","chatId":"a"},{"role":"char","data":"Second row.","chatId":"b"},
                 {"role":"user","data":"Third.","chatId":"c"},"#, "[]", |b| vec![
                     Effect::ChatVariable { name: Text::from_str("mood", b).unwrap(), value: Value::Text(Text::from_str("calm", b).unwrap()) }], true),
-            ("scripts", r#"{"role":"user","data":"First.","chatId":"a"},{"role":"char","data":"Second row.","chatId":"b"},
+            ("scripts", r#"{"role":"user","data":"Off.","chatId":"o","disabled":true},{"role":"user","data":"First.","chatId":"a"},
+                {"role":"char","data":"Second row.","chatId":"b"},
                 {"role":"user","data":"Third.","chatId":"c"},"#, r#"[{"type":"editprocess","in":"Third.","out":"@@repeat_back end"},
                 {"type":"editprocess","in":"First","out":"{{setvar::seen::{{chatindex}}}}First"}]"#, nothing, false),
         ];
         for (name, old, scripts, edits, may_skip) in cases {
             let rows = format!("[{old}{recent}]");
-            // `paged` is the source of the paged route: the bare rows, or the rows with an index.
-            let send = |max_context: usize, memory: bool, paged: Option<bool>| {
+            // `paged` is the source of the paged route: the bare rows, or the rows with an index. A send that `waited` began
+            // with the rows from there, and reads that source once its start trigger has waited.
+            let send = |max_context: usize, memory: bool, paged: Option<bool>, waited: Option<usize>| {
                 let b = &budget;
                 let mut replay = replay_base(&expected, b, |character, conversation, b| {
                     set(character, "customscript", scripts, b);
@@ -2967,22 +2978,34 @@ pub(crate) mod tests {
                 let preset = replay.input.preset.as_mut().unwrap();
                 set(preset, "promptSettings", r#"{"maxThoughtTagDepth":12}"#, b);
                 set(preset, "maxContext", &max_context.to_string(), b);
+                let stored = copy(at(&replay.input.conversation, "message", b), b).unwrap();
+                replay.input.history_start = waited;
+                if let Some(start) = waited {
+                    let rows = stored.array().unwrap()[start..].iter().map(|row| stringify(row, b)).collect::<Vec<_>>().join(",");
+                    set(&mut replay.input.conversation, "message", &format!("[{rows}]"), b);
+                }
                 let (text, runner) = window_scripts(&replay.input, b);
                 (replay.stages.text, replay.stages.scripts) = (Box::new(text), runner);
-                (replay.stages.tokens, replay.stages.triggers) = (Box::new(Characters), Box::new(Changes(edits(b))));
-                let stored = copy(at(&replay.input.conversation, "message", b), b).unwrap();
+                (replay.stages.tokens, replay.stages.triggers) = (Box::new(Characters), Box::new(Changes { effects: edits(b), waits: waited.is_some() }));
                 let rest = stored.array().unwrap().iter().position(|row| is_text(get(row, "chatId", b), "c")).map(|at| at + 1);
                 let (asked, read) = (Arc::new(AtomicBool::new(false)), Arc::<Mutex<Vec<usize>>>::default());
                 replay.stages.memory = Box::new(Covering { rest, asked: asked.clone(), selected: false });
-                if let Some(indexed) = paged {
+                let mut source = paged.map(|indexed| {
                     let rows = risunest_records::history::stored(stored, 0);
-                    replay.input.history = Some(if indexed { Arc::new(Indexed { rows, read: read.clone() }) } else { rows });
+                    if indexed { Arc::new(Indexed { rows, read: read.clone() }) as HistoryRef } else { rows }
+                });
+                if paged.is_some() && waited.is_none() {
+                    replay.input.history = source.take();
                     set(&mut replay.input.conversation, "message", "[]", b);
                 }
                 let mut machine = PromptMachine::new(replay.input, replay.stages);
                 if paged.is_some() { machine = machine.with_prepared_history(Box::<Rows>::default(), true, scripts == "[]"); }
                 let mut requests = Vec::new();
-                let outcome = drive_machine(&mut machine, b, |request| {
+                let outcome = drive_waiting(&mut machine, b, |machine, request| {
+                    if let HostRequest::Wait { .. } = request {
+                        machine.observe(false, vec![Effect::ObservedHistory { source: source.take().unwrap() }]);
+                        return HostReply::Value(Value::Undefined);
+                    }
                     let HostRequest::Inlay(InlayRead::Inlay { id }) = request else { panic!("{request:?}") };
                     requests.push(string(&Value::Text(id)));
                     HostReply::Inlay(InlayAnswer::Missing)
@@ -2992,19 +3015,21 @@ pub(crate) mod tests {
             };
             let mut lengths = std::collections::BTreeSet::new();
             for max_context in (150..620).step_by(10) {
-                let (complete, ..) = send(max_context, false, None);
+                let (complete, ..) = send(max_context, false, None, None);
                 lengths.insert(complete.0.matches("\"role\"").count());
-                assert_eq!(send(max_context, false, Some(false)).0, complete, "{name}, {max_context}");
-                let (indexed, _, first) = send(max_context, false, Some(true));
-                assert_eq!(indexed, complete, "{name}, {max_context}, indexed");
-                if name == "plain rows" && !complete.0.contains("Third.") { assert!(first > Some(0), "{max_context}"); }
+                assert_eq!(send(max_context, false, Some(false), None).0, complete, "{name}, {max_context}");
+                for waited in [None, Some(3)].into_iter().take(if matches!(name, "plain rows" | "scripts") { 2 } else { 1 }) {
+                    let (indexed, _, first) = send(max_context, false, Some(true), waited);
+                    assert_eq!(indexed, complete, "{name}, {max_context}, indexed, {waited:?}");
+                    if name == "plain rows" && !complete.0.contains("Third.") { assert!(first > Some(0), "{max_context}, {waited:?}"); }
+                }
             }
             // From no message that fits up to every one.
             assert!(lengths.len() > 5 && lengths.first() == Some(&0), "{name}: {lengths:?}");
-            let (complete, ..) = send(4000, true, None);
+            let (complete, ..) = send(4000, true, None, None);
             assert!(complete.0.contains("Summary."), "{name}: {complete:?}");
             for indexed in [false, true] {
-                let (paged, asked, first) = send(4000, true, Some(indexed));
+                let (paged, asked, first) = send(4000, true, Some(indexed), None);
                 assert_eq!(paged, complete, "{name}, memory, indexed {indexed}");
                 assert_eq!(asked, may_skip, "{name}");
                 if name == "plain rows" && indexed { assert_eq!(first, Some(3)); }

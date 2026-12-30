@@ -585,15 +585,15 @@ pub(super) fn changed(stored: &[Value], rows: &[Value]) -> Option<(Range<usize>,
 
 // Retain the representable prefix if a later completed effect cannot be stored by this route. Every chat variable is
 // stored as TS's next save stores it (`stored`), whether a trigger, CBS, lore or Lua wrote it.
-pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[Effect])
+pub(crate) fn preparation_variables<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
-    converted(snapshot, effects)
+    converted(snapshot, effects, None, None)
 }
 
 pub(crate) fn preparation_variables_with_view(snapshot: &PreparationSnapshot, effects: &[Effect], b: &Budget,
     view: Option<&mut Option<risunest_ir::history::HistoryRef>>) -> (PreparedVariablePlan, Result<(), PreparationError>) {
-    converted_inner(snapshot, effects, Some(b), view)
+    converted(snapshot, effects, Some(b), view)
 }
 
 /// The value of `unit` in the records the stage read. The persona is the selected one.
@@ -606,13 +606,7 @@ pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUn
     }
 }
 
-pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
-    -> (PreparedVariablePlan, Result<(), PreparationError>)
-{
-    converted_inner(snapshot, effects, None, None)
-}
-
-fn converted_inner<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>,
+fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>,
     budget: Option<&Budget>, view: Option<&mut Option<risunest_ir::history::HistoryRef>>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
@@ -896,8 +890,6 @@ impl Slots {
     }
 }
 
-fn invalid_history() -> PreparationError { PreparationError::Invalid("effect.message".into()) }
-
 /// Whether the reply's edits reach past the text of the stored messages.
 pub(super) fn edits_rows(effects: &[ResponseEffect]) -> bool {
     effects.iter().any(|effect| matches!(effect, ResponseEffect::Conversation(Effect::Message(edit)) if !matches!(edit, MessageEdit::SetData { .. })))
@@ -971,10 +963,10 @@ impl SavedResponse {
         let index = self.offset + index;
         match &self.history {
             Some((source, budget)) => {
-                let row = source.read(index, risunest_ir::history::Projection::Full, budget).map_err(|_| invalid_history())?;
-                stored(&row).ok_or_else(invalid_history)
+                let row = source.read(index, risunest_ir::history::Projection::Full, budget).map_err(|_| invalid_message())?;
+                stored(&row).ok_or_else(invalid_message)
             }
-            None => snapshot.history.stored_row(index).map_err(|_| invalid_history()),
+            None => snapshot.history.stored_row(index).map_err(|_| invalid_message()),
         }
     }
 
@@ -982,10 +974,10 @@ impl SavedResponse {
         let index = self.offset + index;
         match &self.history {
             Some((source, budget)) => {
-                let id = source.read(index, risunest_ir::history::Projection::Field("chatId"), budget).map_err(|_| invalid_history())?;
+                let id = source.read(index, risunest_ir::history::Projection::Field("chatId"), budget).map_err(|_| invalid_message())?;
                 Ok(match id { Ir::Text(text) => Some(saved_text(&text)), _ => None })
             }
-            None => snapshot.history.id_at(index).map_err(|_| invalid_history()),
+            None => snapshot.history.id_at(index).map_err(|_| invalid_message()),
         }
     }
 
@@ -1110,7 +1102,7 @@ impl SavedResponse {
             }
         }
 
-        let (mut plan, result) = converted(snapshot, writes);
+        let (mut plan, result) = preparation_variables(snapshot, writes);
         result?;
         if let Some(value) = note {
             let original = self.note.clone().unwrap_or_else(|| snapshot.history.conversation.get("note").cloned());
@@ -1163,7 +1155,7 @@ impl SavedResponse {
     pub(super) fn moves(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<Option<ReplyEdits>, PreparationError> {
         if !self.moving(effects) { return Ok(None); }
         let (offset, length) = (self.offset, self.length(snapshot));
-        if self.reply_at.is_some_and(|at| at > length) { return Err(invalid_history()); }
+        if self.reply_at.is_some_and(|at| at > length) { return Err(invalid_message()); }
         let value = |data: &Ir| stored(data).unwrap_or(Value::Null);
         let added = |role: &MessageRole, data: &Ir, chat_id: &Text| {
             let mut row = Map::new();
@@ -1320,23 +1312,23 @@ impl SavedResponse {
 
     fn is_record(&self, snapshot: &PreparationSnapshot, index: usize) -> Result<bool, PreparationError> {
         match &self.history {
-            Some((source, budget)) => source.is_record(self.offset + index, budget).map_err(|_| invalid_history()),
+            Some((source, budget)) => source.is_record(self.offset + index, budget).map_err(|_| invalid_message()),
             None => Ok(snapshot.history.stored_row_masked(self.offset + index, risunest_ir::history::HistoryMask {
                 data: true, role: true, chat_id: true,
-            }).map_err(|_| invalid_history())?.is_object()),
+            }).map_err(|_| invalid_message())?.is_object()),
         }
     }
 
     fn original_field(&self, snapshot: &PreparationSnapshot, index: usize, name: &str) -> Result<Option<Value>, PreparationError> {
-        let key = match name { "role" => "role", "data" => "data", "chatId" => "chatId", _ => return Err(invalid_history()) };
+        let key = match name { "role" => "role", "data" => "data", "chatId" => "chatId", _ => return Err(invalid_message()) };
         if let Some((source, budget)) = &self.history {
             let value = source.read(self.offset + index, risunest_ir::history::Projection::Field(key), budget)
-                .map_err(|_| invalid_history())?;
+                .map_err(|_| invalid_message())?;
             return Ok(stored(&value));
         }
         let mut row = snapshot.history.stored_row_masked(self.offset + index, risunest_ir::history::HistoryMask {
             role: key != "role", data: key != "data", chat_id: key != "chatId",
-        }).map_err(|_| invalid_history())?;
+        }).map_err(|_| invalid_message())?;
         Ok(row.get_mut(name).map(Value::take))
     }
 

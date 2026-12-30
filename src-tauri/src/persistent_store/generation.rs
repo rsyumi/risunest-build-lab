@@ -2605,8 +2605,16 @@ impl PersistentStore {
         let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(),
             mode: preparation.mode, host: preparation.host.clone(), history_window: None };
-        self.generation_history_on_lease(&record.target, |store, lease| store.generation_preparation_with_fence(&intent, lease,
-            HistoryRead::Complete, MAX_HISTORY_BYTES)).map(|(snapshot, _)| snapshot).map_err(|error| history_error(error.into()))
+        self.generation_history_on_lease(&record.target, |store, lease| {
+            let paging = store.history_paging;
+            let read = if paging.is_some() { HistoryRead::Metadata } else { HistoryRead::Complete };
+            let (mut snapshot, fence) = store.generation_preparation_with_fence(&intent, lease, read, MAX_HISTORY_BYTES)?;
+            if let Some(paging) = paging {
+                store.generation_paged_history(&mut snapshot, &record.target, HistoryRead::Complete, &fence, paging, MAX_HISTORY_BYTES, lease)
+                    .map_err(|error| match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("stale-target") })?;
+            }
+            Ok(snapshot)
+        }).map_err(|error| history_error(error.into()))
     }
 
     // Only the live command owns the one-shot claim. Recheck its committed reply and settings
