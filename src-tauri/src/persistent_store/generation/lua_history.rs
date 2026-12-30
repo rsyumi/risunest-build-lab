@@ -7,14 +7,16 @@ use crate::native_generation::{operation::history_value, prepared_history::{Hand
 use risunest_ir::{Budget, Text, Value as Ir, budget::{Charge, OwnedVec}, history::{HistoryMask, HistoryRef, HistorySource, Projection},
     json::parse_json, stage::StageError};
 use serde_json::Value;
-use std::{fmt, path::PathBuf, sync::{Arc, Mutex, MutexGuard, PoisonError}};
+use std::{collections::BTreeMap, fmt, path::PathBuf, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
 const PAGE_ROWS: usize = 32;
 const PAGE_BYTES: usize = 256 * 1024;
 
 /// All listeners see the same revision, including a script suspended while its owner refreshes the view.
 #[derive(Clone)]
-pub(crate) struct LuaHistorySource(Arc<Mutex<Reader>>);
+pub(crate) struct LuaHistorySource(Arc<Mutex<Reader>>, PreviewIds);
+
+type PreviewIds = Arc<BTreeMap<usize, String>>;
 
 impl fmt::Debug for LuaHistorySource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("LuaHistorySource").finish_non_exhaustive() }
@@ -31,7 +33,6 @@ struct Origin {
     character_id: String,
     conversation_id: String,
     generation: String,
-    revision: i64,
     explicit: bool,
     paged_default: bool,
     store: Mutex<Storage>,
@@ -84,7 +85,7 @@ impl PersistentStore {
         #[cfg(test)]
         super::BEFORE_LUA_HISTORY.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         let reader = self.revision_leases.remove(lease).ok_or(super::StoreError::SnapshotReleased)?;
-        Ok(LuaHistorySource::new(reader, character_id, conversation_id, end))
+        Ok(LuaHistorySource::capture(reader, character_id, conversation_id, end, None))
     }
 
     /// A recent resident tail is optional. An oversized last body must not prevent a small indexed read.
@@ -110,21 +111,17 @@ impl PersistentStore {
 }
 
 impl LuaHistorySource {
-    pub(in crate::persistent_store) fn new(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize) -> Self {
-        Self::capture(lease, character_id, conversation_id, end, None)
-    }
-
-    pub(super) fn capture(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize, explicit: Option<bool>) -> Self {
+    pub(in crate::persistent_store) fn capture(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize, explicit: Option<bool>) -> Self {
         let release = AfterLease { database: lease.connection.path().map(PathBuf::from), readers: lease.active_readers() };
         let origin = Arc::new(Origin {
             character_id: character_id.to_owned(), conversation_id: conversation_id.to_owned(),
             explicit: explicit == Some(true), paged_default: explicit == Some(false),
-            generation: lease.target.generation.clone(), revision: lease.target.revision,
+            generation: lease.target.generation.clone(),
             store: Mutex::new(Storage::Live { lease, _release: release, through: end }),
         });
         Self(Arc::new(Mutex::new(Reader {
             origin, end, page_start: 0, page: Vec::new(),
-        })))
+        })), PreviewIds::default())
     }
 
     fn reader(&self) -> MutexGuard<'_, Reader> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -135,16 +132,30 @@ impl LuaHistorySource {
 
     pub(crate) fn paged_default(&self) -> bool { self.reader().origin.paged_default }
 
+    /// Only for store queries against this captured revision. Release the guard before entering a stage.
+    pub(super) fn with_history_db<R>(&self, read: impl FnOnce(&rusqlite::Connection) -> StoreResult<R>) -> StoreResult<R> {
+        let origin = self.reader().origin.clone();
+        let storage = origin.storage();
+        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
+        read(&lease.connection)
+    }
+
+    /// Only missing and null IDs in the prefix. A prior fork must keep seeing its own assignments.
+    pub(super) fn set_preview_ids(&mut self, ids: BTreeMap<usize, String>) { self.1 = Arc::new(ids); }
+
+    /// What the operation reserves for them.
+    pub(crate) fn preview_id_bytes(&self) -> usize { self.1.len().saturating_mul(std::mem::size_of::<(usize, String)>() + 36) }
+
     pub(crate) fn source(&self, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
         let reader = self.reader();
         let (origin, end) = (reader.origin.clone(), reader.end);
         drop(reader);
         let floor = if origin.explicit { end } else { 0 };
-        Original::capture(Some(origin), floor, end, rows, b)
+        Original::capture(Some(origin), self.1.clone(), floor, end, rows, b)
     }
 
     pub(crate) fn resident(start: usize, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
-        Original::capture(None, start, start, rows, b)
+        Original::capture(None, PreviewIds::default(), start, start, rows, b)
     }
 
     pub(crate) fn detach(&self, rows: &[Value], b: &Budget) -> Result<(), StageError> {
@@ -175,7 +186,11 @@ impl LuaHistorySource {
                 }
                 Ok(false)
             })?;
-        row.ok_or_else(|| invalid("history-gap"))
+        let mut row = row.ok_or_else(|| invalid("history-gap"))?;
+        if let Some(id) = self.1.get(&index) {
+            row["chatId"] = if omit.chat_id { Value::Null } else { Value::String(id.clone()) };
+        }
+        Ok(row)
     }
 
     pub(crate) fn id_at(&self, absolute: usize) -> StoreResult<Option<String>> {
@@ -184,40 +199,17 @@ impl LuaHistorySource {
         if origin.explicit || absolute >= reader.end { return Err(invalid("history-gap")); }
         let storage = origin.storage();
         let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
-        Ok(lease.connection.query_row(
-            "SELECT message_id FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3 AND message_index = ?4",
-            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, absolute as i64], |row| row.get(0))?)
+        if let Some(id) = self.1.get(&absolute) { return Ok(Some(id.clone())); }
+        let mut read = lease.connection.prepare_cached(
+            "SELECT message_id FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3 AND message_index = ?4")?;
+        Ok(read.query_row(rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, absolute as i64], |row| row.get(0))?)
     }
 
-    pub(crate) fn occurrences(&self, id: &str) -> StoreResult<usize> {
-        let reader = self.reader();
-        let origin = &reader.origin;
-        if origin.explicit { return Ok(0); }
-        let storage = origin.storage();
-        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
-        let count: i64 = lease.connection.query_row(
-            "SELECT COUNT(*) FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
-             AND message_id = ?4 AND message_index < ?5",
-            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, id, reader.end as i64], |row| row.get(0))?;
-        usize::try_from(count).map_err(|_| invalid("history-gap"))
+    pub(crate) fn row(&self, index: usize) -> StoreResult<Arc<Value>> {
+        let mut row = self.reader().row(index, MAX_HISTORY_BYTES)?;
+        if let Some(id) = self.1.get(&index) { Arc::make_mut(&mut row)["chatId"] = Value::String(id.clone()); }
+        Ok(row)
     }
-
-    /// Publish a fresh prefix and invalidate its old page together, before resuming any waiting Lua script.
-    pub(crate) fn replace_with(&self, new: Self) -> StoreResult<()> {
-        let next = Arc::try_unwrap(new.0).map_err(|_| invalid("shared-history"))?.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let mut current = self.reader();
-        if next.origin.character_id != current.origin.character_id || next.origin.conversation_id != current.origin.conversation_id
-            || next.origin.generation != current.origin.generation || next.origin.revision < current.origin.revision
-            || next.origin.explicit != current.origin.explicit {
-            return Err(invalid("stale-target"));
-        }
-        let previous = std::mem::replace(&mut *current, next);
-        drop(current);
-        drop(previous);
-        Ok(())
-    }
-
-    pub(crate) fn row(&self, index: usize) -> StoreResult<Arc<Value>> { self.reader().row(index, MAX_HISTORY_BYTES) }
 }
 
 impl Reader {
@@ -269,6 +261,7 @@ impl Reader {
 
 struct Original {
     origin: Option<Arc<Origin>>,
+    ids: PreviewIds,
     floor: usize,
     start: usize,
     rows: Vec<Value>,
@@ -286,7 +279,7 @@ fn partial_index(row: &Value) -> Option<usize> {
 }
 
 impl Original {
-    fn capture(origin: Option<Arc<Origin>>, floor: usize, start: usize, rows: &[Value], b: &Budget)
+    fn capture(origin: Option<Arc<Origin>>, ids: PreviewIds, floor: usize, start: usize, rows: &[Value], b: &Budget)
         -> Result<HistoryRef, risunest_ir::Error> {
         use risunest_ir::Error;
         let mut bytes = std::mem::size_of::<Self>();
@@ -308,7 +301,7 @@ impl Original {
                 _ => {}
             }
         }
-        Ok(Arc::new(Self { origin, floor, start, rows: rows.to_vec(), _hold: hold }))
+        Ok(Arc::new(Self { origin, ids, floor, start, rows: rows.to_vec(), _hold: hold }))
     }
 
     fn resident(&self, index: usize, b: &Budget) -> Result<Option<&Value>, StageError> {
@@ -347,7 +340,17 @@ impl HistorySource for Original {
     }
 
     fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
-        let Some(row) = self.resident(index, b)? else { return self.stored(index, projection, omit, b) };
+        let Some(row) = self.resident(index, b)? else {
+            let Some(id) = self.ids.get(&index) else { return self.stored(index, projection, omit, b) };
+            if let Projection::Field(field) = projection {
+                if field == "chatId" { return Ok(Ir::Text(Text::from_str(id, b)?)); }
+                return self.stored(index, projection, omit, b);
+            }
+            let mut row = self.stored(index, projection, omit, b)?;
+            let value = if omit.chat_id { Ir::Null } else { Ir::Text(Text::from_str(id, b)?) };
+            row.define(Text::from_str("chatId", b)?, value, b)?;
+            return Ok(row);
+        };
         if let Projection::Field(field) = projection {
             if field == PARTIAL { return Ok(Ir::Undefined); }
             if let Some(value) = row.get(field) { return Ok(history_value(value, b)?); }
@@ -657,12 +660,8 @@ mod tests {
                 &lease, start..3, false, MAX_HISTORY_BYTES).unwrap();
             store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, &lease, explicit).unwrap();
             assert_eq!(history.paged_default(), !explicit);
-            assert_eq!(history.unique_id(1).unwrap().as_deref(), Some("b"));
             if !explicit { assert_eq!(history.id_at(0).unwrap().as_deref(), Some("a")); }
-            history.messages[1 - start]["chatId"] = "a".into();
-            assert_eq!(history.unique_id(1).unwrap().is_some(), explicit);
             let row = &mut history.messages[1 - start];
-            row["chatId"] = "b".into();
             assert!(is_partial(row));
             row["data"] = "edited".into();
             row.as_object_mut().unwrap().shift_remove("name");
@@ -687,7 +686,26 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_switches_every_reader_to_the_new_revision_and_prefix_length() {
+    fn preview_assignments_follow_the_chosen_view_only() {
+        let (_dir, mut source) = LuaHistorySource::fixture(&[json!({"role":"user","data":"one","chatId":null})]);
+        let b = budget();
+        let original = source.source(&[], &b).unwrap();
+        let ordinary = source.clone();
+        source.set_preview_ids(BTreeMap::from([(0, "preview".into())]));
+        let preview = source.source(&[], &b).unwrap();
+        assert_eq!(source.row(0).unwrap()["chatId"], "preview");
+        assert_eq!(source.id_at(0).unwrap().as_deref(), Some("preview"));
+        assert_eq!(ordinary.id_at(0).unwrap(), None);
+        source.detach(&[], &b).unwrap();
+        assert!(matches!(original.read(0, Projection::Field("chatId"), &b).unwrap(), Ir::Null));
+        assert_eq!(json(&preview.read(0, Projection::Field("chatId"), &b).unwrap(), &b), "preview");
+        for projection in [Projection::Prompt, Projection::Full] {
+            assert_eq!(json(&preview.read(0, projection, &b).unwrap(), &b)["chatId"], "preview");
+        }
+    }
+
+    #[test]
+    fn a_captured_source_keeps_its_revision_beside_a_newer_one() {
         let messages = json!([{"role":"user","data":"before","chatId":"a"}, {"role":"char","data":"tail","chatId":"b"}]);
         let (_dir, mut store, intent) = stored(&database(&json!({ "messages": messages })));
         let target = intent.target;
@@ -711,16 +729,14 @@ mod tests {
             binding_authority: target.binding_authority,
         };
         let view = store.script_read_view(&target).unwrap();
-        let suffix = view.read_range(&target, 1, false, 256).unwrap().unwrap();
-        assert_eq!(suffix[0]["data"], "tail");
-        source.replace_with(view.into_lua_history_source(&target, 1).unwrap()).unwrap();
-        assert_eq!(listener.len(), 1);
-        assert_eq!(listener.row(0).unwrap()["data"], changed["data"]);
-        assert_eq!(listener.row(1).unwrap_err(), invalid("history-gap"));
+        let newer = view.into_lua_history_source(&target, 1).unwrap();
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer.row(0).unwrap()["data"], changed["data"]);
+        assert_eq!(newer.row(1).unwrap_err(), invalid("history-gap"));
+        assert_eq!(listener.row(0).unwrap()["data"], "before");
         assert_eq!(json(&frozen.read(0, Projection::Full, &b).unwrap(), &b), messages[0]);
         drop(frozen);
-        drop(source);
-        drop(listener);
+        drop((source, listener, newer));
         assert_eq!(store.active_readers.active_count(), 0);
     }
 

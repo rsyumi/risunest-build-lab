@@ -1152,17 +1152,8 @@ impl Response {
                 }
                 if applied.target != response::OutputTarget::Committed {
                     let mut effects = writes.finish(snapshot, &applied.effects)?;
-                    if let Some(edits) = &mut effects.reply_edits { edits.reply = Some(snapshot.history.offset() + applied.output); }
-                    // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
-                    // can change, and only if the stage retained ownership of that tail.
-                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() && effects.reply_edits.is_none() {
-                        let (rows, offset) = (writes.saved.messages(snapshot), snapshot.history.offset());
-                        let tail = rows.get(applied.output).ok_or_else(missing_output)?;
-                        if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
-                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: offset + rows.len(),
-                                ranges: vec![preparation_effects::PreparedRange { start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
-                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) }] });
-                        }
+                    if applied.target == response::OutputTarget::Tail {
+                        writes.saved.include_tail(snapshot, applied.output, &mut effects).map_err(|_| invalid_effects())?;
                     }
                     return Ok(StorageText { text: None, effects, failure: None, raw: false, igp: false, resend_chat: applied.resend_chat, message: None,
                         emotions: Vec::new(), emotion_view, count: None, variants: Vec::new() });
@@ -1748,7 +1739,7 @@ pub(super) fn stage_error(error: StageError) -> Refusal {
         StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),
         StageError::Limit(name) => Refusal::Failed(descriptor("limit", Some(&name), Some("output"))),
         StageError::Invalid(name) if name == PAGE_LOST => Refusal::Failed(descriptor("plugin", Some("lost"), Some("output"))),
-        StageError::Invalid(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
+        StageError::Invalid(name) | StageError::History(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
         _ => Refusal::Failed(descriptor("stage", None, Some("output"))),
     }
 }

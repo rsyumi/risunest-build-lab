@@ -687,6 +687,10 @@ pub struct MemoryOutput {
 pub trait MemoryStage {
     /// How many enabled messages the saved summary covers, when the stored rows start immediately after it.
     fn summary_boundary(&self) -> Option<usize> { None }
+    /// The absolute position of the first stored message that [`Self::run_paged`] needs, when a saved summary covers
+    /// every earlier one, or `None` to get them all. The owner asks once, after the start trigger, and only while the
+    /// messages are the stored ones, the prompt has its greeting and every count is pure.
+    fn select_paged_boundary(&mut self, _budget: &Budget) -> Result<Option<usize>, StageError> { Ok(None) }
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
     /// Non-text stored message IDs, ordered by position in `input.chats`.
     fn run_with_memos(&mut self, input: MemoryInput, _raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)

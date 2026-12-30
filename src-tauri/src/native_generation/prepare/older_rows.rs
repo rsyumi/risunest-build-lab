@@ -43,38 +43,6 @@ pub(crate) fn older_rows(snapshot: &PreparationSnapshot, total: usize, prompt: b
     Ok(OlderRows { start, lua: matches!(access, HistoryAccess::Complete | HistoryAccess::Read), defer_lua: access == HistoryAccess::Read })
 }
 
-/// A press skips the prompt's record scan. Only Lua readers can follow a changing prefix across a dialog.
-pub(in crate::native_generation) fn can_defer_interaction_history(snapshot: &PreparationSnapshot, action: &super::super::interaction::Action) -> bool {
-    use super::super::interaction::Action;
-    use lua_admission::HistoryAccess;
-    use risunest_records::root::is_text;
-
-    let Ok((budget, mut evaluation)) = evaluation(snapshot) else { return false };
-    if let Action::Trigger { name, .. } = action {
-        let Ok(entry) = Text::from_str(name, &budget) else { return false };
-        if evaluation.module_manual_targets.push(entry).is_err() { return false; }
-    }
-    let access = lua_admission::history_access(&snapshot.history.character, evaluation.lua(), evaluation.module_manual_targets.as_slice(), true);
-    if !matches!(access, HistoryAccess::None | HistoryAccess::Read) { return false; }
-    let Ok(input) = super::super::trigger_input(&evaluation.input, &evaluation.modules, &budget) else { return false };
-    let handlers = matches!(action, Action::Button { .. } | Action::Form { .. });
-    let mut found = false;
-    for trigger in input.lists.iter().flat_map(|list| list.triggers.stored_list()) {
-        // Buttons and forms call only the leading Lua effect and ignore the trigger's conditions.
-        if !handlers && !trigger.get(b"conditions", &budget).is_ok_and(|list| list.is_none_or(|value| value.stored_list().is_empty())) {
-            return false;
-        }
-        let Ok(Some(effects)) = trigger.get(b"effect", &budget) else { return false };
-        for effect in effects.stored_list() {
-            let lua = effect.get(b"type", &budget).is_ok_and(|kind| is_text(kind, "triggerlua"));
-            if handlers { if lua { return true; } break; }
-            if !lua { return false; }
-            found = true;
-        }
-    }
-    found
-}
-
 fn named(value: &Value, total: usize) -> usize {
     match value {
         Value::String(text) if cbs_rows(text) => 0,

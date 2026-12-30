@@ -40,6 +40,7 @@ import {
     PersistentConversationViewportSource,
     SynchronousSessionConversationViewportSource,
     type ConversationRowsRewrite,
+    type ConversationRowAppend,
     type ConversationViewportSource,
 } from '../conversationViewportSource'
 import {
@@ -1229,6 +1230,7 @@ export class ActiveWorkingSet {
         preserveRows = false,
         storedTotalMessages?: number,
         rewritten: readonly ConversationRowsRewrite[] = [],
+        appended?: ConversationRowAppend,
     ): void {
         const state = this.selectedConversationState
         if (state?.kind !== 'windowed') {
@@ -1267,7 +1269,9 @@ export class ActiveWorkingSet {
         if (rewritten.length && !structural) {
             for (const controller of this.windowedControllers) controller.adoptRewrittenRows?.(rewritten)
         }
-        state.viewportSource.installProjection(revision, overlay.storedCount, structural, rewritten)
+        const clean = previous.storeRevision + 1 === revision && previous.sessionVersion === previous.persistedSessionVersion &&
+            !overlay.dirty && !rewritten.length
+        state.viewportSource.installProjection(revision, overlay.storedCount, structural, rewritten, clean ? appended : undefined)
         this.notifyActiveConversationViewportSource()
     }
 

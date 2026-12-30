@@ -116,20 +116,11 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
-    /// The suffix as `generation_read_rows` reads it, or none if it holds more than `max_bytes`.
-    pub(crate) fn read_range(&self, target: &Target, start: usize, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
-        let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
-        match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
-            &target.conversation_id, start..count, whole, max_bytes) {
-            Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
-            rows => rows.map(Some),
-        }
-    }
-
+    /// The complete conversation below `end`, read on demand.
     pub(crate) fn into_lua_history_source(self, target: &Target, end: usize) -> StoreResult<super::LuaHistorySource> {
         if end > usize::try_from(self.messages.count).map_err(|_| error("history-gap"))? { return Err(error("history-gap")); }
         if self.lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
-        Ok(super::LuaHistorySource::new(self.lease, &target.character_id, &target.conversation_id, end))
+        Ok(super::LuaHistorySource::capture(self.lease, &target.character_id, &target.conversation_id, end, Some(false)))
     }
 
     /// Gives `rows` the stored fields back that were not read.
@@ -429,14 +420,28 @@ impl PersistentStore {
     pub(crate) fn script_resolve(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
-        let recovered = self.lww_recover_intents();
         let request = attempt.commit.request_id.as_deref().ok_or_else(|| error("missing-request"))?;
+        self.script_receipt(request, attempt.commit.expected_revision, Some(&attempt.digest))
+    }
+
+    pub(crate) fn script_input_current(&self, character: &str, conversation: &str, request: &str) -> StoreResult<bool> {
+        Ok(fence(&self.connection, &["messages", character, conversation])?.is_some_and(|unit| unit.version == request))
+    }
+
+    /// A manual retry whose detailed input receipt was evicted may still identify the original
+    /// reservation by its UUID and revision. Never issue a new attempt from that information.
+    pub(crate) fn script_input_receipt(&mut self, request: &str, expected_revision: i64) -> StoreResult<Resolution> {
+        self.script_receipt(request, expected_revision, None)
+    }
+
+    fn script_receipt(&mut self, request: &str, expected_revision: i64, expected_digest: Option<&str>) -> StoreResult<Resolution> {
+        let recovered = self.lww_recover_intents();
         let receipt: Option<(String, i64)> = self.connection.query_row(
             "SELECT digest,revision FROM lww_requests WHERE request_id=?1", [request], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let device = self.device_store()?.connection();
         let pending: bool = device.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)", [request], |row| row.get(0))?;
         if let Some((digest, revision)) = receipt {
-            if digest != attempt.digest || attempt.commit.expected_revision.checked_add(1) != Some(revision) {
+            if expected_digest.is_some_and(|expected| expected != digest) || expected_revision.checked_add(1) != Some(revision) {
                 return Ok(Resolution::Unresolved(RecoveryIssue::Integrity));
             }
             if !pending { return Ok(Resolution::Committed(revision)); }

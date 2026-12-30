@@ -29,11 +29,35 @@ export function hasDisplayScripts(char: character | simpleCharacterArgument, con
     if (pluginV2.editdisplay.size > 0) return true
     const regex = [context?.presetRegex ?? getDatabase().presetRegex, char.customscript, context?.moduleRegexScripts ?? getModuleRegexScripts()]
     if (regex.some((scripts) => scripts?.some((script) => script?.type === 'editdisplay'))) return true
+    return hasDisplayTriggers(char, context)
+}
+
+function hasDisplayTriggers(char: character | simpleCharacterArgument, context?: ProcessScriptCaptureContext): boolean {
     const triggers = [char.triggerscript, ...(context ? context.parserContext.modules.map((module) => module?.trigger) : [getModuleTriggers()])]
     return triggers.some((list) => list?.some((trigger) => {
         const first = trigger?.effect?.[0]?.type
         return trigger?.type === 'display' || first === 'triggerlua' || first === 'triggercode'
     }))
+}
+
+/** Only plain replacements can produce the same image independently of the conversation. */
+export function staticImageRules(char: character | simpleCharacterArgument, context: ProcessScriptCaptureContext) {
+    if (context.parserContext.displayHistory?.pass !== 'live' || context.transientReply
+        || pluginV2.editdisplay.size > 0 || hasDisplayTriggers(char, context) || char.emotionImages?.length
+        || (context.dynamicAssets && context.dynamicAssetsEditDisplay)
+        || isStartupExcluded('regex', getStartupExclusions())
+        || isDisplayRecoveryMarked(displayRecoveryTarget(() => getCurrentCharacter(), char.chaId))) return
+    const rules: (string | boolean | undefined)[] = []
+    for (const list of [context.presetRegex, char.customscript, context.moduleRegexScripts]) {
+        for (const script of list ?? []) {
+            if (script?.type !== 'editdisplay') continue
+            if (typeof script.in !== 'string' || typeof script.out !== 'string'
+                || script.ableFlag && /[^gimsuyd]/.test(script.flag ?? '')
+                || script.out.startsWith('@@')) return
+            rules.push(script.in, script.out, script.ableFlag, script.flag)
+        }
+    }
+    return rules
 }
 
 /** The display scripts in the app core. It reads the conversation itself, so a pass it cannot run never moves here. */

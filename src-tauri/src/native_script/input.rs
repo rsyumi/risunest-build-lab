@@ -9,18 +9,18 @@
 use crate::cbs_records;
 use crate::native_generation::cbs::{send_model_info, LuaSeed, PluginProvider};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
-use crate::native_generation::interaction::input_request;
-use crate::native_generation::operation::{history_id_vacant, StoredHistory};
+use crate::native_generation::interaction::{input_request, rows};
+use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNoticeSink, ScriptNotice};
-use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
+use crate::native_generation::prepare::PREPARATION_LIMITS;
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
-use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
+use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
@@ -86,6 +86,10 @@ pub(crate) enum InputPhase {
     /// The whole stage, for an input no plugin handler sees.
     #[default]
     Whole,
+    /// A nonblank composer with no CBS or input handlers at the page's saved revision.
+    Append,
+    /// Continue on an empty composer opens only the last row of a limited history.
+    Tail,
     /// Admission and the input trigger, before the WebView's handlers see the conversation.
     Trigger,
     /// Validate the target, then call the handlers through the WebView. Nothing is written.
@@ -116,13 +120,16 @@ pub(crate) struct InputRequest {
     pub host: InputHost,
     #[serde(default)]
     pub phase: InputPhase,
+    /// A manual retry asks only about the original reservation.
+    #[serde(default)]
+    pub resolve_only: bool,
 }
 
 impl InputRequest {
     /// A blank composer. The empty text the plugin handlers return is not one.
-    fn blank(&self) -> bool { self.phase == InputPhase::Whole && self.text.is_empty() }
+    fn blank(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Tail) && self.text.is_empty() }
 
-    fn initial(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Trigger) }
+    fn initial(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Tail | InputPhase::Append | InputPhase::Trigger) }
 
     fn runs_trigger(&self) -> bool { self.initial() && !self.blank() }
 }
@@ -143,6 +150,9 @@ pub(crate) struct InputLua {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct AppendedInput { index: i64, message: Value }
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum InputReply {
     /// The stage committed `revision`, changing these units. `emotions` are the `[name, image]` pairs of the `@@emo`
@@ -151,7 +161,11 @@ pub(crate) enum InputReply {
         /// A limit stopped an `editinput` rule, and the row went on without it.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         regex_timeout_notice: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        appended: Option<AppendedInput>,
         #[serde(flatten)] lua: InputLua },
+    /// Only the durable receipt of the final input remains.
+    Recovered { revision: i64 },
     /// A blank input that appends nothing or a trigger that leaves no writes.
     Unchanged { revision: i64, #[serde(flatten)] lua: InputLua },
     /// Decided before any effect: the scripts need what `name` says, so they run as an interaction, which has the page
@@ -171,7 +185,7 @@ fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_own
 pub(crate) fn failed(name: impl Into<String>) -> InputReply { InputReply::Failed { name: name.into(), message: None, lua: InputLua::default() } }
 
 /// What the stage commits.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Prepared {
     /// The rows a history window gives an ID, by absolute index.
     pub edits: BTreeMap<i64, Value>,
@@ -185,9 +199,9 @@ pub(crate) struct Prepared {
 
 /// What the `input` trigger leaves for the commit: its edit of the rows, its chat variables in the order of their first
 /// write with the last value of each, and its author note.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Triggered {
-    pub splices: Vec<Splice>,
+    pub rows: rows::Changes,
     pub variables: Vec<(String, ScriptVariable)>,
     pub note: Option<Value>,
     pub records: Vec<PreparedRecord>,
@@ -357,6 +371,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
         }
     }
     if effects.is_empty() { return Ok(Triggered { untold, ..Triggered::default() }); }
+    let messages = effects.take_if(|effect| matches!(effect, Effect::Message(_)));
     let (plan, converted) = preparation_variables(&records.snapshot, &effects);
     converted.map_err(effect_error)?;
     // A trigger writes no summary field.
@@ -380,16 +395,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
         }
     }
     let mut triggered = Triggered { records: plan.records, untold, ..Triggered::default() };
-    if let Some(messages) = plan.messages {
-        let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
-        for change in messages.ranges.into_iter().rev() {
-            let start = change.start.checked_sub(records.input.history_start.unwrap_or(0))
-                .filter(|start| start.saturating_add(change.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-            drop(records.snapshot.history.messages.splice(start..start + change.base.len(), change.rows.iter().cloned()));
-            triggered.splices.push(Splice { start: i64::try_from(change.start).map_err(|_| invalid())?,
-                delete_count: i64::try_from(change.base.len()).map_err(|_| invalid())?, messages: change.rows });
-        }
-        set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
+    if !messages.is_empty() {
+        let before = records.input.history.as_ref().ok_or_else(|| StageError::Invalid("effect.message".into()))?;
+        let edited = rows::edited(before, &messages, budget)?;
+        triggered.rows = rows::Changes::plan(&edited, |i, mask| records.snapshot.history.stored_row_masked(i, mask), budget)?;
+        records.input.history = Some(edited.as_source(budget)?);
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -465,21 +475,29 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
     budget: &Budget) -> Result<Prepared, StageError> {
     let mut edits = BTreeMap::new();
     // Opening the window of the option assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
-    if let Some(start) = records.input.history_start.filter(|_| request.initial() && request.history_window.is_some()) {
+    let start = if request.phase == InputPhase::Tail { Some(records.total.saturating_sub(1)) } else { records.input.history_start };
+    if let Some(start) = start.filter(|_| request.initial() && request.history_window.is_some()) {
         for (offset, row) in records.snapshot.history.messages.iter_mut().enumerate() {
             if !history_id_vacant(row, true) { continue; }
             let Some(fields) = row.as_object_mut() else { continue };
             fields.insert("chatId".into(), Value::String(new_id()));
             edits.insert((start + offset) as i64, row.clone());
         }
-        if !edits.is_empty() { set_rows(&mut records.input, &records.snapshot.history.messages, budget)?; }
+        if !edits.is_empty() {
+            set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
+            records.input.history = Some(records.snapshot.history.required_source(budget)?);
+        }
     }
     if request.blank() {
         let say_nothing = match records.input.root.get(b"useSayNothing", budget)? {
             None | Some(Ir::Null | Ir::Undefined) => true,
             Some(value) => value.truthy(),
         };
-        let after_user = records.snapshot.history.messages.last().and_then(|row| row.get("role")).is_some_and(|role| role == "user");
+        let after_user = match records.input.history.as_ref().filter(|source| !source.is_empty()) {
+            Some(source) => matches!(source.read(source.len() - 1, risunest_ir::history::Projection::Field("role"), budget)?,
+                Ir::Text(role) if role.equals_ascii(b"user")),
+            None => false,
+        };
         let row = (say_nothing && !after_user).then(|| json!({ "role": "user", "data": SAYS_NOTHING, "name": null, "chatId": new_id() }));
         return Ok(Prepared { edits, row, emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() });
     }
@@ -512,7 +530,7 @@ fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Resu
     let mut conversation = ir(&history.conversation, budget)?;
     conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
     let input = PromptInput { assets: snapshot.assets.lower(budget)?, root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
-        history: None,
+        history: Some(history.required_source(budget)?),
         conversation, history_start: history.window.map(|window| window.start),
         history_ended_at_all_before: history.window.is_some_and(|window| window.ended_at_all_before), continue_instruction: false };
     Ok(Records { input, total, snapshot })
@@ -526,12 +544,10 @@ fn budget(cancel: Arc<AtomicBool>) -> Budget {
 enum ReadError { Reply(InputReply), Store(StoreError) }
 impl From<StoreError> for ReadError { fn from(error: StoreError) -> Self { Self::Store(error) } }
 
-/// How much history the stage reads whole, and at most.
+/// The bounds for an explicit continuation tail and token-selected window.
 const HISTORY_BYTES: (usize, usize) = (COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES);
 
-/// The history the stage reads at the request's revision: the complete conversation, or the window `sendMain` opens
-/// with the option on (`prepareGenerationHistoryWindow` with memory `none`). A conversation past the first bound takes a
-/// window too, unless a record, a script or the text reads older messages and the second bound holds them.
+/// Only the explicit option selects a token window. Ordinary input uses the pinned conversation directly.
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, (complete_bytes, max_bytes): (usize, usize), budget: &Budget)
     -> Result<Records, ReadError> {
     let records_at_lease = store.generation_root_at_lease(false, lease)?;
@@ -554,30 +570,25 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     if request.history_window.is_some_and(|window| !window.multiplier.is_finite() || window.multiplier < 1.0) {
         return Err(ReadError::Reply(failed("history-window")));
     }
-    if request.history_window.is_none() {
-        // A blank input runs no CBS and reads only the last row's role.
-        let start = if request.blank() { total.saturating_sub(1) } else { 0 };
-        let bytes = if cbs_rows(&request.text) { max_bytes } else { complete_bytes };
-        let whole = cbs_stored_rows(&request.text)
-            || names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]);
-        match store.generation_read_rows(character_id, conversation_id, lease, start..total, whole, bytes) {
-            Ok(messages) => {
-                snapshot.history.messages = messages;
-                return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
-            }
-            Err(error) if !past_history_limit(&error) => return Err(error.into()),
-            Err(_) => {}
-        }
+    if request.phase == InputPhase::Tail {
+        let start = total.saturating_sub(1);
+        snapshot.history.messages = store.generation_read_rows(character_id, conversation_id, lease, start..total, true, complete_bytes)?;
+        snapshot.history.window = Some(StoredWindow { start, ended_at_all_before: false });
+        return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
     }
-    let multiplier = request.history_window.map_or(LONG_HISTORY_MULTIPLIER, |window| window.multiplier);
+    let Some(HistoryWindowRequest { multiplier }) = request.history_window else {
+        // An input has no prompt to select. Read the fields its scripts and CBS actually use.
+        snapshot.history.window = Some(StoredWindow { start: total, ended_at_all_before: false });
+        store.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, false)?;
+        return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
+    };
     // `maxContext` as the Send route's window reads it from the effective preset.
     let max_context = snapshot.preset.get("maxContext").filter(|value| !value.is_null())
         .map_or(4000.0, |value| value.as_f64().unwrap_or_default());
-    let usage = if request.history_window.is_none() { WindowUse::Input } else { WindowUse::Explicit };
     let mut read = |snapshot: &mut PreparationSnapshot, counter| {
         // Memory `none` keeps at least one row and extends to no summary.
         let selector = Selector::new(total, token_budget(max_context, multiplier), 1.0);
-        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, usage, max_bytes)
+        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, WindowUse::Explicit, max_bytes)
     };
     // The window is an estimate of what the send reads, so a model whose tokens cannot be counted takes a general count.
     let general = || GenerationCounter::Tiktoken(Encoding::O200kBase);
@@ -585,14 +596,11 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let mut result = read(&mut snapshot, counter);
     if matches!(result, Err(GenerationError::Preparation(_))) { result = read(&mut snapshot, general()); }
     match result {
-        Ok(()) if snapshot.history.lua_history.is_some() && cbs_rows(&request.text) => {
-            // The input CBS evaluator cannot read a prefix reserved for Lua.
-            return Err(ReadError::Reply(if request.runs_trigger() {
-                InputReply::Interactive { name: Cow::Borrowed("history-limit") }
-            } else { failed("history-limit") }));
+        Ok(()) => {
+            if snapshot.history.lua_history.is_none() {
+                store.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, true)?;
+            }
         }
-        Ok(()) => {}
-        // A script reads messages past the limit. The interaction refuses it by the same limit, before any effect.
         Err(GenerationError::Store(error)) if past_history_limit(&error) => return Err(ReadError::Reply(
             if request.runs_trigger() { InputReply::Interactive { name: Cow::Borrowed("history-limit") } } else { failed("history-limit") })),
         Err(GenerationError::Store(error)) => return Err(error.into()),
@@ -609,7 +617,7 @@ pub(crate) fn failure_name(error: &StageError) -> String {
             None if &**name == "local-time" => "cbs.local-time".into(),
             None => name.to_string(),
         },
-        StageError::Invalid(name) => format!("invalid.{name}"),
+        StageError::Invalid(name) | StageError::History(name) => format!("invalid.{name}"),
         StageError::Limit(name) => format!("limit.{name}"),
         StageError::Cancelled => "cancelled".into(),
         StageError::Host(_) => "host".into(),
@@ -637,6 +645,7 @@ fn reply_for(error: StoreError) -> StoreResult<InputReply> {
 /// journal entry, in which case only the original attempt can determine what was stored.
 struct Pending {
     attempt: FrozenAttempt,
+    appended: Option<AppendedInput>,
     affected_unit_keys: Vec<String>,
     emotions: Vec<(String, String)>,
     untold: Untold,
@@ -670,6 +679,8 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     // Handlers may return empty text. Only the original composer determines the path.
     let valid = match request.phase {
         InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
+        InputPhase::Append => !request.text.is_empty() && request.host.plugins.edit_input == 0,
+        InputPhase::Tail => request.text.is_empty() && request.history_window.is_some(),
         InputPhase::Trigger => !request.text.is_empty() && request.host.plugins.edit_input > 0,
         InputPhase::Handlers => request.host.plugins.edit_input > 0,
         InputPhase::Chained | InputPhase::Stopped => true,
@@ -682,37 +693,48 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     view.close()?;
     if revision != request.expected_revision { return Ok(stale("revision")); }
     if request.phase == InputPhase::Handlers { return Ok(InputReply::Chained { text: request.text.clone() }); }
-    let lease = store.acquire_revision(request.expected_revision)?.lease;
-    let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
-    let released = store.release_revision(&lease);
-    let mut records = match read {
-        Ok(records) => { released?; records }
-        Err(ReadError::Reply(reply)) => { released?; return Ok(reply); }
-        Err(ReadError::Store(error)) => { released?; return reply_for(error); }
-    };
-    let listeners = if request.runs_trigger() {
-        match admit_input(&records, budget) {
-            Ok(Some(listeners)) => {
-                // Even a failed store operation or a worker unwind must not let a lost reply run Lua twice.
-                running.state = Some(State::Done(failed("input-interrupted")));
-                lua.text = Some(request.text.clone());
-                Some(listeners)
+    let (prepared, total) = if request.phase == InputPhase::Append {
+        let row = json!({ "role": "user", "data": request.text, "time": clock.now_ms() as i64, "name": null, "chatId": new_id() });
+        (Prepared { edits: BTreeMap::new(), row: Some(row), emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() }, fence.count)
+    } else {
+        let lease = store.acquire_revision(request.expected_revision)?.lease;
+        let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
+        let released = store.release_revision(&lease);
+        let mut records = match read {
+            Ok(records) => { released?; records }
+            Err(ReadError::Reply(reply)) => { released?; return Ok(reply); }
+            Err(ReadError::Store(error)) => { released?; return reply_for(error); }
+        };
+        let listeners = if request.runs_trigger() {
+            match admit_input(&records, budget) {
+                Ok(Some(listeners)) => {
+                    // Even a failed store operation or a worker unwind must not let a lost reply run Lua twice.
+                    running.state = Some(State::Done(failed("input-interrupted")));
+                    lua.text = Some(request.text.clone());
+                    Some(listeners)
+                }
+                Ok(None) => None,
+                Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
+                Err(error) => return Ok(failed(failure_name(&error))),
             }
-            Ok(None) => None,
-            Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
+        } else { None };
+        let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
+            Ok(prepared) => prepared,
             Err(error) => return Ok(failed(failure_name(&error))),
-        }
-    } else { None };
-    let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
-        Ok(prepared) => prepared,
-        Err(error) => return Ok(failed(failure_name(&error))),
+        };
+        (prepared, records.total as i64)
     };
     if request.phase == InputPhase::Stopped { return Ok(InputReply::Cancelled { emotions: prepared.emotions }); }
     // The trigger's edit of the rows, then the user row after the rows it leaves.
-    let mut splices = prepared.trigger.splices;
-    let count = splices.iter().fold(records.total as i64, |count, splice| count - splice.delete_count + splice.messages.len() as i64);
+    let only_append = prepared.row.is_some() && prepared.edits.is_empty() && prepared.trigger.rows.is_empty();
+    let mut edits = prepared.edits;
+    edits.extend(prepared.trigger.rows.edits);
+    let mut splices = prepared.trigger.rows.splices;
+    let count = splices.iter().try_fold(total, |count, splice| {
+        count.checked_sub(splice.delete_count)?.checked_add(i64::try_from(splice.messages.len()).ok()?)
+    }).ok_or_else(|| crate::persistent_store::script_access::error("invalid-splice"))?;
     splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
-    let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &prepared.edits, &splices,
+    let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &edits, &splices,
         &prepared.trigger.variables, prepared.trigger.note.as_ref(), &prepared.trigger.records, request.expected_revision) {
         Ok(staged) => staged,
         Err(error) => return reply_for(error),
@@ -728,7 +750,13 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
         affected_unit_keys.push(key.as_str().to_owned());
     }
     let before_reserve = || budget.check().map_err(|_| crate::persistent_store::script_access::error("cancelled"));
-    let pending = Box::new(Pending { attempt, affected_unit_keys, emotions: prepared.emotions,
+    // Bound the extra text in the replay registry. Larger rows are read back through the usual viewport.
+    let appended = if only_append && affected_unit_keys.len() == 1 {
+        let message = &splices[0].messages[0];
+        message["data"].as_str().filter(|text| text.len() <= 16 * 1024)
+            .map(|_| AppendedInput { index: count, message: message.clone() })
+    } else { None };
+    let pending = Box::new(Pending { attempt, appended, affected_unit_keys, emotions: prepared.emotions,
         untold: prepared.untold, lua: std::mem::take(lua) });
     resolve(running, pending, |attempt| store.script_issue_unprotected(attempt, &target, before_reserve))
 }
@@ -738,7 +766,7 @@ fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&Fro
     running.state = Some(State::Unresolved(pending));
     let Some(State::Unresolved(pending)) = &mut running.state else { unreachable!() };
     let reply = match issue(&pending.attempt) {
-        Ok(Resolution::Committed(revision)) => InputReply::Committed { revision,
+        Ok(Resolution::Committed(revision)) => InputReply::Committed { revision, appended: pending.appended.take(),
             affected_unit_keys: std::mem::take(&mut pending.affected_unit_keys), emotions: std::mem::take(&mut pending.emotions),
             regex_timeout_notice: pending.untold.tell(), lua: InputLua::default() },
         Ok(Resolution::NotCommitted) => stale("revision"),
@@ -751,7 +779,8 @@ fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&Fro
 }
 
 /// What a request id is remembered with: the call that owns it, and the parts of the request a replay must repeat.
-struct Entry { request: (String, String, i64, String, InputPhase), state: State }
+type Fingerprint = (String, String, i64, [u8; 32], InputPhase);
+struct Entry { request: Fingerprint, state: State }
 enum State { Running, Done(InputReply), Unresolved(Box<Pending>) }
 
 #[derive(Default)]
@@ -764,8 +793,9 @@ fn registry() -> &'static (Mutex<Registry>, Condvar) {
 
 enum Begin { Fresh, Replay(InputReply), Resolve(Box<Pending>) }
 
-fn fingerprint(request: &InputRequest) -> (String, String, i64, String, InputPhase) {
-    (request.character_id.clone(), request.conversation_id.clone(), request.expected_revision, request.text.clone(), request.phase)
+fn fingerprint(request: &InputRequest) -> Fingerprint {
+    use sha2::{Digest, Sha256};
+    (request.character_id.clone(), request.conversation_id.clone(), request.expected_revision, Sha256::digest(request.text.as_bytes()).into(), request.phase)
 }
 
 fn begin(request: &InputRequest) -> StoreResult<Begin> {
@@ -819,11 +849,23 @@ impl Drop for Running<'_> {
 /// `native_script_input` over an admitted store: the reply of the request id's first call, or a new run.
 pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
     new_id: &mut dyn FnMut() -> String, cancel: Arc<AtomicBool>) -> StoreResult<InputReply> {
+    if request.resolve_only && (request.library_identity != store.library_identity()? || request.binding_authority != store.lww_binding_authority()?) {
+        return Ok(stale("stale-authority"));
+    }
     let begun = begin(request)?;
     let mut running = Running { id: &request.request_id, state: None };
     let reply = match begun {
         Begin::Replay(reply) => reply,
         Begin::Resolve(pending) => resolve(&mut running, pending, |attempt| store.script_resolve(attempt))?,
+        Begin::Fresh if request.resolve_only => {
+            match store.script_input_receipt(&request.request_id, request.expected_revision)? {
+                Resolution::Committed(revision) if request.phase != InputPhase::Trigger => InputReply::Recovered { revision },
+                Resolution::Unresolved(RecoveryIssue::Busy) => return Err(StoreError::CommitBusy),
+                Resolution::Unresolved(_) => return Err(crate::persistent_store::script_access::error("unresolved-commit")),
+                // We cannot reconstruct a trigger's transformed text, or rule out a Lua invocation.
+                _ => failed("input-interrupted"),
+            }
+        }
         Begin::Fresh => {
             let budget = budget(cancel);
             let mut lua = InputLua::default();
@@ -836,12 +878,18 @@ pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, req
         }
     };
     running.state = Some(State::Done(reply.clone()));
+    // Another message, edit or sync may have replaced the saved question while the user was deciding to retry.
+    if request.resolve_only && request.phase != InputPhase::Trigger && matches!(reply, InputReply::Committed { .. } | InputReply::Recovered { .. })
+        && !store.script_input_current(&request.character_id, &request.conversation_id, &request.request_id)? {
+        return Ok(stale("stale-messages"));
+    }
     Ok(reply)
 }
 
 #[tauri::command(async)]
 pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -> StoreResult<InputReply> {
     if request.phase == InputPhase::Handlers {
+        if request.resolve_only { return Ok(failed("invalid.phase")); }
         return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await);
     }
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;

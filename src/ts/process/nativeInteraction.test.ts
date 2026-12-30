@@ -521,7 +521,8 @@ describe('runInputInteraction', () => {
             { script: 'Synthetic card', message: '[string "..."]:2: edit boom' }, { script: 'Synthetic module', message: '[string "..."]:3: edit boom' }] } } }], [{ end: {} }]])
         const reservation = reserveGeneration()!
         const generation = { signal: new AbortController().signal, reservation }
-        await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
+        await expect(runInputInteraction('Hello', generation, 'submitted')).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
+        expect(run.requests[0].step.effectivePresetId).toBe('submitted')
         expect(live().scriptstate).toEqual({ $a: '1' })
         expect(get(alertStore)).toMatchObject({ type: 'error', msg: [language.risuNest.luaInputError,
             'Synthetic card: [string "..."]:2: edit boom', 'Synthetic module: [string "..."]:3: edit boom'].join('\n\n') })

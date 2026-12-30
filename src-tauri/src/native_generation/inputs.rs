@@ -150,7 +150,7 @@ pub(super) fn budget_error(error: impl Into<risunest_ir::stage::StageError>) -> 
     match error.into() {
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
-        StageError::Invalid(name) => PreparationError::Invalid(name.into_owned()),
+        StageError::Invalid(name) | StageError::History(name) => PreparationError::Invalid(name.into_owned()),
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
         _ => PreparationError::Invalid("preparation-budget".into()),
     }

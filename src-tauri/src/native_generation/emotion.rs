@@ -231,7 +231,7 @@ impl Outcome {
         let message = match cause {
             StageError::Cancelled => return Self::cancelled(),
             StageError::Host(message) => String::from_utf16_lossy(&message),
-            StageError::Invalid(field) | StageError::Unsupported(field) | StageError::Limit(field) =>
+            StageError::Invalid(field) | StageError::History(field) | StageError::Unsupported(field) | StageError::Limit(field) =>
                 format!("{label} processing failed ({field})"),
             _ => format!("{label} processing failed"),
         };
