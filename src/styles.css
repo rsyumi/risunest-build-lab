@@ -14,7 +14,8 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  visibility: hidden;
+  /* Not inherited, so the release does not style every element again. */
+  clip-path: inset(100%);
   overflow-anchor: none;
 }
 
@@ -23,9 +24,8 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none !important;
 }
 
-/* Images keep authored values: image size reservations defer to authored containment. */
-.chat-message-container[data-chat-measuring-content="true"],
-.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
+.chat-message-container[data-chat-measuring-content="true"]:not([data-chat-height-pending]),
+.chat-message-container [data-chat-measure-auto]:not([hidden], img) {
   content-visibility: visible !important;
 }
 

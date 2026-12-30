@@ -58,7 +58,6 @@
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
-    import { registerDisplayRow, type DisplayRowReads } from 'src/ts/process/scriptVariableReads'
     import { acknowledgeNativeLiveReply, getNativeLiveReply, isStreamedReply, placeNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
     import { language } from 'src/lang'
@@ -77,7 +76,7 @@
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
     import { ChatParserHistoryProjectionStaleError } from 'src/ts/chatParserHistoryProjection'
-    import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
+    import { finishContentMeasurement, hasSkippedAutoContent, measureAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
         messages,
@@ -198,7 +197,6 @@
         readonly renderSignature: ChatRenderSignature
         projection: LiveChatParserProjection | null
         preparationPending: boolean
-        pendingReads?: DisplayRowReads
         displayStarted: boolean
         needsRemount: boolean
         preserveMountedRuntime: boolean
@@ -225,8 +223,7 @@
         readonly resolve: (mounted: boolean) => void
     }
     let pendingRowMounts = new Map<string, PendingRowMount>()
-    type RowPreparation = RowParserProjectionState | PendingRowMount
-    const activeRowPreparations = new Map<string, RowPreparation>()
+    const activeRowPreparations = new Map<string, object>()
     let rowMountWaiters = new Map<string, Set<RowMountWaiter>>()
     let mountQueueOrder = 0
     let mountQueueGeneration = 0
@@ -2158,9 +2155,6 @@
                     },
                     run: (settled) => {
                         if (parserProjectionState) parserProjectionState.displayStarted = true
-                        // A remount or a script reload can change the height later, even when the row keeps its message.
-                        if ((!refreshMountedDisplay || previousSignature?.reloadPointer !== renderSignature.reloadPointer) &&
-                            mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         if (refreshMountedDisplay) {
                             const instance = mountInstances.get(key)
                             // Exit the preview in the retained Chat before requesting
@@ -2200,6 +2194,8 @@
                             chatView.rendered(key, chatViewReport)
                             return
                         }
+                        // A message that is drawn again can get its height later still.
+                        if (mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         releaseRowRuntimeState(key, true)
                         unmountInstance(key)
                         element.replaceChildren()
@@ -2390,19 +2386,20 @@
         if (!mountInstances.has(key)) {
             const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
             element.dataset.chatHeightPending = 'true'
-            // Lays out content-visibility: auto content until the settled row is measured.
             element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
         }
     }
 
-    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null): void {
+    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null, drawn = false): void {
         element.style.removeProperty('min-height')
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
+        const reserved = element.dataset.chatHeightPending === 'true'
         delete element.dataset.chatHeightPending
         if (liveCover?.stored === element) releaseLiveRow(place)
+        if (reserved || (drawn && element.dataset.chatMeasuringContent === 'true')) measureAutoContent([element])
         if (element.dataset.chatMeasuringContent) {
             // Report the settled size even when it equals the reservation.
             resizeObserver?.unobserve(element)
@@ -2425,13 +2422,9 @@
         return next
     }
 
-    function finishRowPreparation(key: string, token: RowPreparation): void {
+    function finishRowPreparation(key: string, token: object): void {
         if (activeRowPreparations.get(key) !== token) return
         activeRowPreparations.delete(key)
-        if ('pendingReads' in token) {
-            token.pendingReads?.dispose()
-            token.pendingReads = undefined
-        }
         if (mountDrainQueued || destroyed) return
         mountDrainQueued = true
         const generation = mountQueueGeneration
@@ -2455,17 +2448,19 @@
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
         leaveEndWhenMoved()
-        // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
+        // A redraw at or below the reader can already have moved the text. A redraw above
+        // cannot, and must not undo a height change that left the reader at the end.
         const staysAtEnd = goesAlong()
+        const aboveReader = viewportAnchor && elements.every(row => Number(row.dataset.chatViewportIndex) < viewportAnchor!.indexHint)
         const anchor = initialLatestFollow || currentPendingJump() || staysAtEnd ? null
-            : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
+            : (isReserved || aboveReader) && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = placedRect(element)
             return { height: rect.height, outside: !!containerRect && isOutsideViewport(rect, containerRect) }
         })
         beginViewportLayoutChange()
-        for (const element of elements) clearQueuedRowHeight(element, anchor)
+        for (const element of elements) clearQueuedRowHeight(element, anchor, true)
         if (staysAtEnd) stayAtReplyEnd()
         else {
             correctDomAnchor(anchor)
@@ -2661,7 +2656,7 @@
         handleScroll()
     }
 
-    function settlePreparedRow(key: string, token: RowPreparation): void {
+    function settlePreparedRow(key: string, token: object): void {
         if (destroyed || activeRowPreparations.get(key) !== token) return
         const element = mountedElements.get(key)
         if (element?.dataset.chatMountPending === 'true') {
@@ -2711,8 +2706,6 @@
         const [key, state] = next
         state.preparationPending = false
         activeRowPreparations.set(key, state)
-        // The projection can capture chat variables before Chat mounts and reports its reads.
-        state.pendingReads = registerDisplayRow(() => state.row.absoluteIndex)
         resolveRowParserProjection(key, state)
         return true
     }
@@ -3765,6 +3758,7 @@
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
                     }
+                    measureAutoContent(remeasuredRows)
                 }
                 containerWidth = width
                 containerHeight = height
@@ -3789,7 +3783,7 @@
             // measurement ends, since the browser skips far content again as soon as it does.
             const skipped = !unchanged && hasSkippedAutoContent(element)
             if (measuringContent && element.dataset.chatMountPending !== 'true')
-                delete element.dataset.chatMeasuringContent
+                finishContentMeasurement(element)
             if (unchanged || skipped) continue
             const previousHeight = measuredHeights.get(key)
             changedHeights += Math.abs(height - (previousHeight ?? measuredHeightIndices.get(index) ?? ESTIMATED_MESSAGE_HEIGHT))

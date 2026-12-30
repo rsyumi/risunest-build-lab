@@ -658,40 +658,6 @@ fn rows_of_one_revision_share_its_lease() {
 }
 
 #[test]
-fn ordered_rows_reuse_only_a_current_display_lease() {
-    on_stack(|| {
-        let mut page = Page::open(&json!({"index":1, "text":"Hi.", "lua":[listen("return value")]}));
-        let gap = Duration::from_secs(60);
-        Arc::get_mut(&mut page.sessions.0).unwrap().conversations = Conversations::with_row_gap(gap);
-        let row = |index| {
-            let start = page.start(index, &json!("Hi."));
-            let session = start["session"].as_u64().unwrap() as u32;
-            let lease = page.lease().unwrap();
-            page.sessions.cancel(session);
-            lease
-        };
-        let first = row(1);
-        assert_eq!(row(3), first, "the previous row already ended");
-        page.sessions.0.conversations.age_idle_lease(gap);
-        let expired = row(1);
-        assert_ne!(expired, first, "an expired lease must not be reused even before the release thread wakes");
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        let second = row(3);
-        assert_ne!(second, expired);
-        page.sessions.release_kept_records();
-        wait_until("suspending releases the idle snapshot", || !page.store.lock().unwrap().has_revision_lease(&second));
-        let third = row(3);
-        page.sessions.reset_renderer_session();
-        wait_until("reloading releases the idle snapshot", || !page.store.lock().unwrap().has_revision_lease(&third));
-
-        row(1);
-        page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
-            root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!("changed") }]), ..Default::default() }).unwrap();
-        assert_eq!(page.start(3, &json!("Hi.")), json!({"declined":"display-stale"}));
-    });
-}
-
-#[test]
 fn a_row_of_an_older_revision_or_another_message_is_captured_again() {
     on_stack(|| {
         let stale = json!({"declined":"display-stale"});
