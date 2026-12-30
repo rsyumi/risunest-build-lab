@@ -86,8 +86,6 @@ pub(crate) enum InputPhase {
     /// The whole stage, for an input no plugin handler sees.
     #[default]
     Whole,
-    /// A nonblank composer with no CBS or input handlers at the page's saved revision.
-    Append,
     /// Admission and the input trigger, before the WebView's handlers see the conversation.
     Trigger,
     /// Validate the target, then call the handlers through the WebView. Nothing is written.
@@ -124,7 +122,7 @@ impl InputRequest {
     /// A blank composer. The empty text the plugin handlers return is not one.
     fn blank(&self) -> bool { self.phase == InputPhase::Whole && self.text.is_empty() }
 
-    fn initial(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Append | InputPhase::Trigger) }
+    fn initial(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Trigger) }
 
     fn runs_trigger(&self) -> bool { self.initial() && !self.blank() }
 }
@@ -145,9 +143,6 @@ pub(crate) struct InputLua {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct AppendedInput { index: i64, message: Value }
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum InputReply {
     /// The stage committed `revision`, changing these units. `emotions` are the `[name, image]` pairs of the `@@emo`
@@ -156,8 +151,6 @@ pub(crate) enum InputReply {
         /// A limit stopped an `editinput` rule, and the row went on without it.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         regex_timeout_notice: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        appended: Option<AppendedInput>,
         #[serde(flatten)] lua: InputLua },
     /// A blank input that appends nothing or a trigger that leaves no writes.
     Unchanged { revision: i64, #[serde(flatten)] lua: InputLua },
@@ -638,7 +631,6 @@ fn reply_for(error: StoreError) -> StoreResult<InputReply> {
 /// journal entry, in which case only the original attempt can determine what was stored.
 struct Pending {
     attempt: FrozenAttempt,
-    appended: Option<AppendedInput>,
     affected_unit_keys: Vec<String>,
     emotions: Vec<(String, String)>,
     untold: Untold,
@@ -672,7 +664,6 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     // Handlers may return empty text. Only the original composer determines the path.
     let valid = match request.phase {
         InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
-        InputPhase::Append => !request.text.is_empty() && request.host.plugins.edit_input == 0,
         InputPhase::Trigger => !request.text.is_empty() && request.host.plugins.edit_input > 0,
         InputPhase::Handlers => request.host.plugins.edit_input > 0,
         InputPhase::Chained | InputPhase::Stopped => true,
@@ -685,42 +676,35 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     view.close()?;
     if revision != request.expected_revision { return Ok(stale("revision")); }
     if request.phase == InputPhase::Handlers { return Ok(InputReply::Chained { text: request.text.clone() }); }
-    let (prepared, total) = if request.phase == InputPhase::Append {
-        let row = json!({ "role": "user", "data": request.text, "time": clock.now_ms() as i64, "name": null, "chatId": new_id() });
-        (Prepared { edits: BTreeMap::new(), row: Some(row), emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() }, fence.count)
-    } else {
-        let lease = store.acquire_revision(request.expected_revision)?.lease;
-        let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
-        let released = store.release_revision(&lease);
-        let mut records = match read {
-            Ok(records) => { released?; records }
-            Err(ReadError::Reply(reply)) => { released?; return Ok(reply); }
-            Err(ReadError::Store(error)) => { released?; return reply_for(error); }
-        };
-        let listeners = if request.runs_trigger() {
-            match admit_input(&records, budget) {
-                Ok(Some(listeners)) => {
-                    // Even a failed store operation or a worker unwind must not let a lost reply run Lua twice.
-                    running.state = Some(State::Done(failed("input-interrupted")));
-                    lua.text = Some(request.text.clone());
-                    Some(listeners)
-                }
-                Ok(None) => None,
-                Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
-                Err(error) => return Ok(failed(failure_name(&error))),
+    let lease = store.acquire_revision(request.expected_revision)?.lease;
+    let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
+    let released = store.release_revision(&lease);
+    let mut records = match read {
+        Ok(records) => { released?; records }
+        Err(ReadError::Reply(reply)) => { released?; return Ok(reply); }
+        Err(ReadError::Store(error)) => { released?; return reply_for(error); }
+    };
+    let listeners = if request.runs_trigger() {
+        match admit_input(&records, budget) {
+            Ok(Some(listeners)) => {
+                // Even a failed store operation or a worker unwind must not let a lost reply run Lua twice.
+                running.state = Some(State::Done(failed("input-interrupted")));
+                lua.text = Some(request.text.clone());
+                Some(listeners)
             }
-        } else { None };
-        let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
-            Ok(prepared) => prepared,
+            Ok(None) => None,
+            Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
             Err(error) => return Ok(failed(failure_name(&error))),
-        };
-        (prepared, records.total as i64)
+        }
+    } else { None };
+    let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
+        Ok(prepared) => prepared,
+        Err(error) => return Ok(failed(failure_name(&error))),
     };
     if request.phase == InputPhase::Stopped { return Ok(InputReply::Cancelled { emotions: prepared.emotions }); }
     // The trigger's edit of the rows, then the user row after the rows it leaves.
-    let only_append = prepared.row.is_some() && prepared.edits.is_empty() && prepared.trigger.splice.is_none();
     let mut splices: Vec<Splice> = prepared.trigger.splice.into_iter().collect();
-    let count = splices.iter().fold(total, |count, splice| count - splice.delete_count + splice.messages.len() as i64);
+    let count = splices.iter().fold(records.total as i64, |count, splice| count - splice.delete_count + splice.messages.len() as i64);
     splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
     let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &prepared.edits, &splices,
         &prepared.trigger.variables, prepared.trigger.note.as_ref(), &prepared.trigger.records, request.expected_revision) {
@@ -738,13 +722,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
         affected_unit_keys.push(key.as_str().to_owned());
     }
     let before_reserve = || budget.check().map_err(|_| crate::persistent_store::script_access::error("cancelled"));
-    // Bound the extra text in the replay registry. Larger rows are read back through the usual viewport.
-    let appended = if only_append && affected_unit_keys.len() == 1 {
-        let message = &splices[0].messages[0];
-        message["data"].as_str().filter(|text| text.len() <= 16 * 1024)
-            .map(|_| AppendedInput { index: count, message: message.clone() })
-    } else { None };
-    let pending = Box::new(Pending { attempt, appended, affected_unit_keys, emotions: prepared.emotions,
+    let pending = Box::new(Pending { attempt, affected_unit_keys, emotions: prepared.emotions,
         untold: prepared.untold, lua: std::mem::take(lua) });
     resolve(running, pending, |attempt| store.script_issue_unprotected(attempt, &target, before_reserve))
 }
@@ -754,7 +732,7 @@ fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&Fro
     running.state = Some(State::Unresolved(pending));
     let Some(State::Unresolved(pending)) = &mut running.state else { unreachable!() };
     let reply = match issue(&pending.attempt) {
-        Ok(Resolution::Committed(revision)) => InputReply::Committed { revision, appended: pending.appended.take(),
+        Ok(Resolution::Committed(revision)) => InputReply::Committed { revision,
             affected_unit_keys: std::mem::take(&mut pending.affected_unit_keys), emotions: std::mem::take(&mut pending.emotions),
             regex_timeout_notice: pending.untold.tell(), lua: InputLua::default() },
         Ok(Resolution::NotCommitted) => stale("revision"),
