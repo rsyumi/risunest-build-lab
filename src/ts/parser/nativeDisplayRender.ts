@@ -260,6 +260,7 @@ export interface NativeDisplayRequest {
 export interface NativeDisplayHost {
     assetMaxDifference?: number
     pluginModel?: LLMModel
+    onDynamicContent?(): void
     /** `resolveEmotionAsset` for `emotion`, `resolveAdditionalAsset` for the other tags. */
     lookup(tag: string, name: string): { srcPaths: string[], ext?: string } | null | undefined
     /** The URL of an asset path; for an `image` request, the image source when there is one. */
@@ -286,6 +287,8 @@ type Step =
     | { kind: 'done', html: WireText, registrations: { slot: number, id: WireText }[], trim: boolean, styleHistory: boolean }
 
 type Response = { session: number | null, step: Step | { kind: 'scriptStep', value: NativeScriptStep } } | { declined: string } | { failed: string }
+type CompletedScripts = Extract<NativeScriptStep, { kind: 'done' }>
+type Continued = { script: Omit<CompletedScripts, 'text'> & { text?: WireText }, response: Response }
 
 // Hold one epoch for this document, including requests that reach the native queue after a reload.
 let epoch: Promise<number> | undefined
@@ -541,8 +544,19 @@ async function renderOnce(
     }
     host.signal?.addEventListener('abort', cancel, { once: true })
     const declined = (reason: string): NativeDisplayResult => ({ kind: 'declined', reason, scripted })
+    let continued: Response | undefined
     const call = async (command: string, args: Record<string, unknown>): Promise<Response | null> => {
-        const response = await renderCommand<Response>(command, args, host.signal).catch(() => null)
+        const response: Response | Continued | null = continued ?? await renderCommand<Response | Continued>(command, args, host.signal).catch(() => null)
+        continued = undefined
+        if (response && 'script' in response) {
+            const { script, response: next } = response
+            if (script.dynamicAssets || (script.text == null && (!('step' in next) || next.step.kind !== 'done'))) {
+                throw new Error('Invalid inline picture response')
+            }
+            // Apply the reads and writes before handing off the markup. A finished render only sent the image in its HTML.
+            continued = next
+            return { session, step: { kind: 'scriptStep', value: { ...script, text: script.text ?? '' } } }
+        }
         if (response && !('step' in response)) {
             checkDelivery(request.context, 'declined' in response ? response.declined : response.failed)
         }
@@ -566,10 +580,13 @@ async function renderOnce(
             if (response.session !== session || response.step.kind !== 'scriptStep') throw new Error('Invalid display script response')
             const step = response.step.value
             if (step.kind !== 'done') started = true
+            if (step.kind !== 'done' || step.history || step.untracked || step.reads.length || step.variables?.length
+                || step.edits.length || step.emotions.length || step.dynamicAssets || step.skipped?.length
+                || step.timedOut || step.regexTimedOut || scripts.displayRecovery || scripts.regexExcluded) host.onDynamicContent?.()
             return step
         }
         const step = await advance({
-            kind: 'runScripts', live, scripts, previousId: wireOrNull(previousId), scriptstate, requestedAt,
+            kind: 'runScripts', live, scripts, previousId: wireOrNull(previousId), scriptstate, requestedAt, inlineImages: true,
             host: displayHost(request.context?.currentTime, request.context?.messageTimestamp, host.pluginModel),
             ...(current && { history: { revision, totalMessages, edits } }),
         })
@@ -597,7 +614,7 @@ async function renderOnce(
                 const data = await host.scripts(firstParsed, runner)
                 // A pass that stopped after a page script ran does not run again. Its input is shown.
                 if (!scriptDecline || scriptDecline.started) scripted = { firstParsed, data }
-                return { kind: step.kind, ...displayText(target, data) }
+                return continued ? null : { kind: step.kind, ...displayText(target, data) }
             }
             case 'inlays': {
                 const found = await host.inlays(step.ids.map(read))
@@ -646,6 +663,7 @@ async function renderOnce(
                 session = null
                 return { kind: 'done', html, trim: step.trim, styleHistory: step.styleHistory, styles }
             }
+            if (step.kind !== 'scripts') host.onDynamicContent?.()
             const reply = await answer(step)
             host.signal?.throwIfAborted()
             if (scriptDecline) {

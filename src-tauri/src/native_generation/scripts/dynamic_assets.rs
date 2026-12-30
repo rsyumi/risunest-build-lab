@@ -11,20 +11,12 @@ pub(in crate::native_generation) fn names(evaluation: &Evaluation, budget: &Budg
     if !evaluation.dynamic_assets { return Ok(None); }
     let mut names = Vec::new();
     let mut collect = |record: &Value, key: &[u8]| -> Result<(), StageError> {
-        let value = record.get(key, budget)?;
-        let mut append = |asset: &Value| -> Result<(), StageError> {
+        for asset in record.get(key, budget)?.map_or(&[][..], Value::stored_list) {
             budget.work(1)?;
             if let Some(name) = asset.stored_list().first() {
                 if let Some(name) = name.stored_text(budget)?.filter(|name| name.len_units() != 0) { names.push(name); }
             }
-            Ok(())
-        };
-        if let Some(list) = risunest_prompt::machine::pinned_assets(&evaluation.input.assets, value, budget)? {
-            let mut result = Ok(());
-            list.read(&mut |asset| { result = append(asset); result.is_ok() })?;
-            return result;
         }
-        for asset in value.map_or(&[][..], Value::stored_list) { append(asset)?; }
         Ok(())
     };
     collect(&evaluation.input.character, b"additionalAssets")?;

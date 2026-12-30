@@ -200,7 +200,7 @@ mod tests {
             let revision = store.revision().unwrap();
             store.replace_commit(&stage.staging_id, Some(revision)).unwrap();
             let lease = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
-            let read = store.generation_root_at_lease(false, &lease).unwrap().root;
+            let read = store.generation_root_at_lease(false, &lease).unwrap();
             let stored = store.read_root(Some(&lease)).unwrap().value;
             // A reader of a few settings gets the same values.
             for names in [DISPLAY.to_vec(), [&DISPLAY[..], &PRESET_SETTINGS].concat()] {
