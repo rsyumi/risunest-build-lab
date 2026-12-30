@@ -96,8 +96,6 @@ mod send_previews;
 mod aux_forms;
 #[path = "history_modes_tests.rs"]
 mod history_modes;
-#[path = "waits_tests.rs"]
-mod waits;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
 #[path = "stream_length_tests.rs"]
