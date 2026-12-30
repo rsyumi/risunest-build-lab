@@ -33,6 +33,8 @@ pub enum StageError {
     Unsupported(Cow<'static, str>),
     /// A malformed input, named by its field.
     Invalid(Cow<'static, str>),
+    /// A row inside the captured history could not be read. Local script catches must not hide it.
+    History(Cow<'static, str>),
     /// A resource limit, named like the `Budget` limits.
     Limit(Cow<'static, str>),
     Cancelled,

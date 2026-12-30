@@ -93,6 +93,38 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
 }
 
 #[test]
+fn input_lists_are_pinned_until_the_prepared_call_finishes() {
+    let assets = |prefix: &str| (0..512).map(|i| json!([format!("{prefix}-{i}"), "assets/mountain.png", "png"])).collect::<Vec<_>>();
+    let (_directory, mut store) = fixture_with(|db| {
+        db["characters"][0]["additionalAssets"] = json!(assets("card"));
+        db["modules"] = json!([{"id":"gallery","namespace":"photos","assets":assets("old")}]);
+        db["enabledModules"] = json!(["gallery"]);
+    });
+    let text = "{{assetlist}}|{{moduleassetlist::photos}}";
+    let read = |store: &mut PersistentStore, budget: &Budget| {
+        let req = request(store, text);
+        let lease = store.acquire_revision(req.expected_revision).unwrap().lease;
+        let records = read_records(store, &req, &lease, HISTORY_BYTES, budget).ok().unwrap();
+        store.release_revision(&lease).unwrap();
+        records.input
+    };
+    let b = budget(Arc::new(AtomicBool::new(false)));
+    let before = read(&mut store, &b);
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        root_mutations: Some(vec![crate::persistent_store::RootMutation::Set {
+            key: "modules".into(), value: json!([{"id":"gallery","namespace":"photos","assets":assets("new")}]),
+        }]), ..Default::default()
+    }).unwrap();
+    let after = read(&mut store.open_native_job_store().unwrap(), &b);
+    let names = |prefix: &str| Value::Array(assets(prefix).into_iter().map(|row| row[0].clone()).collect());
+    for (input, prefix) in [(after, "new"), (before, "old")] {
+        let (data, _, _) = process(&input, &host(), text, Tape::new(vec![]), Arc::new(Fixed(NOW)), &b).unwrap();
+        assert_eq!(data, format!("{}|{}", names("card"), names(prefix)));
+    }
+}
+
+#[test]
 fn input_resolves_selected_module_namespaces_and_asset_lists() {
     let (_directory, mut store) = fixture_with(|database| {
         database["modules"] = json!([

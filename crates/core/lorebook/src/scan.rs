@@ -5,8 +5,8 @@
 //! each message's `data`; the `\x01{{name}}:data\x01` prompt built with `DBState.db.username` or the speaker's name
 //! (`:198-211`) only reaches the match log.
 
-use crate::matching::{normalize, Normalized};
-use risunest_ir::budget::Budget;
+use crate::matching::MessageView;
+use risunest_ir::budget::{Budget, OwnedVec};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 
@@ -32,8 +32,7 @@ pub fn slice_start(length: usize, depth: f64) -> usize {
 }
 
 impl LoreMessage {
-    /// The source and the prompt that the match log shows, numbered from the start of the scan.
-    pub(crate) fn log(&self, index: usize, username: &Text, normalized: bool, budget: &Budget) -> Result<(Text, Text), StageError> {
+    pub(crate) fn view(&self, index: usize, username: &Text, budget: &Budget) -> Result<MessageView, StageError> {
         let (source, speaker) = if self.user { ("user", username) } else { ("char", &self.name) };
         let source = Text::from_str(&format!("message {index} by {source}"), budget)?;
         let mut prompt = Text::from_str("\u{1}{{", budget)?;
@@ -41,16 +40,68 @@ impl LoreMessage {
         prompt.append(&Text::from_str("}}:", budget)?)?;
         prompt.append(&self.data)?;
         prompt.append(&Text::from_str("\u{1}", budget)?)?;
-        if normalized { prompt = Text::from_units(&normalize(&prompt.units().collect::<Vec<_>>(), budget)?, budget)?; }
-        Ok((source, prompt))
+        MessageView::new(source, prompt, self.data.copy(budget)?, budget)
     }
 }
 
-/// A message prepared once for every key, entry, depth and pass that scans it.
-pub(crate) struct BaseRow {
-    /// `None` when the message is one of the loaded ones.
-    pub message: Option<LoreMessage>,
-    pub normalized: Normalized,
+// Reuse the usual short scans across keys and passes. Different slice starts
+// have different source numbers. Deep scans and oversized rows stream instead.
+const CACHE_ROWS: usize = 128;
+const CACHE_UNITS: usize = 128 * 1024;
+
+#[derive(Default)]
+pub(crate) struct BaseViews {
+    windows: Vec<(usize, OwnedVec<MessageView>)>,
+    rows: usize,
+    units: usize,
+}
+
+impl BaseViews {
+    pub(crate) fn search(&mut self, range: std::ops::Range<usize>, budget: &Budget,
+        mut read: impl FnMut(usize, usize) -> Result<MessageView, StageError>,
+        mut matches: impl FnMut(&MessageView) -> Result<bool, StageError>) -> Result<bool, StageError> {
+        let mut window = if !range.is_empty() && range.len() <= CACHE_ROWS {
+            let start = range.start;
+            let i = match self.windows.iter().position(|(cached, _)| *cached == start) {
+                Some(i) => i,
+                None => {
+                    self.windows.push((start, OwnedVec::new(budget)?));
+                    self.windows.len() - 1
+                }
+            };
+            Some(&mut self.windows[i].1)
+        } else { None };
+        // Leave room for prompt copies, normalized buffers, word offsets and the next row.
+        let unit_limit = CACHE_UNITS.min(budget.limits().max_owned_bytes / 64);
+        for (offset, index) in range.enumerate() {
+            budget.work(1)?;
+            if let Some(view) = window.as_ref().and_then(|views| views.as_slice().get(offset)) {
+                if matches(view)? { return Ok(true); }
+                continue;
+            }
+            let view = read(index, offset)?;
+            let found = matches(&view)?;
+            if let Some(views) = &mut window {
+                let units = view.prompt.len_units();
+                if self.rows < CACHE_ROWS && units <= unit_limit.saturating_sub(self.units) {
+                    use risunest_ir::budget::Error;
+                    match views.push(view) {
+                        Ok(()) => {
+                            self.rows += 1;
+                            self.units += units;
+                        }
+                        Err(Error::Limit("owned-bytes") | Error::Allocation) => window = None,
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    // Only a contiguous prefix may be indexed by offset.
+                    window = None;
+                }
+            }
+            if found { return Ok(true); }
+        }
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

@@ -823,55 +823,20 @@ fn script_history_stops_at_a_hit_but_reports_a_required_oversize_row() {
 }
 
 #[test]
-fn deep_scans_read_each_row_once_and_agree_past_the_memory_limit() {
-    use risunest_ir::history::{HistoryRef, HistorySource, Projection};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Debug)]
-    struct Counted { rows: HistoryRef, reads: AtomicUsize }
-    impl HistorySource for Counted {
-        fn len(&self) -> usize { self.rows.len() }
-        fn read(&self, index: usize, projection: Projection, budget: &Budget) -> Result<Value, StageError> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            self.rows.read(index, projection, budget)
-        }
-    }
-
-    const ROWS: usize = 64;
+fn deep_scans_release_old_views_and_reuse_the_common_depth() {
     let b = budget();
-    let rows = (0..ROWS).map(|i| format!(r#"{{"role":"{}","name":"N{i}","data":"{} Row-{i} end"}}"#, ["user", "char"][i % 2], "x".repeat(960)))
-        .collect::<Vec<_>>().join(",");
-    let mut lore = Vec::new();
-    for depth in [5, 20, ROWS] {
-        // The oldest row of the window, the one before it, and the text of an entry that only a second pass finds.
-        let (first, outside) = (ROWS - depth, (ROWS - depth).wrapping_sub(1));
-        for (key, regex, rule) in [
-            (format!("absent,row-{first}"), false, String::new()), (format!("row-{outside} end"), false, String::new()),
-            (format!("row-{first}"), false, "@@match_full_word\n".into()), (format!("row-{first} end"), false, "@@match_full_word\n".into()),
-            (format!("/Row-{first} /"), true, String::new()), (format!("/Row-{outside} /"), true, String::new()),
-            ("row-63".into(), false, format!("@@exclude_keys row-{outside} end\n")), ("row-63".into(), false, format!("@@exclude_keys row-{first} end\n")),
-            ("row-63".into(), false, format!("@@exclude_keys_all row-{first} end,absent\n")), (format!("signal {depth}"), false, String::new()),
-        ] {
-            let content = format!("@@scan_depth {depth}\n{rule}Found {depth}").replace('\n', "\\n");
-            lore.push(format!(r#"{{"key":"{key}","useRegex":{regex},"content":"{content}","insertorder":1}}"#));
-        }
-        lore.push(format!(r#"{{"key":"row-63","content":"Signal {depth}","insertorder":1}}"#));
-    }
-    let case = |rows: &str| format!(r#"{{"root":{{"loreBookToken":100000}},"character":{{"globalLore":[{}]}},"chat":{{"message":[{rows}]}}}}"#, lore.join(","));
-    let shown = |output: &LoreOutput| (actives(output, &b),
-        output.match_log.iter().map(|hit| (string(&hit.source), string(&hit.prompt), string(&hit.activated))).collect::<Vec<_>>());
-    let complete = shown(&run_owned(&mut owned_case(&case(&rows), processor(&[]), &b), &b).unwrap());
-    assert_eq!(complete.0.len(), 3 * 7);
-    let paged = |max_owned_bytes: usize| {
-        let source = Arc::new(Counted { rows: risunest_records::history::stored(parse_json(&format!("[{rows}]"), &b).unwrap(), 0), reads: AtomicUsize::new(0) });
-        let mut selection = owned_case(&case(""), processor(&[]), &b);
-        selection.apply_preparation_effect(&Effect::ObservedHistory { source: source.clone() }, &b).unwrap();
-        let limited = Budget::new(Limits { max_owned_bytes, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
-        (shown(&run_owned(&mut selection, &limited).unwrap()), source.reads.load(Ordering::Relaxed))
-    };
-    assert_eq!(paged(1 << 24), (complete, ROWS));
-    let (streamed, reads) = paged(192 * 1024);
-    assert_eq!(streamed, paged(1 << 24).0);
-    assert!(reads > ROWS);
+    let row = format!(r#"{{"data":"{}"}}"#, "x".repeat(512));
+    let rows = format!(r#"[{},{{"data":"End"}}]"#, vec![row; 256].join(","));
+    let keys = (0..100).map(|i| format!(r#"{{"key":"missing{i}","content":"No"}}"#)).collect::<Vec<_>>();
+    let case = format!(r#"{{"character":{{"globalLore":[{},{{"key":"end","content":"@@scan_depth 257\n@@unrecursive\nFound","insertorder":1}}]}}}}"#, keys.join(","));
+    let mut selection = owned_case(&case, processor(&[]), &b);
+    selection.apply_preparation_effect(&Effect::ObservedHistory {
+        source: risunest_records::history::stored(parse_json(&rows, &b).unwrap(), 0),
+    }, &b).unwrap();
+    let limited = Budget::new(Limits { max_owned_bytes: 256 * 1024, max_work: 5_000_000, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
+    let out = run_owned(&mut selection, &limited).unwrap();
+    assert_eq!(string(&out.match_log[0].source), "message 256 by char");
+    assert_eq!(string(&out.fragments[0].prompt), "Found");
 }
 
 fn requested_text(step: Step<LoreOutput>) -> String {

@@ -2,29 +2,33 @@
 //! of a reply, the details of its request, and what an import or a plugin added.
 
 use super::*;
-use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde_json::Map;
 
-const READ_FIELDS: [&str; 8] = ["role", "data", "saying", "chatId", "time", "name", "disabled", "isComment"];
+pub(super) const READ_FIELDS: [&str; 8] = ["role", "data", "saying", "chatId", "time", "name", "disabled", "isComment"];
 /// Holds the stored index of a message that is without some of its fields. No stored message has a field of this name.
-const PARTIAL: &str = "\0partial";
+pub(super) const PARTIAL: &str = "\0partial";
 
 /// Whether `row` has to go through [`complete_rows`] before it is stored.
 pub(crate) fn is_partial(row: &Value) -> bool { row.get(PARTIAL).is_some() }
 
 struct ReadField(Option<&'static str>);
 
-impl<'de> Deserialize<'de> for ReadField {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Name;
+impl<'de> DeserializeSeed<'de> for ReadField {
+    type Value = Option<&'static str>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct Name(Option<&'static str>);
         impl Visitor<'_> for Name {
-            type Value = ReadField;
+            type Value = Option<&'static str>;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a field name") }
-            fn visit_str<E: Error>(self, name: &str) -> Result<ReadField, E> {
-                Ok(ReadField(READ_FIELDS.into_iter().find(|field| *field == name)))
+            fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(match self.0 {
+                    Some(field) => (name == field).then_some(field),
+                    None => READ_FIELDS.into_iter().find(|field| *field == name),
+                })
             }
         }
-        deserializer.deserialize_str(Name)
+        deserializer.deserialize_str(Name(self.0))
     }
 }
 
@@ -32,13 +36,22 @@ struct ReadRow<'a> { fields: Vec<(&'static str, &'a RawValue)>, partial: bool }
 
 impl<'de> Deserialize<'de> for ReadRow<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Row;
+        Select(None).deserialize(deserializer)
+    }
+}
+
+struct Select(Option<&'static str>);
+
+impl<'de> DeserializeSeed<'de> for Select {
+    type Value = ReadRow<'de>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct Row(Option<&'static str>);
         impl<'de> Visitor<'de> for Row {
             type Value = ReadRow<'de>;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("a message") }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ReadRow<'de>, A::Error> {
                 let mut row = ReadRow { fields: Vec::with_capacity(READ_FIELDS.len()), partial: false };
-                while let Some(ReadField(field)) = map.next_key()? {
+                while let Some(field) = map.next_key_seed(ReadField(self.0))? {
                     match field {
                         Some(field) => row.fields.push((field, map.next_value()?)),
                         None => { map.next_value::<IgnoredAny>()?; row.partial = true; }
@@ -47,8 +60,36 @@ impl<'de> Deserialize<'de> for ReadRow<'de> {
                 Ok(row)
             }
         }
-        deserializer.deserialize_map(Row)
+        deserializer.deserialize_map(Row(self.0))
     }
+}
+
+/// Borrow just the requested values. A role lookup never decodes a neighboring body.
+pub(super) fn projected_fields<'a>(text: &'a str, field: Option<&'static str>) -> StoreResult<Vec<(&'static str, &'a RawValue)>> {
+    let mut parser = serde_json::Deserializer::from_str(text);
+    let fields = Select(field).deserialize(&mut parser)?.fields;
+    parser.end()?;
+    Ok(fields)
+}
+
+/// Index field ranges without decoding their values, including keys from imported messages.
+pub(super) fn visit_fields(text: &str, mut visit: impl FnMut(String, &str) -> Result<(), risunest_ir::stage::StageError>)
+    -> Result<(), risunest_ir::stage::StageError> {
+    use risunest_ir::stage::StageError;
+    struct Fields<F>(F);
+    impl<'de, F: FnMut(String, &str) -> Result<(), StageError>> Visitor<'de> for Fields<F> {
+        type Value = Result<(), StageError>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a message") }
+        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut result = Ok(());
+            while let Some((key, raw)) = map.next_entry::<String, &'de RawValue>()? {
+                if result.is_ok() { result = (self.0)(key, raw.get()); }
+            }
+            Ok(result)
+        }
+    }
+    let mut parser = serde_json::Deserializer::from_str(text);
+    parser.deserialize_map(Fields(&mut visit)).map_err(|_| StageError::Invalid("history-row".into()))?
 }
 
 /// The message stored as `text` at `index`, without the fields nothing reads.
@@ -57,6 +98,22 @@ pub(super) fn read_row(text: &str, index: i64) -> StoreResult<Value> {
     let Ok(row) = serde_json::from_str::<ReadRow>(text) else { return Ok(serde_json::from_str(text)?) };
     let mut fields = Map::with_capacity(row.fields.len() + 1);
     for (field, value) in row.fields { fields.insert(field.to_owned(), serde_json::from_str(value.get())?); }
+    if row.partial { fields.insert(PARTIAL.to_owned(), index.into()); }
+    Ok(Value::Object(fields))
+}
+
+pub(super) fn read_masked_row(text: &str, index: i64, omit: impl Fn(&str) -> bool) -> StoreResult<Value> {
+    if !text.trim_start().starts_with('{') {
+        if text.len() > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
+        return Ok(serde_json::from_str(text)?);
+    }
+    let row = serde_json::from_str::<ReadRow>(text)?;
+    let bytes = object_size(row.fields.iter().filter(|(key, _)| !omit(key)).map(|(key, raw)| (*key, raw.get().len())));
+    if bytes > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
+    let mut fields = Map::with_capacity(row.fields.len() + 1);
+    for (key, value) in row.fields {
+        fields.insert(key.to_owned(), if omit(key) { Value::Null } else { serde_json::from_str(value.get())? });
+    }
     if row.partial { fields.insert(PARTIAL.to_owned(), index.into()); }
     Ok(Value::Object(fields))
 }
