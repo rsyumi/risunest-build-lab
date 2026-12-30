@@ -43,7 +43,7 @@ let drawLast: (() => void) | undefined
 let held: Promise<void> | undefined
 const resolver = slow ? { resolve: async ({ row, totalMessages }) => {
     const above = totalMessages - 1 - row.absoluteIndex
-    await new Promise(resolve => setTimeout(resolve, slow === 'last' ? Math.max(0, 150 - above * 50) : Math.min(150, above * 50)))
+    await new Promise(resolve => setTimeout(resolve, slow === 'quick' ? 5 : slow === 'last' ? Math.max(0, 150 - above * 50) : Math.min(150, above * 50)))
     if (!above && totalMessages > other.length) await held
     return { kind: 'bounded' } as Awaited<ReturnType<LiveChatParserProjectionResolver['resolve']>>
 } } satisfies LiveChatParserProjectionResolver : undefined
@@ -71,6 +71,13 @@ export const chatPlace = {
     drawLast() {
         held = undefined
         drawLast?.()
+    },
+    /** What a commit of variables does to the page: in the base every row is drawn again, with the change none by itself. */
+    variables(everyRow: boolean) {
+        revision++
+        if (session) return session.adoptPersistedMetadata(conversation, revision, !everyRow)
+        source.installProjection(revision, rows.length, everyRow)
+        return true
     },
     /** Shows another screen, as the settings do. */
     leave: () => flushSync(() => host.leave()),
