@@ -195,9 +195,9 @@ impl PersistentStore {
         }
         if plan.note.is_some() || plan.last_memory.is_some() || plan.supa_memory_data.is_some()
             || plan.hypa_v2_data.is_some() || plan.hypa_v3_data.is_some()
-            || plan.messages.as_ref().is_some_and(|edits| edits.rows.len() != edits.base.len()
-                || edits.start.checked_add(edits.base.len()).is_none_or(|end| end > edits.base_count)
-                || preparation.window.is_some_and(|window| edits.start < window.start)) {
+            || plan.messages.as_ref().is_some_and(|edits| edits.ranges.iter().any(|range| range.rows.len() != range.base.len()
+                || range.start.checked_add(range.base.len()).is_none_or(|end| end > edits.base_count)
+                || preparation.window.is_some_and(|window| range.start < window.start))) {
             return Err(invalid("output-edits"));
         }
         if let Some((first, text)) = choice {
@@ -213,7 +213,7 @@ impl PersistentStore {
         }
 
         let editing_tail = continues(&previous) && plan.messages.as_ref().is_some_and(|edits|
-            !edits.rows.is_empty() && edits.start + edits.base.len() == edits.base_count);
+            edits.ranges.last().is_some_and(|range| !range.rows.is_empty() && range.start + range.base.len() == edits.base_count));
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = response_fields(&previous, plan)?.with_tool_calls(records);
         let resolved = self.generation_commit_rowless(owner, previous, editing_tail, &fields, None, |store, record, mut snapshot, tail, root| {

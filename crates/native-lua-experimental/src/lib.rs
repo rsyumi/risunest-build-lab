@@ -723,9 +723,9 @@ impl Runtime {
                 if resume_gc { lua.gc_restart(); }
                 conversion.check()?;
                 if let Some(error) = tables.error.take() { return Err(memory_error(error)); }
-                // This label comes only from the trusted host callback, after Lua argument conversion.
-                let text = projected.map_err(|error| if terminal_limits && error == "lua-host-limit" {
-                    wasmoon::decline_error(lua, &slot, b"lua-host-limit")
+                // These labels come only from the trusted host callback, after Lua argument conversion.
+                let text = projected.map_err(|error| if terminal_limits && matches!(error.as_str(), "lua-host-limit" | "lua-history-read") {
+                    wasmoon::decline_error(lua, &slot, error.as_bytes())
                 } else { mlua::Error::runtime(error) })?;
                 let Some(text) = text else { return tables.finish() };
                 if text.as_ref().len() > limits.utf8_bytes {

@@ -9,7 +9,7 @@ use crate::asset_lists::{AssetList, AssetLists, AssetOwner};
 use crate::native_generation::{lua_lore::LoreRng, request_triggers::{RequestView, ViewRecords}};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
-use risunest_ir::history::{HistoryRef, Projection};
+use risunest_ir::history::{HistoryMask, HistoryRef, HistorySource, Projection};
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
@@ -455,7 +455,8 @@ fn history_error(error: StageError) -> String {
     match error {
         StageError::Cancelled => "lua-host-cancelled".into(),
         StageError::Limit(_) => "lua-host-limit".into(),
-        _ => "lua-script-error:Chat history could not be read or changed".into(),
+        // The script cannot catch it. Going on would treat an unread message as missing.
+        _ => "lua-history-read".into(),
     }
 }
 
@@ -468,7 +469,7 @@ fn projected_row<T>(history: &History, index: usize, budget: &Budget,
     visit: impl FnOnce(&Json) -> Result<T, String>) -> Result<T, String> {
     let value = history.row(index, Projection::Prompt, budget).map_err(history_error)?;
     let bytes = ConversationSnapshot::record_bytes(&value, budget).map_err(history_error)?;
-    let _held = budget.reserve_owned(bytes).map_err(ir_error)?;
+    let _held = budget.reserve_owned(bytes).map_err(|error| history_error(error.into()))?;
     visit(&stored(&value)?.unwrap_or(Json::Null))
 }
 
@@ -1052,9 +1053,9 @@ fn process_cbs(source: &dyn Conversation, processor: Option<&PersonaProcessor>, 
     processor.borrow_mut().process_scoped(input, &TextContext::default(),
         TextScope { variables: &mut variables, trigger_id: None }, budget)
         .map_err(|error| match error {
-            StageError::Invalid(name) if matches!(name.as_ref(), "matcher-result" | "matcher-result-var") =>
-                "lua-script-error:CBS matcher result".to_owned(),
-            error => history_error(error),
+            StageError::Invalid(_) => "lua-script-error:CBS matcher result".to_owned(),
+            StageError::History(_) | StageError::Limit(_) | StageError::Cancelled => history_error(error),
+            error => format!("lua-cbs: {error:?}"),
         })
 }
 
@@ -1660,7 +1661,14 @@ impl Conversation for Overlay {
             let mut row = match original {
                 Some(at) => {
                     let original = if let Some(history) = state.logical() {
-                        let value = history.row(at, Projection::Full, &budget).map_err(history_error)?;
+                        // The message names its role, text and ID anew. Their old values keep only their place.
+                        let mut value = history.read_masked(at, Projection::Full, HistoryMask { role: true, data: true, chat_id: true }, &budget)
+                            .map_err(history_error)?;
+                        if let Value::Object(fields) = &mut value {
+                            for (name, value) in fields.as_mut_slice() {
+                                if ["role", "data", "chatId"].iter().any(|key| name.equals_ascii(key.as_bytes())) { *value = Value::Null; }
+                            }
+                        }
                         let bytes = ConversationSnapshot::record_bytes(&value, &budget).map_err(history_error)?;
                         charges.push(budget.reserve_owned(bytes).map_err(ir_error)?).map_err(ir_error)?;
                         stored(&value)?.ok_or("lua-view-rows")?

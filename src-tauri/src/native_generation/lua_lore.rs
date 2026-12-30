@@ -33,6 +33,9 @@ fn failure(error: StageError) -> String {
         StageError::Host(message) => String::from_utf16_lossy(&message),
         StageError::Cancelled => "lua-host-cancelled".into(),
         StageError::Limit(_) => "lua-host-limit".into(),
+        StageError::History(_) => "lua-history-read".into(),
+        // The selector passes on what its message source reports.
+        StageError::Invalid(code) if code.starts_with("history-") => "lua-history-read".into(),
         _ => "lua-script-error:Lorebook selection failed".into(),
     }
 }
