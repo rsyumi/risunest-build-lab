@@ -11089,10 +11089,10 @@
       "sha256": "8b21385b1332a2166596393ed69eed499d0d39ab6f37c796a0945e4d9f4242b0"
     },
     {
-      "path": "scripts/probe/breaks2.py",
+      "path": "scripts/probe/place2.sh",
       "mode": "100644",
-      "bytes": 2402,
-      "sha256": "d456f629a547a83f6476f94cc511485d6fc0b23ae68d1abc6e5f3d0e2773ada5"
+      "bytes": 538,
+      "sha256": "dff29d63399f4196ee917d9a969ef1b11a9741c2398cdbe1129c01f7a68abdad"
     },
     {
       "path": "scripts/realmBlocklist.mjs",
@@ -32487,8 +32487,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 1060,
-      "sha256": "35e2e22e532fc8e48c02dd3916243c17d0dde87ed085af1e270261cb7a86bd48"
+      "bytes": 2404,
+      "sha256": "989cec3de792e7c8fc61396776afcebbdec0b54a9b388757978865ee1908fd5f"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -32625,8 +32625,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 6489,
-      "sha256": "e70862815dbc7ac420e63a2c4fe82e3f1504b00c3f90d991e020db287ded7d03"
+      "bytes": 6978,
+      "sha256": "4019f927ca20d1193d7eda11748a6acdc62ff5217e2cac6ace6f2cc70b928625"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
@@ -32855,6 +32855,18 @@
       "mode": "100644",
       "bytes": 183,
       "sha256": "6ac49fee1dd96565f24cdeef2b05b1d5867f1002b8b3af346a4d6175c2ef4c6a"
+    },
+    {
+      "path": "tests/browser/reviewBoth.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 12494,
+      "sha256": "1d747dd2ddf87705f461d69e0145fcb55f047ceba03325235ed2f92cabea209e"
+    },
+    {
+      "path": "tests/browser/reviewPlace.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 4559,
+      "sha256": "c9c16890a0ac9227c470cf2499a1ac5259850690f78b143bb2f2b5cfb9b0df65"
     },
     {
       "path": "tests/browser/screenCapture.browser.spec.ts",
