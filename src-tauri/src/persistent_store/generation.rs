@@ -28,6 +28,8 @@ mod output;
 
 pub(crate) use history::*;
 pub(crate) use lua_history::LuaHistorySource;
+#[cfg(test)]
+pub(crate) use lua_history::READ_ROWS;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
@@ -2102,25 +2104,18 @@ fn capture_fence(db: &Connection, target: &Target, count: i64) -> StoreResult<Fe
     })
 }
 
-fn normalization_commit(record: &Record, mut messages: Vec<Value>, assignments: &[IdAssignment], expected_revision: i64, request_id: &str) -> StoreResult<WorkingSetCommit> {
+/// `vacant` are the messages without an ID, `known` the IDs of the others that the caller read.
+fn normalization_commit(record: &Record, vacant: Vec<(usize, Value)>, known: &BTreeSet<String>, assignments: &[IdAssignment],
+    expected_revision: i64, request_id: &str) -> StoreResult<WorkingSetCommit> {
     let target = &record.target;
-    let window = record.preparation.as_ref().and_then(|value| value.window);
-    let offset = window.map_or(0, |window| window.start);
-    let expected_indices: Vec<_> = messages.iter().enumerate().filter_map(|(index, row)| {
-        history_id_vacant(row, window.is_some()).then_some(offset + index)
-    }).collect();
-    if assignments.iter().map(|entry| entry.index).collect::<Vec<_>>() != expected_indices { return Err(invalid("assignment-integrity")); }
-    let mut ids: BTreeSet<_> = messages.iter().filter_map(|row| row["chatId"].as_str()).collect();
-    ids.insert(record.message_id.as_str());
-    if assignments.iter().any(|assignment| !canonical_uuid(&assignment.id) || !ids.insert(assignment.id.as_str())) {
+    let mut ids = BTreeSet::from([record.message_id.as_str()]);
+    if !assignments.iter().map(|entry| entry.index).eq(vacant.iter().map(|(index, _)| *index))
+        || assignments.iter().any(|assignment| !canonical_uuid(&assignment.id) || known.contains(&assignment.id) || !ids.insert(assignment.id.as_str())) {
         return Err(invalid("assignment-integrity"));
     }
-    drop(ids);
     let mut ranges: Vec<(usize, Vec<Value>)> = Vec::new();
-    for assignment in assignments {
-        let row = &mut messages[assignment.index - offset];
-        if row_hash(row)? != assignment.original_hash { return Err(invalid("assignment-integrity")); }
-        let mut row = row.take();
+    for (assignment, (_, mut row)) in assignments.iter().zip(vacant) {
+        if row_hash(&row)? != assignment.original_hash { return Err(invalid("assignment-integrity")); }
         row.as_object_mut().ok_or_else(|| invalid("invalid-message"))?.insert("chatId".into(), json!(assignment.id));
         match ranges.last_mut() {
             Some((start, rows)) if *start + rows.len() == assignment.index => rows.push(row),
@@ -2411,40 +2406,47 @@ impl PersistentStore {
             if output[0]["chatId"].as_str() != Some(output_message_id(record))
                 || output[0]["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())) != record.output_hash { return Ok(unavailable(U::HistoryChanged)); }
         }
-        let old = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_bytes)? {
-            Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-        };
-        let new = match self.generation_projection_rows(&record.target, current, start, loaded_rows, limits.history_bytes)? {
-            Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-        };
-        for row in suffix_witnesses() {
-            if row.row_hash != row_hash(&old[row.original_index - start])? || row.id_state != original_id_state(&old[row.original_index - start]) { return Ok(unavailable(U::InvalidWitness)); }
-        }
-        let mut ids = existing_history_ids(&old);
-        ids.insert(record.message_id.clone());
-        let mut assignments = Vec::new();
-        for (index, (old, new)) in old.iter().zip(&new).enumerate() {
-            let absolute = start + index;
-            let replaced = replaced == Some(absolute as i64);
-            let mut expected = old.clone();
-            if history_id_vacant(old, window.is_some()) {
-                let id = if replaced {
-                    record.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref())
-                } else { new["chatId"].as_str() };
-                let Some(id) = id else { return Ok(unavailable(U::HistoryChanged)) };
-                if !canonical_uuid(id) || !ids.insert(id.to_owned()) { return Ok(unavailable(U::HistoryChanged)); }
-                let Some(object) = expected.as_object_mut() else { return Ok(unavailable(U::HistoryChanged)) };
-                object.insert("chatId".into(), json!(id));
-                assignments.push(IdAssignment { index: absolute, original_hash: row_hash(old)?, id: id.into() });
+        // A send that read its history in pages compares it in pages.
+        let step = if self.history_paging.is_some() && window.is_none() { MAX_PROJECTION_ROWS } else { loaded_rows.max(1) };
+        let (mut known, mut assigned) = (BTreeSet::new(), BTreeSet::from([record.message_id.clone()]));
+        let (mut assignments, mut vacant) = (Vec::new(), Vec::new());
+        let mut witnesses = suffix_witnesses().peekable();
+        let end = start + loaded_rows;
+        for first in (start..end).step_by(step) {
+            let count = step.min(end - first);
+            let old = match self.generation_projection_rows(&record.target, original, first, count, limits.history_bytes)? {
+                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
+            };
+            let new = match self.generation_projection_rows(&record.target, current, first, count, limits.history_bytes)? {
+                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
+            };
+            while let Some(row) = witnesses.next_if(|row| row.original_index < first + count) {
+                if row.row_hash != row_hash(&old[row.original_index - first])? || row.id_state != original_id_state(&old[row.original_index - first]) { return Ok(unavailable(U::InvalidWitness)); }
             }
-            if !replaced && expected != *new && (message_patch.is_none() || !request_patch::metadata_only(&expected, new)) {
-                return Ok(unavailable(U::HistoryChanged));
+            known.extend(existing_history_ids(&old));
+            for (index, (old, new)) in old.into_iter().zip(&new).enumerate() {
+                let absolute = first + index;
+                let replaced = replaced == Some(absolute as i64);
+                let mut expected = old.clone();
+                if history_id_vacant(&old, window.is_some()) {
+                    let id = if replaced {
+                        record.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref())
+                    } else { new["chatId"].as_str() };
+                    let Some(id) = id else { return Ok(unavailable(U::HistoryChanged)) };
+                    if !canonical_uuid(id) || !assigned.insert(id.to_owned()) { return Ok(unavailable(U::HistoryChanged)); }
+                    let Some(object) = expected.as_object_mut() else { return Ok(unavailable(U::HistoryChanged)) };
+                    object.insert("chatId".into(), json!(id));
+                    assignments.push(IdAssignment { index: absolute, original_hash: row_hash(&old)?, id: id.into() });
+                    vacant.push((absolute, old));
+                }
+                if !replaced && expected != *new && (message_patch.is_none() || !request_patch::metadata_only(&expected, new)) {
+                    return Ok(unavailable(U::HistoryChanged));
+                }
             }
         }
+        if !assigned.is_disjoint(&known) { return Ok(unavailable(U::HistoryChanged)); }
         if assignments.is_empty() { return Ok(unavailable(U::ReceiptIntegrity)); }
-        drop(ids);
-        drop(new);
-        let commit = normalization_commit(record, old, &assignments, receipt.receipt_revision.checked_sub(1).ok_or_else(|| invalid("receipt-integrity"))?, &receipt.request_id)?;
+        let commit = normalization_commit(record, vacant, &known, &assignments, receipt.receipt_revision.checked_sub(1).ok_or_else(|| invalid("receipt-integrity"))?, &receipt.request_id)?;
         if super::lww::commit_intent_digest(&commit)? != receipt.intent_digest { return Ok(unavailable(U::ReceiptIntegrity)); }
         let rows = witness.rows.iter().filter(|row| replaced != Some(row.original_index as i64))
             .filter_map(|row| assignments.binary_search_by_key(&row.original_index, |entry| entry.index).ok().map(|index| {
@@ -2694,9 +2696,8 @@ impl PersistentStore {
             parent.execution.as_ref().and_then(|execution| execution.terminal.as_ref()) else { return Err(refused()); };
         // The next Continue takes the last message, which an output trigger may have added after the reply.
         let (slot, last) = (output_index(&parent), fence.count - 1);
-        let Some(row) = usize::try_from(slot).ok().and_then(|slot| slot.checked_sub(snapshot.history.offset()))
-            .and_then(|at| snapshot.history.messages.get(at)) else { return Err(refused()); };
-        let mut row = row.clone();
+        let Some(mut row) = usize::try_from(slot).ok().filter(|slot| *slot < snapshot.history.total())
+            .and_then(|slot| snapshot.history.stored_row(slot).ok()) else { return Err(refused()); };
         complete_rows(&self.connection, &parent.target.library_identity, &parent.target.character_id, &parent.target.conversation_id,
             std::slice::from_mut(&mut row))?;
         let tail = snapshot.history.messages.last().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty());
@@ -2744,7 +2745,7 @@ impl PersistentStore {
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, tail_id, reroll_rows: None, reroll_attempt, untracked_reroll,
             continues_added: continues_added == Some(true),
-            window: snapshot.history.window, lua_history: snapshot.history.lua_history.is_some(),
+            window: snapshot.history.window.filter(|_| !snapshot.history.paged_default()), lua_history: snapshot.history.lua_history.is_some(),
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -2784,7 +2785,7 @@ impl PersistentStore {
             host.local_mini_lm = admission.local_embedding.is_some();
             host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
         }
-        let windowed = snapshot.history.window.is_some();
+        let windowed = snapshot.history.window.is_some() && !snapshot.history.paged_default();
         let mut ids = existing_history_ids(&snapshot.history.messages);
         for row in &mut snapshot.history.messages {
             if history_id_vacant(row, windowed) {
@@ -3105,13 +3106,15 @@ impl PersistentStore {
                     .is_some_and(|receipt| receipt.source_sequence == record.checkpoint && !receipt.empty_choices()) {
                 HistoryRead::AfterReply(record)
             } else { HistoryRead::recorded(record) };
+            let paging = self.history_paging.filter(|_| preparation.window.is_none());
             // A new card rule can require the recorded window. Check the card on the same lease as its rows.
-            let initial = if history_for_card.is_some() { HistoryRead::Metadata } else { history };
+            let initial = if history_for_card.is_some() || paging.is_some() { HistoryRead::Metadata } else { history };
             let (root, preset) = if preparation.ready { self.generation_response_records(&intent, followed, &lease)? }
                 else { self.generation_bound_provider_records(&intent, &lease)? };
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
                 RECORDED_HISTORY_BYTES, root, preset)?;
-            if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
+            let reads = fence == record.fence && history_for_card.is_none_or(|needs_history| needs_history(&snapshot.history.character));
+            if reads && history_for_card.is_some() && paging.is_none() {
                 let whole = names_stored_rows(text_records(&snapshot));
                 snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence, whole,
                     RECORDED_HISTORY_BYTES, &lease)?;
@@ -3161,13 +3164,21 @@ impl PersistentStore {
             let record_units = reserved.iter().map(|key| record_unit(key, &record.target).ok_or_else(|| invalid("record-unit")))
                 .collect::<StoreResult<_>>()?;
             snapshot.record_units = Some(record_units);
-            if preparation.lua_history && snapshot.history.offset() > 0 && fence == record.fence {
+            if self.history_paging.is_some() {
+                if reads && preparation.window.is_some() {
+                    self.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, &lease, true)?;
+                }
+            } else if preparation.lua_history && snapshot.history.offset() > 0 && fence == record.fence {
                 if !preparation.ready && !crate::native_generation::prepare::older_rows(&snapshot, snapshot.history.total(), true)
                     .is_ok_and(|rows| rows.start >= snapshot.history.offset()) {
                     return Err(invalid("stale-target"));
                 }
                 snapshot.history.lua_history = Some(self.take_lua_history_source(&intent.target.character_id,
                     &intent.target.conversation_id, &lease, snapshot.history.offset())?);
+            }
+            if let Some(paging) = paging.filter(|_| reads) {
+                self.generation_paged_history(&mut snapshot, &intent.target, history, &fence, paging, RECORDED_HISTORY_BYTES, &lease)
+                    .map_err(|error| match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("stale-target") })?;
             }
             Ok((snapshot, fence))
         })();
@@ -3460,14 +3471,16 @@ impl PersistentStore {
             if previous.phase != Phase::Running { return Ok(status(&owner.ticket, &previous)); }
         }
         let mut retries = 0;
-        let (offset, messages, revision) = loop {
-            let mut history = match self.generation_admitted_snapshot(&owner.ticket, &mut previous)? {
+        let (total, tail, ids, vacant, revision) = loop {
+            let history = match self.generation_admitted_snapshot(&owner.ticket, &mut previous)? {
                 Ok(snapshot) => snapshot.history,
                 Err(status) => return Ok(status),
             };
+            let (total, tail, ids) = (history.total(), tail_message_id(&history.messages), existing_history_ids(&history.messages));
+            let revision = history.revision;
             // Another writer can move the revision between the two reads.
-            match self.generation_complete_vacant_rows(&previous.target, &mut history) {
-                Ok(()) => break (history.offset(), history.messages, history.revision),
+            match self.generation_vacant_rows(&previous.target, history) {
+                Ok(vacant) => break (total, tail, ids, vacant, revision),
                 Err(StoreError::RevisionConflict { .. }) if retries < MAX_REVISION_RETRIES => retries += 1,
                 Err(error) => return Err(error.into()),
             }
@@ -3476,17 +3489,13 @@ impl PersistentStore {
         let assignments = match &preparation.normalization {
             Normalization::Pending { assignments: Some(assignments) } => assignments.clone(),
             Normalization::Pending { assignments: None } => {
-                let mut assignments = Vec::new();
-                let mut ids = existing_history_ids(&messages);
-                ids.insert(previous.message_id.clone());
-                let windowed = preparation.window.is_some();
-                for (index, row) in messages.iter().enumerate().filter(|(_, row)| history_id_vacant(row, windowed)) {
-                    let id = fresh_history_id(&mut ids);
-                    assignments.push(IdAssignment { index: offset + index, original_hash: row_hash(row)?, id });
-                }
+                let mut assigned = ids.clone();
+                assigned.insert(previous.message_id.clone());
+                let assignments = vacant.iter().map(|(index, row)| Ok(IdAssignment { index: *index, original_hash: row_hash(row)?,
+                    id: fresh_history_id(&mut assigned) })).collect::<StoreResult<Vec<_>>>()?;
                 let tail = match assignments.last() {
-                    Some(last) if last.index + 1 == offset + messages.len() => Some(last.id.clone()),
-                    _ => tail_message_id(&messages),
+                    Some(last) if last.index + 1 == total => Some(last.id.clone()),
+                    _ => tail,
                 };
                 let mut planned = previous.clone();
                 let followed = planned.joined.is_some();
@@ -3508,7 +3517,7 @@ impl PersistentStore {
         };
         if assignments.is_empty() { return Ok(status(&owner.ticket, &previous)); }
         let request_id = uuid::Uuid::new_v4().to_string();
-        let commit = normalization_commit(&previous, messages, &assignments, revision, &request_id)?;
+        let commit = normalization_commit(&previous, vacant, &ids, &assignments, revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
             intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, edited_tail: None, reroll_rows: None, joined: None, continued_hash: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None, graph_entries: None };
         let mut issued = previous.clone();

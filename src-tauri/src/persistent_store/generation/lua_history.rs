@@ -1,11 +1,12 @@
 //! Immutable message views backed by a captured revision and bounded resident overrides.
 
-use super::{invalid, partial_rows::{read_row, read_size}, query, PersistentStore, StoreResult, MAX_HISTORY_BYTES};
+use super::{history_facts::{self, row_span}, invalid, partial_rows::{read_row, read_size}, query, PersistentStore, StoreResult, MAX_HISTORY_BYTES};
 use super::super::{checkpoint_after_detached_release, script_access::owned_value_bytes, snapshot::{ActiveReaderRegistry, RevisionReadLease}};
 use super::partial_rows::{is_partial, projected_fields, PARTIAL, READ_FIELDS};
 use crate::native_generation::{operation::history_value, prepared_history::{Handle, Scratch}};
-use risunest_ir::{Budget, Text, Value as Ir, budget::{Charge, OwnedVec}, history::{HistoryMask, HistoryRef, HistorySource, Projection},
+use risunest_ir::{Budget, Text, Value as Ir, budget::{Charge, OwnedVec}, history::{HistoryMask, HistoryRef, HistorySource, HistorySpan, Projection},
     json::parse_json, stage::StageError};
+use risunest_memory::hypa_v3::EffectiveMemos;
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt, path::PathBuf, sync::{Arc, Mutex, MutexGuard, PoisonError}};
 
@@ -29,12 +30,17 @@ struct Reader {
     page: Vec<Arc<Value>>,
 }
 
+/// The messages that a test's store reads by their place.
+#[cfg(test)]
+pub(crate) static READ_ROWS: Mutex<Option<(PathBuf, std::collections::BTreeSet<usize>)>> = Mutex::new(None);
+
 struct Origin {
     character_id: String,
     conversation_id: String,
     generation: String,
     explicit: bool,
     paged_default: bool,
+    facts: Option<Arc<history_facts::Cache>>,
     store: Mutex<Storage>,
 }
 
@@ -44,6 +50,8 @@ enum Storage {
         // Drop after the lease so this transaction no longer keeps the WAL pinned.
         _release: AfterLease,
         through: usize,
+        /// What the pages of this revision say about their rows, once a reader asked for a range.
+        facts: Option<Option<history_facts::Snapshot>>,
     },
     Saved(Frozen),
 }
@@ -85,7 +93,7 @@ impl PersistentStore {
         #[cfg(test)]
         super::BEFORE_LUA_HISTORY.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         let reader = self.revision_leases.remove(lease).ok_or(super::StoreError::SnapshotReleased)?;
-        Ok(LuaHistorySource::capture(reader, character_id, conversation_id, end, None))
+        Ok(LuaHistorySource::capture(reader, None, character_id, conversation_id, end, None))
     }
 
     /// A recent resident tail is optional. An oversized last body must not prevent a small indexed read.
@@ -93,7 +101,7 @@ impl PersistentStore {
         max_bytes: usize) -> StoreResult<(usize, Vec<Value>)> {
         let (db, target) = self.read_view(lease)?;
         let mut rows = Vec::new();
-        let mut remaining = PAGE_BYTES.min(max_bytes);
+        let mut remaining = self.history_paging.map_or(PAGE_BYTES, |paging| paging.tail).min(max_bytes);
         let start = total.saturating_sub(PAGE_ROWS);
         let end = i64::try_from(total).map_err(|_| invalid("history-gap"))?;
         query::visit_messages(db, &target.generation, character_id, conversation_id, start as i64..end, true, |position, text| {
@@ -111,13 +119,14 @@ impl PersistentStore {
 }
 
 impl LuaHistorySource {
-    pub(in crate::persistent_store) fn capture(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize, explicit: Option<bool>) -> Self {
+    pub(in crate::persistent_store) fn capture(lease: RevisionReadLease, facts: Option<Arc<history_facts::Cache>>, character_id: &str,
+        conversation_id: &str, end: usize, explicit: Option<bool>) -> Self {
         let release = AfterLease { database: lease.connection.path().map(PathBuf::from), readers: lease.active_readers() };
         let origin = Arc::new(Origin {
             character_id: character_id.to_owned(), conversation_id: conversation_id.to_owned(),
             explicit: explicit == Some(true), paged_default: explicit == Some(false),
-            generation: lease.target.generation.clone(),
-            store: Mutex::new(Storage::Live { lease, _release: release, through: end }),
+            generation: lease.target.generation.clone(), facts,
+            store: Mutex::new(Storage::Live { lease, _release: release, through: end, facts: None }),
         });
         Self(Arc::new(Mutex::new(Reader {
             origin, end, page_start: 0, page: Vec::new(),
@@ -145,6 +154,13 @@ impl LuaHistorySource {
 
     /// What the operation reserves for them.
     pub(crate) fn preview_id_bytes(&self) -> usize { self.1.len().saturating_mul(std::mem::size_of::<(usize, String)>() + 36) }
+
+    /// The stored messages by ID, for the memory of a send that reads them in pages.
+    pub(crate) fn memo_index(&self) -> Option<Arc<dyn EffectiveMemos>> {
+        let origin = self.reader().origin.clone();
+        if !origin.paged_default { return None; }
+        origin.facts(true, |facts| Arc::new(facts.memo_index()) as _)
+    }
 
     pub(crate) fn source(&self, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
         let reader = self.reader();
@@ -312,6 +328,10 @@ impl Original {
 
     fn stored(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
         let origin = self.origin.as_ref().ok_or_else(gap)?;
+        if projection == Projection::Field("chatId") {
+            let id = origin.facts(false, |facts| facts.id(index).map(|id| Text::from_str(id, b)));
+            if let Some(id) = id.flatten() { return Ok(Ir::Text(id?)); }
+        }
         let mut store = origin.storage();
         match &mut *store {
             Storage::Live { lease, .. } => origin.row(lease, index, |text| project(text, projection, omit, b)),
@@ -337,6 +357,19 @@ impl HistorySource for Original {
 
     fn read(&self, index: usize, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
         self.read_masked(index, projection, HistoryMask::default(), b)
+    }
+
+    fn span(&self, range: std::ops::Range<usize>, b: &Budget) -> Result<HistorySpan, StageError> {
+        if range.is_empty() || range.start < self.floor || range.end > self.len() { return Err(StageError::Invalid("history-range".into())); }
+        let facts = if let Some(row) = self.resident(range.start, b)? { Some(row_span(row, range.start)) } else {
+            let stored = range.start..range.end.min(self.start);
+            self.origin.as_ref().and_then(|origin| origin.facts(true, |facts| facts.span(stored))).flatten()
+        };
+        let Some(facts) = facts else {
+            return Ok(HistorySpan::single(range.start, &self.read(range.start, Projection::Field("disabled"), b)?));
+        };
+        Ok(HistorySpan { end: facts.end, enabled: facts.enabled, last_reset: facts.last_reset, parse_identity: facts.parse_identity,
+            plain_body: facts.plain_body })
     }
 
     fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
@@ -463,9 +496,29 @@ fn project(text: &str, projection: Projection, omit: HistoryMask, b: &Budget) ->
 }
 
 impl Origin {
+    /// Without a proof the caller reads the rows themselves, also when the pages cannot be read.
+    fn facts<T>(&self, load: bool, read: impl FnOnce(&history_facts::Snapshot) -> T) -> Option<T> {
+        let cache = self.facts.as_ref()?;
+        let mut storage = self.storage();
+        let Storage::Live { lease, facts, .. } = &mut *storage else { return None };
+        if facts.is_none() {
+            if !load { return None; }
+            let db = &lease.connection;
+            let count = db.query_row("SELECT message_count FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
+                rusqlite::params![self.generation, self.character_id, self.conversation_id], |row| row.get::<_, i64>(0)).ok()
+                .and_then(|count| usize::try_from(count).ok());
+            *facts = Some(count.and_then(|count| cache.load(db, &self.generation, &self.character_id, &self.conversation_id, count).ok()?));
+        }
+        facts.as_ref()?.as_ref().map(read)
+    }
+
     fn storage(&self) -> MutexGuard<'_, Storage> { self.store.lock().unwrap_or_else(PoisonError::into_inner) }
 
     fn row<T>(&self, lease: &RevisionReadLease, index: usize, mut read: impl FnMut(&str) -> Result<T, StageError>) -> Result<T, StageError> {
+        #[cfg(test)]
+        if let Some((database, rows)) = READ_ROWS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            if lease.connection.path().is_some_and(|path| std::path::Path::new(path) == database) { rows.insert(index); }
+        }
         let at = i64::try_from(index).map_err(|_| gap())?;
         let mut result = None;
         query::visit_messages::<super::StoreError>(&lease.connection, &self.generation, &self.character_id, &self.conversation_id,
@@ -479,7 +532,7 @@ impl Origin {
     fn detach(&self, start: usize, required: usize, b: &Budget) -> Result<(), StageError> {
         b.check()?;
         let mut storage = self.storage();
-        let Storage::Live { lease, through, _release } = &*storage else { return Ok(()) };
+        let Storage::Live { lease, through, _release, .. } = &*storage else { return Ok(()) };
         let root = _release.database.as_deref().and_then(|path| path.parent()?.parent()).ok_or_else(gap)?;
         let mut frozen = Frozen { start, scratch: Scratch::new(root.to_path_buf()), rows: OwnedVec::new(b)?, fields: OwnedVec::new(b)? };
         let end = i64::try_from((*through).max(required)).map_err(|_| gap())?;

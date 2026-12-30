@@ -120,7 +120,7 @@ impl ReadView {
     pub(crate) fn into_lua_history_source(self, target: &Target, end: usize) -> StoreResult<super::LuaHistorySource> {
         if end > usize::try_from(self.messages.count).map_err(|_| error("history-gap"))? { return Err(error("history-gap")); }
         if self.lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
-        Ok(super::LuaHistorySource::capture(self.lease, &target.character_id, &target.conversation_id, end, Some(false)))
+        Ok(super::LuaHistorySource::capture(self.lease, None, &target.character_id, &target.conversation_id, end, Some(false)))
     }
 
     /// Gives `rows` the stored fields back that were not read.

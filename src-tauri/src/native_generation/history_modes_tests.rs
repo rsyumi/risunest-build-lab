@@ -5,10 +5,11 @@ use super::{
 };
 use crate::{
     native_generation::{inputs::{HistoryWindowRequest, SendMode}, operation::FollowUp},
-    persistent_store::generation::test_rows::{add_unread, read_bytes},
+    persistent_store::generation::{test_rows::{add_unread, read_bytes}, READ_ROWS},
 };
 use serde_json::{json, Value};
-use std::process::Command;
+use std::{process::Command, sync::Arc};
+use tokio::sync::Notify;
 
 const RESTART_ROOT: &str = "RISUNEST_REROLL_RECORD_RESTART_ROOT";
 const RESTART_TICKET: &str = "RISUNEST_REROLL_RECORD_RESTART_TICKET";
@@ -37,11 +38,12 @@ fn name(known: &mut Vec<String>, given: usize, id: &str) -> String {
 }
 
 /// Sends each recorded round, compares its request, and hands over what it stored.
-async fn replay(id: &str, first: &Value, result: &Value, requests: &[Value], mode: &Value, mut check: impl FnMut(usize, &Value)) {
+async fn replay(id: &str, first: &Value, result: &Value, requests: &[Value], mode: &Value, paged: bool, mut check: impl FnMut(usize, &Value)) {
     let server = serve(requests.iter().map(|request| Reply::Respond {
         status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
     }).collect()).await;
     let mut harness = oracle_harness(&server.origin, first, result, mode);
+    if paged { harness.page_history(); }
     let recorded = &result["database"]["character"]["chats"][0];
     assert_eq!((&harness.conversation()["message"], harness.conversation().get("rerollRecovery")),
         (&recorded["message"], recorded.get("rerollRecovery")), "{id}");
@@ -89,7 +91,7 @@ async fn sends_over_a_reroll_record_match_the_typescript_oracle() {
             .map(|row| row["chatId"].as_str().unwrap().to_owned()).collect();
         let given = known.len();
         // While the reroll runs, its record is there and takes the reply.
-        replay(id, first, result, requests, &definition["mode"], |index, stored| {
+        for paged in [false, true] { replay(id, first, result, requests, &definition["mode"], paged, |index, stored| {
             let round = &rounds[index];
             let rows = stored["message"].as_array().unwrap();
             let named: Vec<Value> = rows.iter().map(|row| json!({
@@ -118,7 +120,7 @@ async fn sends_over_a_reroll_record_match_the_typescript_oracle() {
                 .find(|output| output["id"] == row["id"]).cloned()).collect();
             assert_eq!(outputs, expected, "{id} round {index}");
             assert!(!outputs.is_empty(), "{id} round {index}");
-        }).await;
+        }).await; known.truncate(given); }
 
         // After the reroll ended without settling its record, the page settles it before it chooses the route.
         let left = &result["left"];
@@ -126,7 +128,7 @@ async fn sends_over_a_reroll_record_match_the_typescript_oracle() {
         let conversation = settled["database"]["character"]["chats"][0].as_object_mut().unwrap();
         conversation.insert("message".into(), left["settled"].clone());
         conversation.remove("rerollRecovery");
-        replay(id, first, &settled, left["requests"].as_array().unwrap(), &definition["mode"], |index, stored| {
+        replay(id, first, &settled, left["requests"].as_array().unwrap(), &definition["mode"], false, |index, stored| {
             assert!(stored.get("rerollRecovery").is_none(), "{id} round {index}");
             let rows: Vec<Value> = stored["message"].as_array().unwrap().iter().map(|row| json!({
                 "role": row["role"], "data": row["data"],
@@ -181,9 +183,10 @@ async fn a_restart_before_dispatch_leaves_the_reroll_record_and_a_new_continue_i
     }
 }
 
-/// The whole conversation, the window the device setting asks for, and what a send reads of a conversation it cannot hold.
+/// The whole conversation, at once and in pages, the window the device setting asks for, and what a send reads of a
+/// conversation it cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Read { Complete, Window, PastTheLimit }
+enum Read { Complete, Paged, Window, PastTheLimit }
 
 /// The rows a send reads end at the newest one, so what a request takes from the older ones is all it can lose.
 #[tokio::test]
@@ -201,13 +204,14 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
         assert_eq!(definition["id"], id);
         let result = &record["result"];
         let requests = result["requests"].as_array().unwrap();
-        for read in [Read::Complete, Read::Window, Read::PastTheLimit] {
-            let window = read != Read::Complete;
+        for read in [Read::Complete, Read::Paged, Read::Window, Read::PastTheLimit] {
+            let window = matches!(read, Read::Window | Read::PastTheLimit);
             let server = serve(requests.iter().map(|request| Reply::Respond {
                 status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
             }).collect()).await;
             let mut harness = oracle_harness(&server.origin, first, result, &definition["mode"]);
             harness.intent.host = Some(super::output_host(false));
+            if read == Read::Paged { harness.page_history(); }
             if read == Read::Window { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 }); }
             let mut parent: Option<Ticket> = None;
             for (index, request) in requests.iter().enumerate() {
@@ -218,8 +222,10 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
                 } else { service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref()) };
                 let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} {read:?} round {index}: admission failed: {error:?}"));
                 let journal: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-                let start = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"];
+                let preparation = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"];
+                let start = &preparation["window"]["start"];
                 assert_eq!(start.as_u64().is_some_and(|start| start > 0), window, "{id} round {index}: {start}");
+                if read == Read::Paged { assert_eq!(preparation["luaHistory"], true, "{id} round {index}"); }
                 windowed += usize::from(window);
                 let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
                 let execution = finish(harness.execute(ready)).await;
@@ -326,4 +332,117 @@ async fn a_send_writes_heavy_messages_back_with_what_it_did_not_read() {
     let sent: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
     let sent = sent["messages"].to_string();
     assert!(sent.contains("Message 0.") && sent.contains("Edited before the request.") && !sent.contains("aaaa"));
+}
+
+fn chat(count: usize) -> Vec<Value> {
+    (0..count).map(|index| json!({ "role": if index % 2 == 0 { "user" } else { "char" }, "data": format!("Row {index}."),
+        "chatId": format!("row-{index}") })).collect()
+}
+
+/// The conversation without the reply's own ID and times.
+fn settled(harness: &Harness, given: usize) -> Value {
+    let mut conversation = harness.conversation();
+    for row in &mut conversation["message"].as_array_mut().unwrap()[given..] {
+        *row = json!({ "role": row["role"], "data": row["data"], "tokens": row["generationInfo"]["inputTokens"], "context": row["generationInfo"]["maxContext"] });
+    }
+    conversation
+}
+
+/// A send that holds only the last message asks and stores what one that holds them all does, and leaves no reader open
+/// while the provider answers.
+#[tokio::test]
+async fn older_messages_read_from_the_store_give_the_same_send() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let with = |count: usize, changes: &[(usize, &str)]| {
+        let mut rows = chat(count);
+        for (index, data) in changes { rows[*index]["data"] = json!(data); }
+        rows
+    };
+    let summaries = json!([{ "text": "First summary.", "chatMemos": (0..12).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false },
+        { "text": "Second summary.", "chatMemos": (12..30).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false }]);
+    let script = r#"function onStart(id)
+        setChatVar(id, "read", getChatData(id, 0) .. getChatData(id, -1) .. math.floor(getChatLength(id)) .. getFullChat(id)[9].data)
+        setChat(id, 2, "Edited by a script.")
+    end"#;
+    // The messages, the settings, what the request then holds, and how many of the oldest messages the send never reads.
+    let cases = [
+        ("script", with(40, &[]), json!({ "preset": { "mainPrompt": "Main {{getvar::read}}." }, "character": { "triggerscript": [
+            { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }] } }),
+            &["Main Row 0.Row 39.40Row 8..", "Edited by a script."][..], 0),
+        ("old macro", with(40, &[(1, "{{setvar::mood::calm}}Row 1."), (31, "The mood is {{getvar::mood}}.")]),
+            json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 0),
+        ("deep lore", with(170, &[(3, "An amber key.")]), json!({ "character": {
+            "globalLore": [{ "key": "amber", "secondkey": "", "insertorder": 100, "comment": "amber", "content": "@@scan_depth 169\nAmber lore.",
+                "mode": "normal", "alwaysActive": false, "selective": false }],
+            "loreSettings": { "tokenBudget": 500, "scanDepth": 2, "recursiveScanning": false } } }), &["Amber lore."], 0),
+        ("summary", with(40, &[]), json!({
+            "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
+                "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
+            "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true },
+            "conversation": { "hypaV3Data": { "summaries": summaries } } }), &["First summary.", "Second summary.", "Row 30."], 30),
+    ];
+    for (name, messages, case, holds, unread) in cases {
+        let mut sends = Vec::new();
+        for paged in [false, true] {
+            let release = Arc::new(Notify::new());
+            let server = serve(vec![super::gated(&release, super::reply(r#""A reply.""#, None))]).await;
+            let mut case = case.clone();
+            case["messages"] = json!(messages);
+            let mut harness = super::output_harness(&server.origin, &case);
+            let readers = harness.store.active_revision_readers();
+            if paged {
+                harness.page_history();
+                let database = harness.store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
+                *READ_ROWS.lock().unwrap() = Some((database, Default::default()));
+            }
+            let ready = harness.ready().await;
+            let task = harness.execute(ready);
+            server.seen().await;
+            assert_eq!(harness.store.active_revision_readers(), readers, "{name}, paged {paged}");
+            release.notify_one();
+            let execution = finish(task).await;
+            assert_eq!(phase(&execution), Phase::Completed, "{name}, paged {paged}: {execution:?}");
+            assert_eq!(server.requests().len(), 1, "{name}, paged {paged}");
+            let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+            sends.push((request, settled(&harness, messages.len())));
+        }
+        let read = READ_ROWS.lock().unwrap().take().unwrap().1;
+        assert!(!read.is_empty() && read.iter().all(|index| *index >= unread), "{name}: {read:?}");
+        assert_eq!(sends[0], sends[1], "{name}");
+        for text in holds { assert!(sends[1].0["messages"].to_string().contains(text), "{name}: {}", sends[1].0["messages"]); }
+    }
+}
+
+/// A message that cannot be read ends a send before its request. A script that asks for it ends alone.
+#[tokio::test]
+async fn a_message_that_cannot_be_read_ends_the_send_or_the_script_that_reads_it() {
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let script = r#"function onStart(id)
+        setChatVar(id, "before", "kept")
+        pcall(function() getChatData(id, 3) end)
+        setChatVar(id, "after", "lost")
+    end"#;
+    for scripted in [false, true] {
+        let mut messages = chat(40);
+        let mut character = json!({});
+        if scripted {
+            // The prompt begins after this message, so only the script reads what comes before it.
+            messages[10]["disabled"] = json!("allBefore");
+            character["triggerscript"] = json!([{ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }]);
+        }
+        let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
+        let mut harness = super::output_harness(&server.origin, &json!({ "character": character, "messages": messages }));
+        harness.page_history();
+        let database = harness.store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
+        rusqlite::Connection::open(database).unwrap().execute("UPDATE messages SET value = '{' WHERE message_index = 3", []).unwrap();
+        let ticket = harness.reserve();
+        let prepared = harness.prepare(&ticket).await;
+        if scripted {
+            let Ok(ReadyPreparation::Ready(ready)) = prepared else { panic!("{prepared:?}") };
+            assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
+        }  else { assert!(!matches!(prepared, Ok(ReadyPreparation::Ready(_))), "{prepared:?}"); }
+        assert_eq!(server.requests().len(), usize::from(scripted));
+        let state = harness.store.read_conversation_metadata("character", "conversation", None).unwrap().unwrap().value.conversation["scriptstate"].clone();
+        assert_eq!((state["$before"].as_str(), state.get("$after")), (scripted.then_some("kept"), None));
+    }
 }

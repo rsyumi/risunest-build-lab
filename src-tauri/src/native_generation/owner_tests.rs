@@ -496,6 +496,12 @@ fn setup_database(mut database: Value) -> Harness {
 }
 
 impl Harness {
+    /// Every send holds only the last message and reads the others from the store.
+    fn page_history(&mut self) {
+        let paging = Some(generation::HistoryPaging { complete: 0, tail: 1 });
+        self.store.history_paging = paging;
+        self.access.store.lock().unwrap().history_paging = paging;
+    }
     fn reserve(&mut self) -> Ticket { self.reserve_in("conversation") }
     fn reserve_in(&mut self, conversation_id: &str) -> Ticket {
         self.intent.target.conversation_id = conversation_id.into();

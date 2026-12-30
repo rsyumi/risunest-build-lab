@@ -274,6 +274,11 @@ impl HypaV3WindowSettings {
     }
 }
 
+/// Whether a send with the settings of `snapshot` can read its history in pages.
+pub(crate) fn pages_history(snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
+    Ok(super::memory::pages(snapshot, &super::inputs::effective_settings(snapshot)?))
+}
+
 pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
     Ok(HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?))
 }

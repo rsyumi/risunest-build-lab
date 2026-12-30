@@ -80,6 +80,9 @@ pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && truth(&db["hypaV3"])
 }
 
+/// Whether the send needs no complete list of its messages: the other memory modes work on one.
+pub(super) fn pages(snapshot: &PreparationSnapshot, db: &Value) -> bool { !active(snapshot, db) || hypa_v3_active(snapshot, db) }
+
 pub(super) fn legacy_hypa_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && !truth(&db["hypaV3"])
         && truth(&db["hypaMemory"])
@@ -179,6 +182,9 @@ pub(super) fn hypa_v3_window_parameters(snapshot: &PreparationSnapshot, db: &Val
 
 /// The history was read for the memory mode of the reservation. Another mode chosen since then needs other messages.
 pub(super) fn admit_history(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+    if snapshot.history.paged_default() {
+        return if snapshot.history.offset() == 0 || pages(snapshot, db) { Ok(()) } else { Err(PreparationError::Invalid("memory-history-window".into())) };
+    }
     let (window, summary_window) = (snapshot.history.window.is_some(), snapshot.hypa_v3_window.is_some());
     let suits = if hypa_v3_active(snapshot, db) { window == summary_window } else { !summary_window && !(window && active(snapshot, db)) };
     if suits { Ok(()) } else { Err(PreparationError::Invalid("memory-history-window".into())) }
@@ -375,6 +381,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> {
     fn summary_boundary(&self) -> Option<usize> { self.policy.summary_boundary() }
+
+    fn select_paged_boundary(&mut self, budget: &Budget) -> Result<Option<usize>, StageError> { self.policy.select_paged_boundary(budget) }
 
     fn run_paged(&mut self, source: Arc<dyn risunest_ir::history::PreparedHistory>, current_tokens: f64,
         max_context: f64, history_start_index: usize, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
@@ -703,6 +711,10 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         // Stored CBS in a schema or a template renders from the prompt in progress, which serves one request at a time.
         let together = !aux_request::summary_uses_schema_cbs(snapshot, db);
         let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary { adapter: summary, paid: keeper.slot(), together }, rng);
+        let policy = match snapshot.history.lua_history.as_ref().and_then(|source| source.memo_index()) {
+            Some(index) => policy.with_paged_index(index),
+            None => policy,
+        };
         return Ok(Box::new(V3Stage { policy, cut, keeper }));
     }
     let hypa_v2 = hypa_v2_active(snapshot);

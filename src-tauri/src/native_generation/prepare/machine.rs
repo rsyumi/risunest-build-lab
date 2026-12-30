@@ -439,7 +439,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh, Some(limits));
         let prompt_tokens = tokens();
-        let paged = !super::memory::active(snapshot, db) || (memory.is_none() && super::memory::hypa_v3_active(snapshot, db));
+        let paged = super::memory::pages(snapshot, db) && (memory.is_none() || !super::memory::active(snapshot, db));
         let memory = match memory {
             Some(stage) => stage,
             None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,

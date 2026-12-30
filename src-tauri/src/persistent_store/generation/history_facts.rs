@@ -3,7 +3,7 @@
 use super::{Connection, StoreError, StoreResult, Value, invalid, partial_rows::read_row, query, MAX_HISTORY_BYTES};
 use crate::{native_generation::prepare::has_message_cbs, persistent_store::message_pages::load_pages};
 use risunest_external_storage_format::message_pages::{MessageManifest, PageBoundary};
-use risunest_memory::hypa_v3::HistoryWindowMemos;
+use risunest_memory::hypa_v3::{EffectiveMemos, HistoryWindowMemos};
 use rusqlite::{params, OptionalExtension};
 use std::{collections::HashSet, ops::Range, sync::{Arc, Mutex, PoisonError}};
 
@@ -205,6 +205,22 @@ impl Cache {
     }
 }
 
+/// `rows` holds the row and its place among the enabled ones, by ID and then in stored order.
+pub(super) struct MemoIndex { snapshot: Snapshot, rows: Vec<(usize, usize)>, enabled: usize, greeting: bool }
+
+impl std::fmt::Debug for MemoIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("MemoIndex").finish_non_exhaustive() }
+}
+
+impl EffectiveMemos for MemoIndex {
+    fn first_enabled_position(&self, memo: &str) -> Option<(usize, usize)> {
+        let at = self.rows.partition_point(|(row, _)| self.snapshot.id(*row) < Some(memo));
+        self.rows.get(at).copied().filter(|(row, _)| self.snapshot.id(*row) == Some(memo))
+    }
+    fn enabled_count(&self) -> usize { self.enabled }
+    fn greeting(&self) -> bool { self.greeting }
+}
+
 impl Snapshot {
     /// A missing or null ID still requires the source row if the caller distinguishes the two.
     pub(crate) fn id(&self, index: usize) -> Option<&str> {
@@ -224,6 +240,25 @@ impl Snapshot {
             span.push(row);
         }
         Some(span)
+    }
+
+    /// The enabled messages by their stored ID, for the summaries that name one.
+    pub(super) fn memo_index(&self) -> MemoIndex {
+        let (mut rows, mut enabled, mut greeting) = (Vec::new(), 0, true);
+        for page in &self.0.pages {
+            for (offset, row) in page.rows.iter().enumerate() {
+                match row.state {
+                    State::Reset => greeting = false,
+                    State::Disabled => {}
+                    State::Enabled => {
+                        if row.id.as_ref().is_some_and(|id| !id.is_empty()) { rows.push((page.boundary.start + offset, enabled)); }
+                        enabled += 1;
+                    }
+                }
+            }
+        }
+        rows.sort_by(|a, b| self.id(a.0).cmp(&self.id(b.0)));
+        MemoIndex { snapshot: self.clone(), rows, enabled, greeting }
     }
 
     pub(super) fn can_defer(&self, end: usize) -> bool {
