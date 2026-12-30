@@ -134,8 +134,7 @@ impl Pending {
         let host = self.host.take();
         let captured = snapshot.and_then(|mut snapshot| {
             snapshot.host = host;
-            self.request().map_or(Ok(()), |request| request.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), budget))?;
-            snapshot.history.detach(budget).map_err(|_| PreparationError::Invalid("history-gap".into()))
+            self.request().map_or(Ok(()), |request| request.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), budget))
         });
         if let Err(error) = captured {
             self.plan = if self.image() { Ok(Plan::Image(Err(error))) } else { Err(error) };

@@ -17,7 +17,7 @@ use super::{
     ollama_transport::TransportLimits,
     operation::{StoredHistory, StoredWindow},
     owner::{OwnerHost, OwnerLimits},
-    preparation_effects::{preparation_variables, read_record, saved_text, selected_persona_id, settled, stored, PreparedRecord, RecordUnit},
+    preparation_effects::{converted, read_record, saved_text, selected_persona_id, settled, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
@@ -1325,7 +1325,7 @@ impl Ledger {
             Some(key) => !self.stored.contains(&key),
             None => last && !matches!(effect, Effect::Message(_)),
         }).chain(handed);
-        let (plan, result) = preparation_variables(&env.snapshot, effects);
+        let (plan, result) = converted(&env.snapshot, effects);
         result.map_err(effect_error)?;
         if plan.last_memory.is_some() || plan.supa_memory_data.is_some() || plan.hypa_v2_data.is_some() || plan.hypa_v3_data.is_some() {
             return Err(invalid("effect"));

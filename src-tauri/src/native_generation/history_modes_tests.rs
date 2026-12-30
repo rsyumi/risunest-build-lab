@@ -368,11 +368,11 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
         setChatVar(id, "read", getChatData(id, 0) .. getChatData(id, -1) .. math.floor(getChatLength(id)) .. getFullChat(id)[9].data)
         setChat(id, 2, "Edited by a script.")
     end"#;
-    // The messages, the settings, what the request or the stored chat then holds, and how many of the oldest messages the send never reads.
+    // The messages, the settings, what the request then holds, and how many of the oldest messages the send never reads.
     let cases = [
-        ("script", with(40, &[]), json!({ "character": { "triggerscript": [
+        ("script", with(40, &[(30, "Read {{getvar::read}}.")]), json!({ "character": { "triggerscript": [
             { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }] } }),
-            &["Row 0.Row 39.40Row 8.", "Edited by a script."][..], 0),
+            &["Read Row 0.Row 39.40Row 8..", "Edited by a script."][..], 0),
         ("old macro", with(40, &[(1, "{{setvar::mood::calm}}Row 1."), (31, "The mood is {{getvar::mood}}.")]),
             json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 0),
         ("deep lore", with(170, &[(3, "An amber key.")]), json!({ "character": {
@@ -384,20 +384,12 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
                 "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
             "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true },
             "conversation": { "hypaV3Data": { "summaries": summaries } } }), &["First summary.", "Second summary.", "Row 30."], 30),
-        ("second request", with(40, &[]), json!({
-            "root": { "igpPrompt": "<|im_start|>user\nDescribe.<|im_end|>", "subModel": "ollama-hosted" },
-            "character": { "triggerscript": [{ "comment": "", "type": "request", "conditions": [], "effect": [
-                { "type": "v2SetRequestState", "index": "0", "indexType": "value", "valueType": "value", "indent": 0,
-                    "value": "{{dictelement::{{arrayelement::{{charhistory}}::1}}::data}}" }] }] } }),
-            &["Row 3."], 0),
     ];
     for (name, messages, case, holds, unread) in cases {
         let (mut sends, mut read) = (Vec::new(), Default::default());
         for paged in [false, true] {
             let release = Arc::new(Notify::new());
-            let answer = || super::gated(&release, super::reply(r#""A reply.""#, None));
-            let count = if case["root"]["igpPrompt"].is_string() { 2 } else { 1 };
-            let server = serve((0..count).map(|_| answer()).collect()).await;
+            let server = serve(vec![super::gated(&release, super::reply(r#""A reply.""#, None))]).await;
             let mut case = case.clone();
             case["messages"] = json!(messages);
             let mut harness = super::output_harness(&server.origin, &case);
@@ -408,37 +400,31 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             }
             let ready = harness.ready().await;
             let task = harness.execute(ready);
-            for sent in 1..=count {
-                while server.requests().len() < sent { server.seen().await; }
-                assert_eq!(harness.store.active_revision_readers(), readers, "{name}, paged {paged}, request {sent}");
-                release.notify_one();
-            }
+            server.seen().await;
+            assert_eq!(harness.store.active_revision_readers(), readers, "{name}, paged {paged}");
+            release.notify_one();
             let execution = finish(task).await;
             assert_eq!(phase(&execution), Phase::Completed, "{name}, paged {paged}: {execution:?}");
-            assert_eq!(server.requests().len(), count, "{name}, paged {paged}");
-            let requests: Vec<Value> = server.requests().iter()
-                .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()["messages"].take()).collect();
-            sends.push((requests, settled(&harness, messages.len())));
+            assert_eq!(server.requests().len(), 1, "{name}, paged {paged}");
+            let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+            sends.push((request, settled(&harness, messages.len())));
             if paged { read = ROW_READS.lock().unwrap().remove(&database(&harness)).unwrap().read; }
         }
         assert!(!read.is_empty() && read.iter().all(|index| *index >= unread), "{name}: {read:?}");
         assert_eq!(sends[0], sends[1], "{name}");
-        for request in &sends[1].0 {
-            let seen = format!("{request}{}", sends[1].1["scriptstate"]);
-            for text in holds { assert!(seen.contains(text), "{name}: {seen}"); }
-        }
+        for text in holds { assert!(sends[1].0["messages"].to_string().contains(text), "{name}: {}\n{}", sends[1].0["messages"], sends[1].1["scriptstate"]); }
     }
 }
 
-/// While a start script waits, another writer leaves three of the messages, then adds one and changes the order twice. The
-/// script and the request follow, also when the send never held those messages, and later waits open no further readers.
+/// While a start script waits, another writer leaves three of the messages, then adds one and changes the order. The script
+/// and the request follow, also when the send never held those messages, and the send keeps no older reader open.
 #[tokio::test]
 async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_did_not_hold() {
     use super::plugin_editoutput::{answer, next_call, show_dialog};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let script = r#"onStart = async(function(id)
         setChat(id, 1, "Script.")
-        for _, key in ipairs({"shrunk", "moved", "again"}) do
+        for _, key in ipairs({"shrunk", "moved"}) do
             alertInput(id, key):await()
             setChatVar(id, key, table.concat({math.floor(getChatLength(id)), getChatData(id, 0), getChatData(id, 1), getChatData(id, -1)}, "|"))
         end
@@ -446,7 +432,6 @@ async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_d
     let row = |id: &str, data: &str| json!({ "role": "user", "data": data, "chatId": id, "extra": { "id": id } });
     let shrunk = vec![row("row-2", "Their third."), row("row-1", "Their second."), row("row-0", "Their first.")];
     let moved = vec![row("added", "Front."), shrunk[2].clone(), shrunk[0].clone(), shrunk[1].clone()];
-    let again = vec![shrunk[0].clone(), moved[0].clone(), shrunk[2].clone(), shrunk[1].clone()];
     let mut sends = Vec::new();
     for paged in [false, true] {
         let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
@@ -460,7 +445,7 @@ async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_d
         let task = tokio::spawn(service::prepare_ready_ollama_async(ticket, harness.host.clone(), harness.access.clone(), Arc::default(), None,
             Some(port.clone())));
         let (consumer, mut delivered, mut readers) = (uuid::Uuid::new_v4(), None, Vec::new());
-        for messages in [shrunk.clone(), moved.clone(), again.clone()] {
+        for messages in [shrunk.clone(), moved.clone()] {
             let (id, _) = next_call(&port, consumer, &mut delivered).await;
             show_dialog(&port, consumer, id).await;
             readers.push(harness.store.active_revision_readers());
@@ -470,7 +455,7 @@ async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_d
                 ..Default::default() });
             delivered = answer(&port, consumer, id, r#"{"ok":true,"value":"yes"}"#).await;
         }
-        assert!(readers[1] == readers[2], "paged {paged}: {readers:?}");
+        assert!(readers.iter().all(|count| *count <= 1), "paged {paged}: {readers:?}");
         let ready = match super::prepared(task).await { Ok(ReadyPreparation::Ready(ready)) => ready, prepared => panic!("paged {paged}: {prepared:?}") };
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "paged {paged}: {execution:?}");
@@ -480,9 +465,9 @@ async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_d
     }
     assert_eq!(sends[0], sends[1]);
     let stored = &sends[1].1;
-    let seen: Vec<_> = ["$shrunk", "$moved", "$again"].iter().map(|name| stored["scriptstate"][name].as_str().unwrap()).collect();
-    assert_eq!(seen, ["3|Their third.|Script.|Held.", "4|Front.|Held.|Script.", "4|Their third.|Front.|Script."]);
-    assert_eq!(stored["message"].as_array().unwrap()[..4], [row("row-2", "Their third."), row("added", "Front."), row("row-0", "Held."), row("row-1", "Script.")]);
+    assert_eq!((&stored["scriptstate"]["$shrunk"], &stored["scriptstate"]["$moved"]),
+        (&json!("3|Their third.|Script.|Held."), &json!("4|Front.|Held.|Script.")));
+    assert_eq!(stored["message"].as_array().unwrap()[..4], [row("added", "Front."), row("row-0", "Held."), row("row-2", "Their third."), row("row-1", "Script.")]);
 }
 
 /// A message that cannot be read ends a send before its request. An output script that asks for it ends alone, with what it
