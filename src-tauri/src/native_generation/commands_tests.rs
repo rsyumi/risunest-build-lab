@@ -6816,6 +6816,7 @@ async fn device_maintenance_during_preparation_is_a_lifecycle_cancellation_once_
 // opens again: the test holds its only thread until then, so nothing has told the send to stop.
 #[tokio::test]
 async fn device_maintenance_reopens_the_store_beside_a_send_that_waits_for_an_answer() {
+    use super::host_port::HostExchange;
     let script = r#"onStart = async(function(id)
         alertInput(id, "?"):await()
         setChatVar(id, "after", "run")
