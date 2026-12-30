@@ -498,44 +498,6 @@ pub(crate) fn object_mut(value: &mut Value) -> StoreResult<&mut Map<String, Valu
     value.as_object_mut().ok_or_else(|| error("invalid-message"))
 }
 
-/// The library, how many points still pass, the write, and where it was made.
-#[cfg(test)]
-type ReviewWrite = (std::path::PathBuf, usize, Option<Box<dyn FnOnce() + Send>>, Option<&'static str>);
-#[cfg(test)]
-static REVIEW_WRITES: std::sync::Mutex<Vec<ReviewWrite>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-impl PersistentStore {
-    /// Another connection commits at the (`skip` + 1)th point of this library.
-    pub(crate) fn review_write_at(&self, skip: usize) {
-        let mut other = self.open_native_job_store().unwrap();
-        REVIEW_WRITES.lock().unwrap().push((self.database_path.clone(), skip, Some(Box::new(move || {
-            let expected_revision = other.revision().unwrap();
-            let stored = other.commit(&WorkingSetCommit { expected_revision, root_mutations: Some(vec![super::RootMutation::Set {
-                key: "globalChatVariables".into(), value: serde_json::json!({ "toggle_other": "1" }) }]), ..Default::default() });
-            if let Err(error) = stored { println!("REVIEW the other write failed: {error:?}"); }
-        })), None));
-    }
-    pub(crate) fn review_written_at(&self) -> Option<&'static str> {
-        REVIEW_WRITES.lock().unwrap().iter().find(|write| write.0 == self.database_path).and_then(|write| write.3)
-    }
-    pub(crate) fn review_point(&self, place: &'static str) {
-        let due = REVIEW_WRITES.lock().unwrap().iter_mut().find(|write| write.0 == self.database_path).and_then(|write| {
-            if write.2.is_none() { return None; }
-            if write.1 > 0 { write.1 -= 1; return None; }
-            write.3 = Some(place);
-            write.2.take()
-        });
-        if let Some(write) = due { write(); }
-    }
-    pub(crate) fn review_readers(&self) -> usize { self.active_readers.active_count() }
-    pub(crate) fn review_log(&self) -> u64 {
-        let mut path = self.database_path.clone().into_os_string();
-        path.push("-wal");
-        std::fs::metadata(path).map_or(0, |file| file.len())
-    }
-}
-
 #[cfg(test)]
 #[path = "../native_script/store_tests.rs"]
 mod tests;
