@@ -1,4 +1,5 @@
 use risunest_sync_wire::stamp::DecimalU64;
+use risunest_ir::{Budget, history::HistoryRef, stage::StageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -90,7 +91,7 @@ pub(crate) struct StoredHistory {
     pub conversation: Value,
     pub messages: Vec<Value>,
     pub window: Option<StoredWindow>,
-    /// A pinned, read-only prefix for Lua when the prompt keeps just the suffix.
+    /// The captured revision for earlier rows and for fields omitted from projected rows.
     pub lua_history: Option<crate::persistent_store::LuaHistorySource>,
 }
 
@@ -106,6 +107,41 @@ impl StoredHistory {
     pub(crate) fn offset(&self) -> usize { self.window.map_or(0, |window| window.start) }
 
     pub(crate) fn total(&self) -> usize { self.offset() + self.messages.len() }
+
+    pub(crate) fn explicit_window(&self) -> Option<StoredWindow> {
+        self.window.filter(|_| self.lua_history.as_ref().is_none_or(|source| source.explicit()))
+    }
+
+    pub(crate) fn visibility_floor(&self) -> usize { self.explicit_window().map_or(0, |window| window.start) }
+
+    pub(crate) fn source(&self, b: &Budget) -> Result<Option<HistoryRef>, risunest_ir::Error> {
+        self.lua_history.as_ref().map(|source| {
+            if source.len() != self.offset() { return Err(risunest_ir::Error::Invariant("history-gap")); }
+            source.source(&self.messages, b)
+        }).transpose()
+    }
+
+    pub(crate) fn required_source(&self, b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
+        match self.source(b)? {
+            Some(source) => Ok(source),
+            None => crate::persistent_store::LuaHistorySource::resident(self.offset(), &self.messages, b),
+        }
+    }
+
+    pub(crate) fn detach(&self, b: &Budget) -> Result<(), StageError> {
+        if let Some(source) = &self.lua_history { source.detach(b)?; }
+        Ok(())
+    }
+
+    /// Store edits retain the omitted-field marker until they can be completed on a matching fence.
+    pub(crate) fn stored_row(&self, absolute: usize) -> crate::persistent_store::StoreResult<Value> {
+        if let Some(row) = absolute.checked_sub(self.offset()).and_then(|i| self.messages.get(i)) { return Ok(row.clone()); }
+        crate::persistent_store::LuaHistorySource::stored_row(self.lua_history.as_ref(), absolute)
+    }
+}
+
+pub(crate) fn history_value(value: &Value, b: &Budget) -> Result<risunest_ir::Value, risunest_ir::Error> {
+    super::prepare::ir_value(value, 2, b)
 }
 
 pub(crate) fn first_prompt_row(messages: &[Value]) -> usize {
