@@ -33229,6 +33229,12 @@
       "sha256": "ddd35b77f8223ce149e256e4f720e5840ff19a023708530a339ecb9e71020a60"
     },
     {
+      "path": "tests/browser/zzdSwap.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1868,
+      "sha256": "1844c6eeb6da3eb86810bead9c5e9651af30b761d588e37e5101f06018627263"
+    },
+    {
       "path": "tests/browser/zzdWait.browser.spec.ts",
       "mode": "100644",
       "bytes": 7641,
