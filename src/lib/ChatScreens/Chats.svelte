@@ -245,6 +245,8 @@
     let initialLatestMessageCount: number | null = null
     /** The last message that the list knows of. Its row can still wait to be drawn. */
     let lastMessageId: string | undefined
+    /** The reply that was written last. It can be stored before its live row was drawn. */
+    let lastLiveReplyId: string | undefined
     const USER_SCROLL_INTENT_MS = 1000
     let userScrollIntentAt = Number.NEGATIVE_INFINITY
     /** When the reader last moved the list. A turn of the wheel or a key moves it on for a moment. */
@@ -1680,11 +1682,13 @@
         }
         const atEnd = isAtListEnd(), aboveEnd = scrollPosition() <= -1
         const liveReplyId = untrack(() => visibleLiveReplyId)
+        const isNewReply = liveReplyId !== undefined && liveReplyId !== lastLiveReplyId
         const isWritten = liveReplyId !== undefined || currentChat.isStreaming || isStreamedReply(currentCharacter?.chaId, currentChatId, newLastMessage?.chatId)
+        lastLiveReplyId = liveReplyId ?? lastLiveReplyId
         if (atEnd && !lastLoadedMessage(sourceSnapshot)) unreadEndAt = positionGeneration
         // A reader at the end goes along with a message of the user and with a reply that is still written.
         if ((atEnd || unreadEndAt === positionGeneration) && cameToEnd && !jump && options.jumpTarget === undefined &&
-            (liveReplyId !== undefined || (newLastMessage && (newLastMessage.role === 'user' || isWritten)))) {
+            (isNewReply || (newLastMessage && (newLastMessage.role === 'user' || isWritten)))) {
             releasePlace()
             initialLatestFollow = true
         }
@@ -3127,9 +3131,8 @@
         }
         // The chat is still on the way to its saved place.
         if (pendingReturn) return
-        // Another screen takes the list off the page before the chat is told, another chat the row of a reply that is
-        // written. Nothing can be measured then.
-        const isGone = !chatBody.isConnected || (!!viewportAnchor?.key.startsWith(LIVE_ROW_KEY) && !liveRow()?.element.isConnected)
+        // Another screen takes the list off the page before the chat is told. Nothing can be measured then.
+        const isGone = !chatBody.isConnected
         const anchor = storedAnchor(isGone ? heldPlace ?? viewportAnchor : readingAnchor())
         if (!anchor) return
         chatScreenState.writeAnchor({ characterId: renderedOwnerId, conversationId: renderedConversationId }, {
@@ -3829,9 +3832,8 @@
             returnToPlace()
             return
         }
-        // In WebKit nothing holds the text on the way to the end, as a new position would end that scroll. A wheel goes on.
-        if ((holdsPlaces || (isDesktopWebKit && lastWheelAt !== userScrollIntentAt)) &&
-            (isMoved ? scrollPosition() > lastScrollTop : performance.now() - readerReturnAt <= SCROLL_ANIMATION_GAP_MS)) {
+        // Nothing holds the text on the way to the end, as a new position would end that scroll in WebKit.
+        if (isMoved ? scrollPosition() > lastScrollTop : performance.now() - readerReturnAt <= SCROLL_ANIMATION_GAP_MS) {
             takePlace()
             return
         }
@@ -4452,15 +4454,13 @@
                 // The list goes along with a reply that is still written, unless its reader is above the end.
                 const isWritten = liveId !== undefined || isStreamedReply(currentCharacter?.chaId, currentChatId, lastMessage.chatId) ||
                     untrack(() => !!currentCharacter?.chats?.[currentCharacter.chatPage]?.isStreaming)
-                // A chat that goes back to its place above the end is not there yet.
-                const isReturning = pendingReturn !== null
-                if ((wasAtBottom && !isReturning && !isWritten) || DBState.db.alwaysScrollToNewMessage) {
+                if ((wasAtBottom && !isWritten) || DBState.db.alwaysScrollToNewMessage) {
                     if (autoScrollTimer) clearTimeout(autoScrollTimer)
                     autoScrollTimer = setTimeout(() => {
                         autoScrollTimer = null
                         void jumpToLatestMessage()
                     }, 700)
-                } else if (isReturning || scrollPosition() <= -1) {
+                } else if (scrollPosition() <= -1) {
                     hasNewUnreadMessage = true
                 }
             }
