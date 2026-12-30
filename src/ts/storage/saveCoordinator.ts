@@ -1,7 +1,7 @@
 import { ConversationJournalConflictError, rebaseConversationJournal } from './conversationJournalRebase'
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
-import type { ConversationRowsRewrite } from '../conversationViewportSource'
+import type { ConversationRowAppend, ConversationRowsRewrite } from '../conversationViewportSource'
 import { fillShownDetail, fitWriteToStore, hasShownDefaults, noteStoredFirstChats, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
@@ -200,7 +200,8 @@ export interface SaveCoordinatorDependencies {
      * Advances an adopted windowed selected-conversation authority synchronously, with its new message count
      * when another writer changed it, or with `storedTotalMessages` as for `onLocalRevision`.
      */
-    onWindowedSelectedConversationRevision?(revision: DataRevision, totalMessages?: number, preserveRows?: boolean, storedTotalMessages?: number, rewritten?: readonly ConversationRowsRewrite[]): void
+    onWindowedSelectedConversationRevision?(revision: DataRevision, totalMessages?: number, preserveRows?: boolean, storedTotalMessages?: number,
+        rewritten?: readonly ConversationRowsRewrite[], appended?: ConversationRowAppend): void
     /** `remaining` is null when its character left as well, and `archived` is what the store keeps of an archived one. */
     onSelectedConversationRemoved?(characterId: string, conversationId: string, remaining: readonly ConversationSummary[] | null, archived?: CharacterSummary): void
     onConversationMutationPersistenceStarted?(
@@ -4724,14 +4725,15 @@ export class SaveCoordinator {
      * `unchangedSince` keeps the rows it shows, because nothing in the open conversation changed after it.
      */
     async prepareWindowedRevision(revision: DataRevision, reader?: PersistentRevisionReader, queued?: ConversationEdits, replyId?: string,
-        unchangedSince?: DataRevision): Promise<void> {
+        unchangedSince?: DataRevision, append?: { overlay: WindowedConversationOverlay; row: ConversationRowAppend }): Promise<void> {
         const baseline = this.windowedCharacterBaseline
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
         // The working set still names the old revision and its row positions until this runs, so it
         // follows the installed rows without a wait in between.
-        const publish = () => this.publishWindowedRevision(baseline, authority, overlay, revision)
+        const appended = append?.overlay === overlay && !overlay.dirty && overlay.revision + 1 === revision ? append.row : undefined
+        const publish = () => this.publishWindowedRevision(baseline, authority, overlay, revision, appended)
         if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
@@ -4773,7 +4775,7 @@ export class SaveCoordinator {
     }
 
     private publishWindowedRevision(baseline: WindowedSelectedCharacterCapture, authority: WindowedConversationPersistenceAuthority,
-        overlay: WindowedConversationOverlay, revision: DataRevision): void {
+        overlay: WindowedConversationOverlay, revision: DataRevision, appended?: ConversationRowAppend): void {
         if (this.windowedCharacterBaseline !== baseline || overlay.revision !== revision) return
         this.currentRevision = revision
         const live = this.dependencies.captureSelectedConversationAuthority?.()
@@ -4793,7 +4795,7 @@ export class SaveCoordinator {
             const activation = this.pendingWindowedActivationChange
             if (activation) activation.authority = { ...baseline.authority }
             const rewrites = this.pendingWindowedRewrites?.revision === revision ? this.pendingWindowedRewrites.ranges : undefined
-            this.dependencies.onWindowedSelectedConversationRevision?.(revision, overlay.storedCount, false, undefined, rewrites)
+            this.dependencies.onWindowedSelectedConversationRevision?.(revision, overlay.storedCount, false, undefined, rewrites, appended)
             this.pendingWindowedRewrites = undefined
         }
     }

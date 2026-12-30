@@ -145,7 +145,7 @@ pub(super) enum Work {
     Resume { core: MachineCore, reply: HostReply },
     ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
     ResumeHttp { core: MachineCore, executor: Executor, reply: ReplyEnvelope },
-    Finalize { raw: RawMachineCompletion, snapshot: PreparationSnapshot, names: Names, prepared_inlays: Vec<String> },
+    Finalize { raw: RawMachineCompletion, snapshot: PreparationSnapshot, names: Names, prepared_inlays: Vec<String>, preview_body: bool },
 }
 
 pub(super) enum HttpResume {
@@ -208,8 +208,8 @@ impl StepTask {
                     };
                     TaskValue::Http { executor, result }
                 }
-                Work::Finalize { raw, snapshot, names, prepared_inlays } => {
-                    let mut attempt = raw.finish(&snapshot, names, operation.budget());
+                Work::Finalize { raw, snapshot, names, prepared_inlays, preview_body } => {
+                    let mut attempt = raw.finish(&snapshot, names, operation.budget(), preview_body);
                     if attempt.variables.messages.is_some() { attempt.variables.prepared_inlays = prepared_inlays; }
                     TaskValue::Finalized { snapshot, attempt }
                 }
@@ -730,7 +730,7 @@ fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostRe
     operation.check()?;
     Ok(HostReply::Unsupported(match error {
         OwnerError::Http(Failure::Invalid(name) | Failure::Unsupported(name)) => Cow::Borrowed(name),
-        OwnerError::Stage(StageError::Invalid(name) | StageError::Unsupported(name)) => name,
+        OwnerError::Stage(StageError::Invalid(name) | StageError::History(name) | StageError::Unsupported(name)) => name,
         OwnerError::Http(Failure::Limit(name)) => Cow::Owned(format!("limit:{name}")),
         OwnerError::Stage(StageError::Limit(name)) => Cow::Owned(format!("limit:{name}")),
         error => return Err(error),
@@ -813,7 +813,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 Err(error) => {
                     abandonment.armed = false;
                     return Completion::finished(CompletionValue::Prepared { snapshot, attempt: PreparationAttempt {
-                        result: Err(error), variables: Default::default(), #[cfg(test)] process_emotions: Vec::new(),
+                        result: Err(error), variables: Default::default(), preview_history: None, #[cfg(test)] process_emotions: Vec::new(),
                         stoppable_embedding_failure: false, dynamic_assets: false } }, resources);
                 }
             },
@@ -852,7 +852,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         if let Ok(risunest_prompt::machine::PromptOutcome::Ready(output)) = &mut raw.outcome { output.biases.clear(); }
                     }
                     let prepared_inlays = page.as_ref().map(HostPort::prepared_inlays).unwrap_or_default();
-                    work = Work::Finalize { raw, snapshot, names, prepared_inlays };
+                    let preview_body = resources.preview && !resources.prompt_only;
+                    work = Work::Finalize { raw, snapshot, names, prepared_inlays, preview_body };
                     continue;
                 }
                 abandonment.armed = false;

@@ -11,7 +11,7 @@ pub(crate) struct GenerationRoot {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowUse { Explicit, Input, Prompt }
+pub(crate) enum WindowUse { Explicit, Prompt }
 
 /// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
@@ -225,6 +225,9 @@ impl PersistentStore {
     pub(crate) fn generation_read_rows(&self, character_id: &str, conversation_id: &str, lease: &str, range: std::ops::Range<usize>,
         whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
         let (db, read) = self.read_view(lease)?;
+        if range.start == 0 && self.history_facts.exceeds(db, &read.generation, character_id, conversation_id, range.end, max_bytes)? {
+            return Err(invalid("history-limit"));
+        }
         read_rows(db, &read.generation, character_id, conversation_id, range, whole, max_bytes)
     }
 
@@ -443,16 +446,19 @@ impl PersistentStore {
         let stored = names_stored_rows(text_records(snapshot));
         let mut defer = false;
         if usage != WindowUse::Explicit && window.start > 0 {
-            let prompt = usage == WindowUse::Prompt;
-            let older = older_rows(snapshot, total, prompt)?;
+            let older = older_rows(snapshot, total, true)?;
             defer = older.defer_lua && older.start >= window.start;
-            if defer && prompt {
+            if defer {
                 let (db, read) = self.read_view(lease)?;
-                query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
-                    |_, text| {
-                        defer = !super::partial_rows::needs_preparation(text);
-                        Ok(defer)
-                    })?;
+                if let Some(facts) = self.history_facts.load(db, &read.generation, character_id, conversation_id, total)? {
+                    defer = facts.can_defer(window.start);
+                } else {
+                    query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
+                        |_, text| {
+                            defer = !super::partial_rows::needs_preparation(text);
+                            Ok(defer)
+                        })?;
+                }
             }
             if !defer && (older.start < window.start || older.defer_lua) {
                 match self.generation_read_rows(character_id, conversation_id, lease, 0..total, stored, max_bytes) {
@@ -547,6 +553,10 @@ impl PersistentStore {
     fn generation_try_hypa_v3_memos(&self, target: &Target, lease: &str, total: usize, check_boundary: bool)
         -> StoreResult<Option<risunest_memory::hypa_v3::HistoryWindowMemos>>
     {
+        let (db, read) = self.read_view(lease)?;
+        if let Some(facts) = self.history_facts.load(db, &read.generation, &target.character_id, &target.conversation_id, total)? {
+            return Ok(facts.memos(check_boundary));
+        }
         let mut memos = risunest_memory::hypa_v3::HistoryWindowMemos::default();
         let mut ids = std::collections::HashSet::new();
         let mut start = 0;

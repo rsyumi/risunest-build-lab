@@ -34,8 +34,7 @@ pub struct HistorySpan {
     pub last_reset: Option<usize>,
     /// All rows in this span are known to pass parsing unchanged.
     pub parse_identity: bool,
-    /// Every enabled row, including those before a reset, is known to have a nonempty text ID and a body that reaches
-    /// the prompt as stored: no macro, tag, inlay or special token.
+    /// All enabled bodies, including those before a reset, are known to be plain.
     pub plain_body: bool,
 }
 

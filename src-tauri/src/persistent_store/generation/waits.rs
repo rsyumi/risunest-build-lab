@@ -7,31 +7,18 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessagesRead { messages: Option<UnitFence>, count: i64 }
 
-/// The messages a wait reads again: from `start` on, `whole` as [`PersistentStore::generation_read_rows`] takes it.
+/// A copied conversation may still track the changing reroll anchor.
 #[derive(Debug)]
-pub(crate) struct WaitedMessages {
-    pub start: usize,
-    pub whole: bool,
-    pub known: Option<MessagesRead>,
-    pub lua_history: Option<LuaHistorySource>,
+pub(crate) enum WaitedMessages {
+    Reroll,
+    Follow { explicit: Option<StoredWindow>, paged: bool, whole: bool, known: Option<MessagesRead>, reply: Option<String> },
 }
 
 impl WaitedMessages {
-    /// No rows, for a run that keeps the messages it has. The reply of a reroll still goes behind the stored ones.
-    pub(crate) fn none() -> Self { Self { start: usize::MAX, whole: false, known: None, lua_history: None } }
-}
+    pub(crate) fn none() -> Self { Self::Reroll }
 
-/// The Lua job still holds the previous prefix. Switch it only when the trigger accepts the matching suffix.
-#[derive(Debug)]
-pub(crate) struct MessageUpdate {
-    read: MessagesRead,
-    prefix: Option<(LuaHistorySource, LuaHistorySource)>,
-}
-
-impl MessageUpdate {
-    pub(crate) fn adopt(self) -> StoreResult<MessagesRead> {
-        if let Some((current, next)) = self.prefix { current.replace_with(next)?; }
-        Ok(self.read)
+    pub(crate) fn follow(history: &StoredHistory, whole: bool, known: Option<MessagesRead>, reply: Option<&str>) -> Self {
+        Self::Follow { explicit: history.explicit_window(), paged: history.window.is_some(), whole, known, reply: reply.map(str::to_owned) }
     }
 }
 
@@ -48,7 +35,8 @@ pub(crate) struct Waited {
     pub note_presets: Option<Value>,
     /// The records that others or this send wrote since `fences`.
     pub records: Vec<(RecordFence, Option<Value>)>,
-    pub messages: Option<(Vec<Value>, MessageUpdate)>,
+    /// Fresh rows and their pinned source, with the absolute position of an owned reply.
+    pub messages: Option<(MessagesRead, StoredHistory, Option<usize>)>,
 }
 
 type RecordFence = (RecordUnit, Option<script_access::UnitFence>);
@@ -120,26 +108,50 @@ impl PersistentStore {
                 Ok(((unit, fence), value))
             }).collect::<StoreResult<Vec<_>>>()?;
             let note_presets = if history.conversation.get("authorNotePreset").is_some() { shared("authorNotePresets")? } else { None };
+            let same = |before: &Option<UnitFence>, now: &Option<UnitFence>| before.is_none() || before == now;
+            if !same(&record.fence.character, &fence.character) || !same(&record.fence.conversation, &fence.conversation) {
+                return Err(invalid("stale-target"));
+            }
             let foreign = record.joined.is_some() || fence.messages != record.fence.messages || fence.count != record.fence.count;
             let read = MessagesRead { messages: fence.messages, count: fence.count };
             let end = usize::try_from(read.count).map_err(|_| invalid("history-gap"))?;
             if foreign && messages.is_some() && end > 0 { follows = reroll_read(store.read_view(lease)?.0, &record, read.count)?; }
-            let rows = match messages.filter(|wanted| foreign && wanted.start <= end && wanted.known.as_ref() != Some(&read)) {
-                Some(wanted) => match store.generation_read_rows(&target.character_id, &target.conversation_id, lease, wanted.start..end,
-                    wanted.whole, MAX_HISTORY_BYTES) {
-                    Err(failure) if failure == invalid("history-limit") => None,
-                    rows => {
-                        let rows = rows?;
-                        let prefix = wanted.lua_history.as_ref().map(|current| store.take_lua_history_source(
-                            &target.character_id, &target.conversation_id, lease, wanted.start).map(|next| (current.clone(), next))).transpose()?;
-                        Some((rows, MessageUpdate { read, prefix }))
-                    }
-                },
-                None => None,
-            };
             let mut field = |name| history.conversation.as_object_mut().and_then(|fields| fields.remove(name));
-            Ok(Some(Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"), globals: [globals, field("GLGlobalVariables")],
-                note: [field("note"), field("authorNotePreset")], note_presets, records, messages: rows }))
+            let mut waited = Waited { conversation_id: target.conversation_id.clone(), revision: history.revision, scriptstate: field("scriptstate"),
+                globals: [globals, field("GLGlobalVariables")], note: [field("note"), field("authorNotePreset")], note_presets, records, messages: None };
+            if let Some(WaitedMessages::Follow { explicit, paged, whole, known, reply }) = messages {
+                if foreign && known.as_ref() != Some(&read) {
+                    let reply_at = match reply {
+                        Some(id) => {
+                            let Some(index) = reroll::output_position(store.read_view(lease)?.0, target, id)? else { return Ok(Some(waited)) };
+                            let index = usize::try_from(index).map_err(|_| invalid("history-gap"))?;
+                            if index >= end { return Err(invalid("history-gap")); }
+                            if explicit.is_some_and(|window| index < window.start) { return Ok(Some(waited)); }
+                            Some(index)
+                        }
+                        None => None,
+                    };
+                    // A physical suffix is disposable. An explicit window alone limits visibility.
+                    if let Some(window) = explicit {
+                        let start = window.start.min(end);
+                        history.window = Some(StoredWindow { start, ..*window });
+                        history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
+                            lease, start..end, *whole, MAX_HISTORY_BYTES)?;
+                    } else if *paged || query::message_bytes(store.read_view(lease)?.0, &target.library_identity, &target.character_id,
+                        &target.conversation_id, 0..read.count)? > COMPLETE_HISTORY_BYTES {
+                        let (start, rows) = store.generation_bounded_tail(&target.character_id, &target.conversation_id, lease, end, MAX_HISTORY_BYTES)?;
+                        history.window = Some(StoredWindow { start, ended_at_all_before: false });
+                        history.messages = rows;
+                    } else {
+                        history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
+                            lease, 0..end, *whole, COMPLETE_HISTORY_BYTES)?;
+                    }
+                    if history.total() != end { return Err(invalid("history-gap")); }
+                    store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, lease, explicit.is_some())?;
+                    waited.messages = Some((read, history, reply_at));
+                }
+            }
+            Ok(Some(waited))
         })?;
         if let Some(next) = follows { self.generation_replace_record(&owner.ticket, &record, &next)?; }
         Ok(waited)

@@ -33,7 +33,6 @@ struct Origin {
     character_id: String,
     conversation_id: String,
     generation: String,
-    revision: i64,
     explicit: bool,
     paged_default: bool,
     store: Mutex<Storage>,
@@ -121,7 +120,7 @@ impl LuaHistorySource {
         let origin = Arc::new(Origin {
             character_id: character_id.to_owned(), conversation_id: conversation_id.to_owned(),
             explicit: explicit == Some(true), paged_default: explicit == Some(false),
-            generation: lease.target.generation.clone(), revision: lease.target.revision,
+            generation: lease.target.generation.clone(),
             store: Mutex::new(Storage::Live { lease, _release: release, through: end }),
         });
         Self(Arc::new(Mutex::new(Reader {
@@ -147,6 +146,9 @@ impl LuaHistorySource {
 
     /// Only missing and null IDs in the prefix. A prior fork must keep seeing its own assignments.
     pub(super) fn set_preview_ids(&mut self, ids: BTreeMap<usize, String>) { self.1 = Arc::new(ids); }
+
+    /// What the operation reserves for them.
+    pub(crate) fn preview_id_bytes(&self) -> usize { self.1.len().saturating_mul(std::mem::size_of::<(usize, String)>() + 36) }
 
     pub(crate) fn source(&self, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
         let reader = self.reader();
@@ -213,26 +215,12 @@ impl LuaHistorySource {
         if origin.explicit { return Ok(0); }
         let storage = origin.storage();
         let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
-        let count: usize = lease.connection.query_row(
+        let count: i64 = lease.connection.query_row(
             "SELECT COUNT(*) FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
              AND message_id = ?4 AND message_index < ?5",
             rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, id, reader.end as i64], |row| row.get(0))?;
+        let count = usize::try_from(count).map_err(|_| invalid("history-gap"))?;
         Ok(count + self.1.values().filter(|value| value.as_str() == id).count())
-    }
-
-    /// Publish a fresh prefix and invalidate its old page together, before resuming any waiting Lua script.
-    pub(crate) fn replace_with(&self, new: Self) -> StoreResult<()> {
-        let next = Arc::try_unwrap(new.0).map_err(|_| invalid("shared-history"))?.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let mut current = self.reader();
-        if next.origin.character_id != current.origin.character_id || next.origin.conversation_id != current.origin.conversation_id
-            || next.origin.generation != current.origin.generation || next.origin.revision < current.origin.revision
-            || next.origin.explicit != current.origin.explicit {
-            return Err(invalid("stale-target"));
-        }
-        let previous = std::mem::replace(&mut *current, next);
-        drop(current);
-        drop(previous);
-        Ok(())
     }
 
     pub(crate) fn row(&self, index: usize) -> StoreResult<Arc<Value>> {
@@ -740,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_switches_every_reader_to_the_new_revision_and_prefix_length() {
+    fn a_captured_source_keeps_its_revision_beside_a_newer_one() {
         let messages = json!([{"role":"user","data":"before","chatId":"a"}, {"role":"char","data":"tail","chatId":"b"}]);
         let (_dir, mut store, intent) = stored(&database(&json!({ "messages": messages })));
         let target = intent.target;
@@ -764,16 +752,14 @@ mod tests {
             binding_authority: target.binding_authority,
         };
         let view = store.script_read_view(&target).unwrap();
-        let suffix = view.read_range(&target, 1, false, 256).unwrap().unwrap();
-        assert_eq!(suffix[0]["data"], "tail");
-        source.replace_with(view.into_lua_history_source(&target, 1).unwrap()).unwrap();
-        assert_eq!(listener.len(), 1);
-        assert_eq!(listener.row(0).unwrap()["data"], changed["data"]);
-        assert_eq!(listener.row(1).unwrap_err(), invalid("history-gap"));
+        let newer = view.into_lua_history_source(&target, 1).unwrap();
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer.row(0).unwrap()["data"], changed["data"]);
+        assert_eq!(newer.row(1).unwrap_err(), invalid("history-gap"));
+        assert_eq!(listener.row(0).unwrap()["data"], "before");
         assert_eq!(json(&frozen.read(0, Projection::Full, &b).unwrap(), &b), messages[0]);
         drop(frozen);
-        drop(source);
-        drop(listener);
+        drop((source, listener, newer));
         assert_eq!(store.active_readers.active_count(), 0);
     }
 

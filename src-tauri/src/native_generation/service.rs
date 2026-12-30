@@ -737,7 +737,7 @@ pub(super) fn owner_error(error: &super::preparation_owner::OwnerError) -> Prepa
         OwnerError::Http(Failure::Limit(name)) => PreparationError::Invalid(format!("limit:{name}")),
         OwnerError::Http(Failure::Cancelled) | OwnerError::Stage(StageError::Cancelled) => PreparationError::Invalid("cancelled".into()),
         OwnerError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.to_string()),
-        OwnerError::Stage(StageError::Invalid(name)) => PreparationError::Invalid(name.to_string()),
+        OwnerError::Stage(StageError::Invalid(name) | StageError::History(name)) => PreparationError::Invalid(name.to_string()),
         OwnerError::Stage(StageError::Limit(name)) => PreparationError::Invalid(format!("limit:{name}")),
         OwnerError::Join => PreparationError::Invalid("preparation-worker-join".into()),
         _ => PreparationError::Invalid("preparation-owner".into()),
@@ -1046,7 +1046,7 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
     };
     let access = access.clone();
     let read = move |seen: i64, messages: Option<&_>, fences: &[_]| owner::run_segment(&*access, |store|
-        store.generation_waited(&owner, seen, messages, fences)).ok().flatten();
+        store.generation_waited(&owner, seen, messages, fences));
     super::preparation_owner::StartStore { keep: Arc::new(keep), read: Arc::new(read) }
 }
 

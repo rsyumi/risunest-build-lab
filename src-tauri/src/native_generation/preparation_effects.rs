@@ -33,6 +33,8 @@ pub(crate) struct PreparedRange {
     pub origins: Vec<Option<usize>>,
     /// The ID of the row before them.
     pub before: Option<String>,
+    /// Fallback predecessors if another writer deleted the preceding row.
+    pub anchors: Vec<String>,
 }
 
 impl PreparedMessages {
@@ -59,6 +61,7 @@ pub(crate) struct ReplyRange {
     pub base: Vec<Option<String>>,
     /// The ID of the row before them.
     pub before: Option<String>,
+    pub anchors: Vec<String>,
     pub rows: Vec<EditedRow>,
 }
 
@@ -338,6 +341,199 @@ fn list_origins(before: &[RowKey<'_>], rows: &[RowKey<'_>]) -> Vec<Option<usize>
 /// The stored rows under a preparation's edits, and the stored row each one was.
 struct Edited { rows: Vec<Value>, origins: Vec<Option<usize>> }
 
+fn edit_origins(origins: &mut Vec<Option<usize>>, offset: usize, edit: &MessageEdit) {
+    match edit {
+        MessageEdit::Cut { start, end } => {
+            let range = window_slice(*start, *end, offset, origins.len());
+            origins.truncate(range.end);
+            origins.drain(..range.start);
+        }
+        MessageEdit::Remove { index } => {
+            if let Some(at) = window_splice_index(*index, offset, origins.len()).filter(|at| *at < origins.len()) { origins.remove(at); }
+        }
+        MessageEdit::Append { .. } => origins.push(None),
+        MessageEdit::Insert { index, .. } => {
+            if let Some(at) = window_splice_index(*index, offset, origins.len()) { origins.insert(at, None); }
+        }
+        _ => {}
+    }
+}
+
+fn invalid_message() -> PreparationError { PreparationError::Invalid("effect.message".into()) }
+
+fn history_error(error: risunest_ir::stage::StageError) -> PreparationError {
+    match error {
+        risunest_ir::stage::StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
+        risunest_ir::stage::StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
+        _ => invalid_message(),
+    }
+}
+
+// Only a whole-list replacement needs the correspondence of every row. Other edits
+// keep their untouched runs in History until the owned store plan is extracted.
+struct PagedEdits {
+    history: risunest_records::history::History,
+    replaced_origins: Option<Vec<Option<usize>>>,
+}
+
+impl PagedEdits {
+    fn apply(&mut self, edit: &MessageEdit, b: &Budget) -> Result<(), PreparationError> {
+        use risunest_ir::history::{HistorySource, Projection::Field};
+        let history = &mut self.history;
+        let floor = history.floor();
+        let len = history.len() - floor;
+        let text = |data: &Ir| matches!(data, Ir::Text(text) if string(text).is_some());
+        let mut replacement = None;
+        match edit {
+            MessageEdit::SetId { index, chat_id } => {
+                let at = window_at_index(*index, floor, len).ok_or_else(invalid_message)?;
+                let id = history.row(floor + at, Field("chatId"), b).map_err(history_error)?;
+                if !history.is_record(floor + at, b).map_err(history_error)?
+                    || !matches!(id, Ir::Undefined | Ir::Null) && !matches!(&id, Ir::Text(value) if value.equals_ascii(b""))
+                    || string(chat_id).is_none() { return Err(invalid_message()); }
+            }
+            MessageEdit::SetData { index, data } => {
+                if let Some(at) = window_at_index(*index, floor, len) {
+                    if !text(data) && history.is_record(floor + at, b).map_err(history_error)? { return Err(invalid_message()); }
+                }
+            }
+            MessageEdit::Insert { index, .. } if window_splice_index(*index, floor, len).is_none() => return Ok(()),
+            MessageEdit::Append { data, chat_id, .. } | MessageEdit::Insert { data, chat_id, .. }
+                if !text(data) || string(chat_id).is_none() => return Err(invalid_message()),
+            MessageEdit::Replace { messages } => {
+                let text = risunest_ir::json::stringify(messages, b).map_err(|_| invalid_message())?.ok_or_else(invalid_message)?;
+                let rows: Vec<Value> = serde_json::from_str(&string(&text).ok_or_else(invalid_message)?).map_err(|_| invalid_message())?;
+                if rows.iter().any(|row| !row["data"].is_string()) { return Err(invalid_message()); }
+                let mut original = Vec::with_capacity(len);
+                for index in floor..history.len() {
+                    let get = |key| history.row(index, Field(key), b).map(|value| stored(&value)).map_err(history_error);
+                    let id = get("chatId")?;
+                    original.push(if id.as_ref().and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
+                        json!({ "chatId": id })
+                    } else { json!({ "role": get("role")?, "data": get("data")? }) });
+                }
+                replacement = Some(list_origins(&row_keys(&original), &row_keys(&rows)).into_iter().map(|index| {
+                    let at = index?;
+                    match &self.replaced_origins {
+                        Some(origins) => origins[at],
+                        None => history.origin(floor + at).map(|origin| origin - floor),
+                    }
+                }).collect());
+            }
+            _ => {}
+        }
+        history.apply(edit, b).map_err(history_error)?;
+        if let Some(origins) = replacement { self.replaced_origins = Some(origins); }
+        else if let Some(origins) = &mut self.replaced_origins { edit_origins(origins, floor, edit); }
+        Ok(())
+    }
+
+    fn plan(&self, source: &super::operation::StoredHistory, b: &Budget) -> Result<Option<PreparedMessages>, PreparationError> {
+        use risunest_records::history::Piece;
+        let mut plan = PreparedMessages { base_count: self.history.base_count(), ranges: Vec::new() };
+        let mut next = self.history.floor();
+        let mut inserted = Vec::new();
+        let mut read = 0;
+        let mut written = 0;
+        let unique = |index| source.unique_id(index).map_err(|_| invalid_message());
+        let account = |size: &mut usize, id: Option<&str>| {
+            *size = size.saturating_add(32).saturating_add(id.map_or(0, str::len));
+            if *size > crate::persistent_store::generation::MAX_HISTORY_BYTES { return Err(invalid_message()); }
+            Ok(())
+        };
+        let mut witnesses = 0;
+        let mut add = |start: usize, mut base: Vec<Value>, rows: Vec<Value>, origins: Vec<Option<usize>>| -> Result<(), PreparationError> {
+            if base == rows { return Ok(()); }
+            for row in &rows {
+                crate::persistent_store::generation::count_history_edit(&mut written, row).map_err(|_| invalid_message())?;
+            }
+            // A foreign deletion of one duplicate must never turn the other into the target.
+            for (index, row) in base.iter_mut().enumerate() {
+                if row["chatId"].as_str().is_some() && unique(start + index)?.is_none() { row["chatId"] = Value::Null; }
+            }
+            if let Some(range) = plan.ranges.last_mut().filter(|range| range.start + range.base.len() == start) {
+                let offset = range.base.len();
+                range.base.extend(base);
+                range.rows.extend(rows);
+                range.origins.extend(origins.into_iter().map(|at| at.map(|at| offset + at)));
+            } else {
+                let before = if start > source.visibility_floor() { unique(start - 1)? } else { None };
+                account(&mut witnesses, before.as_deref())?;
+                plan.ranges.push(PreparedRange { start, base, rows, origins, before, anchors: Vec::new() });
+            }
+            Ok(())
+        };
+        let base_row = |index, read: &mut usize| {
+            let row = source.stored_row(index).map_err(|_| invalid_message())?;
+            crate::persistent_store::generation::count_history_edit(read, &row).map_err(|_| invalid_message())?;
+            Ok::<_, PreparationError>(row)
+        };
+        let mut deleted = 0;
+        let mut gap = |start, end, inserted: &mut Vec<Value>| {
+            let base = (start..end).map(|index| {
+                b.work(1).map_err(|error| history_error(error.into()))?;
+                let id = source.id_at(index).map_err(|_| invalid_message())?;
+                account(&mut deleted, id.as_deref())?;
+                Ok::<_, PreparationError>(json!({ "chatId": id }))
+            }).collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, PreparationError>((base, std::mem::take(inserted)))
+        };
+        for piece in self.history.changes() {
+            let start = match piece {
+                Piece::Inserted(row) => { inserted.push(stored(row).ok_or_else(invalid_message)?); continue; }
+                Piece::Original(ref span) => span.start,
+                Piece::Changed { origin, .. } => origin,
+            };
+            if next < start || !inserted.is_empty() {
+                let (base, rows) = gap(next, start, &mut inserted)?;
+                let origins = vec![None; rows.len()];
+                add(next, base, rows, origins)?;
+            }
+            if let Piece::Original(span) = piece { next = span.end; continue; }
+            let Piece::Changed { fields: Ir::Object(fields), .. } = piece else { return Err(invalid_message()); };
+            let base = base_row(start, &mut read)?;
+            let mut row = base.clone();
+            let out = row.as_object_mut().ok_or_else(invalid_message)?;
+            for (key, value) in fields.as_slice() {
+                let key = saved_text(key);
+                if let Some(value) = stored(value) { out.insert(key, value); }
+                else { out.remove(&key); }
+            }
+            add(start, vec![base], vec![row], vec![Some(0)])?;
+            next = start + 1;
+        }
+        if let Some(origins) = &self.replaced_origins {
+            let kept: BTreeSet<_> = origins.iter().flatten().copied().collect();
+            let (mut base, rows) = gap(next, self.history.base_count(), &mut inserted)?;
+            for index in kept { base[index] = base_row(next + index, &mut read)?; }
+            add(next, base, rows, origins.clone())?;
+        } else if next < self.history.base_count() || !inserted.is_empty() {
+            let (base, rows) = gap(next, self.history.base_count(), &mut inserted)?;
+            let origins = vec![None; rows.len()];
+            add(next, base, rows, origins)?;
+        }
+        // Keep each gap at most once. If a predecessor was deleted, the store can
+        // fall back to the previous range's resolved anchor on the same fence.
+        let insertion = plan.ranges.iter().rposition(|range| range.origins.contains(&None)).unwrap_or(0);
+        for i in 1..=insertion {
+            let (previous, tail) = plan.ranges.split_at_mut(i);
+            let current = &mut tail[0];
+            let range = &previous[i - 1];
+            let end = current.start.saturating_sub(1);
+            let gap = range.start + range.base.len();
+            let earlier = range.origins.iter().rev().flatten().map(|at| range.start + at).filter(|at| *at < end);
+            for at in (gap..end).rev().chain(earlier) {
+                b.work(1).map_err(|error| history_error(error.into()))?;
+                if let Some(id) = unique(at)? {
+                    account(&mut witnesses, Some(&id))?;
+                    current.anchors.push(id);
+                }
+            }
+        }
+        Ok((!plan.ranges.is_empty()).then_some(plan))
+    }
+}
+
 impl Edited {
     fn new(rows: Vec<Value>) -> Self { Self { origins: (0..rows.len()).map(Some).collect(), rows } }
 
@@ -349,22 +545,7 @@ impl Edited {
             return Ok(());
         }
         edit_rows(&mut self.rows, offset, edit)?;
-        let origins = &mut self.origins;
-        match edit {
-            MessageEdit::Cut { start, end } => {
-                let range = window_slice(*start, *end, offset, origins.len());
-                origins.truncate(range.end);
-                origins.drain(..range.start);
-            }
-            MessageEdit::Remove { index } => {
-                if let Some(at) = window_splice_index(*index, offset, origins.len()).filter(|at| *at < origins.len()) { origins.remove(at); }
-            }
-            MessageEdit::Append { .. } => origins.push(None),
-            MessageEdit::Insert { index, .. } => {
-                if let Some(at) = window_splice_index(*index, offset, origins.len()) { origins.insert(at, None); }
-            }
-            _ => {}
-        }
+        edit_origins(&mut self.origins, offset, edit);
         Ok(())
     }
 
@@ -373,7 +554,7 @@ impl Edited {
         let origins = self.origins[rows.clone()].iter()
             .map(|origin| origin.and_then(|at| at.checked_sub(base.start)).filter(|at| *at < base.len())).collect();
         Some(PreparedMessages { base_count: offset + stored.len(), ranges: vec![PreparedRange {
-            start: offset + base.start, before: base.start.checked_sub(1).and_then(|index| row_id(&stored[index])),
+            start: offset + base.start, before: base.start.checked_sub(1).and_then(|index| row_id(&stored[index])), anchors: Vec::new(),
             base: stored[base].to_vec(), rows: self.rows[rows].to_vec(), origins }] })
     }
 }
@@ -393,6 +574,11 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
+pub(crate) fn preparation_variables_with_view(snapshot: &PreparationSnapshot, effects: &[Effect], b: &Budget,
+    view: Option<&mut Option<risunest_ir::history::HistoryRef>>) -> (PreparedVariablePlan, Result<(), PreparationError>) {
+    converted_inner(snapshot, effects, Some(b), view)
+}
+
 /// The value of `unit` in the records the stage read. The persona is the selected one.
 pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
     match unit {
@@ -406,6 +592,14 @@ pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUn
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
+    converted_inner(snapshot, effects, None, None)
+}
+
+fn converted_inner<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>,
+    budget: Option<&Budget>, view: Option<&mut Option<risunest_ir::history::HistoryRef>>)
+    -> (PreparedVariablePlan, Result<(), PreparationError>)
+{
+    let mut paged: Option<PagedEdits> = None;
     let mut plan = PreparedVariablePlan::default();
     let mut edited: Option<Edited> = None;
     let scriptstate = snapshot.history.conversation.get("scriptstate");
@@ -476,7 +670,15 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
                 }
                 Effect::Message(edit) => {
                     // An edit that declines leaves the rows as they were.
-                    edited.get_or_insert_with(|| Edited::new(snapshot.history.messages.clone())).apply(snapshot.history.offset(), edit)?;
+                    if let Some(b) = budget.filter(|_| snapshot.history.lua_history.is_some()) {
+                        if paged.is_none() {
+                            let source = snapshot.history.required_source(b).map_err(|error| history_error(error.into()))?;
+                            paged = Some(PagedEdits { history: risunest_records::history::History::new(source), replaced_origins: None });
+                        }
+                        paged.as_mut().unwrap().apply(edit, b)?;
+                    } else {
+                        edited.get_or_insert_with(|| Edited::new(snapshot.history.messages.clone())).apply(snapshot.history.offset(), edit)?;
+                    }
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
                 }
                 Effect::ChatField { field, value } => {
@@ -500,8 +702,22 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
         Ok(())
     };
     let mut result = convert(&mut plan, &mut edited);
-    // A history the store cannot read back whole declines, as one too large to reserve does.
-    if let Some(edited) = edited {
+    if let (Some(edits), Some(b)) = (paged, budget) {
+        match edits.plan(&snapshot.history, b) {
+            Ok(messages) => {
+                plan.messages = messages;
+                if let Some(view) = view {
+                    match edits.history.as_source(b) {
+                        Ok(source) => *view = Some(source),
+                        Err(error) if result.is_ok() => result = Err(history_error(error)),
+                        Err(_) => {}
+                    }
+                }
+            }
+            Err(error) if result.is_ok() => result = Err(error),
+            Err(_) => {}
+        }
+    } else if let Some(edited) = edited {
         if crate::persistent_store::generation::generation_history_fits(&edited.rows) {
             plan.messages = edited.replacement(&snapshot.history.messages, snapshot.history.offset());
         } else if result.is_ok() {
@@ -526,10 +742,11 @@ pub(super) struct SavedResponse {
     /// The history row the reply takes, the row after the history for a new one. `None` for a reply without choices.
     reply_at: Option<usize>,
     /// The messages after another writer's change, with every message edit before the effect `from`.
-    history: Option<Vec<Value>>,
+    history: Option<(risunest_ir::history::HistoryRef, Budget)>,
+    complete: Option<Vec<Value>>,
     from: usize,
     /// The messages as the last stored edits that move them left them.
-    slots: Option<Vec<Slot>>,
+    slots: Option<Slots>,
 }
 
 /// A message while the edits of the reply's scripts and output trigger are applied. `changes` are fields set over a
@@ -544,6 +761,146 @@ enum Origin { New(Option<usize>), History(usize), Reply }
 impl Origin {
     fn history(self) -> Option<usize> { match self { Self::New(from) => from, Self::History(index) => Some(index), Self::Reply => None } }
 }
+
+/// Positions of the reply and of acknowledged moves, in the order in which the script sees them.
+/// Untouched runs carry no messages. A point change splits just the run containing it.
+#[derive(Clone)]
+enum SlotRun {
+    Original(Range<usize>),
+    Row(Slot),
+}
+
+impl SlotRun {
+    fn len(&self) -> usize {
+        match self { Self::Original(run) => run.len(), Self::Row(_) => 1 }
+    }
+}
+
+#[derive(Clone)]
+struct Slots {
+    runs: Vec<SlotRun>,
+    len: usize,
+}
+
+impl Slots {
+    fn initial(len: usize) -> Self {
+        let runs = if len == 0 { Vec::new() } else { vec![SlotRun::Original(0..len)] };
+        Self { runs, len }
+    }
+
+    fn replaced(rows: Vec<Slot>) -> Self {
+        Self { len: rows.len(), runs: rows.into_iter().map(SlotRun::Row).collect() }
+    }
+
+    fn split(&mut self, at: usize) -> usize {
+        if at == self.len || self.len == self.runs.len() { return at; }
+        let mut start = 0;
+        for (index, run) in self.runs.iter_mut().enumerate() {
+            if start == at { return index; }
+            if start + run.len() > at {
+                let SlotRun::Original(range) = run else { unreachable!("split inside a run") };
+                let middle = range.start + (at - start);
+                let after = middle..range.end;
+                range.end = middle;
+                self.runs.insert(index + 1, SlotRun::Original(after));
+                return index + 1;
+            }
+            start += run.len();
+        }
+        unreachable!("slot boundary")
+    }
+
+    fn splice(&mut self, range: Range<usize>, rows: Vec<Slot>) {
+        let start = self.split(range.start);
+        let end = self.split(range.end);
+        self.len = self.len - range.len() + rows.len();
+        self.runs.splice(start..end, rows.into_iter().map(SlotRun::Row));
+    }
+
+    fn push(&mut self, row: Slot) {
+        self.runs.push(SlotRun::Row(row));
+        self.len += 1;
+    }
+
+    fn get(&self, index: usize) -> Option<std::borrow::Cow<'_, Slot>> {
+        let mut at = index;
+        let runs = if self.runs.len() == self.len {
+            at = 0;
+            self.runs.get(index..)?
+        } else { &self.runs };
+        for run in runs {
+            if at < run.len() {
+                return Some(match run {
+                    SlotRun::Original(range) => std::borrow::Cow::Owned(Slot {
+                        origin: Origin::History(range.start + at), changes: Map::new(),
+                    }),
+                    SlotRun::Row(row) => std::borrow::Cow::Borrowed(row),
+                });
+            }
+            at -= run.len();
+        }
+        None
+    }
+
+    fn row(&self, at: usize) -> std::borrow::Cow<'_, Slot> { self.get(at).expect("existing message slot") }
+
+    fn edit(&mut self, at: usize) -> &mut Slot {
+        let index = self.split(at);
+        self.split(at + 1);
+        if let SlotRun::Original(range) = &self.runs[index] {
+            let slot = Slot { origin: Origin::History(range.start), changes: Map::new() };
+            self.runs[index] = SlotRun::Row(slot);
+        }
+        let SlotRun::Row(slot) = &mut self.runs[index] else { unreachable!("single slot") };
+        slot
+    }
+
+    fn position(&self, origin: Origin) -> Option<usize> {
+        let mut at = 0;
+        for run in &self.runs {
+            match run {
+                SlotRun::Row(slot) if slot.origin == origin => return Some(at),
+                SlotRun::Original(range) => if let Origin::History(index) = origin {
+                    if range.contains(&index) { return Some(at + index - range.start); }
+                },
+                _ => {}
+            }
+            at += run.len();
+        }
+        None
+    }
+
+    fn original_runs(&self) -> impl Iterator<Item = (usize, &Range<usize>)> {
+        let mut at = 0;
+        self.runs.iter().filter_map(move |run| {
+            let start = at;
+            at += run.len();
+            match run { SlotRun::Original(range) => Some((start, range)), _ => None }
+        })
+    }
+
+    /// Pair gaps between common unchanged spans. A true list replacement contains only single rows.
+    fn gaps(&self, next: &Self) -> Vec<(Range<usize>, Range<usize>)> {
+        let (mut left, mut right) = (self.original_runs().peekable(), next.original_runs().peekable());
+        let (mut first, mut second) = (0, 0);
+        let mut gaps = Vec::new();
+        while let (Some(&(at, a)), Some(&(to, b))) = (left.peek(), right.peek()) {
+            let (start, end) = (a.start.max(b.start), a.end.min(b.end));
+            if start < end {
+                let (x, y) = (at + start - a.start, to + start - b.start);
+                if first != x || second != y { gaps.push((first..x, second..y)); }
+                (first, second) = (x + end - start, y + end - start);
+            }
+            if a.end <= b.end { left.next(); }
+            if b.end <= a.end { right.next(); }
+        }
+        if first != self.len || second != next.len { gaps.push((first..self.len, second..next.len)); }
+        gaps
+    }
+}
+
+
+fn invalid_history() -> PreparationError { PreparationError::Invalid("effect.message".into()) }
 
 /// Whether the reply's edits reach past the text of the stored messages.
 pub(super) fn edits_rows(effects: &[ResponseEffect]) -> bool {
@@ -597,14 +954,109 @@ impl SavedResponse {
         self.rows.clear();
         self.patched_rows.clear();
         (self.reply_at, self.from) = (reply_at, from);
-        self.slots = Some(self.stored_slots(&messages));
-        self.history = Some(messages);
+        self.slots = Some(self.stored_slots(messages.len()));
+        self.complete = Some(messages);
     }
 
-    /// The history under the reply's message edits.
     pub(super) fn messages<'a>(&'a self, snapshot: &'a PreparationSnapshot) -> &'a [Value] {
-        self.history.as_deref().unwrap_or(&snapshot.history.messages)
+        self.complete.as_deref().unwrap_or(&snapshot.history.messages)
     }
+
+    pub(super) fn rebase_history(&mut self, source: risunest_ir::history::HistoryRef, reply_at: Option<usize>,
+        from: usize, budget: &Budget) -> Result<(), risunest_ir::stage::StageError> {
+        budget.check()?;
+        let floor = source.floor();
+        if floor > source.len() || reply_at.is_some_and(|at| !(floor..source.len()).contains(&at)) {
+            return Err(risunest_ir::stage::StageError::Invalid("history-gap".into()));
+        }
+        self.rows.clear();
+        self.patched_rows.clear();
+        self.offset = floor;
+        self.reply_at = reply_at.map(|index| index - floor);
+        self.from = from;
+        self.slots = Some(self.stored_slots(source.len() - floor));
+        self.history = Some((source, budget.clone()));
+        Ok(())
+    }
+
+    fn length(&self, snapshot: &PreparationSnapshot) -> usize {
+        if let Some(rows) = &self.complete { return rows.len(); }
+        self.history.as_ref().map_or_else(|| snapshot.history.total(), |(source, _)| source.len()) - self.offset
+    }
+
+    fn row(&self, snapshot: &PreparationSnapshot, index: usize) -> Result<Value, PreparationError> {
+        if let Some(rows) = &self.complete { return rows.get(index).cloned().ok_or_else(invalid_history); }
+        let index = self.offset + index;
+        match &self.history {
+            Some((source, budget)) => {
+                let row = source.read(index, risunest_ir::history::Projection::Full, budget).map_err(|_| invalid_history())?;
+                stored(&row).ok_or_else(invalid_history)
+            }
+            None => snapshot.history.stored_row(index).map_err(|_| invalid_history()),
+        }
+    }
+
+    fn id(&self, snapshot: &PreparationSnapshot, index: usize) -> Result<Option<String>, PreparationError> {
+        if let Some(rows) = &self.complete { return Ok(rows.get(index).and_then(row_id)); }
+        let index = self.offset + index;
+        match &self.history {
+            Some((source, budget)) => {
+                let id = source.read(index, risunest_ir::history::Projection::Field("chatId"), budget).map_err(|_| invalid_history())?;
+                Ok(match id { Ir::Text(text) => Some(saved_text(&text)), _ => None })
+            }
+            None => snapshot.history.id_at(index).map_err(|_| invalid_history()),
+        }
+    }
+
+    fn slot_id(&self, snapshot: &PreparationSnapshot, slot: &Slot) -> Result<Option<String>, PreparationError> {
+        match (slot.origin, slot.changes.get("chatId")) {
+            (Origin::Reply, _) => Ok(Some(self.reply_id.clone())),
+            (_, Some(id)) => Ok(id.as_str().map(str::to_owned)),
+            (Origin::History(index), None) => self.id(snapshot, index),
+            _ => Ok(None),
+        }
+    }
+
+    fn stored_slots(&self, length: usize) -> Slots {
+        let mut slots = Slots::initial(self.reply_at.map_or(length, |at| length.max(at + 1)));
+        if let Some(at) = self.reply_at { slots.edit(at).origin = Origin::Reply; }
+        for (&at, data) in &self.rows { slots.edit(at).changes.insert("data".into(), data.clone().into()); }
+        slots
+    }
+
+    fn point(&self, snapshot: &PreparationSnapshot, index: usize, mut base: Value, row: Value) -> Result<PreparedRange, PreparationError> {
+        let start = self.offset + index;
+        let unique = |at| {
+            if self.history.is_none() && self.complete.is_none() { return snapshot.history.unique_id(at).map_err(|_| invalid_history()); }
+            let Some(id) = self.id(snapshot, at - self.offset)?.filter(|id| !id.is_empty()) else { return Ok(None) };
+            for index in 0..self.length(snapshot) {
+                if self.offset + index != at && self.id(snapshot, index)?.as_ref() == Some(&id) { return Ok(None); }
+            }
+            Ok(Some(id))
+        };
+        if row_id(&base).is_some() && unique(start)?.is_none() { base["chatId"] = Value::Null; }
+        let before = if index > 0 { unique(start - 1)? } else { None };
+        Ok(PreparedRange { start, base: vec![base], rows: vec![row], origins: vec![Some(0)], before, anchors: Vec::new() })
+    }
+
+    /// An empty choice updates existing timing on its owned tail, even beside a distant point edit.
+    pub(super) fn include_tail(&self, snapshot: &PreparationSnapshot, index: usize, plan: &mut PreparedVariablePlan)
+        -> Result<(), PreparationError> {
+        if let Some(edits) = &mut plan.reply_edits {
+            edits.reply = Some(self.offset + index);
+            return Ok(());
+        }
+        let start = self.offset + index;
+        if plan.messages.as_ref().is_some_and(|messages| messages.ranges.iter().any(|range| range.start == start)) { return Ok(()); }
+        let tail = self.row(snapshot, index)?;
+        if tail.pointer("/generationInfo/stageTiming").is_some_and(Value::is_object) {
+            let point = self.point(snapshot, index, tail.clone(), tail)?;
+            let messages = plan.messages.get_or_insert_with(|| PreparedMessages { base_count: self.offset + self.length(snapshot), ranges: Vec::new() });
+            messages.ranges.push(point);
+        }
+        Ok(())
+    }
+
 
     /// Whether [`Self::moves`] stores the message edits of `effects`, every one since the reply arrived.
     pub(super) fn moving(&self, effects: &[ResponseEffect]) -> bool { self.slots.is_some() || edits_rows(effects) }
@@ -622,15 +1074,15 @@ impl SavedResponse {
         }
         if let Some(note) = plan.note { self.note = Some(Some(note.value)); }
         if let Some(edits) = plan.reply_edits {
-            let offset = snapshot.history.offset();
-            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(self.messages(snapshot)));
+            let offset = self.offset;
+            let mut slots = self.slots.take().unwrap_or_else(|| self.stored_slots(self.length(snapshot)));
             for range in edits.ranges.into_iter().rev() {
                 let start = range.start - offset;
                 let rows: Vec<_> = range.rows.into_iter().map(|row| match row {
-                    EditedRow::New { row, base } => Slot { origin: Origin::New(base.and_then(|at| slots[start + at].origin.history())),
+                    EditedRow::New { row, base } => Slot { origin: Origin::New(base.and_then(|at| slots.row(start + at).origin.history())),
                         changes: match row { Value::Object(changes) => changes, _ => Map::new() } },
                     EditedRow::Stored { index, changes } => {
-                        let mut slot = slots[index - offset].clone();
+                        let mut slot = slots.row(index - offset).into_owned();
                         slot.changes.extend(changes);
                         slot
                     }
@@ -642,14 +1094,10 @@ impl SavedResponse {
         }
         if let Some(messages) = plan.messages {
             for (index, mut row) in messages.ranges.into_iter().flat_map(|range| {
-                (range.start - snapshot.history.offset()..).zip(range.rows)
+                (range.start - self.offset..).zip(range.rows)
             }) {
                 let Some(Value::String(data)) = row.get_mut("data").map(Value::take) else { continue };
-                if snapshot.history.messages[index]["data"].as_str() == Some(data.as_str()) {
-                    self.rows.remove(&index);
-                } else {
-                    self.rows.insert(index, data);
-                }
+                self.rows.insert(index, data);
             }
         }
     }
@@ -668,10 +1116,10 @@ impl SavedResponse {
         let mut edited = BTreeMap::new();
         let mut note = None;
         let mut primary = None;
-        let stored = &snapshot.history.messages;
+        let length = self.length(snapshot);
         let output = match write {
             ResponseWrite::Listener => None,
-            ResponseWrite::RefreshChoice | ResponseWrite::Final => self.reply_at.map(|index| snapshot.history.offset() + index),
+            ResponseWrite::RefreshChoice | ResponseWrite::Final => self.reply_at.map(|index| self.offset + index),
         };
         let invalid = || PreparationError::Invalid("effect.message".into());
         for effect in effects {
@@ -688,8 +1136,7 @@ impl SavedResponse {
                         if write == ResponseWrite::RefreshChoice { primary = Some(data); }
                         continue;
                     }
-                    let index = window_at_index(*index, snapshot.history.offset(), stored.len()).ok_or_else(invalid)?;
-                    if !stored[index].is_object() { return Err(invalid()); }
+                    let index = window_at_index(*index, self.offset, length).ok_or_else(invalid)?;
                     edited.insert(index, saved_text(data));
                 }
                 ResponseEffect::AppendMessage(_) | ResponseEffect::SetMessage { .. } | ResponseEffect::Emotion(_) => {}
@@ -727,48 +1174,27 @@ impl SavedResponse {
             }
         }
 
-        edited.retain(|index, data| {
-            let current = self.rows.get(index).map(String::as_str).or_else(|| stored[*index]["data"].as_str());
-            current != Some(data.as_str())
-        });
-        if let (Some(&start), Some(&last)) = (edited.keys().next(), edited.keys().next_back()) {
-            // Only the final write needs a suffix reaching the reply.
-            let end = if write == ResponseWrite::Final { stored.len() } else { last + 1 };
-            let mut base = stored[start..end].to_vec();
-            for (&index, data) in self.rows.range(start..end) {
-                base[index - start]["data"] = Value::String(data.clone());
-            }
-            let mut rows = base.clone();
-            for (index, data) in edited { rows[index - start]["data"] = Value::String(data); }
-            let before = start.checked_sub(1).and_then(|index| row_id(&stored[index]));
-            let origins = (0..rows.len()).map(Some).collect();
-            let start = snapshot.history.offset() + start;
-            plan.patched_rows.extend(self.patched_rows.range(start..start + rows.len()).copied());
-            plan.messages = Some(PreparedMessages { base_count: snapshot.history.total(),
-                ranges: vec![PreparedRange { start, base, rows, origins, before }] });
+        let mut ranges = Vec::new();
+        for (index, data) in edited {
+            let mut base = self.row(snapshot, index)?;
+            if !base.is_object() { return Err(invalid()); }
+            if let Some(saved) = self.rows.get(&index) { base["data"] = Value::String(saved.clone()); }
+            if base["data"].as_str() == Some(data.as_str()) { continue; }
+            let mut row = base.clone();
+            row["data"] = Value::String(data);
+            let start = self.offset + index;
+            if self.patched_rows.contains(&start) { plan.patched_rows.push(start); }
+            ranges.push(self.point(snapshot, index, base, row)?);
         }
+        if !ranges.is_empty() { plan.messages = Some(PreparedMessages { base_count: self.offset + length, ranges }); }
         Ok((plan, primary))
     }
 
-    /// The rows in the store before any edit that moves them, with the reply in its place.
-    fn stored_slots(&self, messages: &[Value]) -> Vec<Slot> {
-        let length = messages.len();
-        (0..self.reply_at.map_or(length, |at| length.max(at + 1))).map(|index| Slot { origin: self.origin(index),
-            changes: self.rows.get(&index).map(|data| ("data".to_owned(), data.clone().into())).into_iter().collect() }).collect()
-    }
-
-    fn origin(&self, index: usize) -> Origin { if self.reply_at == Some(index) { Origin::Reply } else { Origin::History(index) } }
-
-    /// Every message edit since the reply arrived as one range over the stored rows and the reply, by the index rules of
-    /// `risunest_records::edits::edit_window_messages`. A reply its scripts have not appended yet is the last row. `None`
-    /// while no edit moves a message, or when they are all stored. Nothing declines here, because the reply is paid for: a
-    /// value the store cannot hold is stored as TS's next save writes it.
+    /// Apply the ordered journal over original positions. Only gaps between shared spans can require a write.
     pub(super) fn moves(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<Option<ReplyEdits>, PreparationError> {
         if !self.moving(effects) { return Ok(None); }
-        let rows = self.messages(snapshot);
-        let offset = snapshot.history.offset();
-        if self.reply_at.is_some_and(|at| at > rows.len()) { return Err(PreparationError::Invalid("effect.message".into())); }
-        let object = |origin| match origin { Origin::History(index) => rows[index].is_object(), _ => true };
+        let (offset, length) = (self.offset, self.length(snapshot));
+        if self.reply_at.is_some_and(|at| at > length) { return Err(invalid_history()); }
         let value = |data: &Ir| stored(data).unwrap_or(Value::Null);
         let added = |role: &MessageRole, data: &Ir, chat_id: &Text| {
             let mut row = Map::new();
@@ -778,155 +1204,292 @@ impl SavedResponse {
             Slot { origin: Origin::New(None), changes: row }
         };
         let reply = || Slot { origin: Origin::Reply, changes: Map::new() };
-        let id = |slot: &Slot| match (slot.changes.get("chatId"), slot.origin) {
-            (_, Origin::Reply) => Some(self.reply_id.clone()),
-            (Some(id), _) => id.as_str().map(str::to_owned),
-            (None, Origin::History(index)) => row_id(&rows[index]),
-            (None, Origin::New(_)) => None,
-        };
         let recovery = &snapshot.history.conversation["rerollRecovery"];
-        let count_ahead = |slots: &[Slot]| {
-            let anchor = recovery["anchorId"].as_str().filter(|anchor| !anchor.is_empty());
-            let start = match anchor.and_then(|anchor| slots.iter().position(|slot| id(slot).as_deref() == Some(anchor))) {
-                Some(at) => at + 1,
-                None => usize::try_from(recovery["startIndex"].as_u64()?).ok()?.saturating_sub(offset),
-            };
-            Some(slots.len().saturating_sub(start))
+        let count_ahead = |slots: &Slots| -> Result<Option<usize>, PreparationError> {
+            if let Some(anchor) = recovery["anchorId"].as_str().filter(|anchor| !anchor.is_empty()) {
+                for at in 0..slots.len {
+                    if self.slot_id(snapshot, &slots.row(at))?.as_deref() == Some(anchor) {
+                        return Ok(Some(slots.len - at - 1));
+                    }
+                }
+            }
+            Ok(recovery["startIndex"].as_u64().and_then(|start| usize::try_from(start).ok())
+                .map(|start| slots.len.saturating_sub(start.saturating_sub(offset))))
         };
         let mut ahead = None;
-        let mut slots: Vec<_> = (0..rows.len()).map(|index| Slot { origin: self.origin(index), changes: Map::new() }).collect();
-        let mut waiting = self.reply_at == Some(rows.len());
+        let mut slots = Slots::initial(length);
+        let mut waiting = self.reply_at == Some(length);
+        if let Some(at) = self.reply_at.filter(|_| !waiting) { *slots.edit(at) = reply(); }
         for effect in effects.iter().skip(self.from) {
             let edit = match effect {
                 ResponseEffect::Conversation(Effect::Message(edit)) => edit,
-                ResponseEffect::AppendMessage(_) if waiting => { ahead = count_ahead(&slots); slots.push(reply()); waiting = false; continue }
-                // A continued reply is written as the character's.
+                ResponseEffect::AppendMessage(_) if waiting => { ahead = count_ahead(&slots)?; slots.push(reply()); waiting = false; continue }
                 ResponseEffect::SetMessage { message: Ir::Object(message), .. } => {
                     let role = message.as_slice().iter().find(|(field, _)| field.equals_ascii(b"role")).map(|(_, role)| value(role));
-                    if let Some(slot) = slots.iter_mut().find(|slot| slot.origin == Origin::Reply) {
+                    if let Some(at) = slots.position(Origin::Reply) {
+                        let slot = slots.edit(at);
                         if slot.changes.get("role") != role.as_ref() { slot.changes.remove("role"); }
                     }
                     continue
                 }
                 _ => continue,
             };
-            let length = slots.len();
-            let mut set = |index: f64, field: &str, value: Value| {
-                if let Some(slot) = window_at_index(index, offset, length).map(|at| &mut slots[at]).filter(|slot| object(slot.origin)) {
+            let count = slots.len;
+            let mut set = |index: f64, field: &str, value: Value| -> Result<(), PreparationError> {
+                if let Some(at) = window_at_index(index, offset, count) {
+                    let slot = slots.edit(at);
+                    if let Origin::History(original) = slot.origin {
+                        if !self.is_record(snapshot, original)? { return Ok(()); }
+                    }
                     slot.changes.insert(field.to_owned(), value);
                 }
+                Ok(())
             };
             match edit {
-                MessageEdit::SetData { index, data } => set(*index, "data", value(data)),
-                MessageEdit::SetId { index, chat_id } => set(*index, "chatId", saved_text(chat_id).into()),
-                MessageEdit::SetRole { index, role } => set(*index, "role", role_name(role).into()),
+                MessageEdit::SetData { index, data } => set(*index, "data", value(data))?,
+                MessageEdit::SetId { index, chat_id } => set(*index, "chatId", saved_text(chat_id).into())?,
+                MessageEdit::SetRole { index, role } => set(*index, "role", role_name(role).into())?,
                 MessageEdit::Cut { start, end } => {
-                    let range = window_slice(*start, *end, offset, length);
-                    slots.truncate(range.end);
-                    slots.drain(..range.start);
+                    let range = window_slice(*start, *end, offset, count);
+                    slots.splice(range.end..count, Vec::new());
+                    slots.splice(0..range.start, Vec::new());
                 }
                 MessageEdit::Remove { index } => {
-                    if let Some(at) = window_splice_index(*index, offset, length).filter(|at| *at < length) { slots.remove(at); }
+                    if let Some(at) = window_splice_index(*index, offset, count).filter(|at| *at < count) {
+                        slots.splice(at..at + 1, Vec::new());
+                    }
                 }
                 MessageEdit::Append { role, data, chat_id } => slots.push(added(role, data, chat_id)),
                 MessageEdit::Insert { index, role, data, chat_id } => {
-                    if let Some(at) = window_splice_index(*index, offset, length) { slots.insert(at, added(role, data, chat_id)); }
+                    if let Some(at) = window_splice_index(*index, offset, count) { slots.splice(at..at, vec![added(role, data, chat_id)]); }
                 }
                 MessageEdit::Replace { messages } =>
-                    slots = self.replaced_slots(rows, &slots, self.reply_at.is_some() && !waiting, messages),
+                    slots = self.replaced_slots(snapshot, &slots, self.reply_at.is_some() && !waiting, messages)?,
                 _ => return Err(PreparationError::Invalid("effect".into())),
             }
         }
-        if waiting { ahead = count_ahead(&slots); slots.push(reply()); }
-        // The response stage holds the reply's text.
-        for slot in slots.iter_mut().filter(|slot| slot.origin == Origin::Reply) { slot.changes.retain(|field, _| field == "role"); }
+        if waiting { ahead = count_ahead(&slots)?; slots.push(reply()); }
+        let at = slots.position(Origin::Reply);
+        if let Some(at) = at { slots.edit(at).changes.retain(|field, _| field == "role"); }
+        let initial;
+        let base = match &self.slots {
+            Some(base) => base,
+            None => { initial = self.stored_slots(length); &initial }
+        };
+        let timed = if self.reply_at.is_none() && length != 0 && self.row(snapshot, length - 1)?
+            .pointer("/generationInfo/stageTiming").is_some_and(Value::is_object) {
+            let timed = Origin::History(length - 1);
+            if let Some(at) = slots.position(timed) { slots.edit(at); }
+            Some(timed)
+        } else { None };
+        let kept = |a, b| -> Result<bool, PreparationError> {
+            let (saved, slot) = (base.row(a), slots.row(b));
+            if saved.origin != slot.origin || Some(slot.origin) == timed { return Ok(false); }
+            if matches!(slot.origin, Origin::New(_)) { return Ok(saved.changes == slot.changes); }
+            for (field, value) in &slot.changes {
+                if !self.holds(snapshot, &saved, field, value)? { return Ok(false); }
+            }
+            Ok(true)
+        };
+        let mut gaps = Vec::new();
+        for (mut left, mut right) in base.gaps(&slots) {
+            while !left.is_empty() && !right.is_empty() && kept(left.start, right.start)? {
+                left.start += 1;
+                right.start += 1;
+            }
+            while !left.is_empty() && !right.is_empty() && kept(left.end - 1, right.end - 1)? {
+                left.end -= 1;
+                right.end -= 1;
+            }
+            if !left.is_empty() || !right.is_empty() { gaps.push((left, right)); }
+        }
+        if gaps.is_empty() { return Ok(None); }
+        let reply_role = at.and_then(|at| slots.row(at).changes.get("role").cloned());
+        let mut ranges = Vec::new();
 
-        let base = self.slots.clone().unwrap_or_else(|| self.stored_slots(rows));
-        let holds = |saved: &Slot, field: &str, value: &Value| match (saved.changes.get(field), saved.origin) {
-            (Some(saved), _) => saved == value,
-            (None, Origin::History(index)) => !self.patched_rows.contains(&(offset + index)) && rows[index].get(field) == Some(value),
-            (None, _) => false,
-        };
-        // A reply without choices writes its timings on the last message, so the range takes in a message that has them.
-        let timed = rows.len().checked_sub(1).filter(|last| self.reply_at.is_none()
-            && rows[*last].pointer("/generationInfo/stageTiming").is_some_and(Value::is_object)).map(Origin::History);
-        let kept = |(saved, slot): &(&Slot, &Slot)| saved.origin == slot.origin && Some(slot.origin) != timed && match slot.origin {
-            Origin::New(_) => saved.changes == slot.changes,
-            _ => slot.changes.iter().all(|(field, value)| holds(saved, field, value)),
-        };
-        let start = base.iter().zip(&slots).take_while(kept).count();
-        let end = base[start..].iter().rev().zip(slots[start..].iter().rev()).take_while(kept).count();
-        if start + end == base.len() && start + end == slots.len() { return Ok(None); }
-        let mut places = vec![None; rows.len()];
-        for (at, slot) in base.iter().enumerate() { if let Origin::History(index) = slot.origin { places[index] = Some(at); } }
-        let mut was = vec![None; rows.len()];
-        for (at, slot) in base[start..base.len() - end].iter().enumerate() { if let Some(index) = slot.origin.history() { was[index] = Some(at); } }
-        let replaced = base[start..base.len() - end].iter().map(id).collect();
-        let before = start.checked_sub(1).and_then(|at| id(&base[at]));
-        let at = slots.iter().position(|slot| slot.origin == Origin::Reply);
-        let reply_role = at.and_then(|at| slots[at].changes.remove("role"));
-        let last = slots.len() - end;
-        Ok(Some(ReplyEdits { base_count: offset + base.len(), ranges: vec![ReplyRange { start: offset + start, base: replaced, before,
-            rows: slots.drain(start..last).map(|Slot { origin, mut changes }| match origin {
-                Origin::New(from) => {
-                    move_partial_row(&mut changes, |index| Some(offset + (*places.get(index.checked_sub(offset)?)?)?));
-                    EditedRow::New { row: Value::Object(changes), base: from.and_then(|index| was[index]) }
-                }
-                Origin::Reply => EditedRow::Reply,
-                Origin::History(index) => match places[index] {
-                    Some(at) => {
-                        changes.retain(|field, value| !holds(&base[at], field, &*value));
-                        EditedRow::Stored { index: offset + at, changes }
+        for (left, right) in gaps {
+            let before = left.start.checked_sub(1).map(|at| self.slot_id(snapshot, &base.row(at))).transpose()?.flatten();
+            let mut replaced = Vec::new();
+            let mut places = BTreeMap::new();
+            let mut was = BTreeMap::new();
+            for index in left.clone() {
+                let slot = base.row(index);
+                if let Origin::History(origin) = slot.origin { places.insert(origin, index); }
+                if let Some(origin) = slot.origin.history() { was.insert(origin, index - left.start); }
+                replaced.push(self.slot_id(snapshot, &slot)?);
+            }
+            let mut rows = Vec::new();
+
+            for index in right {
+                let Slot { origin, mut changes } = slots.row(index).into_owned();
+                let edited = match origin {
+                    Origin::New(from) => {
+                        move_partial_row(&mut changes, |index| {
+                            Some(offset + base.position(Origin::History(index.checked_sub(offset)?))?)
+                        });
+                        let base = from.and_then(|index| was.get(&index).copied());
+                        EditedRow::New { row: Value::Object(changes), base }
                     }
-                    // A replaced list can bring back a message whose removal is stored.
-                    None => {
-                        let mut row = rows[index].clone();
-                        if let Some(fields) = row.as_object_mut() {
-                            move_partial_row(fields, |_| None);
-                            fields.extend(changes);
+                    Origin::Reply => EditedRow::Reply,
+                    Origin::History(index) => match places.get(&index).copied() {
+                        Some(at) => {
+                            let saved = base.row(at);
+                            let mut changed = Map::new();
+                            for (field, value) in changes {
+                                if !self.holds(snapshot, &saved, &field, &value)? { changed.insert(field, value); }
+                            }
+
+                            EditedRow::Stored { index: offset + at, changes: changed }
                         }
-                        EditedRow::New { row, base: was[index] }
-                    }
-                },
-            }).collect() }], reply: at.map(|at| offset + at), reply_role, ahead }))
+                        None => {
+                            // A replacement can restore an earlier acknowledged deletion.
+                            let mut row = self.row(snapshot, index)?;
+                            if let Some(fields) = row.as_object_mut() {
+                                move_partial_row(fields, |_| None);
+                                fields.extend(changes);
+                            }
+                            EditedRow::New { row, base: was.get(&index).copied() }
+                        }
+                    },
+                };
+                rows.push(edited);
+            }
+            ranges.push(ReplyRange { start: offset + left.start, base: replaced, rows, before, anchors: Vec::new() });
+        }
+        self.disambiguate(snapshot, base, &mut ranges)?;
+        Ok(Some(ReplyEdits { base_count: offset + base.len, ranges, reply: at.map(|at| offset + at), reply_role, ahead }))
     }
 
-    /// The rows of a replaced list. A stored message or the reply is found by its id, and a stored one keeps its row
-    /// when no more than its text and role changed. The others are stored whole.
-    fn replaced_slots(&self, rows: &[Value], slots: &[Slot], mut reply: bool, messages: &Ir) -> Vec<Slot> {
-        let Some(Value::Array(replacement)) = stored(messages) else { return Vec::new() };
-        let before: Vec<_> = slots.iter().map(|slot| match slot.origin {
-            Origin::Reply => RowKey { id: Some(&self.reply_id), role: None, data: None },
-            origin => RowKey::of(|name| slot.changes.get(name).or_else(|| match origin { Origin::History(index) => rows[index].get(name), _ => None })),
-        }).collect();
-        let froms: Vec<_> = list_origins(&before, &row_keys(&replacement)).into_iter().map(|at| slots[at?].origin.history()).collect();
-        let mut ids: BTreeMap<&str, Option<usize>> = BTreeMap::new();
-        for (index, row) in rows.iter().enumerate().filter(|(index, _)| self.reply_at != Some(*index)) {
-            if let Some(id) = row["chatId"].as_str() { ids.entry(id).and_modify(|index| *index = None).or_insert(Some(index)); }
+    fn holds(&self, snapshot: &PreparationSnapshot, saved: &Slot, field: &str, value: &Value) -> Result<bool, PreparationError> {
+        Ok(match (saved.changes.get(field), saved.origin) {
+            (Some(saved), _) => saved == value,
+            (None, Origin::History(index)) => !self.patched_rows.contains(&(self.offset + index))
+                && self.original_field(snapshot, index, field)?.as_ref() == Some(value),
+            (None, _) => false,
+        })
+    }
+
+    /// Joining must not confuse a deleted row with an untouched duplicate between edited ranges.
+    fn disambiguate(&self, snapshot: &PreparationSnapshot, base: &Slots, ranges: &mut [ReplyRange]) -> Result<(), PreparationError> {
+        if self.slots.is_none() {
+            let checked = |at: usize| match base.row(at).origin {
+                Origin::Reply => Ok(Some(self.reply_id.clone())),
+                Origin::History(index) => snapshot.history.unique_id(self.offset + index).map_err(|_| invalid_history()),
+                Origin::New(_) => Err(invalid_history()),
+            };
+            for range in ranges {
+                let start = range.start - self.offset;
+                if start > 0 { range.before = checked(start - 1)?; }
+                for (at, id) in range.base.iter_mut().enumerate() { *id = checked(start + at)?; }
+            }
+            return Ok(());
         }
-        replacement.into_iter().zip(froms).map(|(row, from)| {
-            let Value::Object(mut row) = row else { return Slot { origin: Origin::New(from), changes: Map::new() } };
+        let mut counts = BTreeMap::<String, u8>::new();
+        for range in ranges.iter() {
+            for id in range.base.iter().flatten().chain(&range.before) {
+                counts.entry(id.clone()).or_default();
+            }
+        }
+        if counts.is_empty() { return Ok(()); }
+        for at in 0..base.len {
+            if let Some(id) = self.slot_id(snapshot, &base.row(at))? {
+                if let Some(count) = counts.get_mut(&id) { *count = count.saturating_add(1); }
+            }
+        }
+        let unique = |id: &String| counts.get(id) == Some(&1);
+        let owned = base.position(Origin::Reply).map(|at| at + self.offset);
+        for range in ranges {
+            if range.before.as_ref().is_some_and(|id| !unique(id)) { range.before = None; }
+            for (at, id) in range.base.iter_mut().enumerate() {
+                if Some(range.start + at) != owned && id.as_ref().is_some_and(|id| !unique(id)) { *id = None; }
+            }
+        }
+        Ok(())
+    }
+
+    fn is_record(&self, snapshot: &PreparationSnapshot, index: usize) -> Result<bool, PreparationError> {
+        if let Some(rows) = &self.complete { return Ok(rows.get(index).is_some_and(Value::is_object)); }
+        match &self.history {
+            Some((source, budget)) => source.is_record(self.offset + index, budget).map_err(|_| invalid_history()),
+            None => Ok(snapshot.history.stored_row_masked(self.offset + index, risunest_ir::history::HistoryMask {
+                data: true, role: true, chat_id: true,
+            }).map_err(|_| invalid_history())?.is_object()),
+        }
+    }
+
+    fn original_field(&self, snapshot: &PreparationSnapshot, index: usize, name: &str) -> Result<Option<Value>, PreparationError> {
+        if let Some(rows) = &self.complete { return Ok(rows.get(index).and_then(|row| row.get(name)).cloned()); }
+        let key = match name { "role" => "role", "data" => "data", "chatId" => "chatId", _ => return Err(invalid_history()) };
+        if let Some((source, budget)) = &self.history {
+            let value = source.read(self.offset + index, risunest_ir::history::Projection::Field(key), budget)
+                .map_err(|_| invalid_history())?;
+            return Ok(stored(&value));
+        }
+        let mut row = snapshot.history.stored_row_masked(self.offset + index, risunest_ir::history::HistoryMask {
+            role: key != "role", data: key != "data", chat_id: key != "chatId",
+        }).map_err(|_| invalid_history())?;
+        Ok(row.get_mut(name).map(Value::take))
+    }
+
+    /// A true replacement uses the producer's ID queues. Only ID-less rows match by role and text.
+    fn replaced_slots(&self, snapshot: &PreparationSnapshot, slots: &Slots, mut reply: bool, messages: &Ir) -> Result<Slots, PreparationError> {
+        let Some(Value::Array(replacement)) = stored(messages) else { return Ok(Slots::initial(0)) };
+        let mut before = Vec::new();
+        for at in 0..slots.len {
+            let slot = slots.row(at);
+            let id = self.slot_id(snapshot, &slot)?;
+            let field = |name: &str| -> Result<Option<String>, PreparationError> {
+                if id.as_ref().is_some_and(|id| !id.is_empty()) { return Ok(None); }
+                let value = match slot.changes.get(name) {
+                    Some(value) => Some(value.clone()),
+                    None => match slot.origin {
+                        Origin::History(index) => self.original_field(snapshot, index, name)?,
+                        _ => None,
+                    }
+                };
+                Ok(match value { Some(Value::String(value)) => Some(value), _ => None })
+            };
+            let (role, data) = (field("role")?, field("data")?);
+            before.push((id, role, data));
+        }
+        let keys: Vec<_> = before.iter().map(|(id, role, data)| RowKey {
+            id: id.as_deref().filter(|id| !id.is_empty()), role: role.as_deref(), data: data.as_deref(),
+        }).collect();
+        let froms = list_origins(&keys, &row_keys(&replacement));
+        drop(keys);
+        drop(before);
+        let mut ids = BTreeMap::<String, Option<usize>>::new();
+        for index in 0..self.length(snapshot) {
+            if self.reply_at == Some(index) { continue; }
+            if let Some(id) = self.id(snapshot, index)? { ids.entry(id).and_modify(|index| *index = None).or_insert(Some(index)); }
+        }
+        let mut result = Vec::new();
+        for (row, from) in replacement.into_iter().zip(froms) {
+            let from = from.and_then(|index| slots.row(index).origin.history());
+            let Value::Object(mut row) = row else {
+                result.push(Slot { origin: Origin::New(from), changes: Map::new() });
+                continue;
+            };
             let id = row.get("chatId").and_then(Value::as_str).unwrap_or_default();
-            if std::mem::take(&mut reply) {
-                if id == self.reply_id {
-                    row.retain(|field, _| field == "role");
-                    return Slot { origin: Origin::Reply, changes: row };
-                }
-                reply = true;
+            if reply && id == self.reply_id {
+                reply = false;
+                row.retain(|field, _| field == "role");
+                result.push(Slot { origin: Origin::Reply, changes: row });
+                continue;
             }
-            let origin = ids.get_mut(id).and_then(Option::take).filter(|index| rows[*index].as_object().is_some_and(|stored| {
+            if let Some(index) = ids.get_mut(id).and_then(Option::take) {
+                let original = self.row(snapshot, index)?;
                 let fixed = |row: &Map<String, Value>| row.keys().filter(|field| !matches!(field.as_str(), "data" | "role")).count();
-                fixed(stored) == fixed(&row) && row.iter().all(|(field, value)|
-                    matches!(field.as_str(), "data" | "role") || stored.get(field) == Some(value))
-            }));
-            match origin {
-                Some(index) => {
+                if original.as_object().is_some_and(|stored| fixed(stored) == fixed(&row) && row.iter().all(|(field, value)|
+                    matches!(field.as_str(), "data" | "role") || stored.get(field) == Some(value))) {
                     row.retain(|field, _| matches!(field.as_str(), "data" | "role"));
-                    Slot { origin: Origin::History(index), changes: row }
+                    result.push(Slot { origin: Origin::History(index), changes: row });
+                    continue;
                 }
-                None => Slot { origin: Origin::New(from), changes: row },
             }
-        }).collect()
+            result.push(Slot { origin: Origin::New(from), changes: row });
+        }
+        Ok(Slots::replaced(result))
     }
 }
 

@@ -7,7 +7,7 @@
 //! `extentions.risu_case_sensitive` is not read.
 
 use crate::decorators::trim_units;
-use risunest_ir::budget::{Budget, OwnedVec};
+use risunest_ir::budget::{Budget, Charge, OwnedVec};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
 
@@ -135,56 +135,34 @@ pub fn normalize(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError>
     strip_macro(&without_comments, &"{{comment:".encode_utf16().collect::<Vec<_>>(), budget)
 }
 
-/// One scanned text (`MessageView`, `src/ts/process/lorebook.svelte.ts:97`). Every buffer is charged to the budget
-/// for as long as the view lives.
+/// The form of a scanned text (`normalizedData` of `createMessageView`) that literal keys search, charged to the budget
+/// for as long as it lives.
 #[derive(Debug)]
-pub struct MessageView {
-    pub source: Text,
-    pub prompt: Text,
-    pub data: Text,
-    pub normalized_prompt: Text,
-    pub normalized_data: OwnedVec<u16>,
-    /// `normalizedData` with every U+0020 removed.
-    pub no_space_data: OwnedVec<u16>,
-    /// Where each word of `normalizedData.split(' ')` ends in `normalized_data`; the next one starts after the space.
-    word_ends: OwnedVec<usize>,
+pub struct Normalized { units: Vec<u16>, _charge: Charge }
+
+impl Normalized {
+    pub fn new(text: &Text, budget: &Budget) -> Result<Self, StageError> {
+        let units = normalize(&text.units().collect::<Vec<_>>(), budget)?;
+        let charge = budget.reserve_owned(units.capacity().saturating_mul(size_of::<u16>()))?;
+        Ok(Self { units, _charge: charge })
+    }
+    pub fn units(&self) -> &[u16] { &self.units }
+    fn no_space(&self) -> impl Iterator<Item = u16> + '_ { self.units.iter().copied().filter(|unit| *unit != SPACE) }
+
+    /// Whether `key` is one of the words, or occurs in the text without its spaces.
+    pub fn has(&self, key: &SearchKey, full_word: bool, budget: &Budget) -> Result<bool, StageError> {
+        if !full_word { return Ok(index_of(self.no_space(), &key.no_space, budget)?.is_some()); }
+        budget.work(self.units.len())?;
+        Ok(self.units.split(|unit| *unit == SPACE).any(|word| word == key.lower))
+    }
 }
 
-impl MessageView {
-    /// `createMessageView(source, prompt, data)`.
-    pub fn new(source: Text, prompt: Text, data: Text, budget: &Budget) -> Result<Self, StageError> {
-        let prompt_units: Vec<u16> = prompt.units().collect();
-        let data_units: Vec<u16> = data.units().collect();
-        let normalized_prompt = Text::from_units(&normalize(&prompt_units, budget)?, budget)?;
-        let normalized = normalize(&data_units, budget)?;
-        let mut normalized_data = OwnedVec::new(budget)?;
-        normalized_data.extend(&normalized)?;
-        let mut no_space_data = OwnedVec::new(budget)?;
-        let mut word_ends = OwnedVec::new(budget)?;
-        for (at, unit) in normalized.iter().enumerate() {
-            if *unit == SPACE { word_ends.push(at)?; } else { no_space_data.push(*unit)?; }
-        }
-        word_ends.push(normalized.len())?;
-        Ok(Self { source, prompt, data, normalized_prompt, normalized_data, no_space_data, word_ends })
-    }
-
-    /// `words.includes(word)`.
-    pub fn has_word(&self, word: &[u16], budget: &Budget) -> Result<bool, StageError> {
-        let data = self.normalized_data.as_slice();
-        let mut steps = Steps::new(budget);
-        let mut start = 0;
-        for end in self.word_ends.as_slice() {
-            let candidate = &data[start..*end];
-            steps.add(if candidate.len() == word.len() { word.len().saturating_add(1) } else { 1 })?;
-            if candidate == word {
-                steps.finish()?;
-                return Ok(true);
-            }
-            start = end + 1;
-        }
-        steps.finish()?;
-        Ok(false)
-    }
+/// The content of an activated entry that later entries scan.
+#[derive(Debug)]
+pub struct RecursiveView {
+    pub source: Text,
+    pub content: Text,
+    pub normalized: Normalized,
 }
 
 // One bit per view in activation order. A literal hit (even a full word) also
@@ -211,7 +189,7 @@ pub(crate) struct RecursiveIndex {
 impl RecursiveIndex {
     /// Recursive views are append-only. Add just the new views when a search
     /// reaches a block. Small books and overflow scan directly.
-    pub(crate) fn candidates(&mut self, block: usize, views: &[MessageView], keys: &[SearchKey], budget: &Budget) -> Result<u64, StageError> {
+    pub(crate) fn candidates(&mut self, block: usize, views: &[RecursiveView], keys: &[SearchKey], budget: &Budget) -> Result<u64, StageError> {
         if (block == 0 && views.len() < BLOCK) || block >= MAX_BLOCKS { return Ok(u64::MAX); }
         if block == self.blocks.len() {
             let mut masks = OwnedVec::new(budget)?;
@@ -228,7 +206,7 @@ impl RecursiveIndex {
         let mut steps = Steps::new(budget);
         let masks = masks.as_mut_slice();
         for (i, view) in views.iter().enumerate().skip(*indexed) {
-            for slot in slots(view.no_space_data.as_slice()) {
+            for slot in slots(&view.normalized.no_space().collect::<Vec<_>>()) {
                 steps.add(1)?;
                 masks[slot] |= 1 << i;
             }
@@ -250,9 +228,9 @@ impl RecursiveIndex {
 }
 
 /// `String.prototype.indexOf` over UTF-16 units, by Knuth-Morris-Pratt so the scan stays linear.
-pub fn index_of(haystack: &[u16], needle: &[u16], budget: &Budget) -> Result<Option<usize>, StageError> {
+pub fn index_of(haystack: impl Iterator<Item = u16>, needle: &[u16], budget: &Budget) -> Result<Option<usize>, StageError> {
     if needle.is_empty() { return Ok(Some(0)); }
-    if needle.len() > haystack.len() { return Ok(None); }
+    if haystack.size_hint().1.is_some_and(|len| needle.len() > len) { return Ok(None); }
     let _charge = budget.reserve_owned(needle.len().saturating_mul(std::mem::size_of::<usize>()))?;
     let mut steps = Steps::new(budget);
     // `fallback[at]`: the length of the longest proper prefix of `needle[..=at]` that is also its suffix.
@@ -268,13 +246,13 @@ pub fn index_of(haystack: &[u16], needle: &[u16], budget: &Budget) -> Result<Opt
         fallback[at] = matched;
     }
     matched = 0;
-    for (at, unit) in haystack.iter().enumerate() {
+    for (at, unit) in haystack.enumerate() {
         steps.add(1)?;
-        while matched > 0 && *unit != needle[matched] {
+        while matched > 0 && unit != needle[matched] {
             matched = fallback[matched - 1];
             steps.add(1)?;
         }
-        if *unit == needle[matched] {
+        if unit == needle[matched] {
             matched += 1;
             if matched == needle.len() {
                 steps.finish()?;
@@ -284,11 +262,6 @@ pub fn index_of(haystack: &[u16], needle: &[u16], budget: &Budget) -> Result<Opt
     }
     steps.finish()?;
     Ok(None)
-}
-
-/// `String.prototype.includes` over UTF-16 units.
-pub fn contains(haystack: &[u16], needle: &[u16], budget: &Budget) -> Result<bool, StageError> {
-    Ok(index_of(haystack, needle, budget)?.is_some())
 }
 
 /// A `/source/flags` key as `^\/([\s\S]*)\/([dgimsuvy]*)$` splits it: the last `/` followed only by flag letters.
@@ -342,29 +315,24 @@ mod tests {
         assert_eq!(normalize(&line, &budget).unwrap(), line);
         let mut needle = units(&"a".repeat(5_000));
         needle.push(b'b' as u16);
-        assert!(!contains(&units(&"a".repeat(100_000)), &needle, &budget).unwrap());
-        assert_eq!(index_of(&units("xaaab"), &units("aab"), &budget).unwrap(), Some(2));
-        assert_eq!(index_of(&units("abcabcabd"), &units("abcabd"), &budget).unwrap(), Some(3));
-        assert_eq!(index_of(&units("abc"), &units(""), &budget).unwrap(), Some(0));
+        let find = |text: &str, needle: &[u16]| index_of(text.encode_utf16(), needle, &budget).unwrap();
+        assert_eq!(find(&"a".repeat(100_000), &needle), None);
+        assert_eq!(find("xaaab", &units("aab")), Some(2));
+        assert_eq!(find("abcabcabd", &units("abcabd")), Some(3));
+        assert_eq!(find("abc", &[]), Some(0));
     }
 
     #[test]
-    fn a_message_view_charges_its_buffers_while_it_lives() {
+    fn a_normalized_text_is_charged_while_it_lives() {
         let budget = budget();
+        let text = Text::from_str(&"Word ".repeat(1000), &budget).unwrap();
         let before = budget.owned_bytes();
-        let data = "word ".repeat(1000);
-        let text = |value: &str| Text::from_str(value, &budget).unwrap();
-        let view = MessageView::new(text("s"), text(&data), text(&data), &budget).unwrap();
-        // The prompt, data and normalized prompt (one byte per ASCII unit), then the normalized data, its copy
-        // without spaces and the word ends.
-        let charged = 3 * 5000 + 5000 * 2 + 4000 * 2 + 1001 * std::mem::size_of::<usize>();
-        assert!(budget.owned_bytes() - before >= charged, "{} bytes charged", budget.owned_bytes() - before);
-        assert_eq!(view.no_space_data.as_slice(), units(&"word".repeat(1000)));
-        assert!(view.has_word(&units("word"), &budget).unwrap());
-        assert!(!view.has_word(&units("wor"), &budget).unwrap());
-        // `split(' ')` leaves an empty last word after the trailing space.
-        assert!(view.has_word(&[], &budget).unwrap());
-        drop(view);
+        let normalized = Normalized::new(&text, &budget).unwrap();
+        assert!(budget.owned_bytes() - before >= 2 * 5000);
+        let has = |key: &str, full_word| normalized.has(&parse_search_keys(&[units(key)], &budget).unwrap()[0], full_word, &budget).unwrap();
+        assert!(has("WORD", true) && !has("wor", true) && !has("word word", true));
+        assert!(has("wor", false) && has("dwo rdw", false) && !has("wword", false));
+        drop(normalized);
         assert_eq!(budget.owned_bytes(), before);
     }
 

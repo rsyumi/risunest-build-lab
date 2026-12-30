@@ -90,7 +90,6 @@ pub struct HypaV3<T, R, S, G> {
     retrieval: R,
     summary: S,
     rng: G,
-    paged_index: Option<Arc<dyn EffectiveMemos>>,
     started: bool,
     suspended: Option<(Box<State>, Dependency)>,
 }
@@ -238,13 +237,7 @@ fn accumulate(previous: f64, addend: f64) -> f64 { (if previous != 0.0 && !previ
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> HypaV3<T, R, S, G> {
     /// `stored` is the room's `hypaV3Data` as captured, `None` when absent.
     pub fn new(config: HypaV3Config, stored: Option<Value>, tokenizer: T, retrieval: R, summary: S, rng: G) -> Self {
-        Self { config, stored, tokenizer, retrieval, summary, rng, paged_index: None, started: false, suspended: None }
-    }
-
-    /// The index of the stored messages, for [`MemoryStage::select_paged_boundary`]. The run ignores it otherwise.
-    pub fn with_paged_index(mut self, index: Arc<dyn EffectiveMemos>) -> Self {
-        self.paged_index = Some(index);
-        self
+        Self { config, stored, tokenizer, retrieval, summary, rng, started: false, suspended: None }
     }
 
     /// Remaining experimental batches while the current summary is waiting on the host.
@@ -1019,18 +1012,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                 Some(memo.as_unicode().and_then(|id| index.first_enabled_position(id)).map_or(0, |(_, at)| at + 1)),
             _ => None,
         }
-    }
-
-    fn select_paged_boundary(&mut self, budget: &Budget) -> Result<Option<usize>, StageError> {
-        let config = &self.config;
-        // Without a query count the search reads every message.
-        if config.prepared.is_some() || config.use_experimental_impl || !(config.query_chat_count >= 1.0) { return Ok(None); }
-        let (Some(index), Some(stored)) = (&self.paged_index, &self.stored) else { return Ok(None) };
-        let Some((start, memo)) = HistoryWindowMemos::indexed_summary_boundary(index.as_ref(), stored, config.preserve_orphaned_memory,
-            config.query_chat_count, budget)? else { return Ok(None) };
-        self.config.prepared = Some(HypaV3PreparedHistory::Indexed { index: index.clone(), boundary_memo: Some(text(&memo, budget)?),
-            history_start_index: 0 });
-        Ok(Some(start))
     }
 
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, start: usize, budget: &Budget)
