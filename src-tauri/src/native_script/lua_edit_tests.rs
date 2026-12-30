@@ -1604,13 +1604,13 @@ fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows()
 fn automatic_lua_window_reads_the_stored_prefix_and_live_suffix_as_one_history() {
     let budget = budget();
     let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
-        json!({"role":"user","data":"first","chatId":"a","future":{"kept":true}}),
+        json!({"role":"user","data":"first","chatId":"a"}),
         json!({"role":"char","data":"second","chatId":"b","time":1_700_000_000_000_i64}),
     ]);
     let mut records = snapshot(&json!([{"role":"user","data":"draft","chatId":"c"}]), &json!({}));
     let history = Arc::get_mut(&mut records).unwrap();
     history.history_start = source.len();
-    history.lua_history = Some(source.source(&history.messages, &budget).unwrap());
+    history.lua_history = Some(source);
     let code = r#"function onStart(id)
         assert(getChatLength(id)==3 and getChatData(id,0)=='first' and getChatData(id,-4)=='')
         assert(getChatRole(id,-2)=='char' and getCharacterLastMessage(id)=='second')
@@ -1627,103 +1627,6 @@ fn automatic_lua_window_reads_the_stored_prefix_and_live_suffix_as_one_history()
     let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
     let rows: Json = serde_json::from_str(text_of(&reply.value).unwrap()).unwrap();
     assert_eq!(rows.as_array().unwrap().iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "second", "draft"]);
-
-    let code = r#"function onStart(id)
-        setChat(id,-3,'edited')
-        setChatRole(id,0,'char')
-        insertChat(id,1,'user','inside')
-        setChat(id,1,'updated')
-        assert(getChatRole(id,-4)=='char' and getChatData(id,0)=='edited')
-        assert(getChatData(id,1)=='updated' and getChat(id,-2).chatId=='b')
-        removeChat(id,1)
-        addChat(id,'user','last')
-        cutChat(id,0,-1)
-        assert(getChatLength(id)==3 and getChat(id,-1).data=='draft')
-        local all=getFullChat(id)
-        setFullChat(id,{all[2],all[1]})
-        return getChat(id,0).data..'|'..getChat(id,-1).data
-    end"#;
-    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
-    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
-    assert_eq!(text_of(&reply.value), Some("second|edited"));
-    let Some(Effect::Message(MessageEdit::Replace { messages })) = reply.effects.last() else { panic!("replacement") };
-    let rows: Json = serde_json::from_str(json::stringify(messages, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
-    assert_eq!(rows, json!([
-        {"role":"char","data":"second","chatId":"b","time":1_700_000_000_000_i64},
-        {"role":"char","data":"edited","chatId":"a","future":{"kept":true}}
-    ]));
-}
-
-#[test]
-fn lua_history_reads_only_the_requested_field_and_reports_an_oversized_value() {
-    use super::lua_edit::{Call, CallStatus};
-    use super::lua_view::Overlay;
-    let setup = budget();
-    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
-        json!({"role":"user","data":"x".repeat(8192),"chatId":"first"}),
-    ]);
-    let mut records = snapshot(&json!([]), &json!({}));
-    let history = Arc::get_mut(&mut records).unwrap();
-    history.history_start = source.len();
-    history.lua_history = Some(source.source(&[], &setup).unwrap());
-    let job = Budget::new(risunest_ir::Limits { max_json_bytes: 512, ..ir_limits() }, Arc::default()).unwrap();
-    let live: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &job).unwrap());
-    let code = r#"function onStart(id)
-        assert(getChatLength(id)==1 and getChatData(id,1)=='')
-        setChatVar(id,'role',getChatRole(id,-1))
-        return getChatData(id,0)
-    end"#;
-    let outcome = host().call(Call { owner:"char-b", code, entry:"start", low_level:false, deadline:LuaDeadline::Listener,
-        source:&live, cancellation:&Cancellation::default(), budget:&job }).unwrap();
-    assert_eq!(outcome.status, CallStatus::Stopped("lua-host-limit".into()));
-    assert_eq!(acknowledged_variables(&outcome.saved, &setup), json!([["role",["string","user"]]]));
-}
-
-#[test]
-fn explicit_lua_history_keeps_its_visibility_floor_across_replacement() {
-    let budget = budget();
-    let mut records = snapshot(&json!([{"role":"user","data":"visible","chatId":"v"}]), &json!({}));
-    let history = Arc::get_mut(&mut records).unwrap();
-    history.history_start = 4;
-    history.lua_history = Some(crate::persistent_store::LuaHistorySource::resident(4, &history.messages, &budget).unwrap());
-    let code = r#"function onStart(id)
-        assert(getChatLength(id)==5 and getChat(id,3)==nil and getChatData(id,-2)=='')
-        local rows=getFullChat(id)
-        assert(#rows==1 and rows[1].data=='visible')
-        rows[1].data='changed'
-        setFullChat(id,rows)
-        assert(getChatLength(id)==5 and getChat(id,0)==nil and #getRecentChats(id,20)==1)
-        return getChatData(id,4)
-    end"#;
-    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
-    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
-    assert_eq!(text_of(&reply.value), Some("changed"));
-}
-
-#[test]
-fn lua_window_replacement_counts_duplicate_ids_across_the_resident_boundary() {
-    let budget = budget();
-    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
-        json!({"role":"char","data":"first","chatId":"dup","extra":"first"}),
-        json!({"role":"user","data":"second","chatId":"once","extra":"second"}),
-    ]);
-    let mut records = snapshot(&json!([{"role":"char","data":"last","chatId":"dup","extra":"last"}]), &json!({}));
-    let history = Arc::get_mut(&mut records).unwrap();
-    history.history_start = source.len();
-    history.lua_history = Some(source.source(&history.messages, &budget).unwrap());
-    let code = r#"function onStart(id)
-        local all=getFullChat(id)
-        setFullChat(id,{all[1],all[2],all[2]})
-        return getChatLength(id)
-    end"#;
-    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
-    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
-    let Some(Effect::Message(MessageEdit::Replace { messages })) = reply.effects.last() else { panic!("replacement") };
-    let rows: Json = serde_json::from_str(json::stringify(messages, &budget).unwrap().unwrap().as_unicode().unwrap()).unwrap();
-    assert_eq!(rows[0]["chatId"], "dup");
-    assert_eq!(rows[1]["chatId"], "once");
-    assert!(is_uuid_v4(rows[2]["chatId"].as_str().unwrap()));
-    assert!(rows.as_array().unwrap().iter().all(|row| row.get("extra").is_none()));
 }
 
 #[test]
@@ -2427,40 +2330,6 @@ fn persona_history_processor(rows: &Json, budget: &Budget) -> super::lua_view::P
         name: units("Beta"), chat: Chat { messages, ..Chat::default() }, ..Character::default()
     }), ..Database::default() })), ..Snapshot::default() };
     Rc::new(RefCell::new(Box::new(Processor::new(snapshot, Tape::new(Vec::new())))))
-}
-
-#[test]
-fn lua_history_refresh_replaces_each_live_view_and_keeps_the_request_snapshot() {
-    use super::lua_view::Overlay;
-    use crate::native_generation::request_triggers::ViewRecords;
-    use risunest_ir::history::Projection;
-    let budget = budget();
-    let base = |rows: Json, floor| risunest_records::history::stored(json::parse_json(&rows.to_string(), &budget).unwrap(), floor);
-    let mut records = snapshot(&json!([]), &json!({}));
-    let snapshot = Arc::get_mut(&mut records).unwrap();
-    snapshot.lua_history = Some(base(json!([{"role":"user","data":"initial"}]), 0));
-    snapshot.root["personaPrompt"] = json!("{{previouschatlog::0}}");
-    let live = Overlay::new(records, &LuaView::default(), true, &budget).unwrap()
-        .with_processor(persona_history_processor(&json!([]), &budget));
-    live.set_message(0.0, "data", "local".into()).unwrap();
-    assert_eq!(text_of(&live.persona_description(&budget).unwrap().unwrap()), Some("local"));
-    let request = live.request_view(&budget).unwrap().unwrap();
-    let Some(ViewRecords::Script { records, .. }) = request.records else { panic!("script records") };
-    let original = records.lua_history.as_ref().unwrap().read(0, Projection::Field("data"), &budget).unwrap();
-    assert_eq!(text_of(&original), Some("initial"));
-    let first = base(json!([{"role":"char","data":"peer"},{"role":"user","data":"held"}]), 0);
-    let weak = Arc::downgrade(&first);
-    live.observe(&Effect::ObservedHistory { source: first }, false).unwrap();
-    assert_eq!(live.length().unwrap(), 2);
-    assert_eq!(text_of(&live.persona_description(&budget).unwrap().unwrap()), Some("peer"));
-    live.observe(&Effect::Message(MessageEdit::SetData { index: 0.0, data: Value::Text(Text::from_str("rebased", &budget).unwrap()) }), false).unwrap();
-    assert_eq!(text_of(&live.persona_description(&budget).unwrap().unwrap()), Some("rebased"));
-    live.finish_variables(VariableFinish::WithoutMessages).unwrap();
-    assert_eq!(text_of(&live.persona_description(&budget).unwrap().unwrap()), Some("peer"));
-    live.observe(&Effect::ObservedHistory { source: base(json!([]), 0) }, false).unwrap();
-    assert!(weak.upgrade().is_none(), "the earlier observed revision must be released");
-    assert_eq!(live.length().unwrap(), 0);
-    assert_eq!(live.message_field(-1.0, "data").unwrap(), None);
 }
 
 #[test]

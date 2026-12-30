@@ -9,16 +9,13 @@ use crate::asset_lists::{AssetList, AssetLists, AssetOwner};
 use crate::native_generation::{lua_lore::LoreRng, request_triggers::{RequestView, ViewRecords}};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
-use risunest_ir::history::{HistoryRef, Projection};
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
 use risunest_native_lua_experimental::{DateRead, Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
-use risunest_records::history::History;
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
-use std::mem::size_of;
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, sync::Arc, rc::Rc};
 
 /// The stored records a Lua request reads, as the preparation snapshot holds them.
@@ -29,38 +26,14 @@ pub(crate) struct ConversationSnapshot {
     pub conversation: Json,
     pub messages: Vec<Json>,
     pub history_start: usize,
-    /// The entire visible history at capture, including any projected resident rows.
-    pub lua_history: Option<HistoryRef>,
+    /// Only automatic windows expose earlier rows to Lua.
+    pub lua_history: Option<crate::persistent_store::LuaHistorySource>,
     pub root: Json,
     /// The `lorebook` of each selected module.
     pub module_lore: Arc<[Value]>,
     pub lore_rng: LoreRng,
     /// The stored texts a model call renders with the conversation when it is made.
     pub model_texts: Vec<Text>,
-}
-
-impl ConversationSnapshot {
-    pub(crate) fn record_bytes(value: &Value, budget: &Budget) -> Result<usize, StageError> {
-        fn saved_bytes(text: &Text) -> usize {
-            text.as_unicode().map_or_else(|| text.len_units().saturating_mul(5), str::len)
-        }
-
-        budget.work(1)?;
-        let mut bytes = size_of::<Json>();
-        match value {
-            Value::Text(text) => bytes = bytes.saturating_add(saved_bytes(text)),
-            Value::Array(items) => for item in items.as_slice() {
-                bytes = bytes.saturating_add(Self::record_bytes(item, budget)?);
-            },
-            Value::Object(entries) => for (key, item) in entries.as_slice() {
-                bytes = bytes.saturating_add(size_of::<String>() + 8 * size_of::<usize>())
-                    .saturating_add(saved_bytes(key))
-                    .saturating_add(Self::record_bytes(item, budget)?);
-            },
-            _ => {}
-        }
-        Ok(bytes)
-    }
 }
 
 /// The deepest a chat variable's value may nest for TS's next save, which refuses a value past `MAX_NATIVE_VALUE_DEPTH`
@@ -389,9 +362,6 @@ enum Row { Stored(usize), Owned(Arc<(Json, Charge)>) }
 
 #[derive(Default)]
 struct State {
-    /// A projected or paged snapshot keeps the committed view and its uncommitted edits apart.
-    history: Option<History>,
-    draft: Option<History>,
     /// `None` while the rows are the snapshot's, in order.
     rows: Option<Vec<Row>>,
     rows_charge: Option<Charge>,
@@ -417,59 +387,6 @@ struct State {
     globals: Option<Value>,
     /// The character fields another writer changed during this call, with the value the call captured or wrote.
     taken: Vec<(String, Option<Json>)>,
-}
-
-impl State {
-    fn logical(&self) -> Option<&History> { self.draft.as_ref().or(self.history.as_ref()) }
-
-    fn adopt(&mut self, source: HistoryRef) {
-        self.rows = None;
-        self.rows_charge = None;
-        self.committed_rows = None;
-        self.history = Some(History::new(source));
-        self.draft = None;
-        self.data_edits = None;
-        self.history_generation = self.history_generation.wrapping_add(1);
-    }
-
-    fn edit(&mut self, edit: &MessageEdit, budget: &Budget) -> Result<(), String> {
-        if self.draft.is_none() {
-            self.draft = Some(self.history.as_ref().ok_or("lua-view-rows")?.fork(budget).map_err(history_error)?);
-        }
-        self.draft.as_mut().ok_or("lua-view-rows")?.apply(edit, budget).map_err(history_error)?;
-        self.history_generation = self.history_generation.wrapping_add(1);
-        Ok(())
-    }
-
-    fn commit_rows(&mut self) -> Result<(), String> {
-        if let Some(history) = self.draft.take() { self.history = Some(history); }
-        if let Some(rows) = self.rows.take() {
-            let charge = self.rows_charge.take().ok_or("lua-view-rows")?;
-            self.committed_rows = Some((rows, charge));
-        }
-        Ok(())
-    }
-}
-
-fn history_error(error: StageError) -> String {
-    match error {
-        StageError::Cancelled => "lua-host-cancelled".into(),
-        StageError::Limit(_) => "lua-host-limit".into(),
-        _ => "lua-script-error:Chat history could not be read or changed".into(),
-    }
-}
-
-fn history_at(history: &History, index: f64) -> Option<usize> {
-    let floor = history.floor();
-    window_at_index(index, floor, history.len() - floor).map(|local| floor + local)
-}
-
-fn projected_row<T>(history: &History, index: usize, budget: &Budget,
-    visit: impl FnOnce(&Json) -> Result<T, String>) -> Result<T, String> {
-    let value = history.row(index, Projection::Prompt, budget).map_err(history_error)?;
-    let bytes = ConversationSnapshot::record_bytes(&value, budget).map_err(history_error)?;
-    let _held = budget.reserve_owned(bytes).map_err(ir_error)?;
-    visit(&stored(&value)?.unwrap_or(Json::Null))
 }
 
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
@@ -542,10 +459,8 @@ impl Overlay {
             processor_generation: Cell::new(0), record_writes: false, lists: None };
         {
             let mut state = overlay.state.borrow_mut();
-            if let Some(source) = &overlay.snapshot.lua_history { state.adopt(source.clone()); }
             for effect in &view.effects {
                 match effect {
-                    Effect::ObservedHistory { source } => state.adopt(source.clone()),
                     Effect::ChatVariable { name, value } => {
                         let value = copy_value(value, budget).map_err(ir_error)?;
                         let layer = if trigger { &mut state.pending } else { &mut state.stored };
@@ -592,7 +507,10 @@ impl Overlay {
                 raw.seed_local(Text::from_str(&name, budget).map_err(ir_error)?, assigned_from_ir(&value, limits, budget)?)?;
             }
             state.raw = Some(raw);
-            state.commit_rows()?;
+            if let Some(rows) = state.rows.take() {
+                let charge = state.rows_charge.take().ok_or("lua-view-rows")?;
+                state.committed_rows = Some((rows, charge));
+            }
             state.history_generation = 0;
         }
         Ok(overlay)
@@ -641,27 +559,42 @@ impl Overlay {
         }
     }
 
-    fn total(&self, state: &State) -> usize {
-        state.logical().map_or_else(|| self.snapshot.history_start + self.len(state), History::len)
+    // A resumption can replace the prefix and the suffix together while this overlay stays alive.
+    fn suffix_start(&self) -> usize {
+        self.snapshot.lua_history.as_ref().map_or(self.snapshot.history_start, |source| source.len())
+    }
+
+    fn earlier(&self, index: usize) -> Result<(Arc<Json>, Charge), String> {
+        let budget = self.budget();
+        budget.work(1).map_err(|_| "lua-host-limit")?;
+        let source = self.snapshot.lua_history.as_ref().ok_or("lua-view-rows")?;
+        let row = source.row(index).map_err(|error| {
+            if error == crate::persistent_store::generation::invalid("history-limit") { "lua-host-limit" } else { "lua-view-history" }
+        })?;
+        let held = budget.reserve_owned(owned_value_bytes(&row)).map_err(|_| "lua-host-limit")?;
+        Ok((row, held))
     }
 
     fn read_one<T>(&self, index: f64, read: impl FnOnce(Option<&Json>) -> Result<T, String>) -> Result<T, String> {
         let state = self.state.borrow();
-        if let Some(history) = state.logical() {
-            let Some(at) = history_at(history, index) else { return read(None) };
-            return projected_row(history, at, &self.budget(), |row| read(Some(row)));
+        let suffix = self.suffix_start();
+        let first = self.first_loaded_index() as usize;
+        let Some(at) = window_at_index(index, first, suffix - first + self.len(&state)) else { return read(None) };
+        let absolute = first + at;
+        if absolute < suffix {
+            let (row, _held) = self.earlier(absolute)?;
+            return read(Some(&row));
         }
-        let at = window_at_index(index, self.snapshot.history_start, self.len(&state));
-        read(at.map(|at| self.row(&state, at)))
+        read(Some(self.row(&state, absolute - suffix)))
     }
 
     fn visit_rows(&self, state: &State, start: usize, mut visit: impl FnMut(&Json) -> Result<(), String>) -> Result<(), String> {
-        if let Some(history) = state.logical() {
-            let budget = self.budget();
-            for at in start..history.len() { projected_row(history, at, &budget, &mut visit)?; }
-        } else {
-            for at in start - self.snapshot.history_start..self.len(state) { visit(self.row(state, at))?; }
+        let suffix = self.suffix_start();
+        for at in start..suffix {
+            let (row, _held) = self.earlier(at)?;
+            visit(&row)?;
         }
+        for at in start.saturating_sub(suffix)..self.len(state) { visit(self.row(state, at))?; }
         Ok(())
     }
 
@@ -707,7 +640,7 @@ impl Overlay {
     }
 
     fn set_field(&self, state: &mut State, index: f64, field: &str, value: Option<Json>) -> Result<(), String> {
-        let Some(at) = window_at_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
+        let Some(at) = window_at_index(index, self.suffix_start(), self.len(state)) else { return Ok(()); };
         let mut message = self.row(state, at).clone();
         let Json::Object(object) = &mut message else { return Err("message is not an object".into()) };
         match value { Some(value) => { object.insert(field.to_owned(), value); } None => { object.remove(field); } }
@@ -724,37 +657,18 @@ impl Overlay {
     }
 
     fn remove_at(&self, state: &mut State, index: f64) -> Result<(), String> {
-        let Some(at) = window_splice_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
+        let Some(at) = window_splice_index(index, self.suffix_start(), self.len(state)) else { return Ok(()); };
         self.restructure(state, 0, |rows| { if at < rows.len() { rows.remove(at); } Ok(()) })
     }
 
     fn insert_at(&self, state: &mut State, index: f64, message: Json) -> Result<(), String> {
-        let Some(at) = window_splice_index(index, self.snapshot.history_start, self.len(state)) else { return Ok(()); };
+        let Some(at) = window_splice_index(index, self.suffix_start(), self.len(state)) else { return Ok(()); };
         let row = self.owned(message)?;
         self.restructure(state, 1, |rows| { rows.insert(at, row); Ok(()) })
     }
 
-    fn add_row(&self, index: Option<f64>, message: Json) -> Result<(), String> {
-        let mut state = self.state.borrow_mut();
-        if state.history.is_some() {
-            let budget = self.budget();
-            let role = if message["role"] == "user" { MessageRole::User } else { MessageRole::Char };
-            let data = message_ir_value(&message["data"], &budget)?;
-            let chat_id = Text::from_str(message["chatId"].as_str().ok_or("lua-view-rows")?, &budget).map_err(ir_error)?;
-            let edit = match index {
-                Some(index) => MessageEdit::Insert { index, role, data, chat_id },
-                None => MessageEdit::Append { role, data, chat_id },
-            };
-            return state.edit(&edit, &budget);
-        }
-        if let Some(index) = index { return self.insert_at(&mut state, index, message); }
-        let row = self.owned(message)?;
-        self.restructure(&mut state, 1, |rows| { rows.push(row); Ok(()) })
-    }
-
     /// One view edit, by the rule `risunest_records::edits::edit_messages` applies it.
     fn apply(&self, state: &mut State, edit: &MessageEdit) -> Result<(), String> {
-        if state.history.is_some() { return state.edit(edit, &self.budget()); }
         let role = |role: MessageRole| Json::String(match role { MessageRole::User => "user", MessageRole::Char => "char" }.into());
         let message = |role: MessageRole, data: &Value, chat_id: &Text| -> Result<Json, String> {
             let mut message = Map::new();
@@ -768,7 +682,7 @@ impl Overlay {
             MessageEdit::SetId { index, chat_id } => self.set_field(state, *index, "chatId", Some(Json::String(unicode(chat_id, "lua-view-text")?))),
             MessageEdit::SetRole { index, role: name } => self.set_field(state, *index, "role", Some(role(*name))),
             MessageEdit::Cut { start, end } => {
-                let range = window_slice(*start, *end, self.snapshot.history_start, self.len(state));
+                let range = window_slice(*start, *end, self.suffix_start(), self.len(state));
                 self.restructure(state, 0, |rows| { rows.truncate(range.end); rows.drain(..range.start); Ok(()) })
             }
             MessageEdit::Remove { index } => self.remove_at(state, *index),
@@ -1052,9 +966,9 @@ fn process_cbs(source: &dyn Conversation, processor: Option<&PersonaProcessor>, 
     processor.borrow_mut().process_scoped(input, &TextContext::default(),
         TextScope { variables: &mut variables, trigger_id: None }, budget)
         .map_err(|error| match error {
-            StageError::Invalid(name) if matches!(name.as_ref(), "matcher-result" | "matcher-result-var") =>
-                "lua-script-error:CBS matcher result".to_owned(),
-            error => history_error(error),
+            StageError::Invalid(_) => "lua-script-error:CBS matcher result".to_owned(),
+            StageError::Limit(_) => "lua-host-limit".to_owned(),
+            error => format!("lua-cbs: {error:?}"),
         })
 }
 
@@ -1256,6 +1170,8 @@ impl Conversation for Overlay {
     }
 
     fn open_variable_scope(&self, kind: ScopeKind) -> Result<(), String> {
+        // Message writes require a complete view. Refuse an unexpected write before opening its journal.
+        if self.snapshot.lua_history.is_some() { return Err("lua-host-limit".into()); }
         let mut state = self.state.borrow_mut();
         let raw = state.raw.as_mut().ok_or("variable scope missing")?;
         match kind { ScopeKind::None => {}, ScopeKind::Edits => raw.open_edits(), ScopeKind::Operation => raw.open_operation() }
@@ -1276,9 +1192,14 @@ impl Conversation for Overlay {
         let effects = state.raw.as_mut().ok_or("variable scope missing")?.finish(&selected, true, finish)?;
         match finish {
             VariableFinish::Variables => {},
-            VariableFinish::Finish => state.commit_rows()?,
+            VariableFinish::Finish => {
+                if let Some(rows) = state.rows.take() {
+                    let charge = state.rows_charge.take().ok_or("lua-view-rows")?;
+                    state.committed_rows = Some((rows, charge));
+                }
+            },
             VariableFinish::WithoutMessages | VariableFinish::Failure => {
-                if state.draft.take().is_some() || state.rows.take().is_some() {
+                if state.rows.take().is_some() {
                     state.rows_charge = None;
                     state.history_generation = state.history_generation.wrapping_add(1);
                 }
@@ -1326,15 +1247,6 @@ impl Conversation for Overlay {
     fn refresh_persona_history(&self, processor: &PersonaProcessor, budget: &Budget) -> Result<(), String> {
         let mut state = self.state.borrow_mut();
         let generation = state.history_generation;
-        if let Some(history) = state.logical() {
-            if generation != self.processor_generation.get() {
-                let source = history.as_source(budget).map_err(history_error)?;
-                drop(state);
-                processor.borrow_mut().apply(&Effect::ObservedHistory { source }, budget).map_err(history_error)?;
-                self.processor_generation.set(generation);
-            }
-            return Ok(());
-        }
         if generation == self.processor_generation.get() {
             if let Some(edits) = &mut state.data_edits { edits.as_mut_slice().sort_unstable(); }
             let Some(edits) = &state.data_edits else { return Ok(()) };
@@ -1342,7 +1254,7 @@ impl Conversation for Overlay {
             for group in edits.as_slice().chunk_by(|a, b| a == b) {
                 let at = group[0];
                 let data = self.row(&state, at)["data"].as_str().ok_or("lua-view-text")?;
-                let edit = MessageEdit::SetData { index: (self.snapshot.history_start + at) as f64,
+                let edit = MessageEdit::SetData { index: (self.suffix_start() + at) as f64,
                     data: Value::Text(Text::from_str(data, budget).map_err(ir_error)?) };
                 processor.apply(&Effect::Message(edit), budget).map_err(|error| format!("lua-persona: {error:?}"))?;
             }
@@ -1393,19 +1305,14 @@ impl Conversation for Overlay {
         let state = self.state.borrow();
         let records = OverlayRecords { snapshot: &self.snapshot, state: &state, lists: self.lists.as_ref(), budget };
         let mut input = records.lore()?;
-        let max = self.snapshot.root["maxContext"].as_f64().unwrap_or(f64::NAN);
-        let character = records.field("character", "name")?.unwrap_or(Value::Undefined);
-        let speaker = character.stored_text(budget).map_err(ir_error)?.unwrap_or(Text::from_str("", budget).map_err(ir_error)?);
-        let id = records.field("character", "chaId")?.unwrap_or(Value::Undefined);
-        if let Some(history) = state.logical() {
-            input.set_history(history.as_source(budget).map_err(history_error)?, id, speaker);
-            return Ok((input, max, self.snapshot.lore_rng.clone(), budget.reserve_owned(0).map_err(ir_error)?));
-        }
-        let total = self.total(&state);
-        input.history_start = lore_start(&input, total, budget)?.max(self.snapshot.history_start);
+        let total = self.suffix_start() + self.len(&state);
+        input.history_start = lore_start(&input, total, budget)?.max(self.first_loaded_index() as usize);
         let count = total - input.history_start;
         let rows = budget.reserve_owned(count.saturating_mul(std::mem::size_of::<LoreMessage>())).map_err(ir_error)?;
         input.messages.try_reserve_exact(count).map_err(|_| "lua-view-row-allocation")?;
+        let character = records.field("character", "name")?.unwrap_or(Value::Undefined);
+        let speaker = character.stored_text(budget).map_err(ir_error)?.unwrap_or(Text::from_str("", budget).map_err(ir_error)?);
+        let id = records.field("character", "chaId")?.unwrap_or(Value::Undefined);
         self.visit_rows(&state, input.history_start, |row| {
             budget.work(1).map_err(ir_error)?;
             let data = lore_text(&row["data"], budget)?;
@@ -1423,6 +1330,7 @@ impl Conversation for Overlay {
             input.messages.push(LoreMessage { data, user, name });
             Ok(())
         })?;
+        let max = self.snapshot.root["maxContext"].as_f64().unwrap_or(f64::NAN);
         Ok((input, max, self.snapshot.lore_rng.clone(), rows))
     }
 
@@ -1484,15 +1392,11 @@ impl Conversation for Overlay {
                 upsert(&mut state.stored, stored_name(name), value);
                 Ok(())
             }
-            Effect::ObservedHistory { source } => {
-                read(stored)?;
-                state.adopt(source.clone());
-                self.processor_generation.set(state.history_generation);
-                Ok(())
-            }
             Effect::Message(edit) => {
                 self.apply(&mut state, edit)?;
-                if matches!(edit, MessageEdit::Replace { .. }) { state.commit_rows()?; }
+                if !matches!(edit, MessageEdit::Replace { .. }) { return Ok(()); }
+                let rows = state.rows.take().ok_or("lua-view-rows")?;
+                state.committed_rows = Some((rows, state.rows_charge.take().ok_or("lua-view-rows")?));
                 Ok(())
             }
             Effect::GlobalVariables { shared, own } => {
@@ -1530,35 +1434,18 @@ impl Conversation for Overlay {
     }
 
     fn length(&self) -> Result<i64, String> {
-        i64::try_from(self.total(&self.state.borrow())).map_err(|_| "history length exceeds the index range".into())
+        i64::try_from(self.suffix_start() + self.len(&self.state.borrow())).map_err(|_| "history length exceeds the index range".into())
     }
 
     fn first_loaded_index(&self) -> i64 {
-        self.state.borrow().logical().map_or(self.snapshot.history_start, History::floor) as i64
+        if self.snapshot.lua_history.is_some() { 0 } else { self.snapshot.history_start as i64 }
     }
 
     fn message_field(&self, index: f64, field: &str) -> Result<Option<Json>, String> {
-        if self.state.borrow().history.is_some() {
-            return match self.message_value(index, field, &self.budget())? { Some(value) => stored(&value), None => Ok(None) };
-        }
         self.read_one(index, |row| Ok(row.and_then(|row| row.get(field)).cloned()))
     }
 
     fn message_value(&self, index: f64, field: &str, budget: &Budget) -> Result<Option<Value>, String> {
-        if let Some(history) = self.state.borrow().logical() {
-            let Some(at) = history_at(history, index) else { return Ok(None) };
-            let key = match field {
-                "role" => "role",
-                "data" => "data",
-                _ => {
-                    let row = history.row(at, Projection::Full, budget).map_err(history_error)?;
-                    return row.get(field.as_bytes(), budget).map_err(ir_error)?
-                        .map(|value| copy_value(value, budget)).transpose().map_err(ir_error);
-                }
-            };
-            let value = history.row(at, Projection::Field(key), budget).map_err(history_error)?;
-            return Ok((!matches!(value, Value::Undefined)).then_some(value));
-        }
         self.read_one(index, |row| row.and_then(|row| row.get(field)).map(|value| message_ir_value(value, budget)).transpose())
     }
 
@@ -1566,7 +1453,7 @@ impl Conversation for Overlay {
         let budget = self.budget();
         let state = self.state.borrow();
         let first = self.first_loaded_index() as usize;
-        let total = self.total(&state);
+        let total = self.suffix_start() + self.len(&state);
         let start = match selection {
             HistorySelection::One(NumberArgument::Invalid) | HistorySelection::Recent(NumberArgument::Invalid) =>
                 return Err("script access: HistoryCoercion".into()),
@@ -1582,32 +1469,23 @@ impl Conversation for Overlay {
 
     fn set_message(&self, index: f64, field: &'static str, value: String) -> Result<(), String> {
         self.open_variable_scope(ScopeKind::Edits)?;
-        let mut state = self.state.borrow_mut();
-        if state.history.is_some() {
-            let budget = self.budget();
-            let edit = match field {
-                "role" => MessageEdit::SetRole { index, role: if value == "user" { MessageRole::User } else { MessageRole::Char } },
-                "data" => MessageEdit::SetData { index, data: Value::Text(Text::from_str(&value, &budget).map_err(ir_error)?) },
-                _ => return Err("lua-view-field".into()),
-            };
-            return state.edit(&edit, &budget);
-        }
-        self.set_field(&mut state, index, field, Some(Json::String(value)))
+        self.set_field(&mut self.state.borrow_mut(), index, field, Some(Json::String(value)))
     }
 
     fn remove(&self, index: f64) -> Result<(), String> {
         self.open_variable_scope(ScopeKind::Operation)?;
-        self.apply(&mut self.state.borrow_mut(), &MessageEdit::Remove { index })
+        self.remove_at(&mut self.state.borrow_mut(), index)
     }
 
     fn insert(&self, index: f64, message: Json) -> Result<(), String> {
         self.open_variable_scope(ScopeKind::Operation)?;
-        self.add_row(Some(index), message)
+        self.insert_at(&mut self.state.borrow_mut(), index, message)
     }
 
     fn append(&self, message: Json) -> Result<(), String> {
         self.open_variable_scope(ScopeKind::Edits)?;
-        self.add_row(None, message)
+        let row = self.owned(message)?;
+        self.restructure(&mut self.state.borrow_mut(), 1, |rows| { rows.push(row); Ok(()) })
     }
 
     // A stored id is kept for as many messages as the history holds it, and a message keeps its stored fields when its id
@@ -1615,83 +1493,36 @@ impl Conversation for Overlay {
     fn replace_prepared(&self, messages: Vec<FullMessage>, prepare: &mut dyn FnMut(&[Json]) -> Result<(), String>) -> Result<Vec<Json>, String> {
         self.open_variable_scope(ScopeKind::Operation)?;
         let mut state = self.state.borrow_mut();
-        let budget = self.budget();
-        #[derive(Default)]
-        struct Matches { requested: usize, stored: usize, kept: usize, index: usize }
-        let bytes = size_of::<Json>() + 3 * (size_of::<(&str, Matches)>() + 1);
-        let _containers = budget.reserve_owned(messages.len().saturating_mul(bytes)).map_err(ir_error)?;
-        let mut ids = HashMap::<&str, Matches>::new();
-        ids.try_reserve(messages.len()).map_err(|_| "lua-host-limit")?;
-        for id in messages.iter().filter_map(|message| message.chat_id.as_deref()).filter(|id| !id.is_empty()) {
-            ids.entry(id).or_default().requested += 1;
+        let mut counts = HashMap::<&str, usize>::new();
+        for id in messages.iter().filter_map(|message| message.chat_id.as_deref()) { *counts.entry(id).or_default() += 1; }
+        // For each id the input names: how often the history holds it, and its message while it holds it once.
+        let mut originals = HashMap::<&str, (usize, Option<Map<String, Json>>)>::new();
+        for at in 0..self.len(&state) {
+            let Json::Object(row) = self.row(&state, at) else { continue };
+            let Some(Json::String(id)) = row.get("chatId") else { continue };
+            let Some((&id, _)) = counts.get_key_value(id.as_str()).filter(|(id, _)| !id.is_empty()) else { continue };
+            originals.entry(id).and_modify(|entry| *entry = (entry.0 + 1, None)).or_insert_with(|| (1, Some(row.clone())));
         }
-        // Only an ID unique on both sides needs its original record. Unrelated bodies can stay on disk.
-        if !ids.is_empty() {
-            let mut count = |id: &str, at| {
-                if let Some(entry) = ids.get_mut(id) { entry.stored += 1; entry.index = at; }
-            };
-            if let Some(history) = state.logical() {
-                for at in history.floor()..history.len() {
-                    if let Value::Text(id) = history.row(at, Projection::Field("chatId"), &budget).map_err(history_error)? {
-                        if let Some(id) = id.as_unicode() { count(id, at); }
-                    }
-                }
-            } else {
-                for at in 0..self.len(&state) {
-                    budget.work(1).map_err(ir_error)?;
-                    if let Some(Json::String(id)) = self.row(&state, at).get("chatId") { count(id, at); }
-                }
-            }
-        }
-        let mut charges = OwnedVec::new(&budget).map_err(ir_error)?;
+        let mut kept = HashMap::<&str, usize>::new();
         let mut rows = Vec::new();
-        rows.try_reserve_exact(messages.len()).map_err(|_| "lua-host-limit")?;
         for message in &messages {
-            budget.work(1).map_err(ir_error)?;
-            let held = message.chat_id.as_deref().and_then(|id| ids.get_mut(id).map(|entry| (id, entry)))
-                .filter(|(_, entry)| entry.kept < entry.stored);
-            let (id, original) = match held {
-                Some((id, entry)) => {
-                    entry.kept += 1;
-                    (id.to_owned(), (entry.requested == 1 && entry.stored == 1).then_some(entry.index))
+            let held = message.chat_id.as_deref().and_then(|id| originals.get(id).map(|entry| (id, entry)))
+                .filter(|(id, (count, _))| kept.get(id).copied().unwrap_or(0) < *count);
+            let (mut row, id) = match held {
+                Some((id, (_, original))) => {
+                    *kept.entry(id).or_default() += 1;
+                    (original.as_ref().filter(|_| counts.get(id) == Some(&1)).cloned().unwrap_or_default(), id.to_owned())
                 }
-                None => (uuid::Uuid::new_v4().to_string(), None),
+                None => (Map::new(), uuid::Uuid::new_v4().to_string()),
             };
-            let mut row = match original {
-                Some(at) => {
-                    let original = if let Some(history) = state.logical() {
-                        let value = history.row(at, Projection::Full, &budget).map_err(history_error)?;
-                        let bytes = ConversationSnapshot::record_bytes(&value, &budget).map_err(history_error)?;
-                        charges.push(budget.reserve_owned(bytes).map_err(ir_error)?).map_err(ir_error)?;
-                        stored(&value)?.ok_or("lua-view-rows")?
-                    } else {
-                        let value = self.row(&state, at);
-                        charges.push(budget.reserve_owned(owned_value_bytes(value)).map_err(ir_error)?).map_err(ir_error)?;
-                        value.clone()
-                    };
-                    let Json::Object(row) = original else { return Err("lua-view-rows".into()) };
-                    row
-                }
-                None => Map::new(),
-            };
-            let bytes = message.role.len() + message.data.len() + id.len() + 3 * (size_of::<Json>() + size_of::<String>() + 8 * size_of::<usize>());
-            charges.push(budget.reserve_owned(bytes).map_err(ir_error)?).map_err(ir_error)?;
             row.insert("role".into(), Json::String(message.role.clone()));
             row.insert("data".into(), Json::String(message.data.clone()));
             row.insert("chatId".into(), Json::String(id));
             rows.push(Json::Object(row));
         }
         prepare(&rows)?;
-        if let Some(history) = state.logical() {
-            let mut values = OwnedVec::new(&budget).map_err(ir_error)?;
-            for row in &rows { values.push(ir_value(row, &budget)?).map_err(ir_error)?; }
-            let source = risunest_records::history::stored(Value::Array(values), history.floor());
-            state.draft = Some(History::new(source));
-            state.history_generation = state.history_generation.wrapping_add(1);
-        } else {
-            let owned = rows.iter().map(|row| self.owned(row.clone())).collect::<Result<Vec<_>, _>>()?;
-            self.assign_rows(&mut state, owned)?;
-        }
+        let owned = rows.iter().map(|row| self.owned(row.clone())).collect::<Result<Vec<_>, _>>()?;
+        self.assign_rows(&mut state, owned)?;
         Ok(rows)
     }
 }
