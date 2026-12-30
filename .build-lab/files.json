@@ -1509,8 +1509,8 @@
     {
       "path": "benchmarks/rust-core-oracles/formats-prepare.cases.mjs",
       "mode": "100644",
-      "bytes": 28884,
-      "sha256": "3d85995bfa7023262135991d26368f5efb73f07f88cc992cb2dad73a8405aec7"
+      "bytes": 29000,
+      "sha256": "21b329c6b5d04bd9f47565b19f573cdeaa87f2521d237db791610897040b09e3"
     },
     {
       "path": "benchmarks/rust-core-oracles/formats-prepare.oracle.test.ts",
@@ -3411,8 +3411,8 @@
     {
       "path": "crates/core/formats/src/persistence.rs",
       "mode": "100644",
-      "bytes": 20208,
-      "sha256": "653a3c224d50293ecec5183bdc2bd5c57ecd6a08a7ff879ea4c4a6cc839133fd"
+      "bytes": 20435,
+      "sha256": "21f9dbaff9e16b88400924cbb6838bec76c3731a8a9de7a8308015284cb8c071"
     },
     {
       "path": "crates/core/formats/src/preset.rs",
@@ -16731,8 +16731,8 @@
     {
       "path": "src-tauri/src/native_script/input_tests.rs",
       "mode": "100644",
-      "bytes": 67157,
-      "sha256": "cddab869cbe72f129db400305000669d4bfcddcc5cc88a87043d36b34966e8bb"
+      "bytes": 66144,
+      "sha256": "bc6979ce3f3f73defc03a81def495870bcb1fd1c837e16270e759a202a1454c8"
     },
     {
       "path": "src-tauri/src/native_script/lua_display.rs",
@@ -19755,8 +19755,8 @@
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte.test.ts",
       "mode": "100644",
-      "bytes": 79152,
-      "sha256": "29898d4afc1a4c00c34abaa6966249f9d1805ec8c92a332f4dcbbb8e7a7555b2"
+      "bytes": 78015,
+      "sha256": "91a667f0523ed686402bcac25a07f2fc3818de4c851b725f45c180edf9684277"
     },
     {
       "path": "src/lib/ChatScreens/EmotionBox.svelte",
@@ -29889,8 +29889,8 @@
     {
       "path": "src/ts/storage/nativeInput.test.ts",
       "mode": "100644",
-      "bytes": 45539,
-      "sha256": "7cd7886e7c34a97fe07926d812ecdd26b3dc6d7ef454caf4cade0505e0c1df8d"
+      "bytes": 44172,
+      "sha256": "fdb9591cd0a31abf69d5d5fcab844e41e7ff54073550f4d1e4ca35c41e29b5ed"
     },
     {
       "path": "src/ts/storage/nativeInput.ts",
@@ -33363,14 +33363,14 @@
     {
       "path": "tests/fixtures/rust-core/formats/prepare.cases.json",
       "mode": "100644",
-      "bytes": 81942,
-      "sha256": "28b9ea4d6ee284071631ba5f2a34bea41999b72d42478229154a1da86d4fd2d9"
+      "bytes": 82184,
+      "sha256": "29f91dc9452a20efab96fc8daa192b7e676acf50dab9e76037c1f549ee582ede"
     },
     {
       "path": "tests/fixtures/rust-core/formats/prepare.expected.json",
       "mode": "100644",
-      "bytes": 2178969,
-      "sha256": "3fb01a97147997fa4d770ef2434f963d026357466bf63873f55c5c994e4a3d9c"
+      "bytes": 2179094,
+      "sha256": "ea303588943d8ef99a1bbd9f7ac56c744c7be537bea117c9b961a213c126cb30"
     },
     {
       "path": "tests/fixtures/rust-core/formats/preset-codec.cases.json",
