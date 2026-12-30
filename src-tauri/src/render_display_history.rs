@@ -386,6 +386,7 @@ impl StoredConversation {
     /// The records on `budget`, without the messages.
     pub(crate) fn input(&self, budget: &Budget) -> Result<PromptInput, DisplayReadError> {
         Ok(PromptInput {
+            assets: Default::default(),
             root: parse_json(&self.records.root, budget)?,
             preset: self.records.preset.as_deref().map(|preset| parse_json(preset, budget)).transpose()?,
             character: parse_json(&self.records.character, budget)?,

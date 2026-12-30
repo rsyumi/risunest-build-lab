@@ -206,6 +206,7 @@ impl BufferedOutput {
         tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, limits: Option<Arc<OutputLimits>>, budget: &Budget)
         -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
+            assets: input.assets.clone(),
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
             character: output_character(&input.character, lua_seed.is_some(), calls, budget)?,

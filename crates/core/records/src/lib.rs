@@ -6,7 +6,6 @@ pub mod persona;
 pub mod character;
 pub mod conversation;
 pub mod edits;
-pub mod history;
 pub mod history_window;
 pub mod message;
 pub mod settings;

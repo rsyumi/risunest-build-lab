@@ -36,7 +36,7 @@ fn request(store: &PersistentStore, text: &str) -> InputRequest {
     InputRequest { request_id: uuid::Uuid::new_v4().to_string(), character_id: "char-b".into(), conversation_id: "conv-beta".into(),
         expected_revision: store.revision().unwrap(), library_identity: store.library_identity().unwrap(),
         binding_authority: store.lww_binding_authority().unwrap(), effective_preset_id: "preset-beta".into(), text: text.into(),
-        history_window: None, host: host(), phase: InputPhase::Whole }
+        history_window: None, host: host(), phase: InputPhase::Whole, resolve_only: false }
 }
 
 fn run(store: &mut PersistentStore, request: &InputRequest) -> StoreResult<InputReply> {
@@ -83,13 +83,63 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
     });
     let request = request(&store, "hello {{user}}");
     let reply = run(&mut store, &request).unwrap();
-    assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
-    assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     let rows = rows(&store);
+    assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
+        emotions: Vec::new(), regex_timeout_notice: false, appended: Some(AppendedInput { index: 3, message: rows[3].clone() }), lua: InputLua::default() });
+    assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     assert_eq!(rows.len(), 4);
+    assert_eq!(serde_json::to_value(&reply).unwrap()["appended"], json!({ "index": 3, "message": rows[3] }));
     assert_eq!(serde_json::to_string(&rows[3]).unwrap(),
         r#"{"role":"user","data":"hi Fixture User","time":1765000000123,"name":null,"chatId":"id-1"}"#);
+}
+
+#[test]
+fn input_lists_are_pinned_until_the_prepared_call_finishes() {
+    let assets = |prefix: &str| (0..512).map(|i| json!([format!("{prefix}-{i}"), "assets/mountain.png", "png"])).collect::<Vec<_>>();
+    let (_directory, mut store) = fixture_with(|db| {
+        db["characters"][0]["additionalAssets"] = json!(assets("card"));
+        db["modules"] = json!([{"id":"gallery","namespace":"photos","assets":assets("old")}]);
+        db["enabledModules"] = json!(["gallery"]);
+    });
+    let text = "{{assetlist}}|{{moduleassetlist::photos}}";
+    let read = |store: &mut PersistentStore, budget: &Budget| {
+        let req = request(store, text);
+        let lease = store.acquire_revision(req.expected_revision).unwrap().lease;
+        let records = read_records(store, &req, &lease, HISTORY_BYTES, budget).ok().unwrap();
+        store.release_revision(&lease).unwrap();
+        records.input
+    };
+    let b = budget(Arc::new(AtomicBool::new(false)));
+    let before = read(&mut store, &b);
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        root_mutations: Some(vec![crate::persistent_store::RootMutation::Set {
+            key: "modules".into(), value: json!([{"id":"gallery","namespace":"photos","assets":assets("new")}]),
+        }]), ..Default::default()
+    }).unwrap();
+    let after = read(&mut store.open_native_job_store().unwrap(), &b);
+    let names = |prefix: &str| Value::Array(assets(prefix).into_iter().map(|row| row[0].clone()).collect());
+    for (input, prefix) in [(after, "new"), (before, "old")] {
+        let (data, _, _) = process(&input, &host(), text, Tape::new(vec![]), Arc::new(Fixed(NOW)), &b).unwrap();
+        assert_eq!(data, format!("{}|{}", names("card"), names(prefix)));
+    }
+}
+
+#[test]
+fn a_plain_append_replays_the_same_row_without_opening_the_history_window() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["chats"][0]["message"][1].as_object_mut().unwrap().remove("chatId");
+    });
+    let mut plain = request(&store, "one line");
+    plain.phase = serde_json::from_value(json!("append")).unwrap();
+    plain.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    let first = run(&mut store, &plain).unwrap();
+    assert_eq!(run(&mut store, &plain).unwrap(), first);
+    let saved = rows(&store);
+    assert_eq!(saved.len(), 4);
+    assert!(saved[1].get("chatId").is_none());
+    assert_eq!(saved[3], json!({ "role": "user", "data": "one line", "time": NOW as i64, "name": null, "chatId": "id-1" }));
+    assert_eq!(serde_json::to_value(first).unwrap()["appended"], json!({ "index": 3, "message": saved[3] }));
 }
 
 #[test]
@@ -221,7 +271,8 @@ fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
         let (_directory, mut store) = after_char(setting);
         let request = request(&store, "");
         assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
-            affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
+            affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false,
+            appended: Some(AppendedInput { index: 2, message: json!({ "role": "user", "data": "*says nothing*", "name": null, "chatId": "id-1" }) }), lua: InputLua::default() });
         let rows = rows(&store);
         assert_eq!(rows.len(), 3);
         assert_eq!(serde_json::to_string(&rows[2]).unwrap(), r#"{"role":"user","data":"*says nothing*","name":null,"chatId":"id-1"}"#);
@@ -230,6 +281,25 @@ fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
     let request = request(&store, "");
     assert_eq!(run(&mut store, &request).unwrap(), InputReply::Unchanged { revision: request.expected_revision, lua: InputLua::default() });
     assert_eq!(rows(&store).len(), 2);
+}
+
+#[test]
+fn a_blank_continue_assigns_only_the_last_missing_id_before_appending() {
+    let (_directory, mut store) = fixture_with(|database| {
+        let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
+        rows.pop();
+        for row in rows { row.as_object_mut().unwrap().remove("chatId"); }
+    });
+    let mut blank = request(&store, "");
+    blank.phase = InputPhase::Tail;
+    blank.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    let reply = run(&mut store, &blank).unwrap();
+    assert!(matches!(reply, InputReply::Committed { appended: None, .. }));
+    let saved = rows(&store);
+    assert!(saved[0].get("chatId").is_none());
+    assert_eq!(saved[1]["chatId"], "id-1");
+    assert_eq!(saved[2]["data"], "*says nothing*");
+    assert_eq!(saved[2]["chatId"], "id-2");
 }
 
 #[test]
@@ -243,7 +313,7 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
     request.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
+        emotions: Vec::new(), regex_timeout_notice: false, appended: None, lua: InputLua::default() });
     let rows = rows(&store);
     assert_eq!(serde_json::to_string(&rows[1]).unwrap(),
         r#"{"role":"char","data":"message-001","time":1700000000001,"chatId":"id-1"}"#);
@@ -382,6 +452,23 @@ fn a_replayed_request_returns_its_first_reply_and_commits_once() {
     changed.text = "other".into();
     assert_eq!(run(&mut store, &changed).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
     assert_eq!(rows(&store).len(), 4);
+    // A manual retry may arrive after other conversations have evicted this receipt.
+    registry().0.lock().unwrap().entries.remove(&request.request_id);
+    let mut retry = request.clone();
+    retry.resolve_only = true;
+    assert_eq!(run(&mut store, &retry).unwrap(), InputReply::Recovered { revision: request.expected_revision + 1 });
+    let mut missing = retry.clone();
+    missing.request_id = uuid::Uuid::new_v4().to_string();
+    missing.expected_revision += 1;
+    assert_eq!(run(&mut store, &missing).unwrap(), failed("input-interrupted"));
+    assert_eq!(rows(&store).len(), 4);
+
+    let mut newer = request.clone();
+    newer.request_id = uuid::Uuid::new_v4().to_string();
+    newer.expected_revision += 1;
+    newer.text = "later".into();
+    assert!(matches!(run(&mut store, &newer).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(run(&mut store, &retry).unwrap(), stale("stale-messages"));
 }
 
 /// Another connection keeps the library before the commit begins, or after it reserved its write.
@@ -398,9 +485,10 @@ fn a_question_that_meets_another_writer_is_stored_by_a_later_call_and_never_twic
             *writer.lock().unwrap() = Some(other);
         } };
         if reserved { lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(hold))); } else { hold(); }
-        let question = request(&store, "beside a writer");
+        let mut question = request(&store, "beside a writer");
         assert!(run(&mut store, &question).unwrap_err().is_busy(), "reserved={reserved}");
         assert_eq!(rows(&store).len(), 3, "reserved={reserved}");
+        question.resolve_only = true;
         if reserved {
             // The replay would store it, so only this request may go on.
             assert!(run(&mut store, &question).unwrap_err().is_busy());
@@ -614,7 +702,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     let desc = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(run(&mut store, &said).unwrap(), InputReply::Committed { revision: said.expected_revision + 1,
         affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note"), desc.as_str().to_owned()],
-        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
+        emotions: Vec::new(), regex_timeout_notice: false, appended: None, lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), said.expected_revision + 1);
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     let rows: Vec<_> = conversation["message"].as_array().unwrap().iter()
@@ -635,7 +723,8 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     });
     let blank = request(&store, "");
     assert_eq!(run(&mut store, &blank).unwrap(), InputReply::Committed { revision: blank.expected_revision + 1,
-        affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
+        affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false,
+            appended: Some(AppendedInput { index: 2, message: json!({ "role": "user", "data": "*says nothing*", "name": null, "chatId": "id-1" }) }), lua: InputLua::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!(conversation["message"][2]["data"], json!("*says nothing*"));
     assert!(conversation.get("scriptstate").is_none());
@@ -810,7 +899,7 @@ fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_h
     let revision = trigger.expected_revision + 1;
     let note = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "replaceGlobalNote"]).unwrap();
     let committed = InputReply::Committed { revision, affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"),
-        conversation_key("note"), note.as_str().to_owned()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() };
+        conversation_key("note"), note.as_str().to_owned()], emotions: Vec::new(), regex_timeout_notice: false, appended: None, lua: InputLua::default() };
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["replaceGlobalNote"], "Module note.");
