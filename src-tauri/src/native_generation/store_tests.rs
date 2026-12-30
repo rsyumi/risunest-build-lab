@@ -9328,7 +9328,7 @@ fn trigger_plan(store: &mut PersistentStore, intent: &OllamaIntent, effects: &dy
     store.generation_ensure_history_ids(&owner).unwrap();
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     let budget = plan_budget();
-    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables_with_view(&snapshot, &effects(&budget), &budget, None);
+    let (plan, result) = crate::native_generation::preparation_effects::preparation_variables(&snapshot, &effects(&budget));
     result.unwrap();
     (owner, written_first(plan))
 }

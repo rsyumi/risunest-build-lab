@@ -145,7 +145,7 @@ impl StartWaits {
             None => Some(WaitedMessages::none()),
         };
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
-            read_wait(&self.store.read, self.revision, wanted.as_ref(), self.fields.fences())? else { return Ok(Vec::new()) };
+            read_wait(&self.store.read, self.revision, wanted.as_ref(), self.fields.fences(), budget)? else { return Ok(Vec::new()) };
         let followed = if let (Some((read, history, _)), Some(edits)) = (messages, edits) {
             let source = history.required_source(budget)?;
             let before = if edits.is_empty() { source.clone() } else if let Some(started) = started.source(budget)? { started } else {
