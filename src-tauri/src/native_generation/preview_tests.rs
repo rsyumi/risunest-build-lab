@@ -36,7 +36,7 @@ impl Harness {
     /// The preview holds only the last message and reads the others from the store.
     fn page_history(&self) {
         crate::persistent_store::commands::with_store_mut(self.app.state::<PersistentStoreState>(), |store| {
-            store.history_paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+            store.history_paging = crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 };
             Ok(())
         }).unwrap();
     }
@@ -892,16 +892,19 @@ async fn request_triggers_edit_only_the_body_preview_without_writes() {
     let cases = oracle["cases"].as_array().unwrap();
     let result = &cases.iter().find(|case| case["id"] == "ollama-hosted").unwrap()["result"];
     let start = json!({"type":"start","comment":"","conditions":[],"effect":[
-        {"type":"v2SetVar","operator":"=","var":"bridge","value":"only","valueType":"value","indent":0}
+        {"type":"v2SetVar","operator":"=","var":"bridge","value":"only","valueType":"value","indent":0},
+        {"type":"modifychat","index":"0","value":"Changed question."}
     ]});
     let request = json!({"type":"request","comment":"","conditions":[],"effect":[
         {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Request {{getvar::bridge}}.","valueType":"value","indent":0}
     ]});
-    let mut expected = result["body"].clone();
+    let changed = |value: &Value| serde_json::from_str::<Value>(&value.to_string().replace("First question.", "Changed question.")).unwrap();
+    let mut expected = changed(&result["body"]);
     expected["body"]["messages"][0]["content"] = json!("Request only.");
     for (source, paged) in [("triggers", false), ("triggers", true), ("modules", false), ("modules", true)] {
         let (mut root, preset, mut character) = records(&cases[0]["result"], result);
         character["chats"][0]["scriptstate"]["$bridge"] = json!("stored");
+        character["chats"][0]["message"][1]["generationInfo"] = json!({"model":"Synthetic model"});
         if source == "modules" {
             root["enabledModules"] = json!(["active"]);
             root["modules"] = json!([{"id":"active","trigger":[request]}]);
@@ -914,7 +917,7 @@ async fn request_triggers_edit_only_the_body_preview_without_writes() {
         let before = harness.stored().await;
         let preview = commands::preview(harness.handle(), harness.request("prompt", result.get("host").cloned())).await.unwrap();
         let Preview::Prompt { prompt, .. } = preview else { panic!("expected original prompt for {source}") };
-        assert_eq!(serde_json::from_str::<Value>(prompt.get()).unwrap(), result["prompt"], "{source}");
+        assert_eq!(serde_json::from_str::<Value>(prompt.get()).unwrap(), changed(&result["prompt"]), "{source}");
         let body = commands::preview(harness.handle(), harness.request("body", result.get("host").cloned())).await.unwrap();
         let Preview::Body { body, .. } = body else { panic!("expected edited body for {source}") };
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected, "{source}");

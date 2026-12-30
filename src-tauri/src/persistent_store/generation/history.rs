@@ -3,27 +3,22 @@
 use super::*;
 use super::partial_rows::{is_partial, read_row, read_size, row_size};
 use crate::asset_lists::SendAssets;
-use crate::native_generation::{prepare::{cbs_stored_rows, older_rows}, root_defaults};
+use crate::native_generation::{prepare::{cbs_stored_rows, names_stored_rows}, root_defaults};
 
 pub(crate) struct GenerationRoot {
     pub root: Value,
     pub assets: SendAssets,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowUse { Explicit, Prompt }
-
 /// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
-/// Past this size a send whose memory allows it reads the newest messages, back to what its context can take.
+/// Past this size a send whose memory allows it reads the older messages only when something asks for them.
 pub(crate) const COMPLETE_HISTORY_BYTES: usize = 16 * 1024 * 1024;
-/// How many tokens such a send reads for each token of its context, as the option that skips older messages does.
-pub(crate) const LONG_HISTORY_MULTIPLIER: f64 = 2.0;
 /// How a send without a window reads a chat: whole up to `complete` stored bytes. Of a longer one it holds the newest messages
 /// up to `tail` bytes and reads the others when something asks for them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HistoryPaging { pub complete: usize, pub tail: usize }
-pub(crate) const HISTORY_PAGING: Option<HistoryPaging> = None;
+pub(crate) const HISTORY_PAGING: HistoryPaging = HistoryPaging { complete: COMPLETE_HISTORY_BYTES, tail: 256 * 1024 };
 /// A history admitted under the limit above is read again with room for the IDs and edits stored since. Its fence, not
 /// this limit, says whether it is still the same.
 pub(super) const RECORDED_HISTORY_BYTES: usize = 2 * MAX_HISTORY_BYTES;
@@ -107,12 +102,17 @@ fn normalized_history_fits(messages: &[Value], max_bytes: usize, include_empty: 
     Ok(())
 }
 
-/// The records whose texts a send evaluates.
-pub(super) fn text_records(snapshot: &PreparationSnapshot) -> [&Value; 4] {
-    [&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]
-}
-
 impl PersistentStore {
+    /// Whether the texts that a send evaluates list messages with every stored field.
+    pub(super) fn lists_stored_rows(&self, snapshot: &PreparationSnapshot) -> bool {
+        self.names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation])
+    }
+
+    fn names_stored_rows<'a>(&self, records: impl IntoIterator<Item = &'a Value>) -> bool {
+        // Tests compare the pages with a send that holds every field of every message.
+        cfg!(test) && self.history_paging.complete == usize::MAX || names_stored_rows(records)
+    }
+
     pub(super) fn generation_snapshot(&mut self, target: &Target, history: bool) -> StoreResult<(StoredHistory, Fence)> {
         self.generation_snapshot_limited(target, history, MAX_HISTORY_BYTES)
     }
@@ -156,13 +156,13 @@ impl PersistentStore {
 
     /// The messages of a send without a window. The lease moves into the history, so this is the last read on it.
     pub(super) fn generation_paged_history(&mut self, snapshot: &mut PreparationSnapshot, target: &Target, read: HistoryRead<'_>, fence: &Fence,
-        paging: HistoryPaging, max_bytes: usize, lease: &str) -> Result<(), GenerationError> {
+        max_bytes: usize, lease: &str) -> Result<(), GenerationError> {
         let (character, conversation) = (target.character_id.as_str(), target.conversation_id.as_str());
         let total = read.paged_count(fence)?;
         let (db, view) = self.read_view(lease)?;
         let bytes = super::super::query::message_bytes(db, &view.generation, character, conversation, 0..total as i64)?;
-        if bytes <= paging.complete.min(max_bytes) || !crate::native_generation::service::pages_history(snapshot)? {
-            let whole = names_stored_rows(text_records(snapshot));
+        if bytes <= self.history_paging.complete.min(max_bytes) || !crate::native_generation::service::pages_history(snapshot)? {
+            let whole = self.lists_stored_rows(snapshot);
             snapshot.history.messages = self.generation_rows_at_lease(target, read, fence, whole, max_bytes, lease)?;
             prepared_history_fits(&snapshot.history, max_bytes)?;
         } else {
@@ -352,7 +352,7 @@ impl PersistentStore {
         root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
         let fence = capture_fence(db, target, metadata.total_messages)?;
         let whole = !matches!(history, HistoryRead::Metadata)
-            && names_stored_rows(settings.iter().copied().chain([&character, &metadata.conversation]));
+            && self.names_stored_rows(settings.iter().copied().chain([&character, &metadata.conversation]));
         let messages = self.generation_rows_at_lease(target, history, &fence, whole, max_bytes, lease)?;
         Ok((StoredHistory { lua_history: None, revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
     }
@@ -444,13 +444,10 @@ impl PersistentStore {
             precheck_provider(&root.root, &preset, intent.mode, intent.host.as_ref())?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
-            let whole = names_stored_rows(text_records(&snapshot));
-            if intent.history_window.is_none() {
-                let complete_bytes = max_bytes.min(COMPLETE_HISTORY_BYTES);
-                let boundary = if selected_total == Some(total) && snapshot.history.conversation["rerollRecovery"].is_null() {
-                    store.generation_hypa_v3_boundary(&intent.target, lease, total, &mut snapshot)?
-                } else { None };
-                if boundary.is_some() || store.history_paging.is_none() {
+            if selected_total == Some(total) && snapshot.history.conversation["rerollRecovery"].is_null() {
+                if let Some(boundary) = store.generation_hypa_v3_boundary(&intent.target, lease, total, &mut snapshot)? {
+                    let complete_bytes = max_bytes.min(COMPLETE_HISTORY_BYTES);
+                    let whole = store.lists_stored_rows(&snapshot);
                     let read = snapshot.history.window.map_or(HistoryRead::Complete, |window| HistoryRead::Suffix(window, &fence));
                     match store.generation_rows_at_lease(&intent.target, read, &fence, whole, complete_bytes, lease) {
                         Ok(messages) => snapshot.history.messages = messages,
@@ -458,25 +455,18 @@ impl PersistentStore {
                         Err(_) => {}
                     }
                     if snapshot.history.total() == total && prepared_history_fits(&snapshot.history, complete_bytes).is_ok() {
-                        if store.history_paging.is_some() {
-                            store.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, lease, true)?;
-                        }
-                        return Ok((snapshot, fence, boundary));
+                        store.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, lease, true)?;
+                        return Ok((snapshot, fence, Some(boundary)));
                     }
+                    snapshot.history.messages = Vec::new();
+                    snapshot.history.window = None;
+                    snapshot.hypa_v3_window = None;
                 }
-                snapshot.history.messages = Vec::new();
-                snapshot.history.window = None;
-                snapshot.hypa_v3_window = None;
-                if let Some(paging) = store.history_paging {
-                    store.generation_paged_history(&mut snapshot, &intent.target, HistoryRead::Complete, &fence, paging, max_bytes, lease)?;
-                    return Ok((snapshot, fence, None));
-                }
-                // Read what the context can take, unless the memory needs every message.
             }
-            let multiplier = intent.history_window.map_or(LONG_HISTORY_MULTIPLIER, |request| request.multiplier);
-            let Some((mut selector, counter, settings)) = history_window_selector(&snapshot, total, multiplier)? else {
-                snapshot.history.messages = store.generation_rows_at_lease(&intent.target, HistoryRead::Complete, &fence, whole, max_bytes, lease)?;
-                prepared_history_fits(&snapshot.history, max_bytes)?;
+            let selection = intent.history_window.map(|request| history_window_selector(&snapshot, total, request.multiplier)).transpose()?.flatten();
+            // The limit of the user does not apply to a memory that needs every message.
+            let Some((mut selector, counter, settings)) = selection else {
+                store.generation_paged_history(&mut snapshot, &intent.target, HistoryRead::Complete, &fence, max_bytes, lease)?;
                 return Ok((snapshot, fence, None));
             };
             let hypa_v3_window = if let Some(settings) = settings {
@@ -493,68 +483,26 @@ impl PersistentStore {
                 })
             } else { None };
             store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
-                selector, counter, if intent.history_window.is_none() { WindowUse::Prompt } else { WindowUse::Explicit }, max_bytes)?;
-            if snapshot.history.window.is_none() {
-                snapshot.hypa_v3_window = None;
-                return Ok((snapshot, fence, None));
-            }
-            if store.history_paging.is_some() {
-                store.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, lease, true)?;
-            }
+                selector, counter, max_bytes)?;
             Ok((snapshot, fence, hypa_v3_window))
         })
     }
 
-    /// An automatic window can expose the older rows to read-only Lua without preparing them.
-    /// The user's explicit window always hides its prefix, even from scripts.
+    /// The messages of the user's explicit window, which hides the older ones even from scripts. The lease moves into the history.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn generation_read_window(&mut self, snapshot: &mut PreparationSnapshot, character_id: &str, conversation_id: &str, lease: &str,
         total: usize, selector: risunest_records::history_window::Selector, counter: crate::native_tokenizer::GenerationCounter,
-        usage: WindowUse, max_bytes: usize) -> Result<(), GenerationError> {
+        max_bytes: usize) -> Result<(), GenerationError> {
         let (window, messages) = self.generation_walk_history(character_id, conversation_id, lease, selector, counter, max_bytes)?;
         snapshot.history.window = Some(window);
         snapshot.history.messages = messages;
         if snapshot.history.total() != total { return Err(invalid("history-gap").into()); }
-        let stored = names_stored_rows(text_records(snapshot));
-        let mut defer = false;
-        if usage != WindowUse::Explicit && window.start > 0 {
-            let older = older_rows(snapshot, total, true)?;
-            defer = older.defer_lua && older.start >= window.start;
-            if defer {
-                let (db, read) = self.read_view(lease)?;
-                if let Some(facts) = self.history_facts.load(db, &read.generation, character_id, conversation_id, total)? {
-                    defer = facts.can_defer(window.start);
-                } else {
-                    query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
-                        |_, text| {
-                            defer = !super::partial_rows::needs_preparation(text);
-                            Ok(defer)
-                        })?;
-                }
-            }
-            if !defer && (older.start < window.start || older.defer_lua) {
-                match self.generation_read_rows(character_id, conversation_id, lease, 0..total, stored, max_bytes) {
-                    Ok(messages) => {
-                        let messages = std::mem::replace(&mut snapshot.history.messages, messages);
-                        snapshot.history.window = None;
-                        if prepared_history_fits(&snapshot.history, max_bytes).is_ok() { return Ok(()); }
-                        snapshot.history.window = Some(window);
-                        snapshot.history.messages = messages;
-                    }
-                    Err(error) if error != invalid("history-limit") => return Err(error.into()),
-                    Err(_) => {}
-                }
-                if older.lua { return Err(invalid("history-limit").into()); }
-            }
-        }
+        let stored = self.lists_stored_rows(snapshot);
         let messages = &snapshot.history.messages;
         if messages.iter().any(is_partial) && (stored || messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows))) {
             snapshot.history.messages = self.generation_read_rows(character_id, conversation_id, lease, window.start..total, true, max_bytes)?;
         }
-        if defer {
-            snapshot.history.lua_history = Some(self.take_lua_history_source(character_id, conversation_id, lease, window.start)?);
-        }
-        Ok(())
+        Ok(self.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, true)?)
     }
 
     fn generation_hypa_v3_boundary(&self, target: &Target, lease: &str, total: usize, snapshot: &mut PreparationSnapshot)

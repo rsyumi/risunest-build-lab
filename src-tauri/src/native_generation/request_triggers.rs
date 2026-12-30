@@ -65,15 +65,15 @@ impl ViewRecords {
 
     pub(super) fn replace(self, input: &mut PromptInput, budget: &Budget) -> Result<(), StageError> {
         let key = |name: &str| Text::from_str(name, budget);
-        // The stage of a reply keeps only the triggers that it runs.
-        let triggers = std::mem::replace(&mut input.character, Value::Undefined).take(b"triggerscript", budget)?;
-        match self {
+        let mut own = std::mem::replace(&mut input.character, Value::Undefined);
+        let mut character = match self {
             Self::History(source) => {
                 input.history_start = (source.floor() != 0).then_some(source.floor());
                 input.history = Some(source);
+                input.character = own;
+                return Ok(());
             }
             Self::Script { records, variables } => {
-                input.character = prepare::ir_value(&records.character, 0, budget)?;
                 input.conversation = prepare::ir_value(&records.conversation, 0, budget)?;
                 let mut messages = OwnedVec::new(budget)?;
                 for row in &records.messages { messages.push(prepare::ir_value(row, 2, budget)?)?; }
@@ -81,15 +81,18 @@ impl ViewRecords {
                 if let Some(variables) = variables { input.conversation.define(key("scriptstate")?, variables, budget)?; }
                 input.history_start = Some(records.lua_history.as_ref().map_or(records.history_start, |source| source.floor())).filter(|start| *start != 0);
                 input.history = records.lua_history.clone();
+                prepare::ir_value(&records.character, 0, budget)?
             }
             Self::Reply { character, conversation, history_source } => {
                 if let Some(source) = &history_source { input.history_start = (source.floor() != 0).then_some(source.floor()); }
                 input.history = history_source;
-                input.character = character;
                 input.conversation = conversation;
+                character
             }
-        }
-        if let Some(triggers) = triggers { input.character.define(key("triggerscript")?, triggers, budget)?; }
+        };
+        // The stage of a reply keeps only the triggers that it runs.
+        if let Some(triggers) = own.take(b"triggerscript", budget)? { character.define(key("triggerscript")?, triggers, budget)?; }
+        input.character = character;
         Ok(())
     }
 }

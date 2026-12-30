@@ -368,15 +368,11 @@ impl Response {
         current.assets.keep_referenced(&issued.assets, &current.root, &current.history.character);
     }
 
-    /// The card may have changed while waiting for the reply. Never let a new writer
-    /// treat a read-only prefix as missing or apply its edits at a suffix-relative index.
+    /// The card may have changed while the reply was on its way. A script that reads the messages which the memory of this
+    /// send left out must not find them missing.
     pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
-        if current.history.paged_default() { return false; }
-        if current.history.lua_history.as_ref().is_some_and(|source| !source.explicit()) {
-            return !super::prepare::older_rows(current, current.history.total(), false)
-                .is_ok_and(|rows| rows.start >= current.history.offset());
-        }
-        self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
+        current.history.explicit_window().is_some()
+            && self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
             && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
     }
 

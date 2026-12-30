@@ -6825,7 +6825,7 @@ async fn device_maintenance_reopens_the_store_beside_a_send_that_waits_for_an_an
     let harness = setup_character(&server.origin, json!({}), None, json!({"triggerscript":[
         {"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":script}]}]}));
     with_store_mut(harness.state(), |store| {
-        store.history_paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+        store.history_paging = crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 };
         Ok(())
     }).unwrap();
     let Reservation::Ticket { ticket, .. } = reserve_dialog(&harness, false).await else { panic!("not reserved") };

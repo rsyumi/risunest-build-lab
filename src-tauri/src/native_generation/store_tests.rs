@@ -1251,16 +1251,13 @@ fn hypa_v3_unproven_summary_reads_the_complete_history() {
     }
 }
 
-// Past the byte limit a send reads its newest rows, back to the last one its memory has summarized.
+// Past the byte limit a send reads its older messages in pages, unless its memory works on all of them.
 #[test]
-fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
-    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(3)),
-        ("unsummarized", 0.5, None), ("hypaV2", 0.5, None), ("hanurai", 0.5, None), ("supa", 0.5, None)] {
+fn a_history_past_the_byte_limit_is_read_in_pages_unless_its_memory_needs_every_row() {
+    for (memory, pages) in [("none", true), ("summarized", true), ("unsummarized", true), ("hypaV2", false), ("hanurai", false), ("supa", false)] {
         let mut case = hypa_v3_summary_case();
-        case["preset"]["maxContext"] = json!(max_context);
         case["character"]["supaMemory"] = json!(memory != "none");
         case["root"]["hypaV3"] = json!(memory.ends_with("summarized"));
-        case["root"]["hypaV3Settings"]["queryChatCount"] = json!(1);
         match memory {
             "unsummarized" => case["conversation"]["hypaV3Data"]["summaries"] = json!([{"text":"First summary.","chatMemos":["first"],"isImportant":false}]),
             "hypaV2" => case["root"]["hypav2"] = json!(true),
@@ -1272,11 +1269,14 @@ fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
         let rows = case["messages"].as_array().unwrap();
         let bound = stored_bytes(&rows[3..]);
         let result = store.generation_reservation_snapshot(&intent, bound);
-        if let Some(start) = start {
+        if pages {
             let (snapshot, _, record) = result.unwrap_or_else(|error| panic!("{memory}: {error:?}"));
-            assert_eq!(snapshot.history.window, Some(StoredWindow { start, ended_at_all_before: false }), "{memory}");
+            let start = snapshot.history.offset();
+            assert!(start > 0 && snapshot.history.paged_default(), "{memory}");
             assert_eq!(snapshot.history.messages, rows[start..], "{memory}");
-            assert_eq!((snapshot.hypa_v3_window.is_some(), record.is_some()), (memory != "none", memory != "none"), "{memory}");
+            let source = snapshot.history.lua_history.unwrap();
+            for index in 0..start { assert_eq!(*source.row(index).unwrap(), rows[index], "{memory}"); }
+            assert!(snapshot.hypa_v3_window.is_none() && record.is_none(), "{memory}");
         } else {
             assert!(matches!(&result, Err(GenerationError::Store(error)) if *error == invalid("history-limit")), "{memory}");
             let result = store.generation_reserve_ollama_limited(&intent, None, bound);
@@ -1292,10 +1292,11 @@ fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
 // A stored prompt, the other candidates of a reply and what an import added are no part of what a send reads.
 #[test]
 fn stored_prompts_and_rerolls_count_for_no_history_limit() {
-    for memory in ["none", "supa", "hypaV2", "hanurai", "hypaV3"] {
+    for memory in ["supa", "hypaV2", "hanurai"] {
         let mut case = hypa_v3_summary_case();
-        case["character"]["supaMemory"] = json!(memory != "none");
-        for (setting, on) in [("hypaV3", "hypaV3"), ("hypav2", "hypaV2"), ("hanuraiEnable", "hanurai")] { case["root"][setting] = json!(memory == on); }
+        case["character"]["supaMemory"] = json!(true);
+        case["root"]["hypaV3"] = json!(false);
+        for (setting, on) in [("hypav2", "hypaV2"), ("hanuraiEnable", "hanurai")] { case["root"][setting] = json!(memory == on); }
         case["conversation"]["hypaV3Data"]["summaries"] = json!([{"text":"First summary.","chatMemos":["first"],"isImportant":false}]);
         let bound = stored_bytes(case["messages"].as_array().unwrap());
         add_unread(&mut case["messages"]);
@@ -1305,10 +1306,8 @@ fn stored_prompts_and_rerolls_count_for_no_history_limit() {
         assert!(stored_bytes(rows) > 2 * bound);
         let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bound).unwrap_or_else(|error| panic!("{memory}: {error:?}"));
         assert_eq!((snapshot.history.window, &snapshot.history.messages), (None, &as_read(rows, 0)), "{memory}");
-        if memory != "none" {
-            assert!(matches!(store.generation_reservation_snapshot(&intent, bound - 1), Err(GenerationError::Store(error))
-                if error == invalid("history-limit")), "{memory}");
-        }
+        assert!(matches!(store.generation_reservation_snapshot(&intent, bound - 1), Err(GenerationError::Store(error))
+            if error == invalid("history-limit")), "{memory}");
         assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
     }
 }
@@ -1374,52 +1373,22 @@ fn a_message_read_in_part_cannot_replace_the_stored_one() {
     assert_eq!((store.revision().unwrap(), &effects_conversation(&store)["message"]), (revision, &case["messages"]));
 }
 
-// Three old messages of 6 MiB pass the size up to which every send holds the whole conversation, two do not.
+// Three old messages of 6 MiB pass the size up to which a send holds the whole conversation, two do not.
 #[test]
-fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_a_record_needs_older_messages() {
-    let lore = |content: &str| json!({"globalLore":[{"key":"amber","secondkey":"","insertorder":100,"comment":"amber","content":content,
-        "mode":"normal","alwaysActive":false,"selective":false}],"loreSettings":{"tokenBudget":100,"scanDepth":1,"recursiveScanning":false}});
-    let trigger = |effect: Value| json!({"triggerscript":[{"comment":"rows","type":"start","conditions":[],"effect":[effect]}]});
-    for (name, large, character, window) in [
-        ("small", 2, json!({}), false),
-        ("window", 3, json!({}), true),
-        ("memory", 3, json!({"supaMemory":true}), false),
-        ("near lore", 3, lore("Amber lore."), true),
-        ("deep lore", 3, lore("@@scan_depth 4\nAmber lore."), false),
-        ("macro", 3, json!({"desc":"It began with {{ previous_chat_log::0 }}"}), false),
-        ("message", 3, json!({}), false),
-        ("trigger", 3, trigger(json!({"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"first","indent":0})), false),
-        ("lua", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) getChat(id, 0) end"})), true),
-        ("writer", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) setChat(id, 0, 'edit') end"})), false),
-    ] {
-        let mut messages: Vec<_> = (0..large).map(|index| json!({"role":"user","data":"a".repeat(6 * 1024 * 1024),"chatId":format!("large-{index}")}))
+fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_its_memory_needs_it() {
+    for (name, large, character, paged) in [("small", 2, json!({}), false), ("large", 3, json!({}), true), ("memory", 3, json!({"supaMemory":true}), false)] {
+        let messages: Vec<_> = (0..large).map(|index| json!({"role":"user","data":"a".repeat(6 * 1024 * 1024),"chatId":format!("large-{index}")}))
             .chain((0..3).map(|index| json!({"role":"user","data":"A short question.","chatId":format!("small-{index}")}))).collect();
-        if name == "message" { messages.last_mut().unwrap()["data"] = json!("{{user_history}}"); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
-            "messages":messages, "preset":{"maxContext":1}, "character":character, "root":{"supaModelType":"subModel"},
+            "messages":messages, "character":character, "root":{"supaModelType":"subModel"},
         })));
         let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
-        assert_eq!(snapshot.history.window.is_some(), window, "{name}");
-        assert_eq!(snapshot.history.total(), messages.len());
+        assert_eq!((snapshot.history.offset(), snapshot.history.paged_default()), (if paged { large } else { 0 }, paged), "{name}");
         assert!(snapshot.history.messages == messages[snapshot.history.offset()..], "{name}");
-        assert_eq!(snapshot.history.offset() >= large, window, "{name}");
-        if name == "lua" {
-            let source = snapshot.history.lua_history.as_ref().unwrap();
+        if let Some(source) = snapshot.history.lua_history {
             assert_eq!(source.row(0).unwrap()["data"], messages[0]["data"]);
             assert_eq!(source.row(large - 1).unwrap()["chatId"], messages[large - 1]["chatId"]);
-            drop(snapshot);
-            crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-            let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES).unwrap();
-            let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else { panic!("not started") };
-            store.generation_ensure_history_ids(&owner).unwrap();
-            let limited = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-            assert_eq!(limited.history.lua_history.unwrap().row(0).unwrap()["chatId"], "large-0");
         }
-        if name != "writer" { continue; }
-        // An edit cannot address a hidden row, so the entire conversation still has to fit.
-        let result = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES);
-        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"),
-            "{result:?}");
     }
 }
 
@@ -1444,6 +1413,7 @@ fn a_send_keeps_its_lua_history_when_another_writer_commits_during_a_read() {
         "preset":{"maxContext":1}, "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
             {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
     }));
+    store.history_paging = HistoryPaging { complete: 0, tail: 1 };
     let mut intent = intents[0].clone();
     let revision = commit_during_read(&store, "reserve");
     let (snapshot, ..) = store.generation_reservation_snapshot(&intent, 1024).unwrap();
@@ -1475,32 +1445,6 @@ fn a_send_keeps_its_lua_history_when_another_writer_commits_during_a_read() {
     store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
     assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
     assert_eq!(stored_rows(&store).last().unwrap()["data"], output.text);
-}
-
-#[test]
-fn a_read_only_lua_trigger_does_not_hide_old_message_effects() {
-    let reader = json!({"comment":"rows","type":"start","conditions":[],"effect":[
-        {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]});
-    for effect in ["plain", "variable", "missing-id", "inject"] {
-        let mut oldest = json!({"role":"user","data":"A".repeat(10_000),"chatId":"one"});
-        let mut character = json!({"triggerscript":[reader]});
-        match effect {
-            "variable" => oldest["data"] = json!(format!("{}{}", "{{setvar::key::value}}", "A".repeat(10_000))),
-            "missing-id" => oldest["chatId"] = Value::Null,
-            "inject" => character["customscript"] = json!([{"type":"editprocess","in":"A","out":"@@inject"}]),
-            _ => {}
-        }
-        let (_dir, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
-            "messages":[oldest, {"role":"user","chatId":"two","data":"Last visible message."}],
-            "preset":{"maxContext":1}, "character":character,
-        })));
-        let result = store.generation_reservation_snapshot(&intent, 1024);
-        if effect == "plain" {
-            assert_eq!(result.unwrap().0.history.offset(), 1);
-        } else {
-            assert!(matches!(result, Err(GenerationError::Store(error)) if error == invalid("history-limit")), "{effect}");
-        }
-    }
 }
 
 #[test]
@@ -3347,7 +3291,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
             assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
         }
         assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
-        drop(store);
+        drop((current, store));
         let reopened = PersistentStore::open(directory.path()).unwrap();
         let saved = effects_conversation(&reopened);
         let rows = saved["message"].as_array().unwrap();
@@ -3701,7 +3645,7 @@ fn a_waiting_script_adopts_older_messages_only_with_their_matching_suffix() {
     let seen = store.revision().unwrap();
     let baseline = store.active_revision_readers();
     let lease = store.acquire_revision(seen).unwrap().lease;
-    let source = store.take_lua_history_source("character", "conversation", &lease, 1).unwrap();
+    let source = crate::persistent_store::LuaHistorySource::taken(&mut store, "character", "conversation", &lease, 1);
     store.release_revision(&lease).unwrap();
     let wanted = WaitedMessages::Follow { explicit: None, paged: true, known: None, reply: None };
     let grown = (0..256).map(|i| elsewhere(&format!("grown-{i}"))).collect();
@@ -5927,6 +5871,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         }
         let status = store.generation_settle_stream_owned(&owner, normal(1, same_text), None).unwrap();
         assert_eq!((status.phase, status.checkpoint.0, status.committed_revision), (Phase::Cancelled, 1, Some(revision + 1)));
+        drop(current);
         let reopened = PersistentStore::open(directory.path()).unwrap();
         let evidence = execution(&reopened, &owner.ticket);
         assert_eq!((evidence.dispatch_attempts, evidence.cancel, evidence.terminal),
@@ -9635,7 +9580,7 @@ fn output_records_survive_a_choice_refresh_and_stop_without_reopening_retry() {
         Some((&first, "A!")), &[], &[]).unwrap() else { panic!("missing refresh") };
     assert!(refresh.receipt_revision > first.receipt_revision);
     assert_eq!(store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User }).unwrap().phase, Phase::Cancelled);
-    drop(store);
+    drop((snapshot, store));
     let reopened = PersistentStore::open(directory.path()).unwrap();
     let character = reopened.read_character("character", None).unwrap().unwrap().value;
     assert_eq!(character["desc"], "First");
@@ -9707,7 +9652,7 @@ fn check_output_records(switch_persona: bool) {
     assert_eq!(store.revision().unwrap(), revision + 1);
     store.generation_checkpoint(&owner, &checkpoint(3, "Updated reply")).unwrap();
     assert_eq!(store.generation_settle_owned(&owner, normal(3, "Updated reply")).unwrap().phase, Phase::Completed);
-    drop(store);
+    drop((snapshot, store));
     let reopened = PersistentStore::open(directory.path()).unwrap();
     let root = reopened.read_root(None).unwrap().value;
     assert_eq!(root["personas"][0]["personaPrompt"], if switch_persona { "Original persona" } else { "Reply persona" });
@@ -9767,6 +9712,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
         assert_eq!(store.revision().unwrap(), revision + 2);
         assert_eq!(store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap(), status);
         assert_eq!(store.generation_settle_owned(&owner, normal(1, "Visible reply.")).unwrap().phase, Phase::Completed);
+        drop(snapshot);
         let reopened = PersistentStore::open(directory.path()).unwrap();
         assert_eq!(reopened.revision().unwrap(), revision + 2);
         assert_eq!(effects_conversation(&reopened)["scriptstate"],

@@ -1265,7 +1265,7 @@ pub(crate) struct PersistentStore {
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
     history_facts: Arc<generation::history_facts::Cache>,
-    pub(crate) history_paging: Option<generation::HistoryPaging>,
+    pub(crate) history_paging: generation::HistoryPaging,
     connection: Connection,
     repository_root: PathBuf,
     database_path: PathBuf,

@@ -5,9 +5,9 @@ use super::reply_edits::{begin_reroll, case_harness, resends, tape};
 use crate::native_generation::{cbs::PluginCapture, host_port::{HostExchange, HostPort}, inputs::{HistoryWindowRequest, SendMode},
     interaction::tests::assign, operation::FollowUp};
 use crate::native_media::SendMedia;
-use crate::persistent_store::generation::{RowReads, ROW_READS};
+use crate::persistent_store::generation::ROW_READS;
 use futures::{FutureExt, StreamExt};
-use std::{panic::AssertUnwindSafe, time::Duration};
+use std::{panic::AssertUnwindSafe, path::PathBuf, time::Duration};
 
 /// Messages of the user and the character in turn. The user has the last one of an odd number.
 fn chat(count: usize, change: impl FnOnce(&mut Vec<Value>)) -> Value {
@@ -100,8 +100,11 @@ fn between_segments(other: &Value, begun: &Arc<AtomicUsize>) -> Vec<Option<Fault
 
 /// From here on the store cannot read the message at `index`.
 fn refuse(store: &PersistentStore, index: &Value) {
-    let database = store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
-    ROW_READS.lock().unwrap().insert(database, RowReads { refused: index.as_u64().map(|index| index as usize), ..Default::default() });
+    ROW_READS.lock().unwrap().entry(database(store)).or_default().refused = index.as_u64().map(|index| index as usize);
+}
+
+fn database(store: &PersistentStore) -> PathBuf {
+    store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)
 }
 
 /// Awaits one half of a send. The page answers its calls, and `other` acts once at its moment: when a script waits, when the
@@ -179,10 +182,9 @@ async fn send(case: &Value, paged: bool) -> Value {
     }
     harness.intent.history_window = case["window"].as_f64().map(|multiplier| HistoryWindowRequest { multiplier });
     // Neither way depends on how the product reads a chat of this size.
-    if paged { harness.page_history(); } else {
-        harness.store.history_paging = None;
-        harness.access.store.lock().unwrap().history_paging = None;
-    }
+    if paged { harness.page_history(); } else { harness.hold_history(); }
+    // A limit can leave no message to page, and the last message is always there.
+    let pages = paged && !case["window"].is_f64() && harness.messages().len() > 1;
     let shown = Arc::new(Mutex::new(Vec::new()));
     let mut page = Beside { consumer: uuid::Uuid::new_v4(), port: case["within"].is_string().then(Default::default), release, met: false, shown: shown.clone() };
     let show = |kind: &'static str| { let shown = shown.clone(); move |text: String| shown.lock().unwrap().push(format!("{kind}: {text}")) };
@@ -197,7 +199,7 @@ async fn send(case: &Value, paged: bool) -> Value {
         Ok(if key == "photo" { SendMedia::Stored { kind: "image".into(), mime: "image/png".into(), bytes: b"synthetic".to_vec(), width: Some(1), height: Some(1) } }
             else { SendMedia::Missing })
     }));
-    if case["refuses"].is_u64() { refuse(&harness.store, &case["refuses"]); }
+    refuse(&harness.store, &case["refuses"]);
     let readers = harness.store.active_revision_readers();
     let (mut ended, mut parent, mut lost) = (Vec::new(), None::<Ticket>, case["lost"].as_u64());
     let begun = Arc::<AtomicUsize>::default();
@@ -208,10 +210,6 @@ async fn send(case: &Value, paged: bool) -> Value {
             Err(error) => { ended.push(format!("refused: {error:?}")); break; }
         };
         harness.store.generation_bind_reroll(&ticket, "live").unwrap();
-        let records: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-        let reads = &records["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["lua_history"];
-        // An empty chat and a window over the whole chat are read at once.
-        assert!((*reads == true) == paged || case["window"].is_f64() || harness.messages().is_empty(), "the way the chat is read");
         if case["other"]["at"] == "preparation" { harness.faults(between_segments(&case["other"], &begun)); }
         let task = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None,
             page.port.clone()));
@@ -255,6 +253,8 @@ async fn send(case: &Value, paged: bool) -> Value {
         } else if resends(&harness, &ticket) { parent = None; } else { break; }
     }
     assert_eq!(harness.store.active_revision_readers(), readers, "a reader stays open after the send");
+    let read = ROW_READS.lock().unwrap().remove(&database(&harness.store)).unwrap().read;
+    assert!(if paged { !pages || !read.is_empty() } else { read.is_empty() }, "the way the chat is read");
     if case["other"]["segment"].as_u64().is_some_and(|segment| begun.load(std::sync::atomic::Ordering::SeqCst) as u64 > segment) {
         for edit in case["other"]["edits"].as_array().unwrap() {
             assert!(harness.messages().iter().any(|row| row["data"] == edit[2]), "the edit of another writer is lost");

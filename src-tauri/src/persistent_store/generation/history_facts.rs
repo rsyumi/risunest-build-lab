@@ -257,16 +257,6 @@ impl Snapshot {
         MemoIndex { snapshot: self.clone(), rows, enabled, greeting }
     }
 
-    pub(super) fn can_defer(&self, end: usize) -> bool {
-        let mut start = 0;
-        while start < end {
-            let Some(span) = self.span(start..end) else { return false };
-            if !span.parse_identity { return false; }
-            start = span.end;
-        }
-        true
-    }
-
     pub(super) fn memos(&self, check_boundary: bool) -> Option<HistoryWindowMemos> {
         let mut memos = HistoryWindowMemos::default();
         let mut ids = HashSet::new();

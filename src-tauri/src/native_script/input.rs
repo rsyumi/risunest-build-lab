@@ -20,7 +20,7 @@ use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
-use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
+use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
@@ -588,7 +588,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let mut read = |snapshot: &mut PreparationSnapshot, counter| {
         // Memory `none` keeps at least one row and extends to no summary.
         let selector = Selector::new(total, token_budget(max_context, multiplier), 1.0);
-        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, WindowUse::Explicit, max_bytes)
+        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, max_bytes)
     };
     // The window is an estimate of what the send reads, so a model whose tokens cannot be counted takes a general count.
     let general = || GenerationCounter::Tiktoken(Encoding::O200kBase);
@@ -596,11 +596,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let mut result = read(&mut snapshot, counter);
     if matches!(result, Err(GenerationError::Preparation(_))) { result = read(&mut snapshot, general()); }
     match result {
-        Ok(()) => {
-            if snapshot.history.lua_history.is_none() {
-                store.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, true)?;
-            }
-        }
+        Ok(()) => {}
         Err(GenerationError::Store(error)) if past_history_limit(&error) => return Err(ReadError::Reply(
             if request.runs_trigger() { InputReply::Interactive { name: Cow::Borrowed("history-limit") } } else { failed("history-limit") })),
         Err(GenerationError::Store(error)) => return Err(error.into()),

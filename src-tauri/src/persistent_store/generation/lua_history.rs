@@ -91,21 +91,12 @@ impl PersistentStore {
     #[cfg(test)]
     pub(crate) fn active_revision_readers(&self) -> usize { self.active_readers.active_count() }
 
-    /// Transfer the transaction after the last suffix read. Reopening it could race a commit on another connection.
-    pub(super) fn take_lua_history_source(&mut self, character_id: &str, conversation_id: &str, lease: &str, end: usize)
-        -> StoreResult<LuaHistorySource> {
-        #[cfg(test)]
-        super::BEFORE_LUA_HISTORY.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-        let reader = self.revision_leases.remove(lease).ok_or(super::StoreError::SnapshotReleased)?;
-        Ok(LuaHistorySource::capture(reader, None, character_id, conversation_id, end, None))
-    }
-
     /// A recent resident tail is optional. An oversized last body must not prevent a small indexed read.
     pub(crate) fn generation_bounded_tail(&self, character_id: &str, conversation_id: &str, lease: &str, total: usize,
         max_bytes: usize) -> StoreResult<(usize, Vec<Value>)> {
         let (db, target) = self.read_view(lease)?;
         let mut rows = Vec::new();
-        let mut remaining = self.history_paging.map_or(PAGE_BYTES, |paging| paging.tail).min(max_bytes);
+        let mut remaining = self.history_paging.tail.min(max_bytes);
         let start = total.saturating_sub(PAGE_ROWS);
         let end = i64::try_from(total).map_err(|_| invalid("history-gap"))?;
         query::visit_messages(db, &target.generation, character_id, conversation_id, start as i64..end, true, |position, text| {
@@ -652,9 +643,14 @@ mod tests {
             let (dir, mut store, intent) = stored(&database(&json!({ "messages": rows })));
             let target = intent.target;
             let lease = store.acquire_revision(target.expected_revision).unwrap().lease;
-            let source = store.take_lua_history_source(&target.character_id, &target.conversation_id, &lease, rows.len()).unwrap();
+            let source = Self::taken(&mut store, &target.character_id, &target.conversation_id, &lease, rows.len());
             store.release_revision(&lease).unwrap();
             (dir, source)
+        }
+
+        /// The messages before `end` at `lease`.
+        pub(crate) fn taken(store: &mut PersistentStore, character_id: &str, conversation_id: &str, lease: &str, end: usize) -> Self {
+            Self::capture(store.revision_leases.remove(lease).unwrap(), None, character_id, conversation_id, end, None)
         }
     }
 
@@ -675,7 +671,7 @@ mod tests {
         let (start, tail) = store.generation_bounded_tail(&target.character_id, &target.conversation_id, &lease, 1, 512).unwrap();
         assert_eq!(start, 1);
         assert!(tail.is_empty());
-        let source = store.take_lua_history_source(&target.character_id, &target.conversation_id, &lease, start).unwrap();
+        let source = LuaHistorySource::taken(&mut store, &target.character_id, &target.conversation_id, &lease, start);
         let b = budget();
         let original = source.source(&tail, &b).unwrap();
         let small = Budget::new(risunest_ir::Limits { max_owned_bytes: 2048, max_json_bytes: 512,
@@ -778,7 +774,7 @@ mod tests {
         let (_dir, mut store, intent) = stored(&database(&json!({ "messages": messages })));
         let target = intent.target;
         let lease = store.acquire_revision(target.expected_revision).unwrap().lease;
-        let source = store.take_lua_history_source(&target.character_id, &target.conversation_id, &lease, 2).unwrap();
+        let source = LuaHistorySource::taken(&mut store, &target.character_id, &target.conversation_id, &lease, 2);
         let listener = source.clone();
         let b = budget();
         let frozen = source.source(&[], &b).unwrap();

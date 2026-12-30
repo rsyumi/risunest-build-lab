@@ -299,43 +299,6 @@ fn called_sources<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a
     lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text))
 }
 
-/// Only the read APIs can address rows outside the prompt window. Keep scripts that can mutate
-/// indexes or evaluate arbitrary code on the complete history path.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum HistoryAccess { None, Read, Indirect, Complete }
-
-pub(super) fn history_access<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text], interaction: bool) -> HistoryAccess {
-    static READ: OnceLock<Vec<&'static str>> = OnceLock::new();
-    static COMPLETE: OnceLock<Vec<&'static str>> = OnceLock::new();
-    if !has_lua(character) && modules.is_empty() { return HistoryAccess::None; }
-    let reads = READ.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
-        "getCharacterLastMessage", "getUserLastMessage"]));
-    let complete = COMPLETE.get_or_init(|| reaching(&["setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
-    // These calls do not request the prefix on their own, but can use the full conversation
-    // indirectly when combined with a reader.
-    static INDIRECT: OnceLock<Vec<&'static str>> = OnceLock::new();
-    let indirect = INDIRECT.get_or_init(|| reaching(&["addChat", "cbs", "loadLoreBooksMain", "getPersonaDescription",
-        "LLMMain", "axLLMMain", "simpleLLM"]));
-    // getLoreBooks expands the matched entries' CBS. Only sends already scan records for message references.
-    static LORE: OnceLock<Vec<&'static str>> = OnceLock::new();
-    let lore = LORE.get_or_init(|| reaching(&["getLoreBooksMain"]));
-    let (mut reader, mut other) = (false, false);
-    for code in called_sources(character, modules, targets) {
-        if is_dynamic(&code) { return HistoryAccess::Complete; }
-        for (_, name) in code_identifiers(&code) {
-            if complete.contains(&name) { return HistoryAccess::Complete; }
-            reader |= reads.contains(&name);
-            other |= indirect.contains(&name) || interaction && lore.contains(&name);
-        }
-    }
-    match (reader, other) {
-        (true, true) => HistoryAccess::Complete,
-        (true, false) => HistoryAccess::Read,
-        (false, true) => HistoryAccess::Indirect,
-        _ => HistoryAccess::None,
-    }
-}
-
 /// The record fields the scripts that run after the reply can write.
 pub(super) fn output_record_writes<'a>(character: &'a Value, modules: ModuleLua<'a>) -> Vec<&'static str> {
     named_record_writes(reply_sources(character, modules))

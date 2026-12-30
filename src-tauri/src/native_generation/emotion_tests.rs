@@ -202,7 +202,7 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         let readers = || with_store(harness.state(), |store| Ok(store.active_revision_readers())).unwrap();
         let idle = readers();
         if outcome == "stop" {
-            let paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+            let paging = crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 };
             with_store_mut(harness.state(), |store| { store.history_paging = paging; Ok(()) }).unwrap();
         }
         let before = harness.messages();

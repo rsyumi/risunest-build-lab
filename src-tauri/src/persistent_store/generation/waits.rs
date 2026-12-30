@@ -147,7 +147,7 @@ impl PersistentStore {
                         history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
                             lease, start..end, true, MAX_HISTORY_BYTES)?;
                     } else if *paged || query::message_bytes(store.read_view(lease)?.0, &target.library_identity, &target.character_id,
-                        &target.conversation_id, 0..read.count)? > store.history_paging.map_or(COMPLETE_HISTORY_BYTES, |paging| paging.complete) {
+                        &target.conversation_id, 0..read.count)? > store.history_paging.complete {
                         let (start, rows) = store.generation_tail(&target.character_id, &target.conversation_id, lease, end, MAX_HISTORY_BYTES)?;
                         history.window = Some(StoredWindow { start, ended_at_all_before: false });
                         history.messages = rows;

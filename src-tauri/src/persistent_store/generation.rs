@@ -10,7 +10,7 @@ use crate::native_generation::preparation_effects::{selected_persona_id, settled
 use follow::{reroll_read, Joined, RerollRows, StreamPlace};
 use merge::MessageEdits;
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, names_stored_rows, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -805,9 +805,6 @@ struct Preparation {
     reroll_document: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<StoredWindow>,
-    // Reopen the prefix on the same revision as each new suffix, never across the network wait.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    lua_history: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hypa_v3_window: Option<HypaV3WindowRecord>,
     // Before dispatch, streaming covers all possible targets. Their individual choices use the original preference.
@@ -2407,7 +2404,7 @@ impl PersistentStore {
                 || output[0]["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())) != record.output_hash { return Ok(unavailable(U::HistoryChanged)); }
         }
         // A send that read its history in pages compares it in pages.
-        let step = if self.history_paging.is_some() && window.is_none() { MAX_PROJECTION_ROWS } else { loaded_rows.max(1) };
+        let step = if window.is_none() { MAX_PROJECTION_ROWS } else { loaded_rows.max(1) };
         let (mut known, mut assigned) = (BTreeSet::new(), BTreeSet::from([record.message_id.clone()]));
         let (mut assignments, mut vacant) = (Vec::new(), Vec::new());
         let mut witnesses = suffix_witnesses().peekable();
@@ -2606,13 +2603,9 @@ impl PersistentStore {
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(),
             mode: preparation.mode, host: preparation.host.clone(), history_window: None };
         self.generation_history_on_lease(&record.target, |store, lease| {
-            let paging = store.history_paging;
-            let read = if paging.is_some() { HistoryRead::Metadata } else { HistoryRead::Complete };
-            let (mut snapshot, fence) = store.generation_preparation_with_fence(&intent, lease, read, MAX_HISTORY_BYTES)?;
-            if let Some(paging) = paging {
-                store.generation_paged_history(&mut snapshot, &record.target, HistoryRead::Complete, &fence, paging, MAX_HISTORY_BYTES, lease)
-                    .map_err(|error| match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("stale-target") })?;
-            }
+            let (mut snapshot, fence) = store.generation_preparation_with_fence(&intent, lease, HistoryRead::Metadata, MAX_HISTORY_BYTES)?;
+            store.generation_paged_history(&mut snapshot, &record.target, HistoryRead::Complete, &fence, MAX_HISTORY_BYTES, lease)
+                .map_err(|error| match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("stale-target") })?;
             Ok(snapshot)
         }).map_err(|error| history_error(error.into()))
     }
@@ -2753,7 +2746,7 @@ impl PersistentStore {
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, tail_id, reroll_rows: None, reroll_attempt, untracked_reroll,
             continues_added: continues_added == Some(true),
-            window: snapshot.history.window.filter(|_| !snapshot.history.paged_default()), lua_history: snapshot.history.lua_history.is_some(),
+            window: snapshot.history.window.filter(|_| !snapshot.history.paged_default()),
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -3114,16 +3107,16 @@ impl PersistentStore {
                     .is_some_and(|receipt| receipt.source_sequence == record.checkpoint && !receipt.empty_choices()) {
                 HistoryRead::AfterReply(record)
             } else { HistoryRead::recorded(record) };
-            let paging = self.history_paging.filter(|_| preparation.window.is_none());
+            let paged = preparation.window.is_none();
             // A new card rule can require the recorded window. Check the card on the same lease as its rows.
-            let initial = if history_for_card.is_some() || paging.is_some() { HistoryRead::Metadata } else { history };
+            let initial = if history_for_card.is_some() || paged { HistoryRead::Metadata } else { history };
             let (root, preset) = if preparation.ready { self.generation_response_records(&intent, followed, &lease)? }
                 else { self.generation_bound_provider_records(&intent, &lease)? };
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
                 RECORDED_HISTORY_BYTES, root, preset)?;
             let reads = fence == record.fence && history_for_card.is_none_or(|needs_history| needs_history(&snapshot.history.character));
-            if reads && history_for_card.is_some() && paging.is_none() {
-                let whole = names_stored_rows(text_records(&snapshot));
+            if reads && history_for_card.is_some() && !paged {
+                let whole = self.lists_stored_rows(&snapshot);
                 snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence, whole,
                     RECORDED_HISTORY_BYTES, &lease)?;
                 snapshot.history.window = history.window();
@@ -3172,21 +3165,11 @@ impl PersistentStore {
             let record_units = reserved.iter().map(|key| record_unit(key, &record.target).ok_or_else(|| invalid("record-unit")))
                 .collect::<StoreResult<_>>()?;
             snapshot.record_units = Some(record_units);
-            if self.history_paging.is_some() {
-                if reads && preparation.window.is_some() {
-                    self.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, &lease, true)?;
-                }
-            } else if preparation.lua_history && snapshot.history.offset() > 0 && fence == record.fence {
-                if !preparation.ready && !crate::native_generation::prepare::older_rows(&snapshot, snapshot.history.total(), true)
-                    .is_ok_and(|rows| rows.start >= snapshot.history.offset()) {
-                    return Err(invalid("stale-target"));
-                }
-                snapshot.history.lua_history = Some(self.take_lua_history_source(&intent.target.character_id,
-                    &intent.target.conversation_id, &lease, snapshot.history.offset())?);
-            }
-            if let Some(paging) = paging.filter(|_| reads) {
-                self.generation_paged_history(&mut snapshot, &intent.target, history, &fence, paging, RECORDED_HISTORY_BYTES, &lease)
+            if reads && paged {
+                self.generation_paged_history(&mut snapshot, &intent.target, history, &fence, RECORDED_HISTORY_BYTES, &lease)
                     .map_err(|error| match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("stale-target") })?;
+            } else if reads {
+                self.generation_attach_history(&mut snapshot.history, &intent.target.character_id, &intent.target.conversation_id, &lease, true)?;
             }
             Ok((snapshot, fence))
         })();
