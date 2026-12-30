@@ -1,8 +1,8 @@
 //! A stage's view of stored messages. Positions are absolute, including any hidden prefix.
 
 use crate::edits::{edit_message, role_text, window_at_index, window_slice, window_splice_index};
-use crate::root::{copy, copy_at};
-use risunest_ir::history::{HistoryMask, HistoryRef, HistorySource, HistorySpan, Projection};
+use crate::root::copy;
+use risunest_ir::history::{HistoryRef, HistorySource, HistorySpan, Projection};
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
 use std::fmt;
@@ -11,33 +11,10 @@ use std::sync::Arc;
 
 fn invalid() -> StageError { StageError::Invalid("history-range".into()) }
 
-fn mask(omit: &mut HistoryMask, name: &Text) {
-    if name.equals_ascii(b"data") { omit.data = true; }
-    if name.equals_ascii(b"role") { omit.role = true; }
-    if name.equals_ascii(b"chatId") { omit.chat_id = true; }
-}
-
-fn property(omit: HistoryMask, name: &Text, value: &Value, b: &Budget) -> Result<Value, StageError> {
-    if (omit.data && name.equals_ascii(b"data")) || (omit.role && name.equals_ascii(b"role"))
-        || (omit.chat_id && name.equals_ascii(b"chatId")) {
-        Ok(Value::Undefined)
-    } else { copy_at(value, 1, b) }
-}
-
-fn masked(row: &Value, omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
-    let Some(fields) = row.object().filter(|_| omit != HistoryMask::default()) else { return copy(row, b) };
-    b.work(1)?;
-    let mut values = OwnedVec::new(b)?;
-    for (key, value) in fields {
-        values.push((key.copy(b)?, property(omit, key, value, b)?))?;
-    }
-    Ok(Value::Object(values))
-}
-
-fn project(row: &Value, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
+fn project(row: &Value, projection: Projection, b: &Budget) -> Result<Value, StageError> {
     match projection {
         Projection::Field(name) => copy(row.get(name.as_bytes(), b)?.unwrap_or(&Value::Undefined), b),
-        _ => masked(row, omit, b),
+        _ => copy(row, b),
     }
 }
 
@@ -59,10 +36,7 @@ impl HistorySource for Stored {
     fn floor(&self) -> usize { self.floor }
     fn len(&self) -> usize { self.floor + self.messages.stored_list().len() }
     fn read(&self, index: usize, projection: Projection, b: &Budget) -> Result<Value, StageError> {
-        self.read_masked(index, projection, HistoryMask::default(), b)
-    }
-    fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
-        project(self.at(index)?, projection, omit, b)
+        project(self.at(index)?, projection, b)
     }
     fn is_record(&self, index: usize, b: &Budget) -> Result<bool, StageError> {
         b.work(1)?;
@@ -192,15 +166,10 @@ impl History {
     }
 
     pub fn row(&self, index: usize, projection: Projection, b: &Budget) -> Result<Value, StageError> {
-        self.projected(index, projection, HistoryMask::default(), b)
-    }
-
-    fn projected(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
         b.work(1)?;
         match self.at(index).ok_or_else(invalid)? {
-            Piece::Original(range) if omit != HistoryMask::default() => self.source.read_masked(range.start, projection, omit, b),
             Piece::Original(range) => self.source.read(range.start, projection, b),
-            Piece::Inserted(row) => project(row, projection, omit, b),
+            Piece::Inserted(row) => project(row, projection, b),
             Piece::Changed { origin, fields } => {
                 if let Projection::Field(name) = projection {
                     return match fields.get(name.as_bytes(), b)? {
@@ -208,11 +177,9 @@ impl History {
                         None => self.source.read(origin, projection, b),
                     };
                 }
-                let mut inherited = omit;
-                for (name, _) in fields.stored_fields() { mask(&mut inherited, name); }
-                let mut row = self.source.read_masked(origin, projection, inherited, b)?;
+                let mut row = self.source.read(origin, projection, b)?;
                 for (name, value) in fields.stored_fields() {
-                    row.define(name.copy(b)?, property(omit, name, value, b)?, b)?;
+                    row.define(name.copy(b)?, copy(value, b)?, b)?;
                 }
                 Ok(row)
             }
@@ -242,9 +209,6 @@ impl HistorySource for History {
     fn floor(&self) -> usize { self.floor() }
     fn read(&self, index: usize, projection: Projection, b: &Budget) -> Result<Value, StageError> {
         self.row(index, projection, b)
-    }
-    fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Value, StageError> {
-        self.projected(index, projection, omit, b)
     }
     fn span(&self, range: Range<usize>, b: &Budget) -> Result<HistorySpan, StageError> { self.span(range, b) }
     fn is_record(&self, index: usize, b: &Budget) -> Result<bool, StageError> {
@@ -309,9 +273,8 @@ impl History {
 
     fn keep(&mut self, ranges: &[Range<usize>], b: &Budget) -> Result<(), StageError> {
         let mut end = self.floor();
-        let mut next = OwnedVec::<Run>::new(b)?;
-        let base = Run { end: self.base_count(), part: Part::Original(self.floor()..self.base_count()) };
-        let runs = self.runs.as_ref().map_or(std::slice::from_ref(&base), |runs| runs.as_slice());
+        let mut next = OwnedVec::new(b)?;
+        let runs = self.runs_mut(b)?.as_slice();
         for range in ranges {
             let start = runs.partition_point(|run| run.end <= range.start);
             for run in &runs[start..] {
@@ -319,17 +282,7 @@ impl History {
                 let clip = run.start().max(range.start)..run.end.min(range.end);
                 if clip.is_empty() { break; }
                 end += clip.len();
-                let part = run.slice(clip);
-                if let (Some(last), Part::Original(range)) = (next.as_mut_slice().last_mut(), &part) {
-                    if let Part::Original(old) = &mut last.part {
-                        if old.end == range.start {
-                            old.end = range.end;
-                            last.end = end;
-                            continue;
-                        }
-                    }
-                }
-                next.push(Run { end, part })?;
+                next.push(Run { end, part: run.slice(clip) })?;
             }
         }
         self.runs = Some(Arc::new(next));
@@ -341,15 +294,12 @@ impl History {
         let Some(at) = window_at_index(index, self.floor(), self.len() - self.floor()) else { return Ok(()) };
         let at = self.floor() + at;
         if !self.is_record(at, b)? { return Ok(()); }
-        let key = Text::from_str(key, b)?;
-        let mut omit = HistoryMask::default();
-        mask(&mut omit, &key);
         let (origin, mut fields) = match self.at(at).ok_or_else(invalid)? {
             Piece::Original(range) => (Some(range.start), Value::Object(OwnedVec::new(b)?)),
-            Piece::Changed { origin, fields } => (Some(origin), masked(fields, omit, b)?),
-            Piece::Inserted(row) => (None, masked(row, omit, b)?),
+            Piece::Changed { origin, fields } => (Some(origin), copy(fields, b)?),
+            Piece::Inserted(row) => (None, copy(row, b)?),
         };
-        fields.define(key, value()?, b)?;
+        fields.define(Text::from_str(key, b)?, value()?, b)?;
         self.put(at, Part::row(origin, fields, b)?, false, b)
     }
 
@@ -470,20 +420,9 @@ mod tests {
         assert!(matches!(history.row(0, Projection::Field("data"), small).unwrap(), Value::Undefined));
         assert!(matches!(snapshot.read(1, Projection::Field("data"), b).unwrap(), Value::Text(v) if v.equals_ascii(b"a long stored message")));
         assert!(matches!(history.row(0, Projection::Field("role"), small).unwrap(), Value::Text(v) if v.equals_ascii(b"user")));
-        let edited = history.row(0, Projection::Full, small).unwrap();
-        assert!(matches!(edited.get(b"extra", small).unwrap(), Some(Value::Number(42.0))));
-        assert!(matches!(edited.get(b"data", small).unwrap(), Some(Value::Undefined)));
-        let mut nested = History::new(snapshot);
-        nested.apply(&MessageEdit::SetData { index: 1.0, data: Value::Number(1.0) }, small).unwrap();
-        let row = nested.row(1, Projection::Prompt, small).unwrap();
-        assert_eq!(stringify(&row, b).unwrap().unwrap().as_unicode(), Some(r#"{"role":"user","data":1,"extra":42}"#));
+        assert!(matches!(history.row(0, Projection::Full, b).unwrap().get(b"extra", b).unwrap(), Some(Value::Number(42.0))));
         assert_eq!(history.origin(2), Some(3));
         assert_eq!(history.span(1..3, small).unwrap().last_reset, Some(1));
-        history.apply(&MessageEdit::Insert { index: 2.0, role: MessageRole::User, chat_id: Text::from_str("i", b).unwrap(),
-            data: Value::Text(Text::from_str("long inserted body", b).unwrap()) }, b).unwrap();
-        history.apply(&MessageEdit::SetData { index: 2.0, data: Value::Null }, small).unwrap();
-        assert!(matches!(history.row(2, Projection::Field("data"), small).unwrap(), Value::Null));
-        history.apply(&MessageEdit::Remove { index: 2.0 }, small).unwrap();
         let mut changes = history.changes();
         assert!(matches!(changes.next(), Some(Piece::Changed { origin: 1, fields }) if fields.stored_fields().len() == 2));
         assert!(matches!(changes.next(), Some(Piece::Original(range)) if range == (2..4)));

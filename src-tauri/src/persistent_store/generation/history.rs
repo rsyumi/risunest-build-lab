@@ -2,13 +2,7 @@
 
 use super::*;
 use super::partial_rows::{is_partial, read_row, read_size, row_size};
-use crate::asset_lists::SendAssets;
 use crate::native_generation::{prepare::{cbs_stored_rows, older_rows}, root_defaults};
-
-pub(crate) struct GenerationRoot {
-    pub root: Value,
-    pub assets: SendAssets,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowUse { Explicit, Input, Prompt }
@@ -104,24 +98,7 @@ impl PersistentStore {
     }
 
     pub(super) fn generation_read_history(&mut self, target: &Target, history: HistoryRead<'_>, max_bytes: usize) -> StoreResult<(StoredHistory, Fence)> {
-        self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, &[], max_bytes, lease, None))
-    }
-
-    /// Transfer the exact read transaction only after the last query against this lease.
-    pub(crate) fn generation_attach_history(&mut self, history: &mut StoredHistory, character_id: &str, conversation_id: &str,
-        lease: &str, explicit: bool) -> StoreResult<()> {
-        if history.lua_history.is_some() { return Err(invalid("shared-history")); }
-        if (explicit || history.window.is_none()) && !history.messages.iter().any(is_partial) { return Ok(()); }
-        if self.read_view(lease)?.1.revision != history.revision { return Err(invalid("stale-target")); }
-        let start = history.offset();
-        let source = if explicit {
-            let reader = self.revision_leases.remove(lease).ok_or(StoreError::SnapshotReleased)?;
-            LuaHistorySource::capture(reader, character_id, conversation_id, start, true)
-        } else {
-            self.take_lua_history_source(character_id, conversation_id, lease, start)?
-        };
-        history.lua_history = Some(source);
-        Ok(())
+        self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, &[], max_bytes, lease))
     }
 
     pub(super) fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> {
@@ -259,14 +236,11 @@ impl PersistentStore {
             messages: Vec::new(), window: None }, fence))
     }
 
-    fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, settings: &[&Value], max_bytes: usize, lease: &str, assets: Option<&mut SendAssets>)
+    fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, settings: &[&Value], max_bytes: usize, lease: &str)
         -> StoreResult<(StoredHistory, Fence)> {
         let (db, read) = self.read_view(lease)?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
-        let mut character = match assets {
-            Some(assets) => self.generation_character(&target.character_id, lease, assets)?,
-            None => self.read_character(&target.character_id, Some(lease))?.map(|card| card.value),
-        }.ok_or_else(|| invalid("missing-character"))?;
+        let mut character = self.read_character(&target.character_id, Some(lease))?.ok_or_else(|| invalid("missing-character"))?.value;
         if character.get("type").and_then(Value::as_str) != Some("character") { return Err(invalid("unsupported-character")); }
         let mut metadata = self.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
             .ok_or_else(|| invalid("missing-conversation"))?.value;
@@ -329,7 +303,7 @@ impl PersistentStore {
     }
 
     fn generation_on_reservation_lease<T, E: From<StoreError>>(&mut self, intent: &OllamaIntent,
-        read: impl FnOnce(&mut Self, &str, GenerationRoot, Value) -> Result<T, E>,
+        read: impl FnOnce(&mut Self, &str, Value, Value) -> Result<T, E>,
     ) -> Result<T, E> {
         let target = &intent.target;
         if target.character_id.is_empty() || target.conversation_id.is_empty() || target.character_id.len() > 512 || target.conversation_id.len() > 512 {
@@ -367,7 +341,7 @@ impl PersistentStore {
             return Err(invalid("history-window-multiplier").into());
         }
         self.generation_on_reservation_lease(intent, |store, lease, root, preset| {
-            precheck_provider(&root.root, &preset, intent.mode, intent.host.as_ref())?;
+            precheck_provider(&root, &preset, intent.mode, intent.host.as_ref())?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let whole = names_stored_rows(text_records(&snapshot));
@@ -577,7 +551,7 @@ impl PersistentStore {
         self.generation_preparation_with_fence(intent, lease, HistoryRead::Complete, MAX_HISTORY_BYTES).map(|(snapshot, _)| snapshot)
     }
 
-    pub(super) fn generation_bound_provider_records(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<(GenerationRoot, Value)> {
+    pub(super) fn generation_bound_provider_records(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<(Value, Value)> {
         let root = self.generation_root_for_intent(intent, lease)?;
         let preset = self.read_preset(&intent.effective_preset_id, Some(lease))?
             .ok_or_else(|| invalid("missing-preset"))?.value;
@@ -586,9 +560,9 @@ impl PersistentStore {
 
     // A reply is processed with the settings of its moment, as on the page. A send that used the GUI selection follows
     // it, and a deleted preset leaves the selected one, so no settings change can drop the reply.
-    pub(super) fn generation_response_records(&self, intent: &OllamaIntent, followed: Option<&str>, lease: &str) -> StoreResult<(GenerationRoot, Value)> {
+    pub(super) fn generation_response_records(&self, intent: &OllamaIntent, followed: Option<&str>, lease: &str) -> StoreResult<(Value, Value)> {
         let root = self.generation_root_for_intent(intent, lease)?;
-        let selected = self.generation_selected_preset_at_lease(&root.root, lease)?;
+        let selected = self.generation_selected_preset_at_lease(&root, lease)?;
         let live = followed.and(selected.as_deref()).filter(|id| Some(*id) != followed);
         for id in [live, Some(intent.effective_preset_id.as_str()), selected.as_deref()].into_iter().flatten() {
             if let Some(preset) = self.read_preset(id, Some(lease))? { return Ok((root, preset.value)); }
@@ -602,46 +576,31 @@ impl PersistentStore {
     }
 
     pub(super) fn generation_preparation_with_records(&self, intent: &OllamaIntent, lease: &str, history: HistoryRead<'_>, max_bytes: usize,
-        records: GenerationRoot, preset: Value) -> StoreResult<(PreparationSnapshot, Fence)>
+        root: Value, preset: Value) -> StoreResult<(PreparationSnapshot, Fence)>
     {
-        let GenerationRoot { root, mut assets } = records;
-        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, &[&root, &preset], max_bytes, lease, Some(&mut assets))?;
+        let (history, fence) = self.generation_snapshot_at_lease(&intent.target, history, &[&root, &preset], max_bytes, lease)?;
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
-        Ok((PreparationSnapshot { assets, history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
+        Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None, record_units: None }, fence))
     }
 
-    fn generation_root_for_intent(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<GenerationRoot> {
+    fn generation_root_for_intent(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<Value> {
         self.generation_root_at_lease(intent.host.as_ref().is_none_or(|host| host.plugins.is_none()), lease)
     }
 
     /// The root for a preparation, with the defaults a load gives it. Prompts, scripts and providers read most of its
     /// settings by name, so only the stored plugins with their code are left out, unless no page reported its own.
-    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<GenerationRoot> {
+    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
         let (db, read) = self.read_view(lease)?;
         let fields = super::root_store::read_fields(db, &read.generation)?;
-        let mut assets = SendAssets::default();
         // A root kept as one text has no field rows.
-        let mut root = if fields.is_empty() { self.read_root(Some(lease))?.value } else {
-            let mut projected = Vec::new();
-            let mut names = Vec::new();
-            for field in &fields {
-                let name = field.name.as_str();
-                if name == "account" || (!plugins && name == "plugins") { continue; }
-                if matches!(name, "modules" | "personas") {
-                    if let Some(value) = self.generation_collection(db, &read.generation, name, &mut assets)? {
-                        projected.push((names.len() + projected.len(), name, value));
-                        continue;
-                    }
-                }
-                names.push(name);
-            }
-            let mut root = super::query::read_root_fields(db, &read.generation, &names)?;
-            for (index, name, value) in projected { root.shift_insert(index, name.to_owned(), value); }
-            Value::Object(root)
+        let mut root = if plugins || fields.is_empty() { self.read_root(Some(lease))?.value } else {
+            // `read_root` never returns `account` either.
+            let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
+            Value::Object(super::query::read_root_fields(db, &read.generation, &names)?)
         };
         if let Some(root) = root.as_object_mut() { root_defaults::fill(root); }
-        Ok(GenerationRoot { root, assets })
+        Ok(root)
     }
 
     pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {

@@ -41,7 +41,7 @@ pub(crate) enum ViewRecords {
     /// The records a script started with, and the chat variables where another stage has written some since.
     Script { records: Arc<ConversationSnapshot>, variables: Option<Value> },
     /// The records of a reply that is still being processed.
-    Reply { character: Value, conversation: Value, history_source: Option<risunest_ir::history::HistoryRef> },
+    Reply { character: Value, conversation: Value },
 }
 
 /// The writes TypeScript stores before the request of a script or a trigger. Its message edits follow at the end.
@@ -54,9 +54,7 @@ impl ViewRecords {
         let value = |value: &Value| risunest_records::root::copy(value, budget);
         Ok(match self {
             Self::Script { records, variables } => Self::Script { records: Arc::clone(records), variables: variables.as_ref().map(value).transpose()? },
-            Self::Reply { character, conversation, history_source } => Self::Reply {
-                character: value(character)?, conversation: value(conversation)?, history_source: history_source.clone(),
-            },
+            Self::Reply { character, conversation } => Self::Reply { character: value(character)?, conversation: value(conversation)? },
         })
     }
 
@@ -74,9 +72,7 @@ impl ViewRecords {
                 if let Some(variables) = variables { input.conversation.define(key("scriptstate")?, variables, budget)?; }
                 if records.history_start != 0 { input.history_start = Some(records.history_start); }
             }
-            Self::Reply { character, conversation, history_source } => {
-                if let Some(source) = &history_source { input.history_start = (source.floor() != 0).then_some(source.floor()); }
-                input.history = history_source;
+            Self::Reply { character, conversation } => {
                 input.character = character;
                 input.conversation = conversation;
             }
@@ -110,8 +106,7 @@ impl Rules {
         };
         let Evaluation { input, modules, .. } = match selected() {
             Ok(Some(evaluation)) => evaluation,
-            Ok(None) => return Ok(None),
-            Err(StageError::Invalid(name)) if !name.starts_with("history-") => return Ok(None),
+            Ok(None) | Err(StageError::Invalid(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
         let previous_trigger_id = snapshot.host.as_ref().filter(|_| !in_trigger).and_then(|host| host.cbs.as_ref())
@@ -129,8 +124,7 @@ impl Rules {
     pub(super) fn apply(&self, raw: &mut Value, runtime: RunEntropy, budget: &Budget) -> Result<(), StageError> {
         match self.run(raw, runtime, budget) {
             Ok(Some(edited)) => *raw = edited,
-            Ok(None) => {}
-            Err(StageError::Invalid(name)) if !name.starts_with("history-") => {}
+            Ok(None) | Err(StageError::Invalid(_)) => {}
             Err(error) => return Err(error),
         }
         budget.check()?;

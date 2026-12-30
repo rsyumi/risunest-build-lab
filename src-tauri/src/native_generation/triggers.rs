@@ -197,7 +197,7 @@ pub(super) struct BufferedOutput {
 }
 
 /// Sees the conversation with the finished reply before the output triggers start, and can refuse them.
-pub(super) type OutputGate = Box<dyn FnMut(&Value, Option<&risunest_ir::history::HistoryRef>, &Budget) -> Result<(), StageError> + Send>;
+pub(super) type OutputGate = Box<dyn FnMut(&Value, &Budget) -> Result<(), StageError> + Send>;
 
 impl BufferedOutput {
     #[allow(clippy::too_many_arguments)]
@@ -206,8 +206,6 @@ impl BufferedOutput {
         tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, limits: Option<Arc<OutputLimits>>, budget: &Budget)
         -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
-            assets: input.assets.clone(),
-            history: None,
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
             character: output_character(&input.character, lua_seed.is_some(), calls, budget)?,
@@ -298,7 +296,7 @@ impl OutputTriggers for BufferedOutput {
     }
 
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
-        if let Some(gate) = &mut self.gate { gate(conversation, self.input.history.as_ref(), budget)?; }
+        if let Some(gate) = &mut self.gate { gate(conversation, budget)?; }
         self.input.conversation = copy(conversation, budget)?;
         if let Some(lua_seed) = &self.lua_seed {
             // The appended reply and current-chat parser edits are now visible to onOutput.

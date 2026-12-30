@@ -19,11 +19,6 @@ pub(super) fn records(response: &Response, snapshot: &PreparationSnapshot, evalu
         });
         let Source::Database(database) = &mut base.source;
         let card = database.character.as_mut().ok_or_else(|| StageError::Invalid("lua-character".into()))?;
-        if let Some(source) = &mut card.chat.history_source {
-            let mut history = risunest_records::history::History::new(source.clone());
-            history.append_row(prepare::ir_value(&slot, 2, budget)?, budget)?;
-            *source = history.as_source(budget)?;
-        }
         card.chat.messages.push(prepare::ir_value(&slot, 2, budget)?);
         Some(slot)
     } else { None };
@@ -107,7 +102,7 @@ impl Preview {
             Some(Arc::new(move |notice| raised.lock().unwrap_or_else(PoisonError::into_inner).push(notice))), Some(&redraw), Some((self.port.as_deref(), &self.cancel)), None)?;
         let HostReply::Lua(mut reply) = reply else { return Ok((reply, &[])) };
         let history = &self.snapshot.history;
-        reply.effects = response::normalize_edits(std::mem::take(&mut reply.effects), history.visibility_floor(), index + 1 - history.visibility_floor())?;
+        reply.effects = response::normalize_edits(std::mem::take(&mut reply.effects), history.offset(), index + 1 - history.offset())?;
         // The preview shares edits with this pass's CBS, without giving the runner durable writes.
         let value = risunest_ir::chat::copy_value(&reply.value, 0, budget)?;
         // Writes of a preview are stored only by the last pass, whose redraws follow them.
@@ -121,9 +116,8 @@ impl Preview {
         // A rejected follow-up can close before the stream publishes a tool marker.
         if let Some(graph) = graph { self.supersede(&graph.original); }
         let pass = self.last?;
-        let continued = continued_id(&self.snapshot).map(str::to_owned);
         let history = self.snapshot.history;
-        Some(Replay { pass, floor: history.visibility_floor(), continued,
+        Some(Replay { pass, offset: history.offset(),
             card: edit_triggers(&history.character), modules: self.modules })
     }
 }
@@ -132,14 +126,9 @@ impl Preview {
 /// still runs normally. Keep the script input and sources, never the preview's history or host.
 pub(in crate::native_generation) struct Replay {
     pass: Pass,
-    floor: usize,
-    continued: Option<String>,
+    offset: usize,
     card: Vec<String>,
     modules: OwnedVec<(Text, bool)>,
-}
-
-fn continued_id(snapshot: &PreparationSnapshot) -> Option<&str> {
-    snapshot.history.messages.last().filter(|_| snapshot.mode.is_continue()).and_then(|row| row["chatId"].as_str())
 }
 
 pub(super) fn terminal(response: &Response, mut request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
@@ -147,8 +136,7 @@ pub(super) fn terminal(response: &Response, mut request: HostRequest, snapshot: 
     -> Result<HostReply, StageError> {
     let history = &snapshot.history;
     let (index, input) = edit_input(&request, snapshot)?;
-    if let Some(saved) = replay.filter(|saved| saved.floor == history.visibility_floor() && saved.pass.index == index
-        && saved.continued.as_deref() == continued_id(snapshot)
+    if let Some(saved) = replay.filter(|saved| saved.offset == history.offset() && saved.pass.index == index
         && saved.pass.input == *input && saved.modules.as_slice() == modules && saved.card == edit_triggers(&history.character)) {
         if let Some(send) = &response.output_listener_notice { for notice in saved.pass.notices { send(notice); } }
         if let Some(redraw) = &response.redraw { for row in saved.pass.redraws.rows { redraw(row); } }

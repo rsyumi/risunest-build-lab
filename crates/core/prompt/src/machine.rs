@@ -32,28 +32,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-/// An immutable list captured with the other prompt records. Only a list macro enumerates the full set.
-pub trait PromptAssetList: std::fmt::Debug + Send + Sync {
-    /// The first exact match in stored order. A missing path on a matching row is the empty string.
-    fn path(&self, name: &[u16], budget: &Budget) -> Result<Option<Text>, StageError>;
-    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError>;
-}
-
-pub type PromptAssets = Arc<HashMap<String, Arc<dyn PromptAssetList>>>;
-
-pub fn pinned_assets<'a>(assets: &'a PromptAssets, value: Option<&Value>, budget: &Budget)
-    -> Result<Option<&'a Arc<dyn PromptAssetList>>, StageError> {
-    let Some(value @ Value::Object(_)) = value else { return Ok(None) };
-    let Some(Value::Text(id)) = value.get(b"pinnedAssets", budget)? else { return Ok(None) };
-    Ok(id.as_unicode().and_then(|id| assets.get(id)))
-}
-
 /// The stored records one send reads.
 #[derive(Debug)]
 pub struct PromptInput {
-    pub assets: PromptAssets,
-    /// An immutable source for the complete visible history, including fields omitted from prompt rows.
-    pub history: Option<risunest_ir::history::HistoryRef>,
     /// The stored root record.
     pub root: Value,
     /// The preset the send uses, as stored; `None` when the root selects none.
@@ -890,7 +871,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         effects_start: ctx.effects.len() };
     let history_start_index = chats.len();
     tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, history, &db, &template,
-        prompt_settings, max_thought_depth, &input.assets, modules.map(SelectedModules::records).unwrap_or_default()).await?;
+        prompt_settings, max_thought_depth, modules.map(SelectedModules::records).unwrap_or_default()).await?;
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
@@ -1729,8 +1710,7 @@ pub(crate) mod tests {
             matches!(at(window, "endedAtAllBefore", budget), Value::Bool(true)));
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
         let continue_instruction = matches!(get(params, "continue", budget), Some(Value::Bool(true)));
-        let input = PromptInput { assets: Default::default(), history: None, root, preset, character, conversation,
-            history_start, history_ended_at_all_before, continue_instruction };
+        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction };
         let (window_text, scripts): (_, Box<dyn ScriptRunner + Send>) = if history_window.is_some() {
             let (text, scripts) = window_scripts(&input, budget);
             (Some(text), scripts)
