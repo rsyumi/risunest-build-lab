@@ -244,7 +244,7 @@ impl Request {
         if let Some(card) = card { character = card.value; }
         if let Some(metadata) = metadata { conversation = metadata.value.conversation; }
         root_defaults::load_lorebooks(&mut character, &mut conversation);
-        let history = StoredHistory { lua_history: None, revision: self.expected_revision, character, conversation, messages: Vec::new(), window: None };
+        let history = StoredHistory { revision: self.expected_revision, character, conversation, messages: Vec::new(), window: None };
         Ok(Some(PreparationSnapshot { root, preset: preset.value, history, host: Some(self.host.clone()), selected_preset_id: selected,
             hypa_v3_window: None, mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }))
     }

@@ -129,8 +129,8 @@ export function deviceSettingsModule(startup: BootstrapTestState) {
     type DeviceSettings = typeof import('./storage/deviceSettings')
     return {
         getStartupExclusions: () => startup.exclusions,
-        loadDeviceSettings: () => stub<ReturnType<DeviceSettings['loadDeviceSettings']>>({ nativeFileLogEnabled: false, luaMemoryLimitMiB: 1536 }),
-        reloadDeviceSettings: () => stub<ReturnType<DeviceSettings['reloadDeviceSettings']>>({ nativeFileLogEnabled: false, luaMemoryLimitMiB: 1536 }),
+        loadDeviceSettings: () => stub<ReturnType<DeviceSettings['loadDeviceSettings']>>({ nativeFileLogEnabled: false }),
+        reloadDeviceSettings: () => stub<ReturnType<DeviceSettings['reloadDeviceSettings']>>({ nativeFileLogEnabled: false }),
     } satisfies Partial<DeviceSettings>
 }
 

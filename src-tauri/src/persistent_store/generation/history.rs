@@ -4,9 +4,6 @@ use super::*;
 use super::partial_rows::{is_partial, read_row, read_size, row_size};
 use crate::native_generation::{prepare::{cbs_stored_rows, older_rows}, root_defaults};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowUse { Explicit, Input, Prompt }
-
 /// The messages one send holds when its memory needs every message. This and the next limit leave out what no send reads.
 pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 /// Past this size a send whose memory allows it reads the newest messages, back to what its context can take.
@@ -118,7 +115,7 @@ impl PersistentStore {
         }
     }
 
-    pub(super) fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&mut Self, &str) -> StoreResult<T>) -> StoreResult<T> {
+    pub(super) fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&Self, &str) -> StoreResult<T>) -> StoreResult<T> {
         let lease = self.generation_current_lease(target)?;
         let result = read(self, &lease);
         let released = self.release_revision(&lease);
@@ -232,7 +229,7 @@ impl PersistentStore {
         let selected = self.read_conversation_selection(&target.character_id, &target.conversation_id, &names, &[], Some(lease))?
             .ok_or_else(|| invalid("missing-conversation"))?;
         let fence = capture_fence(db, target, selected.total_messages)?;
-        Ok((StoredHistory { lua_history: None, revision: read.revision, character: Value::Object(card), conversation: Value::Object(selected.fields),
+        Ok((StoredHistory { revision: read.revision, character: Value::Object(card), conversation: Value::Object(selected.fields),
             messages: Vec::new(), window: None }, fence))
     }
 
@@ -249,7 +246,7 @@ impl PersistentStore {
         let whole = !matches!(history, HistoryRead::Metadata)
             && names_stored_rows(settings.iter().copied().chain([&character, &metadata.conversation]));
         let messages = self.generation_rows_at_lease(target, history, &fence, whole, max_bytes, lease)?;
-        Ok((StoredHistory { lua_history: None, revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
+        Ok((StoredHistory { revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
     }
 
     // The rows `history` names, for records read on the same lease under `fence`. `whole` as `generation_read_rows` takes it.
@@ -303,7 +300,7 @@ impl PersistentStore {
     }
 
     fn generation_on_reservation_lease<T, E: From<StoreError>>(&mut self, intent: &OllamaIntent,
-        read: impl FnOnce(&mut Self, &str, Value, Value) -> Result<T, E>,
+        read: impl FnOnce(&Self, &str, Value, Value) -> Result<T, E>,
     ) -> Result<T, E> {
         let target = &intent.target;
         if target.character_id.is_empty() || target.conversation_id.is_empty() || target.character_id.len() > 512 || target.conversation_id.len() > 512 {
@@ -384,7 +381,7 @@ impl PersistentStore {
                 })
             } else { None };
             store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
-                selector, counter, if intent.history_window.is_none() { WindowUse::Prompt } else { WindowUse::Explicit }, max_bytes)?;
+                selector, counter, intent.history_window.is_none(), max_bytes)?;
             if snapshot.history.window.is_none() {
                 snapshot.hypa_v3_window = None;
                 return Ok((snapshot, fence, None));
@@ -393,31 +390,21 @@ impl PersistentStore {
         })
     }
 
-    /// An automatic window can expose the older rows to read-only Lua without preparing them.
-    /// The user's explicit window always hides its prefix, even from scripts.
+    /// Fills `snapshot` with the window that `selector` decides. With `whole` it holds the whole conversation instead when
+    /// a record or a message of the window names an older message and `max_bytes` allows it. Past `max_bytes` a Lua script
+    /// that reads messages gets the `history-limit` error, since it would take a message it cannot see for a missing one.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn generation_read_window(&mut self, snapshot: &mut PreparationSnapshot, character_id: &str, conversation_id: &str, lease: &str,
+    pub(crate) fn generation_read_window(&self, snapshot: &mut PreparationSnapshot, character_id: &str, conversation_id: &str, lease: &str,
         total: usize, selector: risunest_records::history_window::Selector, counter: crate::native_tokenizer::GenerationCounter,
-        usage: WindowUse, max_bytes: usize) -> Result<(), GenerationError> {
+        whole: bool, max_bytes: usize) -> Result<(), GenerationError> {
         let (window, messages) = self.generation_walk_history(character_id, conversation_id, lease, selector, counter, max_bytes)?;
         snapshot.history.window = Some(window);
         snapshot.history.messages = messages;
         if snapshot.history.total() != total { return Err(invalid("history-gap").into()); }
         let stored = names_stored_rows(text_records(snapshot));
-        let mut defer = false;
-        if usage != WindowUse::Explicit && window.start > 0 {
-            let prompt = usage == WindowUse::Prompt;
-            let older = older_rows(snapshot, total, prompt)?;
-            defer = older.defer_lua && older.start >= window.start;
-            if defer && prompt {
-                let (db, read) = self.read_view(lease)?;
-                query::visit_messages::<StoreError>(db, &read.generation, character_id, conversation_id, 0..window.start as i64, false,
-                    |_, text| {
-                        defer = !super::partial_rows::needs_preparation(text);
-                        Ok(defer)
-                    })?;
-            }
-            if !defer && (older.start < window.start || older.defer_lua) {
+        if whole && window.start > 0 {
+            let older = older_rows(snapshot, total)?;
+            if older.start < window.start {
                 match self.generation_read_rows(character_id, conversation_id, lease, 0..total, stored, max_bytes) {
                     Ok(messages) => {
                         let messages = std::mem::replace(&mut snapshot.history.messages, messages);
@@ -435,9 +422,6 @@ impl PersistentStore {
         let messages = &snapshot.history.messages;
         if messages.iter().any(is_partial) && (stored || messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_stored_rows))) {
             snapshot.history.messages = self.generation_read_rows(character_id, conversation_id, lease, window.start..total, true, max_bytes)?;
-        }
-        if defer {
-            snapshot.history.lua_history = Some(self.take_lua_history_source(character_id, conversation_id, lease, window.start)?);
         }
         Ok(())
     }

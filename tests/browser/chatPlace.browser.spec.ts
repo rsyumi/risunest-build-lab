@@ -32,12 +32,9 @@ async function open(page: Page, query = '', last = 29) {
     await wheelRest(page)
     return errors
 }
-async function scrollToEnd(page: Page, delta = 400) {
-    await page.mouse.wheel(0, delta)
-    // WebKit can expose the new scrollTop before delivering the scroll to the list.
-    await expect.poll(() => page.evaluate(() => new Promise<number>(resolve =>
-        requestAnimationFrame(() => resolve(window.chatPlace.list.scrollTop))
-    ))).toBe(0)
+async function scrollToEnd(page: Page) {
+    await page.mouse.wheel(0, 400)
+    await expect.poll(() => position(page)).toBe(0)
 }
 
 for (const removedFirst of [false, true]) test(`a longer last message keeps the reading place at the end of the chat (removed first: ${removedFirst})`, async ({ page }) => {
@@ -54,54 +51,11 @@ for (const removedFirst of [false, true]) test(`a longer last message keeps the 
     expect(errors).toEqual([])
 })
 
-test('a message held during a scrollbar drag cannot take focus until released', async ({ page }) => {
-    await open(page)
-    await page.evaluate(() => {
-        const list = window.chatPlace.list
-        list.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
-        list.scrollTop = -1500
-    })
-    const message = page.locator('[data-chat-height-pending] [data-message]').first()
-    const focused = await message.evaluate(async element => {
-        await new Promise(requestAnimationFrame)
-        element.style.overflow = 'auto'
-        element.innerHTML = '<div style="height:600px"><button style="visibility:visible!important">Test</button></div>'
-        element.focus({ preventScroll: true })
-        const scroller = document.activeElement === element
-        const button = element.querySelector('button')!
-        button.focus({ preventScroll: true })
-        return { scroller, button: document.activeElement === button }
-    })
-    expect(focused).toEqual({ scroller: false, button: false })
-    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))
-    await expect(page.locator('[data-chat-height-pending]')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Test' }).focus()
-    await expect(page.getByRole('button', { name: 'Test' })).toBeFocused()
-})
-
-test('redrawing earlier rows while the new last message grows keeps the end in view', async ({ page }) => {
-    const errors = await open(page)
-    await scrollToEnd(page)
-    await page.evaluate(() => {
-        const grow = (event: Event) => {
-            if ((event as CustomEvent<number>).detail !== 26) return
-            window.removeEventListener('message-drawn', grow)
-            window.chatPlace.list.querySelector<HTMLElement>('[data-message="28"]')!.style.height = '1000px'
-        }
-        window.addEventListener('message-drawn', grow)
-        window.chatPlace.replaceLast('reply')
-    })
-    await expect(page.locator('[data-message="28"]')).toHaveCSS('height', '1000px')
-    await wheelRest(page)
-    expect(await position(page)).toBe(0)
-    expect(errors).toEqual([])
-})
-
 test('a last message that is drawn again where it is keeps the reading place at the end of the chat', async ({ page }) => {
     const errors = await open(page, '?whole')
     await scrollToEnd(page)
     const last = page.locator('[data-message="29"]'), place = await top(page, 28)
-    await page.evaluate(() => window.chatPlace.changeMessage(900))
+    await page.evaluate(() => window.chatPlace.changeLast(900))
     await expect(last).toHaveText('900')
     await expect.poll(async () => Math.abs(await top(page, 28) - place)).toBeLessThan(1)
     expect(errors).toEqual([])
@@ -114,7 +68,7 @@ test('a last message that is drawn again where it is and grows later leaves a re
     await wheelRest(page)
     const read = await page.evaluate(() => Number([...window.chatPlace.list.querySelectorAll<HTMLElement>('[data-message]')].find(row => row.getBoundingClientRect().bottom > 0)!.dataset.message))
     const place = await top(page, read)
-    await page.evaluate(() => window.chatPlace.changeMessage('60+800'))
+    await page.evaluate(() => window.chatPlace.changeLast('60+800'))
     await expect(page.locator('[data-message="29"]')).toHaveText('60+800')
     await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
     await expect.poll(async () => Math.abs(await top(page, read) - place)).toBeLessThan(1)
@@ -214,46 +168,6 @@ for (const { name, change } of [
     await wheelRest(page)
     expect(await position(page)).toBe(0)
     expect(errors).toEqual([])
-})
-
-for (const action of ['mount', 'a width change', 'a redraw during a width change']) test(`a gap preserves the laid-out height of an offscreen auto box after ${action}`, async ({ page }) => {
-    await page.setViewportSize({ width: 800, height: 700 })
-    const redraw = action === 'a redraw during a width change'
-    await page.goto(redraw ? '/chatPlace.html?whole' : '/chatPlace.html')
-    await expect(page.locator('[data-message="24"]')).toHaveText('300')
-    // Keep the text well outside both engines' pre-render margins while its row stays mounted.
-    await page.addStyleTag({ content: `
-        [data-message="24"] { transform: translateY(-6000px); height: auto !important; line-height: 900px;
-            content-visibility: auto; contain-intrinsic-height: 500px }
-        @media (max-width: 700px) { [data-message="24"] { line-height: 1200px } }
-    ` })
-    if (redraw) {
-        await page.evaluate(() => {
-            const row = document.querySelector('[data-message="24"]')!.parentElement!
-            const observer = new MutationObserver(() => {
-                if (row.querySelector('[data-message]')) return
-                observer.disconnect()
-                window.chatPlace.list.style.width = '650px'
-            })
-            observer.observe(row, { childList: true })
-            window.chatPlace.changeMessage(400, 24)
-        })
-        await expect(page.locator('[data-message="24"]')).toHaveText('400')
-        await expect(page.locator('.default-chat-screen')).toHaveCSS('width', '650px')
-    } else await page.evaluate(() => window.chatPlace.reopen())
-    const message = page.locator('[data-message="24"]')
-    await expect(message).toHaveCSS('height', '500px')
-    await expect(page.locator('[data-chat-height-pending], [data-chat-measuring-content]')).toHaveCount(0)
-    const resize = action === 'a width change'
-    if (resize) {
-        await page.setViewportSize({ width: 650, height: 700 })
-        await expect(message).toHaveCSS('line-height', '1200px')
-        await wheelRest(page)
-    }
-    await page.evaluate(() => window.chatPlace.jump(0))
-    await expect(message).toHaveCount(0)
-    // Messages 6 through 23 are estimates. Messages 25 through 27 were measured at 300 px.
-    await expect(page.locator('[data-chat-gap]')).toHaveCSS('height', `${18 * 256 + (resize ? 1200 : 900) + 3 * 300}px`)
 })
 
 const narrower = async (page: Page) => {
@@ -371,7 +285,8 @@ for (const to of ['another chat', 'another screen']) for (const comes of [false,
     await page.mouse.wheel(0, -200)
     await expect.poll(() => position(page)).toBeLessThan(-100)
     await wheelRest(page)
-    await scrollToEnd(page, 2000)
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => position(page)).toBe(0)
     await awayAndBack(page, to)
     await expect(page.locator('[data-message="28"]')).toHaveText('300')
     if (comes) await page.evaluate(() => window.chatPlace.append('reply', 200))

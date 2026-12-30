@@ -14,17 +14,8 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  /* Keep layout and lazy loading active without inheriting a style through the message. */
-  clip-path: inset(100%);
+  visibility: hidden;
   overflow-anchor: none;
-}
-
-/* Clipping blocks hits, but a clipped control can still take keyboard focus. */
-.chat-message-container[data-chat-height-pending="true"] :is(
-  a[href], area[href], button, input, select, textarea, summary, iframe, object, embed,
-  audio[controls], video[controls], [tabindex], [contenteditable]
-) {
-  visibility: hidden !important;
 }
 
 /* The chat corrects its own position while a scrollbar press holds rows. */
@@ -32,8 +23,9 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none !important;
 }
 
-.chat-message-container[data-chat-measuring-content="true"]:not([data-chat-height-pending]),
-.chat-message-container [data-chat-measure-auto]:not([hidden], img) {
+/* Images keep authored values: image size reservations defer to authored containment. */
+.chat-message-container[data-chat-measuring-content="true"],
+.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
   content-visibility: visible !important;
 }
 
