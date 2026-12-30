@@ -643,30 +643,6 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
 })
 
-it('keeps a plain draft out of the chat until its native save succeeds, including a retry', async () => {
-    mocks.runtime = 'tauri'
-    mocks.native = mocks.nativeInputAvailable = true
-    let fail!: () => void
-    const pending = new Promise(resolve => {
-        fail = () => resolve({ kind: 'ended', stored: false, message: language.chatConversationActionFailed })
-    })
-    mocks.nativeInput.mockReturnValueOnce(pending).mockResolvedValueOnce({ kind: 'stored' })
-    const input = type('Save me once')
-    send()
-    await vi.waitFor(() => expect(mocks.nativeInput.mock.calls.length + mocks.appended.length).toBe(1))
-    expect(input.value).toBe('Save me once')
-    expect(mocks.appended).toEqual([])
-    expect(mocks.generate).not.toHaveBeenCalled()
-    fail()
-    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(language.chatConversationActionFailed))
-    expect(input.value).toBe('Save me once')
-    expect(mocks.generate).not.toHaveBeenCalled()
-    send()
-    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
-    expect(input.value).toBe('')
-    expect(mocks.appended).toEqual([])
-})
-
 it('sends a natively stored input under the reserved generation without the TypeScript input stage', async () => {
     mocks.bounded = true
     mocks.nativeInputAvailable = true

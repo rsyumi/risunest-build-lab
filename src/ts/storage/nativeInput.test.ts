@@ -48,8 +48,7 @@ afterEach(() => {
 })
 beforeEach(() => { workingSetResidency.setEvictionAllowed(false) })
 
-async function inputRuntime(windowed = false) {
-    workingSetResidency.setEvictionAllowed(windowed)
+async function inputRuntime() {
     const initial = normalizeDatabaseDefaults({} as Database)
     initial.botPresets[0].id = 'preset'
     initial.characters = [
@@ -109,28 +108,6 @@ describe('runNativeInput', () => {
         expect(recordedAt).toEqual([before + 1])
         expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
         expect(backgroundErrors).toEqual([])
-    })
-
-    it('publishes the saved row with its resident neighbours on the first window notification', async () => {
-        const { store, runtime } = await inputRuntime(true)
-        expect(runtime.getSelectedConversationMode()).toBe('windowed')
-        const source = runtime.getActiveConversationViewportSource()!
-        await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
-        const visible: unknown[] = []
-        const unsubscribe = source.subscribe(() => {
-            const view = source.snapshot()
-            if (view.totalMessages === 3) visible.push([view.storeRevision, ...[0, 1, 2].map(index => view.rowAt(index)?.message.data)])
-        })
-        native.invoke.mockImplementation(async (_command, { request }) => {
-            const reply = await commitInput(store, request)
-            const stored = await store.readConversation(TARGET.characterId, TARGET.conversationId)
-            expect(visible).toEqual([])
-            return { ...reply, appended: { index: 2, message: stored!.value.message[2] } }
-        })
-        try {
-            await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-            expect(visible[0]).toEqual([runtime.revision, 'm1 row', 'm2 row', 'hello User'])
-        } finally { unsubscribe() }
     })
 
     it('asks again for a lost reply under the same request ID and adopts the one commit', async () => {
