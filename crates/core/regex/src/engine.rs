@@ -1,11 +1,11 @@
 //! Engine selection and the `PatternEngine` adapter.
 //!
 //! Every pattern compiles on the regress fork, which parses JavaScript syntax and backtracks the way V8 does, and
-//! runs on UTF-16 units. A pattern in the subset of [`crate::safe_ir`] also has a plan for the `regex` crate, which runs
-//! `test` and `replace` on a text, and takes over a search of units that the general engine does not end soon.
+//! runs on UTF-16 units. A pattern in the safe IR subset ([`crate::safe_ir`]) also compiles on the `regex` crate,
+//! which runs `test` and `replace` whenever the input and the template are well-formed UTF-16.
 
 use crate::replacement::{tokenize, UnitMatch};
-use crate::safe_ir::{self, Replaced, SafeRegex};
+use crate::safe_ir::{self, SafeRegex};
 use crate::script::Units16;
 use regex_compat_experimental::js::{self, CompileFailure, JsRegex, MatchAbort, MatchBudget};
 use risunest_ir::budget::Budget;
@@ -47,16 +47,6 @@ const PULSE_STEPS: u64 = 4096;
 /// Search steps to one unit of the run's work. The limits above bound a search, so an ordinary one leaves the work of
 /// the run to its other stages.
 const STEPS_PER_WORK: u64 = 64;
-
-/// The steps for each unit of the input, and [`EXTRA_UNITS`] more, that a search takes on the general engine before the
-/// plan of its pattern takes over, which has to read the input as UTF-8 first. An ordinary search takes a few. [`SafeRegex::patience`] can ask for more.
-const PATIENCE: u64 = 64;
-const EXTRA_UNITS: u64 = 1024;
-
-/// The name of the limit that [`MatchLimits::time`] sets.
-pub(crate) const OUT_OF_TIME: &str = "regex-deadline";
-const OUT_OF_STEPS: &str = "regex-work";
-const OUT_OF_MEMORY: &str = "regex-allocation";
 
 /// Size limits on a pattern before and after it compiles. Compilation takes no budget, so these bound its time,
 /// stack and memory instead. JavaScript runs a pattern past them, so a pattern past them is declined. The defaults
@@ -123,16 +113,16 @@ fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::
 fn abort(error: MatchAbort) -> StageError {
     match error {
         MatchAbort::Cancelled => StageError::Cancelled,
-        MatchAbort::DeadlineExceeded => StageError::Limit(Cow::Borrowed(OUT_OF_TIME)),
-        MatchAbort::WorkLimit => StageError::Limit(Cow::Borrowed(OUT_OF_STEPS)),
-        MatchAbort::AllocationBudget | MatchAbort::AllocationFailure => StageError::Limit(Cow::Borrowed(OUT_OF_MEMORY)),
+        MatchAbort::DeadlineExceeded => StageError::Limit(Cow::Borrowed("regex-deadline")),
+        MatchAbort::WorkLimit => StageError::Limit(Cow::Borrowed("regex-work")),
+        MatchAbort::AllocationBudget | MatchAbort::AllocationFailure => StageError::Limit(Cow::Borrowed("regex-allocation")),
         MatchAbort::LookaroundDepth => StageError::Limit(Cow::Borrowed("regex-lookaround-depth")),
     }
 }
 
 /// Whether a search ran out of [`MatchLimits::time`], so that the same one would cost that time again. The other limits
 /// end a search early.
-pub(crate) fn ran_out_of_time(error: &StageError) -> bool { matches!(error, StageError::Limit(name) if name == OUT_OF_TIME) }
+pub(crate) fn ran_out_of_time(error: &StageError) -> bool { matches!(error, StageError::Limit(name) if name == "regex-deadline") }
 
 /// `AdvanceStringIndex`.
 fn advance(input: &[u16], index: usize, unicode: bool) -> usize {
@@ -140,15 +130,7 @@ fn advance(input: &[u16], index: usize, unicode: bool) -> usize {
     if (0xd800..=0xdbff).contains(&input[index]) && (0xdc00..=0xdfff).contains(&input[index + 1]) { index + 2 } else { index + 1 }
 }
 
-/// The bytes that the first `units` units of `text` take, `None` inside a character.
-fn byte_index(text: &str, units: usize) -> Option<usize> {
-    let mut rest = units;
-    for (at, character) in text.char_indices() {
-        if rest == 0 { return Some(at); }
-        rest = rest.checked_sub(character.len_utf16())?;
-    }
-    (rest == 0).then_some(text.len())
-}
+fn well_formed(units: &[u16]) -> bool { char::decode_utf16(units.iter().copied()).all(|point| point.is_ok()) }
 
 /// `new RegExp(pattern, flags)` with both engines.
 #[derive(Debug)]
@@ -181,15 +163,15 @@ impl CompiledPattern {
     pub fn compile_bounded(pattern: &[u16], flags: &str, limits: CompileLimits) -> Result<Self, CompileError> {
         if pattern.len() > limits.max_pattern_units { return Err(CompileError::Unsupported("regex-pattern-units")); }
         if alternation_depth(pattern) > limits.max_alternation_depth { return Err(CompileError::Unsupported("regex-alternation-depth")); }
-        let mut compiled = Self::compile(pattern, flags)?;
-        if compiled.compiled_bytes() > limits.max_compiled_bytes { compiled.safe = None; }
+        let compiled = Self::compile(pattern, flags)?;
         if compiled.compiled_bytes() > limits.max_compiled_bytes { return Err(CompileError::Unsupported("regex-compiled-bytes")); }
         Ok(compiled)
     }
 
-    /// An estimate of the compiled programs and the group names.
+    /// An estimate of the general engine's compiled program and the group names; the safe engine stays within the
+    /// `regex` crate's default size limits.
     pub fn compiled_bytes(&self) -> usize {
-        self.regex.compiled_bytes() + self.safe.as_ref().map_or(0, SafeRegex::heap_bytes) + self.names.iter().map(|(name, _)| 2 * name.len() + std::mem::size_of::<(Vec<u16>, usize)>()).sum::<usize>()
+        self.regex.compiled_bytes() + self.names.iter().map(|(name, _)| 2 * name.len() + std::mem::size_of::<(Vec<u16>, usize)>()).sum::<usize>()
     }
 
     pub fn global(&self) -> bool { self.global }
@@ -197,11 +179,8 @@ impl CompiledPattern {
     /// `(name, group)` for every named group in pattern order.
     pub fn names(&self) -> &[(Vec<u16>, usize)] { &self.names }
     pub fn has_safe_plan(&self) -> bool { self.safe.is_some() }
-    /// The same pattern on the general engine alone.
-    #[cfg(test)]
-    pub(crate) fn without_plan(self) -> Self { Self { safe: None, ..self } }
 
-    /// The plan and the UTF-8 view of `input`, when there are both.
+    /// The safe engine and the UTF-8 view of `input`, when it can run on them.
     pub fn safe_for<'a>(&'a self, input: &'a Text) -> Option<(&'a SafeRegex, &'a str)> { Some((self.safe.as_ref()?, input.as_unicode()?)) }
 
     /// All UTF-16 inputs are supported by the general engine.
@@ -218,39 +197,6 @@ impl CompiledPattern {
         -> Result<Option<Groups>, StageError> {
         if last_index > 0 && !self.global && !self.sticky { return Err(StageError::Invalid(Cow::Borrowed("regex-last-index"))); }
         if last_index > input.len() { return Ok(None); }
-        // Under `u` an index between the two units of a character stands for that character.
-        let last_index = if self.unicode && last_index > 0 && advance(input, last_index - 1, true) > last_index { last_index - 1 } else { last_index };
-        if let Some(safe) = self.safe.as_ref().filter(|safe| safe.may_take_over(input.len())) {
-            let steps = PATIENCE.max(safe.patience()) * (input.len() as u64 + EXTRA_UNITS);
-            let patient = MatchLimits { work_units: limits.work_units.min(steps), ..limits };
-            match self.backtrack(input, last_index, patient, started, budget) {
-                Err(StageError::Limit(name)) if name == OUT_OF_MEMORY || (name == OUT_OF_STEPS && patient.work_units < limits.work_units) => {
-                    if let Some(found) = Self::search_plan(safe, input, last_index, budget)? { return Ok(found); }
-                }
-                done => return done,
-            }
-        }
-        self.backtrack(input, last_index, limits, started, budget)
-    }
-
-    /// [`Self::search`] by the plan, `None` when that does not serve this input or index.
-    pub(crate) fn search_plan(safe: &SafeRegex, input: &[u16], last_index: usize, budget: &Budget) -> Result<Option<Option<Groups>>, StageError> {
-        budget.work(input.len())?;
-        // A unit takes at most three bytes.
-        let _text = budget.reserve_owned(3 * input.len())?;
-        let Ok(text) = String::from_utf16(input) else { return Ok(None) };
-        let Some(found) = byte_index(&text, last_index).and_then(|start| safe.find_from(&text, start)) else { return Ok(None) };
-        Ok(Some(found.map(|groups| {
-            let start = groups[0].as_ref().map_or(0, |whole| whole.start);
-            let units = |bytes: Range<usize>| text[bytes].encode_utf16().count();
-            let before = units(0..start);
-            groups.into_iter().map(|group| group.map(|group| before + units(start..group.start)..before + units(start..group.end))).collect()
-        })))
-    }
-
-    /// [`Self::search`] by the general engine.
-    fn backtrack(&self, input: &[u16], last_index: usize, limits: MatchLimits, started: Instant, budget: &Budget)
-        -> Result<Option<Groups>, StageError> {
         budget.check()?;
         let late = || started.elapsed() >= limits.time;
         if late() { return Err(abort(MatchAbort::DeadlineExceeded)); }
@@ -301,20 +247,17 @@ impl CompiledPattern {
 
     /// `input.replace(regex, template)` for a string template.
     pub fn replace(&self, input: &[u16], template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Vec<u16>, StageError> {
-        Ok(self.replace_units(input, template, limits, budget)?.map_or_else(|| input.to_vec(), Units16::into_vec))
+        Ok(self.replace_units(input, template, limits, budget)?.into_vec())
     }
 
-    /// [`Self::replace`] into a buffer whose growth is charged to owned bytes before it is allocated, `None` when nothing
-    /// matched.
-    pub(crate) fn replace_units(&self, input: &[u16], template: &[u16], limits: MatchLimits, budget: &Budget)
-        -> Result<Option<Units16>, StageError> {
+    /// [`Self::replace`] into a buffer whose growth is charged to owned bytes before it is allocated.
+    pub(crate) fn replace_units(&self, input: &[u16], template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Units16, StageError> {
         // Most rules of a card match nothing in a text, and a template can hold a whole image.
         let tokens = OnceCell::new();
         let max_units = budget.limits().max_text_units;
-        let mut replaced = None;
+        let mut output = Units16::with_capacity(input.len(), budget)?;
         let mut next = 0;
         self.each_match(input, limits, budget, |groups| {
-            let output = match &mut replaced { Some(output) => output, none => none.insert(Units16::with_capacity(input.len(), budget)?) };
             let whole = groups[0].clone().expect("whole match");
             let found = UnitMatch { input, groups, names: &self.names };
             let tokens = tokens.get_or_init(|| tokenize(template, self.captures(), !self.names.is_empty()));
@@ -327,17 +270,18 @@ impl CompiledPattern {
             next = whole.end;
             Ok(())
         })?;
-        if let Some(output) = &mut replaced {
-            output.reserve(input.len() - next, budget)?;
-            output.data.extend_from_slice(&input[next..]);
-        }
-        Ok(replaced)
+        output.reserve(input.len() - next, budget)?;
+        output.data.extend_from_slice(&input[next..]);
+        Ok(output)
     }
 
-    /// [`Self::replace`] by the plan of the pattern.
-    pub fn replace_text(&self, input: &Text, template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Replaced, StageError> {
-        let Some((safe, view)) = self.safe_for(input) else { return Ok(Replaced::Declined) };
-        safe.replace(view, || tokenize(template, self.captures(), !self.names.is_empty()), &self.names, limits.time, budget)
+    /// The safe engine's `replace`, when the template of a match is well-formed.
+    pub fn safe_replace(safe: &SafeRegex, input: &str, template: &[u16], budget: &Budget) -> Result<Option<String>, StageError> {
+        budget.work(input.len() + template.len())?;
+        let tokens = || well_formed(template).then(|| tokenize(template, safe.captures(), false));
+        let Some(output) = safe.replace(input, tokens) else { return Ok(None) };
+        budget.work(output.len())?;
+        Ok(Some(output))
     }
 }
 
@@ -475,9 +419,24 @@ pub(crate) mod tests {
         let sticky = engine.compile(&text("b"), &text("y"), &budget).unwrap();
         assert_eq!(sticky.exec(&input, 1, &budget).unwrap(), None);
         assert_eq!(sticky.exec(&input, 2, &budget).unwrap().unwrap().groups, [Some(2..3)]);
-        // Under `u` an index inside a character is the one of the character.
-        let unicode = engine.compile(&text("(?=.)."), &text("gu"), &budget).unwrap();
-        assert_eq!(unicode.exec(&text("a😀b"), 2, &budget).unwrap().unwrap().groups, [Some(1..3)]);
+    }
+
+    #[test]
+    fn safe_plan_covers_the_subset_and_agrees_with_the_general_engine() {
+        let budget = budget();
+        for (pattern, flags, input, template) in [("ab|c", "g", "abcab", "<$&>"), ("(a)(b|d)c", "g", "adcabc", "$2$1"),
+            ("[a-c]{1,3}x", "gu", "abx cx", "$&$&"), ("(?:ab){2}", "g", "ababab", "-"), ("\\.", "u", "a.b.", "$'")] {
+            let compiled = CompiledPattern::compile(&units(pattern), flags).unwrap();
+            assert!(compiled.has_safe_plan(), "{pattern}");
+            let text = Text::from_str(input, &budget).unwrap();
+            let (safe, view) = compiled.safe_for(&text).unwrap();
+            let fast = CompiledPattern::safe_replace(safe, view, &units(template), &budget).unwrap().unwrap();
+            assert_eq!(fast, String::from_utf16(&compiled.replace(&units(input), &units(template), DEFAULT_MATCH_LIMITS, &budget).unwrap()).unwrap());
+        }
+        for (pattern, flags) in [("a*", "g"), ("a|", "g"), ("(a)+", "g"), ("(a)(b)?c", "g"), ("(?<n>a)", "g"), ("a", "gi"), ("a", "gy"), ("é", "g"),
+            ("[^a]", "g"), ("a{2,}", "g"), ("a?", "g"), ("\\d", "g"), ("\\w", "g"), ("a.b", "g")] {
+            assert!(!CompiledPattern::compile(&units(pattern), flags).unwrap().has_safe_plan(), "{pattern}");
+        }
     }
 
     #[test]
@@ -485,7 +444,7 @@ pub(crate) mod tests {
         let budget = budget();
         let deadline = StageError::Limit(Cow::Borrowed("regex-deadline"));
         let limits = MatchLimits { time: Duration::from_millis(20), ..DEFAULT_MATCH_LIMITS };
-        let runaway = CompiledPattern::compile(&units("(?=a)(?:a+)+$"), "g").unwrap();
+        let runaway = CompiledPattern::compile(&units("(?:a+)+$"), "g").unwrap();
         assert_eq!(runaway.test(&units(&format!("{}!", "a".repeat(64))), limits, &budget).unwrap_err(), deadline);
         // The searches of one replacement share the time.
         let single = CompiledPattern::compile(&units("a"), "g").unwrap();
@@ -520,6 +479,74 @@ pub(crate) mod tests {
         assert_eq!(sticky.exec(&units("xab"), 0, limits, &budget).unwrap(), None);
     }
 
+    /// xorshift64.
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str { items[self.below(items.len())] }
+    }
+
+    /// A pattern from the grammar the safe IR admits, plus nullable alternatives and quantified groups it refuses.
+    fn disjunction(rng: &mut Rng, depth: usize, quantified: bool, output: &mut String) {
+        for index in 0..1 + rng.below(if depth == 0 { 3 } else { 2 }) {
+            if index > 0 { output.push('|'); }
+            for _ in 0..1 + rng.below(3) { term(rng, depth, quantified, output); }
+        }
+    }
+
+    fn term(rng: &mut Rng, depth: usize, quantified: bool, output: &mut String) {
+        let quantifier = if quantified { None } else { [None, None, Some("?"), Some("{2}"), Some("{0,2}"), Some("{1,3}")][rng.below(6)] };
+        let inner = quantified || quantifier.is_some();
+        match rng.below(if depth >= 2 { 3 } else { 5 }) {
+            0 => output.push_str(rng.pick(&["a", "b", "c", "x", "-", ",", "\\.", "\\(", "\\|", "\\*", "\\$"])),
+            1 => output.push_str(rng.pick(&["a", "b", "ab", "ba"])),
+            2 => output.push_str(rng.pick(&["[ab]", "[a-c]", "[\\.x]", "[b-cx]", "[\\-a]"])),
+            choice => {
+                output.push_str(if choice == 3 || inner { "(?:" } else { "(" });
+                disjunction(rng, depth + 1, inner, output);
+                output.push(')');
+            }
+        }
+        if let Some(quantifier) = quantifier { output.push_str(quantifier); }
+    }
+
+    #[test]
+    fn safe_plan_agrees_with_the_general_engine_on_random_patterns() {
+        let budget = budget();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let (mut admitted, mut compared, mut tries) = (0, 0, 0);
+        let mut mismatches = Vec::new();
+        while admitted < 3000 && tries < 40_000 {
+            tries += 1;
+            let mut pattern = String::new();
+            disjunction(&mut rng, 0, false, &mut pattern);
+            let flags = rng.pick(&["g", "u", "gu"]);
+            let Ok(compiled) = CompiledPattern::compile(&units(&pattern), flags) else { continue };
+            if !compiled.has_safe_plan() { continue; }
+            admitted += 1;
+            let template = units(rng.pick(&["<$&>", "[$1|$2]", "$`|$'", "$$-$&$1"]));
+            for _ in 0..4 {
+                let input: String = (0..rng.below(12)).map(|_| rng.pick(&["a", "b", "c", "x", ".", "-", "(", "|", "ab"])).collect();
+                let text = Text::from_str(&input, &budget).unwrap();
+                let (safe, view) = compiled.safe_for(&text).unwrap();
+                let general = compiled.replace(&units(&input), &template, DEFAULT_MATCH_LIMITS, &budget).unwrap();
+                let fast = CompiledPattern::safe_replace(safe, view, &template, &budget).unwrap().unwrap();
+                let matched = (safe.is_match(view), compiled.test(&units(&input), DEFAULT_MATCH_LIMITS, &budget).unwrap());
+                if fast != String::from_utf16(&general).unwrap() || matched.0 != matched.1 {
+                    mismatches.push(format!("/{pattern}/{flags} on {input:?}: {fast:?} vs {:?}", String::from_utf16_lossy(&general)));
+                }
+                compared += 1;
+            }
+        }
+        assert!(mismatches.is_empty(), "{} mismatches of {compared}:\n{}", mismatches.len(), mismatches[..mismatches.len().min(20)].join("\n"));
+        assert!(admitted == 3000 && compared == 12_000, "{admitted} admitted of {tries}");
+    }
+
     fn best<T>(runs: usize, mut work: impl FnMut() -> T) -> f64 {
         (0..runs).map(|_| {
             let start = std::time::Instant::now();
@@ -551,7 +578,8 @@ pub(crate) mod tests {
             }
             let text = Text::from_str(&source, &budget).unwrap();
             let data: Vec<u16> = text.units().collect();
-            let (literal_safe, view) = literal.safe_for(&text).unwrap();
+            let (safe, view) = word.safe_for(&text).unwrap();
+            let literal_safe = literal.safe_for(&text).unwrap().0;
             println!("{count} {} | {:.1} {:.1} {:.1} | {:.1} {:.1} {:.1} {:.1} | {:.1} {:.1}", source.len(),
                 best(runs, || text.units().collect::<Vec<u16>>()),
                 best(runs, || Text::from_units(&data, &budget).unwrap()),
@@ -561,7 +589,7 @@ pub(crate) mod tests {
                 best(runs, || class.test(&data, limits, &budget).unwrap()),
                 best(runs, || word.replace(&data, &template, limits, &budget).unwrap()),
                 best(runs, || literal_safe.is_match(view)),
-                best(runs, || word.replace_text(&text, &template, limits, &budget).unwrap()));
+                best(runs, || CompiledPattern::safe_replace(safe, view, &template, &budget).unwrap()));
         }
     }
 }

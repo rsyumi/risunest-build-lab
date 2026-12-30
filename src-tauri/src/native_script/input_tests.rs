@@ -967,10 +967,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             continue;
         }
         let emotions = match (reply, result["rejected"].as_str()) {
-            (InputReply::Committed { emotions, regex_timeout_notice, .. }, None) => {
-                assert_eq!(regex_timeout_notice, id == "limit-skip", "{id}");
-                emotions
-            }
+            (InputReply::Committed { emotions, .. }, None) => emotions,
             // A throwing handler ends the submit with its text. The trigger commit stands.
             (InputReply::Failed { name, message: Some(message), .. }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),

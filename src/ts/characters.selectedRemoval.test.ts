@@ -383,14 +383,21 @@ describe('leaving a selected character with the real chat view open', { timeout:
         opened.live().autoScrollToNewMessage = true
         opened.live().alwaysScrollToNewMessage = false
         opened.live().newMessageButtonStyle = 'bottom-center'
-        // Place incoming messages below the visible chat while the reader is scrolled up.
+        // Rows of 500 px end at the lower edge of a list of 300 px. Its reader scrolls up to the first message, so the last one is below the view.
+        const list = opened.target.querySelector<HTMLElement>('.default-chat-screen')!
+        const place = (row: HTMLElement) => Number(row.dataset.chatViewportIndex)
         const rect = HTMLElement.prototype.getBoundingClientRect
         const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-            if (this.dataset.chatRenderKey) return new DOMRect(0, 1200, 600, 300)
-            if (this.classList.contains('default-chat-screen')) return new DOMRect(0, 0, 600, 800)
-            return rect.call(this)
+            if (this === list) return new DOMRect(0, 0, 600, 300)
+            if (!this.dataset.chatRenderKey) return rect.call(this)
+            // A greeting and two messages at first. A row that is not drawn keeps its room.
+            const last = Math.max(2, ...[...list.querySelectorAll<HTMLElement>('[data-chat-render-key]')].map(place))
+            return new DOMRect(0, 300 - 500 * (last - place(this) + 1) - list.scrollTop, 600, 500)
         })
         state.cleanup.push(() => { layout.mockRestore() })
+        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -700 }))
+        list.scrollTop = -700
+        list.dispatchEvent(new Event('scroll'))
         const lease = await acquireCompleteConversation('bound-editor')
         try {
             await opened.tick()
