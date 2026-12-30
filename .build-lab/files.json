@@ -33309,8 +33309,8 @@
     {
       "path": "tests/browser/zzv/version.py",
       "mode": "100644",
-      "bytes": 5734,
-      "sha256": "414edf53121e634d8c14d2f1ca2d8ccf02e252a162f897af288713e9c7fa57b4"
+      "bytes": 6175,
+      "sha256": "066dda78768d408480cb0716c3b7a300807cbb184372e0e0d0831ea2af1bb5e3"
     },
     {
       "path": "tests/buildLocal.node-test.mjs",
