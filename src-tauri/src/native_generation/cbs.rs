@@ -2,6 +2,7 @@
 
 use risunest_cbs_experimental::cbs::processor::{Calculator, LocalTime, Processor, Snapshot, Source, TimeZone};
 use risunest_ir::clock::Clock;
+use risunest_ir::history::HistoryRef;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Charge, OwnedVec, Text, Value};
@@ -99,11 +100,16 @@ pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: 
 
 trait LuaProcessor: Send + Sync {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send>;
+    fn history_source(&self, budget: &Budget) -> Result<Option<HistoryRef>, StageError>;
     fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
 }
 
 impl<R: Rng + Send + Sync + Clone + 'static> LuaProcessor for Processor<R> {
     fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { Box::new(self.clone()) }
+
+    fn history_source(&self, budget: &Budget) -> Result<Option<HistoryRef>, StageError> {
+        Processor::history_source(self, budget)
+    }
 
     fn with(&self, effects: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
         let mut next = self.clone();
@@ -154,6 +160,10 @@ impl LuaSeed {
     }
 
     pub(crate) fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { self.factory.processor() }
+
+    pub(crate) fn history_source(&self, budget: &Budget) -> Result<Option<HistoryRef>, StageError> {
+        self.factory.history_source(budget)
+    }
 
     /// A later listener sees the current rows and earlier character and local lore edits together.
     pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> {
@@ -219,6 +229,8 @@ mod tests {
         }, Arc::new(AtomicBool::new(false))).unwrap();
         let parse = |json| parse_json(json, &budget).unwrap();
         let input = PromptInput {
+            assets: Default::default(),
+            history: None,
             root: parse(r#"{"globalChatVariables":{
                 "rootNull":null,"rootEmpty":"","localNull":"root","localEmpty":"root","override":"root"
             }}"#),
@@ -293,7 +305,7 @@ mod tests {
             prebuilt_asset_exclude={}", lore(&[global_lore]), assets(&emotion_images), assets(&additional_assets),
             entries(&prebuilt_asset_exclude)).unwrap();
         let Chat { id, first_message_index, note, variables, unreadable_variables, local_variables, messages,
-            local_lore, window_start } = chat;
+            local_lore, window_start, history_source: _ } = chat;
         writeln!(out, "chat id={} first_message_index={first_message_index} note={}", opt(&id),
             note.as_ref().map_or("<undefined>".to_owned(), json)).unwrap();
         writeln!(out, "variables={} unreadable_variables={:?} local_variables={}", map(&variables),
@@ -312,6 +324,8 @@ mod tests {
         }, Arc::new(AtomicBool::new(false))).unwrap();
         let parse = |json: &str| parse_json(json, &budget).unwrap();
         let input = |root: &str, preset: Option<&str>, character: &str, conversation: &str, history_start| PromptInput {
+            assets: Default::default(),
+            history: None,
             root: parse(root), preset: preset.map(parse), character: parse(character), conversation: parse(conversation), history_start,
             history_ended_at_all_before: false, continue_instruction: false,
         };

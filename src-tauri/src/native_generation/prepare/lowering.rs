@@ -125,7 +125,8 @@ pub(in crate::native_generation) fn prompt_input(snapshot: &PreparationSnapshot,
     if snapshot.root["supaModelType"].is_null() {
         root.define(Text::from_str("supaModelType", budget)?, Ir::Text(Text::from_str("none", budget)?), budget)?;
     }
-    Ok(PromptInput { root, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
+    Ok(PromptInput { assets: snapshot.assets.lower(budget)?, root, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
+        history: None,
         conversation, history_start: snapshot.history.window.map(|window| window.start),
         history_ended_at_all_before: snapshot.history.window.is_some_and(|window| window.ended_at_all_before),
         continue_instruction: snapshot.mode.is_continue() && snapshot.preset["aiModel"].as_str().is_some_and(|model|
