@@ -52,8 +52,6 @@ pub fn pinned_assets<'a>(assets: &'a PromptAssets, value: Option<&Value>, budget
 #[derive(Debug)]
 pub struct PromptInput {
     pub assets: PromptAssets,
-    /// An immutable source for the complete visible history, including fields omitted from prompt rows.
-    pub history: Option<risunest_ir::history::HistoryRef>,
     /// The stored root record.
     pub root: Value,
     /// The preset the send uses, as stored; `None` when the root selects none.
@@ -1729,8 +1727,7 @@ pub(crate) mod tests {
             matches!(at(window, "endedAtAllBefore", budget), Value::Bool(true)));
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
         let continue_instruction = matches!(get(params, "continue", budget), Some(Value::Bool(true)));
-        let input = PromptInput { assets: Default::default(), history: None, root, preset, character, conversation,
-            history_start, history_ended_at_all_before, continue_instruction };
+        let input = PromptInput { assets: Default::default(), root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction };
         let (window_text, scripts): (_, Box<dyn ScriptRunner + Send>) = if history_window.is_some() {
             let (text, scripts) = window_scripts(&input, budget);
             (Some(text), scripts)

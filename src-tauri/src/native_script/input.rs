@@ -510,7 +510,6 @@ fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Resu
     let mut conversation = ir(&history.conversation, budget)?;
     conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
     let input = PromptInput { assets: snapshot.assets.lower(budget)?, root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
-        history: None,
         conversation, history_start: history.window.map(|window| window.start),
         history_ended_at_all_before: history.window.is_some_and(|window| window.ended_at_all_before), continue_instruction: false };
     Ok(Records { input, total, snapshot })

@@ -43,7 +43,6 @@ fn replay(root: &Json, preset: &Json, case: &Json, base: &Json) -> Json {
     let budget = budget();
     let input = PromptInput {
         assets: Default::default(),
-        history: None,
         root: ir(root, &budget),
         preset: Some(ir(preset, &budget)),
         character: ir(&merged(&base["character"], &case["character"]), &budget),
