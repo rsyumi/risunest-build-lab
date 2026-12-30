@@ -22,7 +22,6 @@ use super::{active_generation, lww, query, root_store, CONVERSATION_RANGE_MAX_LI
 mod follow;
 mod merge;
 mod history;
-pub(crate) mod history_facts;
 mod lua_history;
 mod output;
 
@@ -31,7 +30,7 @@ pub(crate) use lua_history::LuaHistorySource;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
-pub(crate) use partial_rows::{is_partial, move_partial_row, remove_field, restored_rows};
+pub(crate) use partial_rows::{is_partial, move_partial_row, restored_rows};
 #[cfg(test)]
 pub(crate) use partial_rows::test_rows;
 mod request_patch;
@@ -342,7 +341,7 @@ fn with_tool_calls(stored: &Value, records: &[(String, Value)]) -> Value {
 // `Edits` also replaces a range of the history's rows.
 enum EffectPlan { Settled, Mutations(Vec<UnitMutation>), Edits { units: Vec<UnitMutation>, messages: MessageEdits }, Stale }
 
-type RowlessWrite = (AttemptKind, Vec<UnitMutation>, Option<Vec<ConversationMutation>>);
+type RowlessWrite = (AttemptKind, Vec<UnitMutation>, Option<ConversationMutation>);
 
 fn effect_error(error: GenerationError) -> StoreError {
     match error { GenerationError::Store(error) => error, GenerationError::Preparation(_) => invalid("send-effects") }
@@ -443,9 +442,9 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
-        let Some(messages) = merge::message_edits(db, record, edits, count)? else { return Ok(EffectPlan::Stale) };
+        let Some(messages) = merge::message_edits(db, record, plan, edits, count)? else { return Ok(EffectPlan::Stale) };
         // Every edited message is gone.
-        if !messages.ranges.is_empty() { return Ok(EffectPlan::Edits { units: mutations, messages }); }
+        if messages.range.is_some() { return Ok(EffectPlan::Edits { units: mutations, messages }); }
     }
     Ok(if mutations.is_empty() { EffectPlan::Settled } else { EffectPlan::Mutations(mutations) })
 }
@@ -2060,30 +2059,6 @@ fn fresh_history_id(ids: &mut BTreeSet<String>) -> String {
     }
 }
 
-// The index excludes existing string IDs, including the empty strings that only the
-// prompt fills when it reaches them. Non-string, non-null IDs belong to the original row.
-fn visit_vacant_history_indices(db: &Connection, target: &Target, count: usize,
-    mut visitor: impl FnMut(usize) -> StoreResult<()>) -> StoreResult<()> {
-    let mut statement = db.prepare_cached(
-        "SELECT message_index FROM messages WHERE generation=?1 AND character_id=?2 AND conversation_id=?3
-         AND message_id IS NULL AND coalesce(json_type(value, '$.chatId'), 'null') = 'null'
-         AND json_type(value) = 'object' ORDER BY message_index")?;
-    let mut rows = statement.query(params![target.library_identity, target.character_id, target.conversation_id])?;
-    while let Some(row) = rows.next()? {
-        let index = usize::try_from(row.get::<_, i64>(0)?).map_err(|_| invalid("history-gap"))?;
-        if index >= count { return Err(invalid("history-gap")); }
-        visitor(index)?;
-    }
-    Ok(())
-}
-
-// Count only the records a sparse plan retains. An unchanged interval never enters the plan.
-pub(crate) fn count_history_edit(bytes: &mut usize, row: &Value) -> StoreResult<()> {
-    *bytes = bytes.saturating_add(partial_rows::row_size(row, false)?);
-    if *bytes > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
-    Ok(())
-}
-
 fn preparation_ready(record: &Record) -> bool {
     record.preparation.as_ref().is_none_or(|value| value.ready && matches!(value.normalization, Normalization::Settled { .. }))
 }
@@ -2767,14 +2742,7 @@ impl PersistentStore {
     }
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
-    #[cfg(test)]
     pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
-        self.generation_preview_snapshot_guarded(intent, body, || Ok(()))
-    }
-
-    /// `live` ends the scan of a long chat once nobody waits for the preview.
-    pub(crate) fn generation_preview_snapshot_guarded(&mut self, intent: &OllamaIntent, body: bool, live: impl Fn() -> StoreResult<()>)
-        -> Result<PreparationSnapshot, GenerationError> {
         let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
         send_mode::continue_target(&snapshot, intent.mode)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
@@ -2790,16 +2758,6 @@ impl PersistentStore {
             if history_id_vacant(row, windowed) {
                 row["chatId"] = Value::String(fresh_history_id(&mut ids));
             }
-        }
-        let offset = snapshot.history.offset();
-        if let Some(source) = snapshot.history.lua_history.as_mut().filter(|source| source.paged_default()) {
-            let mut older = BTreeMap::new();
-            source.with_history_db(|db| visit_vacant_history_indices(db, &intent.target, usize::MAX, |index| {
-                live()?;
-                if index < offset { older.insert(index, fresh_history_id(&mut ids)); }
-                Ok(())
-            }))?;
-            source.set_preview_ids(older);
         }
         snapshot.streaming = Some(snapshot.raw_streaming());
         Ok(snapshot)
@@ -3262,18 +3220,19 @@ impl PersistentStore {
                 }
                 EffectPlan::Mutations(mutations) => (Some(mutations), None),
                 // The edits and the unit writes land in one revision under one receipt.
-                EffectPlan::Edits { units, messages: MessageEdits { ranges, count, tail, rows, joined: place } } => {
+                EffectPlan::Edits { units, messages: MessageEdits { range: Some(messages), count, tail, rows, joined: place } } => {
                     (edited_tail, reroll_rows, joined) = (tail, rows, place);
                     if let Some(window) = previous.preparation.as_ref().and_then(|value| value.window).filter(|_| joined.is_none()) {
-                        if !ranges.iter().all(|change| matches!(change, ConversationMutation::ReplaceRange { start, .. }
-                            if usize::try_from(*start).is_ok_and(|start| start >= window.start)))
+                        if !matches!(&messages, ConversationMutation::ReplaceRange { start, .. }
+                            if usize::try_from(*start).is_ok_and(|start| start >= window.start))
                             || !usize::try_from(count).is_ok_and(|count| count >= window.start) {
                             return Err(invalid("window-edits").into());
                         }
                     }
-                    self.validate_generation_inlays(prepared_inlays, &ranges)?;
-                    ((!units.is_empty()).then_some(units), Some((ranges, count)))
+                    self.validate_generation_inlays(prepared_inlays, std::slice::from_ref(&messages))?;
+                    ((!units.is_empty()).then_some(units), Some((messages, count)))
                 }
+                EffectPlan::Edits { .. } => return Err(invalid("variable-plan").into()),
             };
             let (mutations, messages) = mutations;
             let (supa_memory_written, hypa_v2_written, hypa_v3_written) = if let Some(units) = mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
@@ -3291,12 +3250,11 @@ impl PersistentStore {
                 None => Vec::new(),
             };
             let request_id = uuid::Uuid::new_v4().to_string();
-            let edited_count = messages.as_ref().map(|(_, count)| *count);
             let commit = WorkingSetCommit { expected_revision: history.revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: mutations,
-                conversations: messages.map(|(ranges, _)| ranges), ..Default::default() };
+                conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
-                expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count, edited_tail, reroll_rows, joined, continued_hash: None,
+                expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count), edited_tail, reroll_rows, joined, continued_hash: None,
                 settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written, reply_place: None, graph_entries: None };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
@@ -4899,7 +4857,7 @@ impl PersistentStore {
             let Some((kind, units, messages)) = prepare(self, &previous, snapshot, tail, root.as_ref())? else {
                 return self.generation_stale_record(&owner.ticket, &previous);
             };
-            if units.is_empty() && messages.as_ref().is_none_or(Vec::is_empty) && !matches!(&kind, AttemptKind::Listener { units } if !units.is_empty()) {
+            if units.is_empty() && messages.is_none() && !matches!(&kind, AttemptKind::Listener { units } if !units.is_empty()) {
                 if !matches!(previous.tool_write, Some(ToolWrite::Pending)) { return Ok(previous); }
                 let mut settled = previous.clone();
                 settled.tool_write = None;
@@ -4909,7 +4867,7 @@ impl PersistentStore {
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit { expected_revision: revision, request_id: Some(request_id.clone()),
                 binding_authority: Some(previous.target.binding_authority), unit_mutations: (!units.is_empty()).then_some(units),
-                conversations: messages, ..Default::default() };
+                conversations: messages.map(|messages| vec![messages]), ..Default::default() };
             let (resolved, failure) = self.generation_issue_rowless(owner, &previous, &commit, kind, graph_entries)?;
             if resolved.phase != Phase::Running || resolved.tool_receipt().into_iter().chain(resolved.listener_receipts.values())
                 .chain(resolved.output_record_receipts.values())

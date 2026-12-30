@@ -8,7 +8,6 @@ use crate::persistent_store::generation::test_rows::{add_unread, as_read, take_u
 use crate::persistent_store::{RootMutation, WorkingSetCommit};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
-use std::collections::BTreeMap;
 
 const DOCUMENT: &str = "00000000-0000-0000-0000-000000000001";
 const AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-command-test";
@@ -59,7 +58,6 @@ fn change(store: &mut PersistentStore, during: &Value) {
         "edit-same" => (edited(1), Vec::new()),
         "insert-before" => (splice(0, 0, vec![row("Inserted meanwhile.")]), Vec::new()),
         "remove-edited" => (splice(1, 1, Vec::new()), Vec::new()),
-        "trim" => (splice(0, (rows.len() - 2) as i64, Vec::new()), Vec::new()),
         "variable" => (Vec::new(), vec![("shared".into(), ScriptVariable::Value(json!("theirs"))), ("other".into(), ScriptVariable::Value(json!("1")))]),
         "variable-again" => (Vec::new(), vec![("shared".into(), ScriptVariable::Value(json!("again")))]),
         other => panic!("unknown change {other}"),
@@ -320,10 +318,6 @@ impl Page {
                 let stopped = tokio::task::block_in_place(|| block_on(self.status(Some(Halt::Stop), Duration::ZERO)));
                 assert_eq!(stopped, InteractionReply::Pending);
             }
-            Some("trim-then-append") => {
-                change(&mut store, &json!("trim"));
-                *self.during.lock().unwrap() = Some(json!("append"));
-            }
             Some(_) => change(&mut store, during.as_ref().unwrap()),
         }
         let answer = self.answers.lock().unwrap().pop_front().expect("an answer for each dialog");
@@ -561,46 +555,49 @@ fn messages_that_others_changed_are_read_like_those_of_the_start() {
     let mut store = lock(&store);
     let target = target(&store);
     let started = store.script_read_view(&target).unwrap();
-    let (revision, existence, fence) = (started.revision, started.existence.clone(), started.messages.clone());
+    let (revision, fence) = (started.revision, started.messages.clone());
     started.close().unwrap();
     change(&mut store, &json!("append"));
-    let stored_rows = conversation(&store)["message"].as_array().unwrap().clone();
-    let fresh = stored_since(&store, &target, &existence, revision, Some(&fence), &[]).unwrap().unwrap();
-    let observed = fresh.messages.unwrap().prefix;
-    let b = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
-    let source = observed.source(&[], &b).unwrap();
-    let projected = as_read(&stored_rows, 0);
-    assert_eq!(source.len(), stored_rows.len());
-    for (index, row) in stored_rows.iter().enumerate() {
-        assert_eq!(&*observed.row(index).unwrap(), &projected[index]);
-        assert_eq!(stored(&source.read(index, risunest_ir::history::Projection::Full, &b).unwrap()).as_ref(), Some(row));
+    let stored = conversation(&store)["message"].as_array().unwrap().clone();
+    for (whole, expected) in [(false, as_read(&stored, 0)), (true, stored.clone())] {
+        let fresh = stored_since(&store, &target, revision, Some(&(fence.clone(), RowsRead::Complete { whole })), &[]).unwrap().unwrap();
+        assert_eq!(fresh.messages.unwrap().base.rows, expected, "whole: {whole}");
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_manual_trigger_can_read_and_edit_older_rows_without_lua() {
-    let _documents = DOCUMENTS.read().await;
+#[test]
+fn a_read_only_press_can_read_a_chat_larger_than_its_snapshot_budget() {
     let oracle = Oracle::read();
     let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
     root["enabledModules"] = json!([]);
-    let character = &mut root["characters"][0];
-    character["chats"][0]["message"] = json!([
-        {"role":"char","chatId":"first","data":"before","plugin":{"keep":true}},
-        {"role":"user","chatId":"last","data":"recent"}
+    let older = "x".repeat(2048);
+    root["characters"][0]["chats"][0]["message"] = json!([
+        { "role": "user", "chatId": "first", "data": older },
+        { "role": "char", "chatId": "last", "data": "Last" }
     ]);
-    character["triggerscript"] = json!([{"type":"manual","comment":"test","conditions":[],"effect":[
-        {"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"first","indent":0},
-        {"type":"modifychat","index":"0","value":"changed"},
-        {"type":"setvar","operator":"=","var":"result","value":"{{previous_chat_log::0}}"}
-    ]}]);
-    let (_directory, store) = stored_database(root);
-    let reply = Page::new(&store).press(&Action::Trigger { name: "test".into(), id: None }, host()).await;
-    assert_eq!(outcome(ended(&reply)), "ran", "{reply:?}");
-    let saved = conversation(&lock(&store));
-    assert_eq!(saved["scriptstate"]["$first"], "before");
-    assert_eq!(saved["scriptstate"]["$result"], "changed");
-    assert_eq!(saved["message"][0], json!({"role":"char","chatId":"first","data":"changed","plugin":{"keep":true}}));
-    assert_eq!(saved["message"][1]["data"], "recent");
+    for (code, reads_only) in [("return getChatData(id, 0)", true), ("setChat(id, 0, 'changed')", false)] {
+        let script = format!("function act(id) {code} end onButtonClick = act onFormSubmit = act onInput = act");
+        root["characters"][0]["triggerscript"] = json!([{ "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }]);
+        let (_directory, store) = stored_database(root.clone());
+        let mut store = lock(&store);
+        let target = target(&store);
+        let revision = store.revision().unwrap();
+        let lease = store.acquire_revision(revision).unwrap().lease;
+        for action in [Action::Button { data: "go".into() }, Action::Form { data: "go".into(), meta: "{}".into() },
+            Action::Trigger { name: "act".into(), id: None }, Action::Input { text: "go".into() }] {
+            let view = store.script_read_view(&target).unwrap();
+            let snapshot = read_snapshot(&store, &target, &lease, view, &action, "preset-a", host(), 512).unwrap();
+            if reads_only {
+                let history = snapshot.unwrap().history;
+                assert_eq!(history.total(), 2);
+                assert_eq!(history.messages[0]["data"], "Last");
+                assert_eq!(history.lua_history.unwrap().row(0).unwrap()["data"], older);
+            } else {
+                assert_eq!(snapshot.err(), Some("history-limit"));
+            }
+        }
+        store.release_revision(&lease).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -617,10 +614,7 @@ async fn a_press_expands_lore_with_earlier_messages() {
     ]);
     character["triggerscript"] = json!([{ "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code":
         "function act(id)
-            local lore = getLoreBooks(id, 'reply')[1].content
-            local first = cbs('{{previous_' .. 'chat_log::0}}')
-            setChat(id, 0, 'changed')
-            setChatVar(id, 'result', lore .. '|' .. first .. '|' .. cbs('{{previouschatlog::0}}'))
+            setChatVar(id, 'result', getLoreBooks(id, 'reply')[1].content)
         end
         onButtonClick = act
         onFormSubmit = act
@@ -629,47 +623,8 @@ async fn a_press_expands_lore_with_earlier_messages() {
         Action::Trigger { name: "act".into(), id: None }, Action::Input { text: "go".into() }] {
         let (_directory, store) = stored_database(root.clone());
         let reply = Page::new(&store).press(&action, host()).await;
-        let saved = seen(&lock(&store));
-        assert_eq!(saved["scriptstate"]["$result"], "Earlier reply|Earlier reply|changed", "{reply:?}");
-        assert_eq!(saved["rows"], json!(["changed", "Last question"]));
+        assert_eq!(seen(&lock(&store))["scriptstate"]["$result"], "Earlier reply", "{reply:?}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_waiting_press_follows_a_shrink_then_an_append_once() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
-    root["enabledModules"] = json!([]);
-    let character = &mut root["characters"][0];
-    character["chats"][0]["message"] = Value::Array((0..200).map(|i| json!({
-        "role":"user","data":format!("row{i}"),"chatId":format!("id{i}"),"extra":i
-    })).collect());
-    character["triggerscript"] = json!([{"type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"
-        onButtonClick = async(function(id)
-            local first = getChatData(id, 0)
-            setChat(id, 198, 'edited')
-            alertInput(id, 'Shrink'):await()
-            local middle = cbs('{{previous_' .. 'chat_log::0}}')
-            setChat(id, -1, 'tail')
-            alertInput(id, 'Append'):await()
-            setChatVar(id, 'result', table.concat({first, middle, getChatData(id, 0), getChatData(id, 1), getChatData(id, -1)}, '|'))
-        end)"
-    }]}]);
-    let (_directory, store) = stored_database(root);
-    let page = Page::new(&store);
-    *page.during.lock().unwrap() = Some(json!("trim-then-append"));
-    page.answers.lock().unwrap().extend(["yes".to_owned(), "yes".to_owned()]);
-    let reply = page.press(&Action::Button { data: "next".into() }, host()).await;
-    assert_eq!(outcome(ended(&reply)), "ran", "{reply:?}");
-    assert_eq!(page.events.lock().unwrap().len(), 2);
-    let saved = conversation(&lock(&store));
-    assert_eq!(saved["scriptstate"]["$result"], "row0|edited|edited|tail|Added meanwhile.");
-    assert_eq!(saved["message"], json!([
-        {"role":"user","data":"edited","chatId":"id198","extra":198},
-        {"role":"user","data":"tail","chatId":"id199","extra":199},
-        {"role":"user","data":"Added meanwhile.","chatId":"message-other"}
-    ]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

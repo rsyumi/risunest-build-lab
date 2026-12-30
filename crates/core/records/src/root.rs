@@ -9,7 +9,7 @@ use std::borrow::Cow;
 /// A deep copy, as `safeStructuredClone` makes one of stored JSON.
 pub fn copy(value: &Value, budget: &Budget) -> Result<Value, StageError> { copy_at(value, 0, budget) }
 
-pub(crate) fn copy_at(value: &Value, depth: usize, budget: &Budget) -> Result<Value, StageError> {
+fn copy_at(value: &Value, depth: usize, budget: &Budget) -> Result<Value, StageError> {
     budget.work(1)?;
     if depth > budget.limits().max_depth { return Err(StageError::Limit(Cow::Borrowed("json-depth"))); }
     Ok(match value {

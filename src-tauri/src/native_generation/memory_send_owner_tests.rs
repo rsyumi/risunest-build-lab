@@ -6,28 +6,6 @@ use crate::persistent_store::generation::test_rows::add_unread;
 pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
 
-/// The index covers the whole batch even if the backing lost its last records.
-pub(super) fn staged_summaries<const READABLE: usize>(mut requests: Vec<risunest_ir::stage::SubRequest>)
-    -> Box<dyn risunest_ir::history::PreparedBatch> {
-    use risunest_ir::{history::PreparedBatch, stage::{StageError, SubRequest}, Budget};
-    struct Batch { pending: usize, rows: std::vec::IntoIter<SubRequest> }
-    impl std::fmt::Debug for Batch {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Batch") }
-    }
-    impl PreparedBatch for Batch {
-        fn remaining(&self) -> usize { self.pending }
-        fn take_next(&mut self, budget: &Budget) -> Result<SubRequest, StageError> {
-            budget.check()?;
-            let row = self.rows.next().ok_or_else(|| StageError::Invalid("synthetic private path".into()))?;
-            self.pending -= 1;
-            Ok(row)
-        }
-    }
-    let pending = requests.len();
-    requests.truncate(READABLE);
-    Box::new(Batch { pending, rows: requests.into_iter() })
-}
-
 fn overlay(value: &Value, changes: &Value) -> Value {
     let mut merged = value.as_object().unwrap().clone();
     if let Some(changes) = changes.as_object() {

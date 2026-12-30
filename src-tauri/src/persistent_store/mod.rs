@@ -1264,7 +1264,6 @@ pub(crate) struct PersistentStore {
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
-    history_facts: Arc<generation::history_facts::Cache>,
     connection: Connection,
     repository_root: PathBuf,
     database_path: PathBuf,
@@ -1276,7 +1275,6 @@ pub(crate) struct PersistentStore {
     status_library_roots: Arc<StatusLibraryRoots>,
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
     asset_lists: Arc<crate::asset_lists::KnownLists>,
-    send_assets: Arc<crate::asset_lists::SendAssetCache>,
     // The bound `waiting_for_admission` applies, and the one in force while it runs.
     admission_wait: lww::AdmissionWait,
     waiting_admission: Option<lww::AdmissionWait>,
@@ -2128,7 +2126,6 @@ impl PersistentStore {
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
             active_readers,
-            history_facts: Arc::default(),
             connection,
             repository_root: app_data_dir.to_owned(),
             database_path,
@@ -2138,7 +2135,6 @@ impl PersistentStore {
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
             asset_lists: Arc::default(),
-            send_assets: Arc::default(),
             admission_wait: lww::AdmissionWait::DEFAULT,
             waiting_admission: None,
         };
@@ -2263,7 +2259,6 @@ impl PersistentStore {
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
             active_readers: Arc::clone(&self.active_readers),
-            history_facts: Arc::clone(&self.history_facts),
             connection,
             repository_root: self.repository_root.clone(),
             database_path: self.database_path.clone(),
@@ -2273,7 +2268,6 @@ impl PersistentStore {
             status_library_roots: Arc::clone(&self.status_library_roots),
             checked_representative_images: Arc::clone(&self.checked_representative_images),
             asset_lists: Arc::default(),
-            send_assets: self.send_assets.clone(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
         })

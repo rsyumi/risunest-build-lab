@@ -253,11 +253,11 @@ async fn image_view_uses_the_committed_window_once_and_discards_stale_work() {
 
     for case in ["full", "window", "stream-continue", "start-name", "output-name", "external-name",
         "empty", "absent", "edit", "change-provider", "reload",
-        "edit-during", "assets-during", "stop", "retry", "stale-retry", "enable-during-send", "ui-during", "credential-retry", "credential-during-send"] {
+        "edit-during", "stop", "retry", "stale-retry", "enable-during-send", "ui-during", "credential-retry", "credential-during-send"] {
         let continuing = case == "stream-continue";
         let late = case == "enable-during-send";
         let hold_primary = late || case == "credential-during-send";
-        let held = matches!(case, "edit-during" | "assets-during" | "stop" | "stale-retry" | "ui-during" | "credential-retry");
+        let held = matches!(case, "edit-during" | "stop" | "stale-retry" | "ui-during" | "credential-retry");
         let retry = matches!(case, "retry" | "stale-retry" | "credential-retry");
         let primary = serve("200 OK", &(reply(json!("I smile at dawn.")) + "\n"), hold_primary).await;
         let answer = choices(&json!("  <Thoughts>first\n<Thoughts>nested</Thoughts>line</Thoughts>  blue<Thoughts>second</Thoughts> sky  "));
@@ -291,11 +291,8 @@ async fn image_view_uses_the_committed_window_once_and_discards_stale_work() {
             "output-name" | "external-name" => rename_scripts("function onOutput(id) setName(id, 'Output name') end"),
             _ => json!([]),
         };
-        let assets: Vec<_> = if matches!(case, "full" | "assets-during") {
-            (0..512).map(|i| json!([format!("sky{i}"),"assets/mountain.png","png"])).collect()
-        } else { Vec::new() };
         let harness = setup_character(&primary.origin, root, Some(messages), json!({
-            "viewScreen":"imggen","inlayViewScreen":false,"triggerscript":scripts,"additionalAssets":assets,
+            "viewScreen":"imggen","inlayViewScreen":false,"triggerscript":scripts,
             "newGenData":{"instructions":"Describe this scene.","prompt":"draw {{slot}} ({{slot}})","negative":"avoid {{slot}}"},
             "emotionImages":[["Happy","assets/happy.png"]],
             "customscript":[{"type":"editoutput","in":"smile","out":"@@emo Happy"},{"type":"editoutput","in":"dawn","out":"noon"}]
@@ -377,15 +374,6 @@ async fn image_view_uses_the_committed_window_once_and_discards_stale_work() {
                 "stop" => { bounded(commands::cancel(harness.handle(), ticket.clone(), CancelReason::User)).await.unwrap(); }
                 "ui-during" => set_root("useAutoSuggestions", json!(true)),
                 "credential-retry" => set_root("customModels", updated_models),
-                "assets-during" => {
-                    with_store_mut(harness.state(), |store| {
-                        let mut character = store.read_character("character", None)?.unwrap().value;
-                        character["additionalAssets"][511][0] = json!("sea511");
-                        store.commit(&WorkingSetCommit {
-                            expected_revision: store.revision()?, character: Some(character), ..Default::default()
-                        })
-                    }).unwrap();
-                }
                 _ => edit(&mut rows),
             }
             auxiliary.release();

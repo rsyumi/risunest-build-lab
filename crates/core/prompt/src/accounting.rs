@@ -33,23 +33,6 @@ pub(crate) async fn trim(ctx: &mut Ctx, prompt: &Prompt, chats: &mut Vec<usize>,
     Ok(Ok(tokens))
 }
 
-/// Use the same removal order as trim. An observable counter must see the actual row again.
-pub(crate) async fn trim_prepared(ctx: &mut Ctx, rows: &dyn risunest_ir::history::PreparedHistory, mut tokens: f64, max_context: f64)
-    -> Result<Result<usize, f64>, StageError> {
-    let mut removed = 0;
-    while tokens > max_context {
-        if rows.len() - removed <= 1 { return Ok(Err(tokens)); }
-        let budget = ctx.budget();
-        let cost = match rows.meta(removed, &budget)?.first_count {
-            Some(value) => f64::from(value),
-            None => ctx.count(&rows.row(removed, &budget)?).await?,
-        };
-        tokens -= cost;
-        removed += 1;
-    }
-    Ok(Ok(removed))
-}
-
 /// The final token recheck: the array's total and the count of each entry it was given, emptying removable entries from
 /// the front while the total exceeds the context. `Err` carries the required tokens when no removable entry is left.
 pub(crate) async fn recheck(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut Vec<usize>, max_context: f64)

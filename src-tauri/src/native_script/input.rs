@@ -9,18 +9,18 @@
 use crate::cbs_records;
 use crate::native_generation::cbs::{send_model_info, LuaSeed, PluginProvider};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
-use crate::native_generation::interaction::{input_request, rows};
-use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
+use crate::native_generation::interaction::input_request;
+use crate::native_generation::operation::{history_id_vacant, StoredHistory};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNoticeSink, ScriptNotice};
-use crate::native_generation::prepare::PREPARATION_LIMITS;
+use crate::native_generation::prepare::{cbs_rows, cbs_stored_rows, names_stored_rows, PREPARATION_LIMITS};
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
-use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
+use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
@@ -185,7 +185,7 @@ fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_own
 pub(crate) fn failed(name: impl Into<String>) -> InputReply { InputReply::Failed { name: name.into(), message: None, lua: InputLua::default() } }
 
 /// What the stage commits.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Prepared {
     /// The rows a history window gives an ID, by absolute index.
     pub edits: BTreeMap<i64, Value>,
@@ -199,9 +199,9 @@ pub(crate) struct Prepared {
 
 /// What the `input` trigger leaves for the commit: its edit of the rows, its chat variables in the order of their first
 /// write with the last value of each, and its author note.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Triggered {
-    pub rows: rows::Changes,
+    pub splice: Option<Splice>,
     pub variables: Vec<(String, ScriptVariable)>,
     pub note: Option<Value>,
     pub records: Vec<PreparedRecord>,
@@ -371,7 +371,6 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
         }
     }
     if effects.is_empty() { return Ok(Triggered { untold, ..Triggered::default() }); }
-    let messages = effects.take_if(|effect| matches!(effect, Effect::Message(_)));
     let (plan, converted) = preparation_variables(&records.snapshot, &effects);
     converted.map_err(effect_error)?;
     // A trigger writes no summary field.
@@ -395,11 +394,14 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
         }
     }
     let mut triggered = Triggered { records: plan.records, untold, ..Triggered::default() };
-    if !messages.is_empty() {
-        let before = records.input.history.as_ref().ok_or_else(|| StageError::Invalid("effect.message".into()))?;
-        let edited = rows::edited(before, &messages, budget)?;
-        triggered.rows = rows::Changes::plan(&edited, |i, mask| records.snapshot.history.stored_row_masked(i, mask), budget)?;
-        records.input.history = Some(edited.as_source(budget)?);
+    if let Some(messages) = plan.messages {
+        let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
+        let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
+            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
+        set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
+        triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
+            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -483,21 +485,14 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
             fields.insert("chatId".into(), Value::String(new_id()));
             edits.insert((start + offset) as i64, row.clone());
         }
-        if !edits.is_empty() {
-            set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
-            records.input.history = Some(records.snapshot.history.required_source(budget)?);
-        }
+        if !edits.is_empty() { set_rows(&mut records.input, &records.snapshot.history.messages, budget)?; }
     }
     if request.blank() {
         let say_nothing = match records.input.root.get(b"useSayNothing", budget)? {
             None | Some(Ir::Null | Ir::Undefined) => true,
             Some(value) => value.truthy(),
         };
-        let after_user = match records.input.history.as_ref().filter(|source| !source.is_empty()) {
-            Some(source) => matches!(source.read(source.len() - 1, risunest_ir::history::Projection::Field("role"), budget)?,
-                Ir::Text(role) if role.equals_ascii(b"user")),
-            None => false,
-        };
+        let after_user = records.snapshot.history.messages.last().and_then(|row| row.get("role")).is_some_and(|role| role == "user");
         let row = (say_nothing && !after_user).then(|| json!({ "role": "user", "data": SAYS_NOTHING, "name": null, "chatId": new_id() }));
         return Ok(Prepared { edits, row, emotions: Vec::new(), untold: Untold::default(), trigger: Triggered::default() });
     }
@@ -529,8 +524,7 @@ fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Resu
     let history = &snapshot.history;
     let mut conversation = ir(&history.conversation, budget)?;
     conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
-    let input = PromptInput { assets: snapshot.assets.lower(budget)?, root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
-        history: Some(history.required_source(budget)?),
+    let input = PromptInput { root: ir(&snapshot.root, budget)?, preset: Some(ir(&snapshot.preset, budget)?), character: ir(&history.character, budget)?,
         conversation, history_start: history.window.map(|window| window.start),
         history_ended_at_all_before: history.window.is_some_and(|window| window.ended_at_all_before), continue_instruction: false };
     Ok(Records { input, total, snapshot })
@@ -544,24 +538,23 @@ fn budget(cancel: Arc<AtomicBool>) -> Budget {
 enum ReadError { Reply(InputReply), Store(StoreError) }
 impl From<StoreError> for ReadError { fn from(error: StoreError) -> Self { Self::Store(error) } }
 
-/// The bounds for an explicit continuation tail and token-selected window.
+/// How much history the stage reads whole, and at most.
 const HISTORY_BYTES: (usize, usize) = (COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES);
 
-/// Only the explicit option selects a token window. Ordinary input uses the pinned conversation directly.
+/// The history the stage reads at the request's revision: the complete conversation, or the window `sendMain` opens
+/// with the option on (`prepareGenerationHistoryWindow` with memory `none`). A conversation past the first bound takes a
+/// window too, unless a record, a script or the text reads older messages and the second bound holds them.
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, (complete_bytes, max_bytes): (usize, usize), budget: &Budget)
     -> Result<Records, ReadError> {
-    let records_at_lease = store.generation_root_at_lease(false, lease)?;
-    let (root, mut assets) = (records_at_lease.root, records_at_lease.assets);
+    let root = store.generation_root_at_lease(false, lease)?;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
-    let mut character = store.generation_character(&request.character_id, lease, &mut assets)?
-        .ok_or_else(|| ReadError::Reply(stale("missing-character")))?;
+    let mut character = store.read_character(&request.character_id, Some(lease))?
+        .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
     let mut metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-conversation")))?.value;
     root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let total = usize::try_from(metadata.total_messages).map_err(|_| ReadError::Reply(stale("history-gap")))?;
     let mut snapshot = PreparationSnapshot {
-        assets,
-        scratch_root: Some(crate::native_generation::prepared_history::ScratchRoot::new(store.repository_root())),
         history: StoredHistory { lua_history: None, revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },
         hypa_v3_window: None, root, preset: preset.value, mode: SendMode::Ordinary, streaming: None,
         defer_streaming_display: None, selected_preset_id: Some(request.effective_preset_id.clone()), host: None, record_units: None,
@@ -570,25 +563,30 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     if request.history_window.is_some_and(|window| !window.multiplier.is_finite() || window.multiplier < 1.0) {
         return Err(ReadError::Reply(failed("history-window")));
     }
-    if request.phase == InputPhase::Tail {
-        let start = total.saturating_sub(1);
-        snapshot.history.messages = store.generation_read_rows(character_id, conversation_id, lease, start..total, true, complete_bytes)?;
-        snapshot.history.window = Some(StoredWindow { start, ended_at_all_before: false });
-        return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
+    if request.history_window.is_none() || request.phase == InputPhase::Tail {
+        // A blank input runs no CBS and reads only the last row's role.
+        let start = if request.blank() { total.saturating_sub(1) } else { 0 };
+        let bytes = if cbs_rows(&request.text) { max_bytes } else { complete_bytes };
+        let whole = request.phase == InputPhase::Tail || cbs_stored_rows(&request.text)
+            || names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation]);
+        match store.generation_read_rows(character_id, conversation_id, lease, start..total, whole, bytes) {
+            Ok(messages) => {
+                snapshot.history.messages = messages;
+                return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
+            }
+            Err(error) if request.phase == InputPhase::Tail || !past_history_limit(&error) => return Err(error.into()),
+            Err(_) => {}
+        }
     }
-    let Some(HistoryWindowRequest { multiplier }) = request.history_window else {
-        // An input has no prompt to select. Read the fields its scripts and CBS actually use.
-        snapshot.history.window = Some(StoredWindow { start: total, ended_at_all_before: false });
-        store.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, false)?;
-        return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
-    };
+    let multiplier = request.history_window.map_or(LONG_HISTORY_MULTIPLIER, |window| window.multiplier);
     // `maxContext` as the Send route's window reads it from the effective preset.
     let max_context = snapshot.preset.get("maxContext").filter(|value| !value.is_null())
         .map_or(4000.0, |value| value.as_f64().unwrap_or_default());
+    let usage = if request.history_window.is_none() { WindowUse::Input } else { WindowUse::Explicit };
     let mut read = |snapshot: &mut PreparationSnapshot, counter| {
         // Memory `none` keeps at least one row and extends to no summary.
         let selector = Selector::new(total, token_budget(max_context, multiplier), 1.0);
-        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, WindowUse::Explicit, max_bytes)
+        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, usage, max_bytes)
     };
     // The window is an estimate of what the send reads, so a model whose tokens cannot be counted takes a general count.
     let general = || GenerationCounter::Tiktoken(Encoding::O200kBase);
@@ -596,11 +594,14 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let mut result = read(&mut snapshot, counter);
     if matches!(result, Err(GenerationError::Preparation(_))) { result = read(&mut snapshot, general()); }
     match result {
-        Ok(()) => {
-            if snapshot.history.lua_history.is_none() {
-                store.generation_attach_history(&mut snapshot.history, character_id, conversation_id, lease, true)?;
-            }
+        Ok(()) if snapshot.history.lua_history.is_some() && cbs_rows(&request.text) => {
+            // The input CBS evaluator cannot read a prefix reserved for Lua.
+            return Err(ReadError::Reply(if request.runs_trigger() {
+                InputReply::Interactive { name: Cow::Borrowed("history-limit") }
+            } else { failed("history-limit") }));
         }
+        Ok(()) => {}
+        // A script reads messages past the limit. The interaction refuses it by the same limit, before any effect.
         Err(GenerationError::Store(error)) if past_history_limit(&error) => return Err(ReadError::Reply(
             if request.runs_trigger() { InputReply::Interactive { name: Cow::Borrowed("history-limit") } } else { failed("history-limit") })),
         Err(GenerationError::Store(error)) => return Err(error.into()),
@@ -726,15 +727,11 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     };
     if request.phase == InputPhase::Stopped { return Ok(InputReply::Cancelled { emotions: prepared.emotions }); }
     // The trigger's edit of the rows, then the user row after the rows it leaves.
-    let only_append = prepared.row.is_some() && prepared.edits.is_empty() && prepared.trigger.rows.is_empty();
-    let mut edits = prepared.edits;
-    edits.extend(prepared.trigger.rows.edits);
-    let mut splices = prepared.trigger.rows.splices;
-    let count = splices.iter().try_fold(total, |count, splice| {
-        count.checked_sub(splice.delete_count)?.checked_add(i64::try_from(splice.messages.len()).ok()?)
-    }).ok_or_else(|| crate::persistent_store::script_access::error("invalid-splice"))?;
+    let only_append = prepared.row.is_some() && prepared.edits.is_empty() && prepared.trigger.splice.is_none();
+    let mut splices: Vec<Splice> = prepared.trigger.splice.into_iter().collect();
+    let count = splices.iter().fold(total, |count, splice| count - splice.delete_count + splice.messages.len() as i64);
     splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
-    let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &edits, &splices,
+    let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &prepared.edits, &splices,
         &prepared.trigger.variables, prepared.trigger.note.as_ref(), &prepared.trigger.records, request.expected_revision) {
         Ok(staged) => staged,
         Err(error) => return reply_for(error),

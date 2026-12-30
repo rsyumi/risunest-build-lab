@@ -3,8 +3,6 @@
 //! local embeddings and a cache shared across invocations. Both replay tokenizer counts and `Math.random` values,
 //! check each summary request against the request TS sent and supply its recorded reply.
 use risunest_ir::chat::{MessageRole, PromptMessage};
-use risunest_ir::history::{PreparedBatch, PreparedBatchWriter, PreparedHistory, PreparedMeta};
-use risunest_ir::stage::SubRequest;
 use risunest_ir::provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput};
 use risunest_ir::rng::{Rng, Tape as RandomTape};
 use risunest_ir::stage::{EmbedRequest, Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
@@ -300,59 +298,6 @@ impl Rng for Random {
     fn random(&mut self) -> Result<f64, Error> { self.0.lock().unwrap().random() }
 }
 
-#[derive(Debug)]
-struct Prepared(Vec<PromptMessage>);
-impl PreparedHistory for Prepared {
-    fn len(&self) -> usize { self.0.len() }
-
-    fn row(&self, at: usize, budget: &Budget) -> Result<PromptMessage, StageError> {
-        Ok(PromptMessage::from_value(self.0[at].to_value(budget)?, budget)?)
-    }
-
-    fn meta(&self, at: usize, budget: &Budget) -> Result<PreparedMeta, StageError> {
-        let row = &self.0[at];
-        Ok(PreparedMeta { role: row.role, memo: row.memo.as_ref().map(|memo| memo.copy(budget)).transpose()?,
-            raw_memo: None, first_count: None })
-    }
-
-    fn batch(&self, _: &Budget) -> Result<Box<dyn PreparedBatchWriter>, StageError> {
-        Ok(Box::new(Queue(VecDeque::new())))
-    }
-}
-
-#[derive(Debug)]
-struct Queue(VecDeque<SubRequest>);
-impl PreparedBatchWriter for Queue {
-    fn push(&mut self, request: SubRequest, _: &Budget) -> Result<(), StageError> {
-        self.0.push_back(request);
-        Ok(())
-    }
-    fn finish(self: Box<Self>, _: &Budget) -> Result<Box<dyn PreparedBatch>, StageError> { Ok(self) }
-}
-
-impl PreparedBatch for Queue {
-    fn remaining(&self) -> usize { self.0.len() }
-    fn take_next(&mut self, _: &Budget) -> Result<SubRequest, StageError> { Ok(self.0.pop_front().expect("queued summary")) }
-}
-
-#[test]
-fn a_late_chatml_render_limit_prevents_dispatch_of_the_entire_staged_batch() {
-    use risunest_memory::hypa_v2::SummaryService;
-
-    let b = Budget::new(Limits { max_owned_bytes: 1 << 20, max_json_bytes: 1 << 16, max_text_units: 128,
-        max_values: 1024, max_depth: 32, max_work: 100_000 }, Arc::new(AtomicBool::new(false))).unwrap();
-    let text = |value: &str| Text::from_str(value, &b).unwrap();
-    let prompt = text("<|im_start|>user\n{{slot}}{{slot}}<|im_end|>");
-    let mut service = Summary::hypa_v3(&text("subModel"), &prompt, Plain, &b).unwrap();
-    let mut inputs = [Ok(text("short")), Ok(text(&"x".repeat(96)))].into_iter();
-    let writer = || Box::new(Queue(VecDeque::new())) as Box<dyn PreparedBatchWriter>;
-    assert!(matches!(service.summarize_staged(&mut inputs, writer(), &b), Err(StageError::Limit(_))));
-    let mut valid = std::iter::once(Ok(text("short")));
-    let Ok(Step::NeedsHost(HostRequest::LlmStagedBatch(mut requests))) = service.summarize_staged(&mut valid, writer(), &b)
-        else { panic!("the first request alone fits and the failed batch left no pending request") };
-    assert_eq!(requests.take_next(&b).unwrap().messages[0].content.as_unicode(), Some("shortshort"));
-}
-
 fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, StageError>, tape: &Tape, b: &Budget) -> Result<MemoryOutput, StageError> {
     let mut open = VecDeque::new();
     loop {
@@ -367,12 +312,6 @@ fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, St
                     for request in requests {
                         if !matches!(tape.events.lock().unwrap().front(), Some(event) if event["kind"] == "summary") { break; }
                         open.push_back(summary_reply(&HostRequest::Llm(request), tape, b));
-                    }
-                    open.pop_front().expect("an issued summary")
-                }
-                HostRequest::LlmStagedBatch(mut batch) => {
-                    while batch.remaining() > 0 && matches!(tape.events.lock().unwrap().front(), Some(event) if event["kind"] == "summary") {
-                        open.push_back(summary_reply(&HostRequest::Llm(batch.take_next(b)?), tape, b));
                     }
                     open.pop_front().expect("an issued summary")
                 }
@@ -423,7 +362,7 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
 const STANDARD: &[&str] = &["tokenizeChat", "summary", "local-chat", "prepare", "query"];
 const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "local-chat", "cache-read", "cache-write", "local-embedding"];
 
-fn replay(case: &Ir, expected: &J, id: &str, yields: u8, paged: bool) {
+fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
     let b = budget();
     assert_eq!(expected["scope"], "actual-hypav3-submodel-minilm-policy");
     let input = field(case, "input", &b).unwrap();
@@ -433,7 +372,7 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8, paged: bool) {
     assert_eq!(invocations.len(), expected["invocations"].as_array().unwrap().len(), "{id}");
     for (index, invocation) in invocations.iter().enumerate() {
         let observed = &expected["invocations"][index];
-        let context = format!("{id} invocation {index} yields={yields} paged={paged}");
+        let context = format!("{id} invocation {index} yields={yields}");
         assert!(same_js_value(&observed["roomBefore"], &observed["roomAfter"]), "{context}: TS changed the room record");
         let stored = if field(invocation, "persistPrevious", &b).is_some() {
             // The fixture feeds the previous successful memory back through JSON, as stored data would be.
@@ -446,10 +385,6 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8, paged: bool) {
         let chats: Vec<PromptMessage> = match chats { Ir::Array(mut values) => values.as_mut_slice().iter_mut()
             .map(|value| PromptMessage::from_value(std::mem::replace(value, Ir::Undefined), &b).unwrap()).collect(), _ => panic!() };
         let config = config(input, &b);
-        let start = match &config.prepared {
-            Some(HypaV3PreparedHistory::Boundary { history_start_index, .. }) => *history_start_index,
-            _ => 0,
-        };
         let kinds = if config.use_experimental_impl { EXPERIMENTAL } else { STANDARD };
         let events = observed["events"].as_array().unwrap().iter()
             .filter(|event| kinds.contains(&event["kind"].as_str().unwrap())).cloned().collect();
@@ -472,9 +407,7 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8, paged: bool) {
             let search = Search { tape: tape.clone(), held: Yielding::new(yields, "retrieval") };
             Box::new(HypaV3::new(config, stored, tokens, search, summary(input, &b), rng))
         };
-        let step = if paged {
-            stage.run_paged(Arc::new(Prepared(memory_input.chats)), memory_input.current_tokens, memory_input.max_context_tokens, start, &b)
-        } else { stage.run(memory_input, &b) };
+        let step = stage.run(memory_input, &b);
         let result = complete(stage.as_mut(), step, &tape, &b);
         assert!(matches!(stage.resume(HostReply::Cancelled, &b), Err(StageError::Invalid(_))), "{context}: finished stage resumed");
         if let Some(event) = tape.events.lock().unwrap().front() { panic!("{context}: unconsumed observation {event}"); }
@@ -497,11 +430,7 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8, paged: bool) {
             Ok(output) => {
                 let returned = &outcome["returned"];
                 let chats = J::Array(output.chats.iter().map(|chat| pack_message(chat, &b)).collect());
-                if paged && output.error.is_some() {
-                    assert!(output.chats.is_empty(), "{context}: paged errors release the input");
-                } else {
-                    assert!(same_js_value(&chats, &returned["chats"]), "{context}: chats {chats} != {}", returned["chats"]);
-                }
+                assert!(same_js_value(&chats, &returned["chats"]), "{context}: chats {chats} != {}", returned["chats"]);
                 assert!(same_js_value(&pack_number(output.current_tokens), &returned["currentTokens"]), "{context}: tokens {}", output.current_tokens);
                 assert_eq!(output.error.as_ref().map(pack_text).as_ref(), returned.get("error"), "{context}: error");
                 match returned.get("memory") {
@@ -536,8 +465,6 @@ fn real_typescript_hypa_v3_policy_matches_immediate_and_suspended_native_policy(
         let Some(Ir::Text(id)) = field(case, "id", &b) else { panic!("case id") };
         let id = id.as_unicode().unwrap().to_owned();
         assert_eq!(expected["id"], id.as_str());
-        for yields in [0, 2] {
-            for paged in [false, true] { replay(case, &expected["result"], &id, yields, paged); }
-        }
+        for yields in [0, 2] { replay(case, &expected["result"], &id, yields); }
     }
 }
