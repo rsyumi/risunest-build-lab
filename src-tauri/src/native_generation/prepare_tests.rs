@@ -31,7 +31,9 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        edits.clone().apply(&mut rows, 0).unwrap();
+        for change in edits.ranges.iter().rev() {
+            rows.splice(change.start..change.start + change.base.len(), change.rows.iter().cloned());
+        }
     }
     rows
 }
@@ -46,19 +48,13 @@ fn completed(store: &PersistentStore, mut rows: Vec<Value>) -> Vec<Value> {
 fn without_appended_ids(plan: &crate::native_generation::preparation_effects::PreparedVariablePlan, original: &[Value])
     -> (crate::native_generation::preparation_effects::PreparedVariablePlan, Vec<String>)
 {
-    use crate::native_generation::preparation_effects::EditedRow;
     let known: std::collections::BTreeSet<_> = original.iter().filter_map(|row| row["chatId"].as_str()).collect();
     let (mut plan, mut drawn) = (plan.clone(), Vec::new());
     plan.written_at.clear();
-    for row in plan.messages.iter_mut().flat_map(|edits| &mut edits.rows) {
-        let chat = match row {
-            EditedRow::New { row, .. } => row.get_mut("chatId"),
-            EditedRow::Stored { changes, .. } => changes.get_mut("chatId"),
-            EditedRow::Reply => None,
-        };
-        if let Some(chat) = chat.filter(|chat| chat.as_str().is_some_and(|chat| !known.contains(chat))) {
-            let Value::String(chat) = chat.take() else { unreachable!() };
+    for row in plan.messages.iter_mut().flat_map(|edits| &mut edits.ranges).flat_map(|range| &mut range.rows) {
+        if let Some(chat) = row["chatId"].as_str().filter(|chat| !known.contains(chat)).map(str::to_owned) {
             drawn.push(chat);
+            row["chatId"] = Value::Null;
         }
     }
     (plan, drawn)

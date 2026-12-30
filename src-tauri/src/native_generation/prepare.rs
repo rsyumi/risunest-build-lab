@@ -1,7 +1,7 @@
 use super::aux_request::BannedScripts;
 use super::cbs::{Draws, HostCapture, LuaSeed};
 use super::inputs::{array, effective_settings, selected_persona, truth, LocalEmbedding, PreparationError, PreparationSnapshot};
-use super::preparation_effects::{preparation_variables_with_view, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
+use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, paid_memory::PaidMemory, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -34,10 +34,11 @@ mod tokens;
 mod schema;
 mod machine;
 mod older_rows;
+pub(super) use older_rows::can_defer_interaction_history;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
-pub(crate) use older_rows::{cbs_stored_rows, has_message_cbs, names_stored_rows, older_rows};
+pub(crate) use older_rows::{cbs_rows, cbs_stored_rows, has_message_cbs, names_stored_rows, older_rows};
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;
@@ -145,7 +146,6 @@ impl PreparedSend {
 pub(crate) struct PreparationAttempt {
     pub result: Result<PreparedSend, PreparationError>,
     pub variables: PreparedVariablePlan,
-    pub(super) preview_history: Option<risunest_ir::history::HistoryRef>,
     #[cfg(test)]
     pub(crate) process_emotions: Vec<String>,
     pub(super) stoppable_embedding_failure: bool,
@@ -201,11 +201,11 @@ pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws)
     let emotions = ProcessEmotions::default();
     match start_owned_with(snapshot, AdmissionStage::Owned, draws, None, None, emotions.clone(), || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => {
-            let mut attempt = serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget, false);
+            let mut attempt = serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget);
             attempt.process_emotions = emotions.take();
             attempt
         }
-        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), preview_history: None, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false },
+        Err(error) => PreparationAttempt { result: Err(error), variables: PreparedVariablePlan::default(), process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false },
     }
 }
 
@@ -243,9 +243,9 @@ fn prepare_bias<T: Default>(result: Result<T, GenerationCountError>, defer: bool
 }
 
 fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
-    budget: &Budget, preview_history: Option<&mut Option<risunest_ir::history::HistoryRef>>) -> Result<PreparedSend, PreparationError>
+    budget: &Budget) -> Result<PreparedSend, PreparationError>
 {
-    let (mut plan, conversion) = preparation_variables_with_view(snapshot, &machine.effects, budget, preview_history);
+    let (mut plan, conversion) = preparation_variables(snapshot, &machine.effects);
     plan.note_times(&machine.effects, &machine.made);
     *variables = plan;
     // Preserve the original failure even when a later effect cannot be represented.
@@ -280,7 +280,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
                 }
             }
             turn.stop_strings = stop_strings;
-            turn.schema = machine.schema.map(|schema| schema.for_turn(snapshot, &targets, budget)).transpose()?;
+            turn.schema = machine.schema;
             Ok(PreparedSend::Turn(turn))
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
@@ -312,8 +312,8 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
     let result = finish_preparation(snapshot, Machine { outcome, effects, made: Vec::new(), text: None, bias_counter: None, schema: None },
-        names, &mut variables, &budget, None);
-    PreparationAttempt { result, variables, preview_history: None, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false }
+        names, &mut variables, &budget);
+    PreparationAttempt { result, variables, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false }
 }
 
 #[cfg(test)]

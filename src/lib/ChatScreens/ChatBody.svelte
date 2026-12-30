@@ -3,7 +3,6 @@
     import isEqual from "lodash/isEqual"
     import escapeHtml from "lodash/escape"
     import type { NativeDisplayStyles } from 'src/ts/parser/nativeDisplayRender'
-    import type { InlinePicture } from 'src/ts/parser/displayMarkdown.svelte'
     import type { PreparedDisplayStyles } from 'src/ts/parser/parser.svelte'
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
@@ -115,7 +114,6 @@
         promise: Promise<string>
         finalizeMarkup: ReturnType<typeof createMarkupFinalizer>
         nativeMarkup: boolean
-        inlinePicture?: InlinePicture
         nativeStyles?: NativeDisplayStyles
         preparedStyles?: PreparedDisplayStyles
         deferredInlays: DeferredInlayMarkerRegistry
@@ -434,13 +432,7 @@
             job.nativeStyles?.cancel()
             job.nativeStyles = undefined
             job.nativeMarkup = false
-            job.inlinePicture = undefined
-            const previous = displayedParseJob
             const parsed = ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
-                inlinePicture: !captureContext && parserProjection && !showTranslation && !tries && !job.regenerate ? {
-                    previous: previous?.settledNotified && previous.rebuildRevision === job.rebuildRevision ? previous.inlinePicture : undefined,
-                    remember: picture => { job.inlinePicture = picture },
-                } : undefined,
                 onNativeMarkup: styles => {
                     job.nativeMarkup = true
                     job.nativeStyles = styles
@@ -822,7 +814,6 @@
         if (!job || job.disposed) return
         job.endRender()
         job.disposed = true
-        job.inlinePicture = undefined
         job.controller.abort(supersededReason)
         job.nativeStyles?.cancel()
         job.nativeStyles = undefined

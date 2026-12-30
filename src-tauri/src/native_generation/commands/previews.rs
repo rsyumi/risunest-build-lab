@@ -120,15 +120,11 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     let maintenance = Arc::new(AtomicBool::new(false));
     app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&maintenance)?;
     let port = session.as_ref().map(|guard| guard.port());
-    let ensure_live = {
-        let maintenance = maintenance.clone();
-        let port = port.clone();
-        move || {
-            if maintenance.load(Ordering::Acquire) || port.as_ref().is_some_and(|port| port.is_closed()) {
-                return Err(invalid("preview-cancelled"));
-            }
-            Ok(())
+    let ensure_live = || {
+        if maintenance.load(Ordering::Acquire) || port.as_ref().is_some_and(|port| port.is_closed()) {
+            return Err(invalid("preview-cancelled"));
         }
+        Ok(())
     };
     // The preview port serves the page's part of preparation and lists the tools of page clients.
     let capture = capture.map(|mut capture| {
@@ -143,8 +139,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
         target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
     let body = kind == super::preview::PreviewKind::Body;
-    let check = ensure_live.clone();
-    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot_guarded(&intent, body, check), intent.target))).await?;
+    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent, body), intent.target))).await?;
     ensure_live()?;
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,

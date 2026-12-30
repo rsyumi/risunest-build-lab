@@ -1046,7 +1046,7 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
     };
     let access = access.clone();
     let read = move |seen: i64, messages: Option<&_>, fences: &[_]| owner::run_segment(&*access, |store|
-        store.generation_waited(&owner, seen, messages, fences));
+        store.generation_waited(&owner, seen, messages, fences)).ok().flatten();
     super::preparation_owner::StartStore { keep: Arc::new(keep), read: Arc::new(read) }
 }
 

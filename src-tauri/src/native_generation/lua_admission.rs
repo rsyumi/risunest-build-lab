@@ -759,10 +759,12 @@ impl Unanswered {
         })
     }
 
-    /// Only a stop still ends the run.
+    /// Only a stop still ends the run, and a message of the chat that cannot be read ends the script.
     fn answer(self, error: StageError, budget: &Budget) -> Result<HostAnswer, StageError> {
         let reason = match error {
             StageError::Cancelled => return Err(error),
+            StageError::History(_) => return Ok(HostAnswer::Unread),
+            StageError::Invalid(name) if name.starts_with("history-") => return Ok(HostAnswer::Unread),
             StageError::Host(message) => String::from_utf16_lossy(&message),
             StageError::Unsupported(name) => match name.strip_prefix("lua-host:") {
                 Some(host) => format!("{host} is not available here"),
@@ -1117,6 +1119,39 @@ mod tests {
     use serde_json::json;
 
     fn declined(name: &str) -> Result<(), PreparationError> { Err(PreparationError::Unsupported(name.into())) }
+
+    // Other failures reach the script as the answer of its call.
+    #[test]
+    fn a_call_that_cannot_read_a_message_of_the_chat_ends_its_script() {
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+        for call in [Unanswered::Page, Unanswered::Request, Unanswered::Tokens, Unanswered::Similarity, Unanswered::Model(ModelReplyForm::Object)] {
+            let unread = |error| matches!(call.answer(error, &budget), Ok(HostAnswer::Unread));
+            assert!(unread(StageError::History("history-gap".into())) && unread(StageError::Invalid("history-range".into())));
+            assert!(!unread(StageError::Invalid("model".into())) && !unread(StageError::Limit("history".into())));
+        }
+    }
+
+    // The stored chat is not the one the script reads.
+    #[test]
+    fn a_request_trigger_of_a_script_call_reads_the_chat_of_the_script() {
+        use super::super::{cbs::Draws, request_triggers::{RequestView, Rules, ViewRecords}, rng::RunEntropy};
+        let trigger = json!([{"type":"request","comment":"","conditions":[],"effect":[{"type":"v2SetRequestState","index":"0","indexType":"value",
+            "value":"{{previouschatlog::0}}|{{lastmessageid}}","valueType":"value","indent":0}]}]);
+        let (_directory, mut store, intent) = stored(&database(&json!({"character":{"triggerscript":trigger}})));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+        let ir = |value: serde_json::Value| super::super::prepare::ir_value(&value, 0, &budget).unwrap();
+        let rows = json!([{"role":"user","data":"first"},{"role":"char","data":"second"},{"role":"user","data":"third"}]);
+        let records = |resident: usize, history| Arc::new(ConversationSnapshot { character: snapshot.history.character.clone(),
+            conversation: snapshot.history.conversation.clone(), messages: rows.as_array().unwrap()[3 - resident..].to_vec(),
+            lua_history: history, ..Default::default() });
+        for records in [records(3, None), records(1, Some(risunest_records::history::stored(ir(rows.clone()), 0)))] {
+            let view = RequestView { records: Some(ViewRecords::Script { records, variables: None }), ..Default::default() };
+            let mut request = ir(json!([{"role":"system","content":"Guide"}]));
+            Rules::capture(&snapshot, view, &budget).unwrap().unwrap().apply(&mut request, RunEntropy::new(&Draws::Fresh), &budget).unwrap();
+            assert_eq!(risunest_ir::json::stringify(&request, &budget).unwrap().unwrap().as_unicode(), Some(r#"[{"role":"system","content":"first|2"}]"#));
+        }
+    }
 
     // The input stage has no network service. What a script names in a string or comment does not count.
     #[test]

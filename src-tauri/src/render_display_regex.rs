@@ -780,9 +780,7 @@ pub(crate) enum WireScriptStep {
     /// A native listener asks for the character's or persona's avatar as inlay text.
     Avatar { avatar: &'static str },
     Done {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        text: Option<WireText>,
-        edits: Vec<WireEdit>, emotions: Vec<(WireText, WireText)>,
+        text: WireText, edits: Vec<WireEdit>, emotions: Vec<(WireText, WireText)>,
         #[serde(flatten)]
         reads: WireReads,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -815,7 +813,7 @@ impl WireScriptStep {
                     edits.push(WireEdit { index: index as usize, data: WireText::of(&data) });
                 }
                 let emotions = output.emotions.iter().map(|(name, image)| (WireText::of(name), WireText::of(image))).collect();
-                Self::Done { text: Some(WireText::of(&output.text)), edits, emotions, reads: output.reads, dynamic_assets: output.dynamic_assets,
+                Self::Done { text: WireText::of(&output.text), edits, emotions, reads: output.reads, dynamic_assets: output.dynamic_assets,
                     variables: output.variables, skipped: output.skipped, timed_out: output.timed_out, regex_timed_out: output.untold.tell() }
             }
         })
