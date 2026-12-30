@@ -29,7 +29,7 @@ mod output;
 pub(crate) use history::*;
 pub(crate) use lua_history::LuaHistorySource;
 #[cfg(test)]
-pub(crate) use lua_history::READ_ROWS;
+pub(crate) use lua_history::{RowReads, ROW_READS};
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;

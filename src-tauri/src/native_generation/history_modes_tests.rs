@@ -4,8 +4,8 @@ use super::{
     ReadyPreparation, RegistryLimits, Reply, Ticket,
 };
 use crate::{
-    native_generation::{inputs::{HistoryWindowRequest, SendMode}, operation::FollowUp},
-    persistent_store::generation::{test_rows::{add_unread, read_bytes}, READ_ROWS},
+    native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp},
+    persistent_store::{generation::{test_rows::{add_unread, read_bytes}, RowReads, ROW_READS}, ConversationMutation, WorkingSetCommit},
 };
 use serde_json::{json, Value};
 use std::{process::Command, sync::Arc};
@@ -225,7 +225,7 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
                 let preparation = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"];
                 let start = &preparation["window"]["start"];
                 assert_eq!(start.as_u64().is_some_and(|start| start > 0), window, "{id} round {index}: {start}");
-                if read == Read::Paged { assert_eq!(preparation["luaHistory"], true, "{id} round {index}"); }
+                if read == Read::Paged { assert_eq!(preparation["lua_history"], true, "{id} round {index}"); }
                 windowed += usize::from(window);
                 let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
                 let execution = finish(harness.execute(ready)).await;
@@ -339,6 +339,10 @@ fn chat(count: usize) -> Vec<Value> {
         "chatId": format!("row-{index}") })).collect()
 }
 
+fn database(harness: &Harness) -> std::path::PathBuf {
+    harness.store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)
+}
+
 /// The conversation without the reply's own ID and times.
 fn settled(harness: &Harness, given: usize) -> Value {
     let mut conversation = harness.conversation();
@@ -366,9 +370,9 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
     end"#;
     // The messages, the settings, what the request then holds, and how many of the oldest messages the send never reads.
     let cases = [
-        ("script", with(40, &[]), json!({ "preset": { "mainPrompt": "Main {{getvar::read}}." }, "character": { "triggerscript": [
+        ("script", with(40, &[(30, "Read {{getvar::read}}.")]), json!({ "character": { "triggerscript": [
             { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }] } }),
-            &["Main Row 0.Row 39.40Row 8..", "Edited by a script."][..], 0),
+            &["Read Row 0.Row 39.40Row 8..", "Edited by a script."][..], 0),
         ("old macro", with(40, &[(1, "{{setvar::mood::calm}}Row 1."), (31, "The mood is {{getvar::mood}}.")]),
             json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 0),
         ("deep lore", with(170, &[(3, "An amber key.")]), json!({ "character": {
@@ -382,7 +386,7 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             "conversation": { "hypaV3Data": { "summaries": summaries } } }), &["First summary.", "Second summary.", "Row 30."], 30),
     ];
     for (name, messages, case, holds, unread) in cases {
-        let mut sends = Vec::new();
+        let (mut sends, mut read) = (Vec::new(), Default::default());
         for paged in [false, true] {
             let release = Arc::new(Notify::new());
             let server = serve(vec![super::gated(&release, super::reply(r#""A reply.""#, None))]).await;
@@ -392,8 +396,7 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             let readers = harness.store.active_revision_readers();
             if paged {
                 harness.page_history();
-                let database = harness.store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
-                *READ_ROWS.lock().unwrap() = Some((database, Default::default()));
+                ROW_READS.lock().unwrap().insert(database(&harness), RowReads::default());
             }
             let ready = harness.ready().await;
             let task = harness.execute(ready);
@@ -405,44 +408,107 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             assert_eq!(server.requests().len(), 1, "{name}, paged {paged}");
             let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
             sends.push((request, settled(&harness, messages.len())));
+            if paged { read = ROW_READS.lock().unwrap().remove(&database(&harness)).unwrap().read; }
         }
-        let read = READ_ROWS.lock().unwrap().take().unwrap().1;
         assert!(!read.is_empty() && read.iter().all(|index| *index >= unread), "{name}: {read:?}");
         assert_eq!(sends[0], sends[1], "{name}");
-        for text in holds { assert!(sends[1].0["messages"].to_string().contains(text), "{name}: {}", sends[1].0["messages"]); }
+        for text in holds { assert!(sends[1].0["messages"].to_string().contains(text), "{name}: {}\n{}", sends[1].0["messages"], sends[1].1["scriptstate"]); }
     }
 }
 
-/// A message that cannot be read ends a send before its request. A script that asks for it ends alone.
+/// While a start script waits, another writer leaves three of the messages, then adds one and changes the order. The script
+/// and the request follow, also when the send never held those messages, and the send keeps no older reader open.
+#[tokio::test]
+async fn a_waiting_script_follows_a_shorter_and_a_reordered_chat_that_the_send_did_not_hold() {
+    use super::plugin_editoutput::{answer, next_call, show_dialog};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let script = r#"onStart = async(function(id)
+        setChat(id, 1, "Script.")
+        for _, key in ipairs({"shrunk", "moved"}) do
+            alertInput(id, key):await()
+            setChatVar(id, key, table.concat({math.floor(getChatLength(id)), getChatData(id, 0), getChatData(id, 1), getChatData(id, -1)}, "|"))
+        end
+    end)"#;
+    let row = |id: &str, data: &str| json!({ "role": "user", "data": data, "chatId": id, "extra": { "id": id } });
+    let shrunk = vec![row("row-2", "Their third."), row("row-1", "Their second."), row("row-0", "Their first.")];
+    let moved = vec![row("added", "Front."), shrunk[2].clone(), shrunk[0].clone(), shrunk[1].clone()];
+    let mut sends = Vec::new();
+    for paged in [false, true] {
+        let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
+        let mut harness = super::output_harness(&server.origin, &json!({ "messages": chat(140), "character": { "triggerscript": [
+            { "comment": "", "type": "start", "conditions": [], "effect": [
+                { "type": "v2ModifyChat", "index": "0", "indexType": "value", "value": "Held.", "valueType": "value", "indent": 0 },
+                { "type": "triggerlua", "code": script, "indent": 0 }] }] } }));
+        if paged { harness.page_history(); }
+        let ticket = harness.reserve();
+        let port = Arc::<crate::native_generation::host_port::HostPort>::default();
+        let task = tokio::spawn(service::prepare_ready_ollama_async(ticket, harness.host.clone(), harness.access.clone(), Arc::default(), None,
+            Some(port.clone())));
+        let (consumer, mut delivered, mut readers) = (uuid::Uuid::new_v4(), None, Vec::new());
+        for messages in [shrunk.clone(), moved.clone()] {
+            let (id, _) = next_call(&port, consumer, &mut delivered).await;
+            show_dialog(&port, consumer, id).await;
+            readers.push(harness.store.active_revision_readers());
+            let delete_count = harness.messages().len() as i64;
+            harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
+                conversation_id: "conversation".into(), start: 0, delete_count, messages, conversation: None, configured_index: None, patch: None }]),
+                ..Default::default() });
+            delivered = answer(&port, consumer, id, r#"{"ok":true,"value":"yes"}"#).await;
+        }
+        assert!(readers.iter().all(|count| *count <= 1), "paged {paged}: {readers:?}");
+        let ready = match super::prepared(task).await { Ok(ReadyPreparation::Ready(ready)) => ready, prepared => panic!("paged {paged}: {prepared:?}") };
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "paged {paged}: {execution:?}");
+        assert_eq!(server.requests().len(), 1, "paged {paged}");
+        let request: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+        sends.push((request, settled(&harness, 4)));
+    }
+    assert_eq!(sends[0], sends[1]);
+    let stored = &sends[1].1;
+    assert_eq!((&stored["scriptstate"]["$shrunk"], &stored["scriptstate"]["$moved"]),
+        (&json!("3|Their third.|Script.|Held."), &json!("4|Front.|Held.|Script.")));
+    assert_eq!(stored["message"].as_array().unwrap()[..4], [row("added", "Front."), row("row-0", "Held."), row("row-2", "Their third."), row("row-1", "Script.")]);
+}
+
+/// A message that cannot be read ends a send before its request. An output script that asks for it ends alone, with what it
+/// wrote before, and the reply stays.
 #[tokio::test]
 async fn a_message_that_cannot_be_read_ends_the_send_or_the_script_that_reads_it() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let script = r#"function onStart(id)
+    let script = r#"function onOutput(id)
         setChatVar(id, "before", "kept")
         pcall(function() getChatData(id, 3) end)
         setChatVar(id, "after", "lost")
     end"#;
     for scripted in [false, true] {
-        let mut messages = chat(40);
         let mut character = json!({});
         if scripted {
-            // The prompt begins after this message, so only the script reads what comes before it.
-            messages[10]["disabled"] = json!("allBefore");
-            character["triggerscript"] = json!([{ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }]);
+            character["triggerscript"] = json!([{ "comment": "", "type": "manual", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }]);
         }
-        let server = serve(vec![super::reply(r#""A reply.""#, None)]).await;
-        let mut harness = super::output_harness(&server.origin, &json!({ "character": character, "messages": messages }));
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![super::gated(&release, super::reply(r#""A reply.""#, None))]).await;
+        let mut harness = super::output_harness(&server.origin, &json!({ "character": character, "messages": chat(40) }));
         harness.page_history();
-        let database = harness.store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
-        rusqlite::Connection::open(database).unwrap().execute("UPDATE messages SET value = '{' WHERE message_index = 3", []).unwrap();
+        let database = database(&harness);
+        let refuse = || ROW_READS.lock().unwrap().insert(database.clone(), RowReads { refused: Some(3), ..Default::default() });
         let ticket = harness.reserve();
-        let prepared = harness.prepare(&ticket).await;
-        if scripted {
-            let Ok(ReadyPreparation::Ready(ready)) = prepared else { panic!("{prepared:?}") };
-            assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
-        }  else { assert!(!matches!(prepared, Ok(ReadyPreparation::Ready(_))), "{prepared:?}"); }
+        if !scripted { refuse(); }
+        match harness.prepare(&ticket).await {
+            Ok(ReadyPreparation::Ready(ready)) if scripted => {
+                let task = harness.execute(ready);
+                server.seen().await;
+                refuse();
+                release.notify_one();
+                let execution = finish(task).await;
+                assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+            }
+            Ok(ReadyPreparation::Failed { error: PreparationError::Invalid(name), .. }) if !scripted => assert_eq!(name, "history-gap"),
+            prepared => panic!("{prepared:?}"),
+        }
         assert_eq!(server.requests().len(), usize::from(scripted));
         let state = harness.store.read_conversation_metadata("character", "conversation", None).unwrap().unwrap().value.conversation["scriptstate"].clone();
         assert_eq!((state["$before"].as_str(), state.get("$after")), (scripted.then_some("kept"), None));
+        assert_eq!(harness.messages().len(), 40 + usize::from(scripted));
+        ROW_READS.lock().unwrap().remove(&database);
     }
 }

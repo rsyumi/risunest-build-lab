@@ -17,7 +17,7 @@ fn recorded(id: &str) -> (Value, Value) {
 }
 
 // The replies of a case as the provider sends them.
-pub(super) fn tape(case: &Value) -> Vec<Reply> {
+fn tape(case: &Value) -> Vec<Reply> {
     case["replies"].as_array().unwrap().iter().map(|answer| {
         if let Some(chunks) = answer["stream"].as_array() {
             return Reply::Stream(chunks.iter().enumerate().map(|(index, text)|
@@ -32,7 +32,7 @@ pub(super) fn tape(case: &Value) -> Vec<Reply> {
     }).collect()
 }
 
-pub(super) fn case_harness(origin: &str, case: &Value) -> Harness {
+fn case_harness(origin: &str, case: &Value) -> Harness {
     let answers = |kind: &str| case["replies"].as_array().unwrap().iter().any(|answer| answer.get(kind).is_some());
     let (choices, streaming) = (answers("multiline"), answers("stream"));
     let mut root = json!({"useStreaming":streaming});
@@ -72,7 +72,7 @@ pub(super) fn case_harness(origin: &str, case: &Value) -> Harness {
 }
 
 // Answers the plugin or the dialog of a case, whose first call takes until somebody has changed the fields.
-pub(super) async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
+async fn answer_page(case: &Value, store: &mut PersistentStore, port: &HostPort) {
     use super::plugin_editoutput::{answer, next_call, show_dialog};
     let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
     for at in 0..case["replies"][0]["multiline"].as_array().map_or(1, Vec::len) {
@@ -142,20 +142,20 @@ fn wire(server: &loopback::Server) -> Vec<Value> {
     server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect()
 }
 
-pub(super) fn resends(harness: &Harness, ticket: &Ticket) -> bool {
+fn resends(harness: &Harness, ticket: &Ticket) -> bool {
     let terminal = harness.store.generation_execution(ticket).unwrap().unwrap().terminal;
     matches!(terminal, Some(generation::TerminalDecision::Normal { resend_chat: true, .. }))
 }
 
 // Until a trigger or listener of the send stored that it waits.
-pub(super) async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
+async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
     while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != waiting {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
 
 // Presses the button of a case, switches its toggle or edits its fields during a wait of the send.
-pub(super) async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
+async fn change_during_wait(id: &str, case: &Value, store: &mut PersistentStore, ended: impl Fn() -> bool) {
     use crate::native_generation::interaction::{tests, InteractionReply};
     for waiting in ["yes", "again"].into_iter().take(if case["during"] == "twice" { 2 } else { 1 }) {
         stored_waiting(store, waiting, &ended).await;
@@ -169,11 +169,16 @@ pub(super) async fn change_during_wait(id: &str, case: &Value, store: &mut Persi
 // Runs a recorded send with the sends that follow it, and compares what it stored and asked with the recording.
 async fn replay(id: &str) -> (Harness, Ticket, OwnerExecution) {
     let (case, expected) = recorded(id);
-    replay_case(id, &case, &expected, None).await
+    replay_case(id, &case, &expected, Read::Paged).await;
+    replay_case(id, &case, &expected, Read::Complete).await
 }
 
+/// All messages at once, the last one with the others on demand, or the explicit window that starts there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Read { Complete, Paged, Window(usize) }
+
 /// The case as the page leaves the conversation when it asks for another candidate of the last answer.
-pub(super) fn begin_reroll(case: &Value) -> Value {
+fn begin_reroll(case: &Value) -> Value {
     let mut case = case.clone();
     let messages = case["messages"].as_array_mut().unwrap();
     let original = messages.pop().unwrap();
@@ -183,7 +188,7 @@ pub(super) fn begin_reroll(case: &Value) -> Value {
     case
 }
 
-async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<usize>) -> (Harness, Ticket, OwnerExecution) {
+async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (Harness, Ticket, OwnerExecution) {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let rerolls = case["reroll"] == true;
     let case = &if rerolls { begin_reroll(case) } else { case.clone() };
@@ -198,6 +203,8 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     }
     let server = serve(replies).await;
     let mut harness = case_harness(&server.origin, case);
+    if read == Read::Paged { harness.page_history(); }
+    let window = match read { Read::Window(start) => Some(start), _ => None };
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
     let mut next = if std::mem::take(&mut starting) {
         let ticket = harness.reserve();
@@ -284,12 +291,14 @@ async fn a_button_pressed_while_the_answer_is_awaited_writes_beside_the_send() {
 }
 
 // Every send that does not end as recorded, but for what `differs` changes in the recording.
-async fn failing(ids: &[&'static str], differs: impl Fn(&str, &mut Value)) -> Vec<&'static str> {
+async fn failing(ids: &[&'static str], differs: impl Fn(&str, &mut Value)) -> Vec<(&'static str, Read)> {
     let mut failed = Vec::new();
     for &id in ids {
         let (case, mut expected) = recorded(id);
         differs(id, &mut expected);
-        if AssertUnwindSafe(replay_case(id, &case, &expected, None)).catch_unwind().await.is_err() { failed.push(id); }
+        for read in [Read::Complete, Read::Paged] {
+            if AssertUnwindSafe(replay_case(id, &case, &expected, read)).catch_unwind().await.is_err() { failed.push((id, read)); }
+        }
     }
     failed
 }
@@ -525,7 +534,7 @@ async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply()
     ] {
         let (case, mut expected) = recorded(id);
         expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
-        replay_case(id, &case, &expected, None).await;
+        for read in [Read::Complete, Read::Paged] { replay_case(id, &case, &expected, read).await; }
     }
 }
 
@@ -668,7 +677,7 @@ async fn a_cut_reply_after_a_pressed_button_ends_the_send() {
         expected["messages"].as_array_mut().unwrap().pop();
         expected["returned"] = json!(false);
         for name in ["$rows", "$seen"] { expected["scriptstate"].as_object_mut().unwrap().remove(name); }
-        let (mut harness, _, _) = replay_case(label, &case, &expected, None).await;
+        let (mut harness, _, _) = replay_case(label, &case, &expected, Read::Complete).await;
         assert!(harness.store.generation_active().unwrap().is_empty(), "{label}");
         send_again(&mut harness, label).await;
     }
@@ -747,7 +756,7 @@ async fn edits_after_a_reply_keep_the_messages_before_the_history_window() {
             for row in messages.iter_mut().filter(|row| row["chatId"] == "message-a") { row["disabled"] = json!("allBefore"); }
             messages.splice(..0, older.clone());
         }
-        replay_case(id, &case, &expected, Some(older.len())).await;
+        replay_case(id, &case, &expected, Read::Window(older.len())).await;
     }
 }
 

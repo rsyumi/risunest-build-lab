@@ -30,9 +30,12 @@ struct Reader {
     page: Vec<Arc<Value>>,
 }
 
-/// The messages that a test's store reads by their place.
+/// The messages that the store of a test, named by its database, reads by their place, and one that it cannot read.
 #[cfg(test)]
-pub(crate) static READ_ROWS: Mutex<Option<(PathBuf, std::collections::BTreeSet<usize>)>> = Mutex::new(None);
+#[derive(Default)]
+pub(crate) struct RowReads { pub read: std::collections::BTreeSet<usize>, pub refused: Option<usize> }
+#[cfg(test)]
+pub(crate) static ROW_READS: Mutex<std::collections::BTreeMap<PathBuf, RowReads>> = Mutex::new(std::collections::BTreeMap::new());
 
 struct Origin {
     character_id: String,
@@ -516,9 +519,11 @@ impl Origin {
 
     fn row<T>(&self, lease: &RevisionReadLease, index: usize, mut read: impl FnMut(&str) -> Result<T, StageError>) -> Result<T, StageError> {
         #[cfg(test)]
-        if let Some((database, rows)) = READ_ROWS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            if lease.connection.path().is_some_and(|path| std::path::Path::new(path) == database) { rows.insert(index); }
-        }
+        if lease.connection.path().is_some_and(|path| ROW_READS.lock().unwrap_or_else(PoisonError::into_inner)
+            .get_mut(std::path::Path::new(path)).is_some_and(|reads| {
+                reads.read.insert(index);
+                reads.refused == Some(index)
+            })) { return Err(gap()); }
         let at = i64::try_from(index).map_err(|_| gap())?;
         let mut result = None;
         query::visit_messages::<super::StoreError>(&lease.connection, &self.generation, &self.character_id, &self.conversation_id,

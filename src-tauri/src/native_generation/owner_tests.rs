@@ -96,8 +96,8 @@ mod send_previews;
 mod aux_forms;
 #[path = "history_modes_tests.rs"]
 mod history_modes;
-#[path = "paged_sends_tests.rs"]
-mod paged_sends;
+#[path = "waits_tests.rs"]
+mod waits;
 #[path = "send_errors_tests.rs"]
 mod send_errors;
 #[path = "stream_length_tests.rs"]
@@ -3475,7 +3475,7 @@ async fn streamed_send_final_uses_the_latest_fenced_variables_and_the_absolute_p
 #[test]
 fn a_deferred_schema_releases_the_preparation_reader_only_when_it_needs_its_own_view() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (schema, extract, deferred) in [
+    for paged in [false, true] { for (schema, extract, deferred) in [
         ("interface Reply {\n{{getvar::key}}: string\n}", "answer", true),
         ("interface Reply {\nanswer: string\n}", "{{getvar::key}}", true),
         (r#"{"type":"string","description":"{{getvar::key}}"}"#, "answer", false),
@@ -3489,6 +3489,7 @@ fn a_deferred_schema_releases_the_preparation_reader_only_when_it_needs_its_own_
             "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
                 {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
         }));
+        if paged { harness.page_history(); }
         let store = &mut harness.store;
         let (ticket, ..) = store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
         let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
@@ -3498,38 +3499,41 @@ fn a_deferred_schema_releases_the_preparation_reader_only_when_it_needs_its_own_
         assert_eq!(store.active_revision_readers(), 1);
         let mut turn = super::prepare::prepare_ollama(&pinned).unwrap();
         // Only a delayed renderer needs the captured view to outlive the snapshot. Literal settings need no copy.
-        assert_eq!(store.active_revision_readers(), usize::from(!deferred), "{schema}, {extract}");
+        assert_eq!(store.active_revision_readers(), usize::from(!deferred), "{schema}, {extract}, paged {paged}");
         drop(pinned);
         assert_eq!(store.active_revision_readers(), 0);
         let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
         let (schema, key) = turn.schema.as_mut().unwrap().resolve(true, false, &budget).unwrap();
         assert!(schema.is_some());
         assert_eq!(key.unwrap().as_unicode(), Some("answer"));
-    }
+    } }
 }
 
 #[test]
 fn a_send_releases_the_lua_snapshot_before_waiting_and_rechecks_a_changed_card() {
     use super::owner_response::Response;
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let mut harness = output_harness("http://127.0.0.1:9", &json!({
-        "messages":[{"role":"char","data":"A".repeat(10_000),"chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
-        "preset":{"maxContext":1}, "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
-            {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
-    }));
-    let store = &mut harness.store;
-    let (ticket, ..) = store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
-    let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
-        else { panic!("not started") };
-    store.generation_ensure_history_ids(&owner).unwrap();
-    let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-    assert!(pinned.history.lua_history.is_some());
-    let response = Response::new(pinned, "synthetic-reply".into());
-    assert_eq!(store.active_revision_readers(), 0, "the network wait must not pin the database");
-    let mut current = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-    assert!(!response.history_withheld(&current));
-    current.history.character["triggerscript"][0]["effect"][0]["code"] = json!("function onOutput(id) setChat(id, 0, 'edit') end");
-    assert!(response.history_withheld(&current), "the new writer needs the entire history");
+    for paged in [false, true] {
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({
+            "messages":[{"role":"char","data":"A".repeat(10_000),"chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
+            "preset":{"maxContext":1}, "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
+                {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
+        }));
+        if paged { harness.page_history(); }
+        let store = &mut harness.store;
+        let (ticket, ..) = store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
+        let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
+            else { panic!("not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert!(pinned.history.lua_history.is_some());
+        let response = Response::new(pinned, "synthetic-reply".into());
+        assert_eq!(store.active_revision_readers(), 0, "the network wait must not pin the database");
+        let mut current = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert!(!response.history_withheld(&current));
+        current.history.character["triggerscript"][0]["effect"][0]["code"] = json!("function onOutput(id) setChat(id, 0, 'edit') end");
+        assert_eq!(response.history_withheld(&current), !paged, "the new writer needs the entire history");
+    }
 }
 
 #[test]

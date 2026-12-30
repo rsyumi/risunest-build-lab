@@ -33,6 +33,13 @@ pub(super) fn setup(root: &Value, preset: &Value, character: &Value) -> Harness 
 }
 
 impl Harness {
+    /// The preview holds only the last message and reads the others from the store.
+    fn page_history(&self) {
+        crate::persistent_store::commands::with_store_mut(self.app.state::<PersistentStoreState>(), |store| {
+            store.history_paging = Some(crate::persistent_store::generation::HistoryPaging { complete: 0, tail: 1 });
+            Ok(())
+        }).unwrap();
+    }
     pub(super) fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
     pub(super) fn request(&self, kind: &str, host: Option<Value>) -> PreviewRequest {
         self.preview_request(kind, host, None)
@@ -892,7 +899,7 @@ async fn request_triggers_edit_only_the_body_preview_without_writes() {
     ]});
     let mut expected = result["body"].clone();
     expected["body"]["messages"][0]["content"] = json!("Request only.");
-    for source in ["triggers", "modules"] {
+    for (source, paged) in [("triggers", false), ("triggers", true), ("modules", false), ("modules", true)] {
         let (mut root, preset, mut character) = records(&cases[0]["result"], result);
         character["chats"][0]["scriptstate"]["$bridge"] = json!("stored");
         if source == "modules" {
@@ -903,6 +910,7 @@ async fn request_triggers_edit_only_the_body_preview_without_writes() {
             character["triggerscript"] = json!([start,request]);
         }
         let harness = setup(&root, &preset, &character);
+        if paged { harness.page_history(); }
         let before = harness.stored().await;
         let preview = commands::preview(harness.handle(), harness.request("prompt", result.get("host").cloned())).await.unwrap();
         let Preview::Prompt { prompt, .. } = preview else { panic!("expected original prompt for {source}") };
@@ -922,17 +930,20 @@ async fn editprocess_inject_preview_uses_edited_history_without_storing_it() {
         {"type":"editprocess","in":"STORED:","out":"@@inject"},
         {"type":"editprocess","in":"First answer.*","out":"seen={{previoususerchat}}"}
     ]);
-    let harness = setup(&root, &preset, &character);
-    let before = harness.stored().await;
-    let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false});
-    let Preview::Prompt { prompt, .. } = commands::preview(harness.handle(), harness.request("prompt", Some(host))).await.unwrap()
-        else { panic!("expected an inject prompt preview") };
-    let prompt: Value = serde_json::from_str(prompt.get()).unwrap();
-    let rows = prompt.as_array().unwrap();
-    let content = |id: &str| &rows.iter().find(|row| row["memo"] == id).unwrap()["content"];
-    assert_eq!(content("message-a"), "question.");
-    assert_eq!(content("message-b"), "seen=STORED:question.");
-    assert_eq!(harness.stored().await, before);
+    for paged in [false, true] {
+        let harness = setup(&root, &preset, &character);
+        if paged { harness.page_history(); }
+        let before = harness.stored().await;
+        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false});
+        let Preview::Prompt { prompt, .. } = commands::preview(harness.handle(), harness.request("prompt", Some(host))).await.unwrap()
+            else { panic!("expected an inject prompt preview") };
+        let prompt: Value = serde_json::from_str(prompt.get()).unwrap();
+        let rows = prompt.as_array().unwrap();
+        let content = |id: &str| &rows.iter().find(|row| row["memo"] == id).unwrap()["content"];
+        assert_eq!(content("message-a"), "question.", "paged {paged}");
+        assert_eq!(content("message-b"), "seen=STORED:question.", "paged {paged}");
+        assert_eq!(harness.stored().await, before, "paged {paged}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

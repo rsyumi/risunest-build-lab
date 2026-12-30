@@ -4,6 +4,9 @@ use super::*;
 use crate::native_generation::preparation_effects::{set_fields, EditedRow, PreparedMemory, PreparedMessages};
 use serde_json::Map;
 
+/// How many ranges of one write may change how many messages there are, since each of them renumbers every later message.
+pub(super) const RENUMBERING_RANGES: usize = 8;
+
 /// One replacement in the rows that the ones before it leave.
 pub(super) struct WriteRange {
     pub(super) start: i64,
@@ -53,11 +56,28 @@ fn stored_row(db: &Connection, target: &Target, index: i64) -> StoreResult<Value
     Ok(serde_json::from_slice(bytes)?)
 }
 
+/// One replacement of everything from the first to the last of `ranges`.
+fn one_range(db: &Connection, target: &Target, ranges: Vec<WriteRange>) -> StoreResult<Option<WriteRange>> {
+    let mut ranges = ranges.into_iter();
+    let Some(mut whole) = ranges.next() else { return Ok(None) };
+    for range in ranges {
+        let between = whole.start + whole.delete_count;
+        let between = between..between + range.start - whole.start - whole.rows.len() as i64;
+        whole.delete_count = between.end - whole.start + range.delete_count;
+        for index in between { whole.rows.push(stored_row(db, target, index)?); }
+        whole.written = range.written.map(|at| whole.rows.len() + at).or(whole.written);
+        whole.rows.extend(range.rows);
+    }
+    Ok(Some(whole))
+}
+
 /// Finds the replaced messages by their IDs once another writer changed the messages. A message of another writer stays
 /// behind the message it follows, after what the edits add there. Messages the edits leave in their order stay in the order
 /// they are in now. The edits of a message that is not found are left out: it is gone, or it has no ID of its own and stays
-/// as it is. Only the rows that change are read and written. `reply` counts the replaced rows.
-pub(super) fn place(db: &Connection, record: &Record, edits: &PreparedMessages, reply: Option<usize>, written: Option<usize>) -> StoreResult<PlacedRows> {
+/// as it is. Only the rows that change are read and written, or all from the first to the last of them when more than
+/// `renumbering` ranges change how many messages there are. `reply` counts the replaced rows.
+pub(super) fn place(db: &Connection, record: &Record, edits: &PreparedMessages, reply: Option<usize>, written: Option<usize>, renumbering: usize)
+    -> StoreResult<PlacedRows> {
     let refused = || invalid("output-edits");
     let integer = |value: usize| i64::try_from(value).map_err(|_| refused());
     let (target, total) = (&record.target, record.fence.count);
@@ -160,6 +180,9 @@ pub(super) fn place(db: &Connection, record: &Record, edits: &PreparedMessages, 
     }
     let length = integer(order.len())?;
     write(first + length, open, end - next, None);
+    if ranges.iter().filter(|range| range.rows.len() as i64 != range.delete_count).count() > renumbering {
+        ranges = one_range(db, target, ranges)?.into_iter().collect();
+    }
     Ok(PlacedRows { ranges, added: length - (end - first), positions, before, interval: first..end, stored: order.into_iter().map(|(stored, _)| stored).collect() })
 }
 
@@ -203,7 +226,7 @@ pub(super) fn message_edits(db: &Connection, record: &Record, edits: &PreparedMe
     let tail = if at_end {
         edits.rows.last().map_or(edits.before.as_deref(), |row| edits.id(row)).filter(|id| anchored && id.len() <= 512).map(str::to_owned)
     } else { stored_tail };
-    let placed = place(db, record, edits, None, edits.rows.len().checked_sub(1).filter(|_| at_end))?;
+    let placed = place(db, record, edits, None, edits.rows.len().checked_sub(1).filter(|_| at_end), RENUMBERING_RANGES)?;
     let count = count + placed.added;
     let joined = if record.joined.is_none() { None } else {
         // A Continue takes the last message its script left.
@@ -570,26 +593,30 @@ mod tests {
                                 if let Some(at) = reply { rows[first + at].1 = Value::Null; }
                                 Whole { rows, positions: (0..plan.rows.len()).map(|at| Some((plan.start + at) as i64)).collect(), before: Some(plan.start as i64 - 1) }
                             };
-                            let placed = place(&db, &record, &plan, base, written).unwrap();
-                            assert_eq!((&placed.positions, placed.before), (&expected.positions, expected.before), "{}", case());
-                            assert_eq!(current.len() as i64 + placed.added, expected.rows.len() as i64, "{}", case());
-                            for index in 0..current.len() {
-                                let now = expected.rows.iter().position(|(from, _)| *from == Some(index)).map(|at| at as i64);
-                                assert_eq!(placed.moved(index as i64), now, "{index}: {}", case());
-                            }
-                            let protected = written.and_then(|at| placed.positions[at]);
-                            let mut after = current.clone();
-                            for range in placed.ranges {
-                                let start = range.start as usize;
-                                for (at, row) in (start..).zip(&range.rows) {
-                                    let from = expected.rows[at].0;
-                                    let moved = expected.rows[..at].iter().any(|(before, _)| from.is_some() && *before > from);
-                                    assert!(protected == Some(at as i64) || moved || from.is_none_or(|from| current[from] != *row), "{at}: {}", case());
+                            for renumbering in [usize::MAX, 0] {
+                                let placed = place(&db, &record, &plan, base, written, renumbering).unwrap();
+                                assert_eq!((&placed.positions, placed.before), (&expected.positions, expected.before), "{}", case());
+                                assert_eq!(current.len() as i64 + placed.added, expected.rows.len() as i64, "{}", case());
+                                for index in 0..current.len() {
+                                    let now = expected.rows.iter().position(|(from, _)| *from == Some(index)).map(|at| at as i64);
+                                    assert_eq!(placed.moved(index as i64), now, "{index}: {}", case());
                                 }
-                                assert_eq!(range.written.map(|at| (start + at) as i64), protected.filter(|at| (start..start + range.rows.len()).contains(&(*at as usize))), "{}", case());
-                                after.splice(start..start + range.delete_count as usize, range.rows);
+                                let joined = renumbering == 0 && placed.ranges.iter().any(|range| range.rows.len() as i64 != range.delete_count);
+                                assert!(!joined || placed.ranges.len() == 1, "{}", case());
+                                let protected = written.and_then(|at| placed.positions[at]);
+                                let mut after = current.clone();
+                                for range in placed.ranges {
+                                    let start = range.start as usize;
+                                    for (at, row) in (start..).zip(&range.rows).filter(|_| !joined) {
+                                        let from = expected.rows[at].0;
+                                        let moved = expected.rows[..at].iter().any(|(before, _)| from.is_some() && *before > from);
+                                        assert!(protected == Some(at as i64) || moved || from.is_none_or(|from| current[from] != *row), "{at}: {}", case());
+                                    }
+                                    assert_eq!(range.written.map(|at| (start + at) as i64), protected.filter(|at| (start..start + range.rows.len()).contains(&(*at as usize))), "{}", case());
+                                    after.splice(start..start + range.delete_count as usize, range.rows);
+                                }
+                                assert!(after.iter().eq(expected.rows.iter().map(|(_, row)| row)), "{after:?}: {}", case());
                             }
-                            assert_eq!(after, expected.rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(), "{}", case());
                             compared += 1;
                         }
                     }

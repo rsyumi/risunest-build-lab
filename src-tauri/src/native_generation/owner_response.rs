@@ -371,7 +371,8 @@ impl Response {
     /// The card may have changed while waiting for the reply. Never let a new writer
     /// treat a read-only prefix as missing or apply its edits at a suffix-relative index.
     pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
-        if current.history.lua_history.is_some() {
+        if current.history.paged_default() { return false; }
+        if current.history.lua_history.as_ref().is_some_and(|source| !source.explicit()) {
             return !super::prepare::older_rows(current, current.history.total(), false)
                 .is_ok_and(|rows| rows.start >= current.history.offset());
         }
