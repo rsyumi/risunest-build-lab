@@ -34,9 +34,10 @@ async fn send_with(code: &str, character: &Value, streaming: bool, parts: bool, 
     for (key, value) in character.as_object().into_iter().flatten() { card[key] = value.clone(); }
     let mut harness = output_harness(&server.origin, &json!({ "messages": rows(121), "root": { "useStreaming": streaming }, "preset": { "maxContext": 700, "maxResponse": 64 }, "character": card }));
     let limit = if parts { LIMIT } else { 1 << 24 };
-    let writer = STEADY.with(std::cell::Cell::get).map(|pause| steady_writer(&harness.store, pause));
     if let Some(skip) = race { harness.store.review_write_before_source(skip); }
     let ticket = harness.store.generation_reserve_ollama_limited(&harness.intent, None, limit).map_err(|error| format!("reserve: {error:?}"))?.0;
+    // It starts after the reservation, which the page asks for again after a conflict.
+    let writer = STEADY.with(std::cell::Cell::get).map(|(pause, first)| steady_writer(&harness.store, pause, first));
     let ready = match harness.prepare(&ticket).await { Ok(ReadyPreparation::Ready(ready)) => ready, other => return Err(format!("prepare: {other:?}")) };
     let waiting = harness.store.review_readers();
     let task = harness.execute(ready);
@@ -114,8 +115,8 @@ async fn review_l_sends_beside_a_steady_writer() {
     for pause in [1000, 300, 100] {
         for parts in [false, true] {
             let mut ends = std::collections::BTreeMap::<String, usize>::new();
-            for at in 0..20 {
-                STEADY.with(|steady| steady.set(Some(pause)));
+            for at in 0..24 {
+                STEADY.with(|steady| steady.set(Some((pause, at * 131 % pause))));
                 let sent = send_with(&code, &json!({}), at % 2 == 1, parts, None, None).await;
                 STEADY.with(|steady| steady.set(None));
                 let end = match sent { Ok(sent) => sent.2.chars().take(120).collect(), Err(error) => error.chars().take(90).collect() };
@@ -126,19 +127,33 @@ async fn review_l_sends_beside_a_steady_writer() {
     }
 }
 
-thread_local! { static STEADY: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+/// How long a reservation reads a long chat, as a conflict with any commit in that time refuses it.
+#[test]
+fn review_m_the_reservation_of_a_long_chat() {
+    for (mib, code) in [(8, "function onOutput(id) getChatData(id, 0) end"), (24, "function onOutput(id) getChatData(id, 0) end"), (24, "function onOutput(id) end"),
+        (64, "function onOutput(id) getChatData(id, 0) end"), (64, "function onOutput(id) end")] {
+        let messages: Vec<Value> = (0..mib * 256).map(|at| json!({ "role": if at % 2 == 0 { "user" } else { "char" }, "chatId": format!("m{at}"), "data": "words of ".repeat(455) })).collect();
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({ "messages": messages, "character": { "triggerscript": [{ "comment": "", "type": "manual", "conditions": [], "effect": [{ "type": "triggerlua", "code": code }] }] } }));
+        let clock = std::time::Instant::now();
+        let reserved = harness.store.generation_reserve_ollama_limited(&harness.intent, None, 32 << 20).map(|_| ());
+        println!("REVIEW reserve {mib} MiB, {code}: {:?} in {:?}", reserved.map_err(|error| format!("{error:?}")), clock.elapsed());
+    }
+}
+
+thread_local! { static STEADY: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) }; }
 
 struct Writer(Arc<std::sync::atomic::AtomicBool>, Option<std::thread::JoinHandle<()>>);
 impl Drop for Writer {
     fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Release); let _ = self.1.take().unwrap().join(); }
 }
 
-fn steady_writer(store: &PersistentStore, pause: u64) -> Writer {
+fn steady_writer(store: &PersistentStore, pause: u64, first: u64) -> Writer {
     let mut other = store.open_native_job_store().unwrap();
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let end = Arc::clone(&ended);
     Writer(ended, Some(std::thread::spawn(move || {
         let mut at = 0;
+        std::thread::sleep(std::time::Duration::from_millis(first));
         while !end.load(std::sync::atomic::Ordering::Acquire) {
             at += 1;
             let expected_revision = other.revision().unwrap();
