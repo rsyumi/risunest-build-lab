@@ -75,7 +75,7 @@ pub fn window_splice_index(index: f64, window_start: usize, length: usize) -> Op
 }
 
 /// `{ role, data, chatId }`, the message the Lua and trigger edits add.
-pub(crate) fn edit_message(role: MessageRole, data: &Value, chat_id: &Text, budget: &Budget) -> Result<Value, StageError> {
+fn edit_message(role: MessageRole, data: &Value, chat_id: &Text, budget: &Budget) -> Result<Value, StageError> {
     let mut message = Value::Object(OwnedVec::new(budget)?);
     define(&mut message, "role", Value::Text(role_text(role, budget)?), budget)?;
     define(&mut message, "data", copy(data, budget)?, budget)?;
