@@ -5529,8 +5529,8 @@
     {
       "path": "crates/core/triggers/src/input.rs",
       "mode": "100644",
-      "bytes": 14050,
-      "sha256": "983794252806771205b5ae9df5c57586129522cb844e00ca7a03c8421e7ebd68"
+      "bytes": 15754,
+      "sha256": "b5fb229fb1f15f2d4f865ea1c00e6c24f73039c26c50f2f78f5a4e4aa7bbae0f"
     },
     {
       "path": "crates/core/triggers/src/js.rs",
@@ -5547,8 +5547,8 @@
     {
       "path": "crates/core/triggers/src/runner.rs",
       "mode": "100644",
-      "bytes": 198990,
-      "sha256": "00b57082544abd34e217232266c652bafad111587c9fa563f413c5094c54e90c"
+      "bytes": 198845,
+      "sha256": "d3a1d73141a71e4648f60c678b3a0d42e591b760d6abb30e50d9adb9365918fe"
     },
     {
       "path": "crates/core/triggers/src/script.rs",
@@ -5571,8 +5571,8 @@
     {
       "path": "crates/core/triggers/tests/contract.rs",
       "mode": "100644",
-      "bytes": 94993,
-      "sha256": "61d2eb921c7a2c1337f075943a4373739f3bc545aab6bafc99ef2f9c99d480f6"
+      "bytes": 98018,
+      "sha256": "8561bbc7c0b123a7b74a35ff912f37081677ed158802cdfefb9f9a660ad2645d"
     },
     {
       "path": "crates/core/triggers/tests/oracle_display.rs",
@@ -16539,8 +16539,8 @@
     {
       "path": "src-tauri/src/native_generation/wait_reads.rs",
       "mode": "100644",
-      "bytes": 28452,
-      "sha256": "977f1d51ee2458d2ecdf00bd97056ce19c69f4ad7ce15dea908e133d23bfe402"
+      "bytes": 16953,
+      "sha256": "206d084bee2c11d93ee722cf0a9426e6982efc62889013ff44f9d15f6a6d71f2"
     },
     {
       "path": "src-tauri/src/native_log/file_export.rs",
