@@ -35,6 +35,29 @@ elif v=='nofinish': change(V,("    for (const node of row.querySelectorAll('[dat
 elif v=='noskipadd': change(V,("            skippedBoxes.add(node)\n            node.add","            node.add"))
 elif v=='once': change(V,("if (!node.firstElementChild) {","if (!node.firstElementChild && !watchedBoxes.has(node)) {\n            watchedBoxes.add(node)"),("const skippedBoxes = new WeakSet<Element>()\n","const skippedBoxes = new WeakSet<Element>()\nconst watchedBoxes = new WeakSet<Element>()\n"))
 elif v=='always': change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || element.dataset.chatMeasuringContent === 'true') measureAutoContent([element])\n"))
+elif v=='fixed': # the corrections that the review suggests, together
+    change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || element.dataset.chatMeasuringContent === 'true') measureAutoContent([element])\n"))
+    change(V,("const skippedBoxes = new WeakSet<Element>()\n","const skippedBoxes = new WeakSet<Element>()\nconst watchedBoxes = new WeakSet<Element>()\n"),
+        ("if (!node.firstElementChild) {","if (!node.firstElementChild && !watchedBoxes.has(node)) {\n            watchedBoxes.add(node)"),
+        ("""        for (let node = walker.nextNode() as Element | null; node; node = walker.nextNode() as Element | null) {
+""","""        const over = () => { let next = walker.nextSibling(); while (!next && walker.parentNode()) next = walker.nextSibling(); return next as Element | null }
+        for (let node = walker.nextNode() as Element | null; node;) {
+            const style = getComputedStyle(node)
+            if (node.firstElementChild && (style.display === 'none' ||
+                (node.parentElement?.localName === 'details' && !(node.parentElement as HTMLDetailsElement).open && node.localName !== 'summary'))) { node = over(); continue }
+"""),("""                targets.push(node)
+        }
+""","""                targets.push(node)
+            node = walker.nextNode() as Element | null
+        }
+"""),("getComputedStyle(node).contentVisibility === 'auto')\n                targets","style.contentVisibility === 'auto')\n                targets"))
+    change(S,("""@supports not (content-visibility: hidden) {
+  .chat-message-container[data-chat-height-pending="true"] > * {
+    display: none !important;
+  }
+}
+
+""",""))
 elif v=='supportsnot': # what iOS below 18 sees, in any engine
     change(S,("  content-visibility: hidden !important;\n",""),("@supports not (content-visibility: hidden) {","@supports (display: block) {"))
 else: raise SystemExit('no version '+v)
