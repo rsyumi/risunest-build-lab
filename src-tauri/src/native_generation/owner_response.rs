@@ -1066,9 +1066,7 @@ impl Response {
                         })?;
                         Ok(Vec::new())
                     };
-                    let response = stage.history(budget).and_then(|history|
-                        output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, history.as_ref(), budget)
-                    ).and_then(|_| {
+                    let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
                         self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
                             Some(OutputWait { run: &mut wait, inlays }))
                     });
@@ -1152,8 +1150,17 @@ impl Response {
                 }
                 if applied.target != response::OutputTarget::Committed {
                     let mut effects = writes.finish(snapshot, &applied.effects)?;
-                    if applied.target == response::OutputTarget::Tail {
-                        writes.saved.include_tail(snapshot, applied.output, &mut effects).map_err(|_| invalid_effects())?;
+                    if let Some(edits) = &mut effects.reply_edits { edits.reply = Some(snapshot.history.offset() + applied.output); }
+                    // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
+                    // can change, and only if the stage retained ownership of that tail.
+                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() && effects.reply_edits.is_none() {
+                        let (rows, offset) = (writes.saved.messages(snapshot), snapshot.history.offset());
+                        let tail = rows.get(applied.output).ok_or_else(missing_output)?;
+                        if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
+                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: offset + rows.len(),
+                                ranges: vec![preparation_effects::PreparedRange { start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
+                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) }] });
+                        }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, raw: false, igp: false, resend_chat: applied.resend_chat, message: None,
                         emotions: Vec::new(), emotion_view, count: None, variants: Vec::new() });
@@ -1379,13 +1386,12 @@ impl ListenerHistory {
                 _ => {}
             }
         }
-        let history = stage.history(budget)?;
-        if rebase || !fields.is_empty() || (history.is_some() && !self.edits.is_empty()) {
-            records.rebase_listener(stage.conversation(), &fields, history.as_ref(), budget)?;
+        if rebase || !fields.is_empty() {
+            records.rebase_listener(stage.conversation(), &fields, budget)?;
             self.edits.clear();
         }
         self.seen = pending.len();
-        records.prepare_output(snapshot, stage.character(), stage.conversation(), view, history.as_ref(), budget)?;
+        records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget)?;
         for &position in self.edits.values() {
             let ResponseEffect::Conversation(edit) = &pending[position] else { unreachable!() };
             view.effects.push(edit.copy(budget)?);

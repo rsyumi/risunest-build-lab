@@ -148,9 +148,6 @@ impl LuaHistorySource {
     /// Only missing and null IDs in the prefix. A prior fork must keep seeing its own assignments.
     pub(super) fn set_preview_ids(&mut self, ids: BTreeMap<usize, String>) { self.1 = Arc::new(ids); }
 
-    /// What the operation reserves for them.
-    pub(crate) fn preview_id_bytes(&self) -> usize { self.1.len().saturating_mul(std::mem::size_of::<(usize, String)>() + 36) }
-
     pub(crate) fn source(&self, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
         let reader = self.reader();
         let (origin, end) = (reader.origin.clone(), reader.end);
@@ -205,9 +202,22 @@ impl LuaHistorySource {
         let storage = origin.storage();
         let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
         if let Some(id) = self.1.get(&absolute) { return Ok(Some(id.clone())); }
-        let mut read = lease.connection.prepare_cached(
-            "SELECT message_id FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3 AND message_index = ?4")?;
-        Ok(read.query_row(rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, absolute as i64], |row| row.get(0))?)
+        Ok(lease.connection.query_row(
+            "SELECT message_id FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3 AND message_index = ?4",
+            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, absolute as i64], |row| row.get(0))?)
+    }
+
+    pub(crate) fn occurrences(&self, id: &str) -> StoreResult<usize> {
+        let reader = self.reader();
+        let origin = &reader.origin;
+        if origin.explicit { return Ok(0); }
+        let storage = origin.storage();
+        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
+        let count: usize = lease.connection.query_row(
+            "SELECT COUNT(*) FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+             AND message_id = ?4 AND message_index < ?5",
+            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, id, reader.end as i64], |row| row.get(0))?;
+        Ok(count + self.1.values().filter(|value| value.as_str() == id).count())
     }
 
     /// Publish a fresh prefix and invalidate its old page together, before resuming any waiting Lua script.
@@ -680,8 +690,12 @@ mod tests {
                 &lease, start..3, false, MAX_HISTORY_BYTES).unwrap();
             store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, &lease, explicit).unwrap();
             assert_eq!(history.paged_default(), !explicit);
+            assert_eq!(history.unique_id(1).unwrap().as_deref(), Some("b"));
             if !explicit { assert_eq!(history.id_at(0).unwrap().as_deref(), Some("a")); }
+            history.messages[1 - start]["chatId"] = "a".into();
+            assert_eq!(history.unique_id(1).unwrap().is_some(), explicit);
             let row = &mut history.messages[1 - start];
+            row["chatId"] = "b".into();
             assert!(is_partial(row));
             row["data"] = "edited".into();
             row.as_object_mut().unwrap().shift_remove("name");
@@ -715,6 +729,7 @@ mod tests {
         let preview = source.source(&[], &b).unwrap();
         assert_eq!(source.row(0).unwrap()["chatId"], "preview");
         assert_eq!(source.id_at(0).unwrap().as_deref(), Some("preview"));
+        assert_eq!(source.occurrences("preview").unwrap(), 1);
         assert_eq!(ordinary.id_at(0).unwrap(), None);
         source.detach(&[], &b).unwrap();
         assert!(matches!(original.read(0, Projection::Field("chatId"), &b).unwrap(), Ir::Null));

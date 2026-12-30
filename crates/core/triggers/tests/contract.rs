@@ -655,32 +655,6 @@ fn a_failed_run_keeps_its_variable_and_note_writes_without_its_message_edits() {
 }
 
 #[test]
-fn a_regex_test_cannot_turn_a_failed_history_read_into_a_negative_match() {
-    use risunest_ir::history::{HistorySource, Projection};
-    #[derive(Debug)]
-    struct MissingPage;
-    impl HistorySource for MissingPage {
-        fn len(&self) -> usize { 1 }
-        fn read(&self, _: usize, _: Projection, _: &Budget) -> Result<Value, StageError> {
-            Err(StageError::Invalid("history-gap".into()))
-        }
-    }
-
-    let budget = budget();
-    let test = r#"{"type":"v2RegexTest","valueType":"value","value":"{{previous_chat_log::0}}",
-        "regexType":"value","regex":"match","flagsType":"value","flags":"","outputVar":"tested","indent":0}"#;
-    let script = trigger("start", "t", &[SET_A, test, IMPERSONATE].join(","));
-    let database = case_database(&character_triggers(&[script]), &budget);
-    let card = character(&database, &budget);
-    let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
-    let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
-    run.apply(&Effect::ObservedHistory { source: std::sync::Arc::new(MissingPage) }, &budget).unwrap();
-    let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
-    assert_eq!(driven.result.as_ref().err(), Some(&StageError::Host(units("history-gap"))));
-    assert_eq!(writes(&driven), pairs(&[("a", "1")]));
-}
-
-#[test]
 fn manual_history_reads_only_needed_fields_and_reports_an_oversized_requested_body() {
     let records = budget();
     let rows = parse_json(&format!(r#"[

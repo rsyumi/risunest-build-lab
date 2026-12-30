@@ -1,8 +1,11 @@
 //! Token accounting and context trimming.
 
-use crate::machine::{Ctx, Prompt};
+use crate::machine::{js, message, Ctx, Prompt};
+use risunest_ir::chat::Role;
+use risunest_ir::history::Projection;
 use risunest_ir::stage::StageError;
-use risunest_ir::Budget;
+use risunest_ir::{Budget, OwnedVec};
+use risunest_records::history::History;
 use risunest_records::settings::Settings;
 
 /// The per-message accounting of the `ChatTokenizer` a send builds, which [`crate::machine::PromptStages::tokens`]
@@ -31,6 +34,29 @@ pub(crate) async fn trim(ctx: &mut Ctx, prompt: &Prompt, chats: &mut Vec<usize>,
     }
     chats.drain(..removed);
     Ok(Ok(tokens))
+}
+
+/// The first row that [`trim`] could keep, when the plain rows from there on and the row before them already exceed the
+/// context. `tokens` is the total without the examples, the new-chat marker, the greeting and the history, all of which
+/// `trim` removes before that row. `counted` gets the counts of the plain rows that stay, newest first.
+pub(crate) async fn trimmed_prefix(ctx: &mut Ctx, rows: &History, first: usize, mut tokens: f64, max_context: f64,
+    counted: &mut OwnedVec<(usize, u32)>) -> Result<Option<usize>, StageError> {
+    let mut keeps_one = false;
+    for at in (first..rows.len()).rev() {
+        let budget = ctx.budget();
+        let span = rows.span(at..at + 1, &budget)?;
+        if span.enabled == 0 { continue; }
+        // The count of a row that is not plain is unknown here, so it adds nothing.
+        let count = if span.plain_body {
+            let data = js::stored_units(Some(&rows.row(at, Projection::Field("data"), &budget)?), &budget)?;
+            ctx.count(&message(Role::User, &data, &budget)?).await?
+        } else { 0.0 };
+        tokens += count;
+        if keeps_one && tokens > max_context { return Ok(Some(at + 1)); }
+        if span.plain_body { counted.push((at, count as u32))?; }
+        keeps_one = true;
+    }
+    Ok(None)
 }
 
 /// Use the same removal order as trim. An observable counter must see the actual row again.

@@ -6,7 +6,7 @@ import { getFileImageSource } from '../globalApi.svelte'
 import { supportsImageReservation } from '../process/files/imageGeometryRender'
 import { DeferredInlayMarkerRegistry } from '../process/files/inlayRenderSource'
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts'
-import { hasDisplayScripts, staticImageRules } from '../process/nativeDisplayScripts'
+import { hasDisplayScripts } from '../process/nativeDisplayScripts'
 import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts'
 import { DisplayReadRecord, recordChatVariableReads } from '../process/scriptVariableReads'
 import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from '../selectedConversationLiveParserProjection'
@@ -25,11 +25,6 @@ import type { HiddenImageColors } from './hideImages'
 import type { CbsConditions, MarkdownRenderSettings, simpleCharacterArgument } from './parserText'
 import { getStreamingThoughtPreview, renderStreamingThoughtPreview } from './streamingThoughtPreview'
 import { replaceThoughtBlocks } from './thoughts'
-
-export interface InlinePicture {
-    inputs: readonly unknown[]
-    html: string
-}
 
 export interface ParseMarkdownRenderContext {
     streamingThoughtMode?: StreamingThoughtMode
@@ -53,7 +48,6 @@ export interface ParseMarkdownRenderContext {
     variableReads?: DisplayReadRecord
     /** A notrim caller sanitizes the native HTML later, after any translation. */
     onNativeMarkup?: (styles?: NativeDisplayStyles) => void
-    inlinePicture?: { previous?: InlinePicture, remember(picture: InlinePicture): void }
     /** A live pass may change chat state even when a later render step fails. */
     onLiveScripts?: () => void
     /** Finish the original Markdown on a translation miss without running scripts or style CBS again. */
@@ -194,21 +188,6 @@ function nativeDisplayRequest(
             }
         }),
     }
-}
-
-function pictureInputs(request: NativeDisplayRequest, char: simpleCharacterArgument | character, render: ParseMarkdownRenderContext) {
-    const { context, character, text, quotes, labels } = request
-    if (!context?.chatId || context.transient || !character || !render.scriptContext || !render.parserProjection
-        || request.mode !== 'notrim' || request.hideAllImages || request.thoughtMode !== 'off'
-        || hasCbsSyntax(text) || /[{}]|<(?:risu-)?style/i.test(text)) return
-    const rules = staticImageRules(char, render.scriptContext)
-    if (!rules) return
-    // Hold scalar values only. A projection or reactive character can keep an entire chat alive.
-    const key = [text, context.characterId, context.conversationId, context.index, context.chatId, context.presetId,
-        context.message?.role, character.assetWidth, request.imageReservation, labels.cot, labels.toolCalled, labels.error,
-        quotes.customQuotes, quotes.unformatQuotes, quotes.blockquoteStyling, quotes.customQuotesData?.length,
-        ...(quotes.customQuotesData ?? [])].concat(rules)
-    return { key, rules }
 }
 
 /** The answers parseAdditionalAssets, parseInlayAssets and the scripts give the TS stages. */
@@ -366,7 +345,6 @@ async function parseMarkdownForDisplay(
     // A message the app core declines renders here, from the script result once the scripts have run.
     let native: NativeDisplayResult | null = null
     let shownIn: NativeDisplayContext | undefined
-    let inputs: ReturnType<typeof pictureInputs>
     if (routesDisplayNatively(data)) {
         const mediaFindings = readsMediaFindings(data, char, renderContext)
         const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, cbsConditions)
@@ -375,19 +353,6 @@ async function parseMarkdownForDisplay(
         if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
             const { context } = request
             const host = nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, mediaFindings)
-            const picture = renderContext.inlinePicture
-            if (char && picture) {
-                inputs = untrack(() => pictureInputs(request, char, renderContext))
-                if (inputs) host.onDynamicContent = () => { inputs = undefined }
-                const previous = picture.previous
-                if (inputs && previous && inputs.key.length === previous.inputs.length && inputs.key.every((value, index) => value === previous.inputs[index])) {
-                    if (recordStored) await recordStored
-                    renderContext.signal?.throwIfAborted()
-                    picture.remember(previous)
-                    renderContext.onNativeMarkup?.()
-                    return previous.html
-                }
-            }
             // Nothing of the conversation decides how such a text looks, so it does not wait for the store, which is busy after a send.
             if (char && context && !context.transient && !hasCbsSyntax(data) && !/<(?:risu-)?style/i.test(data)
                 && !untrack(() => hasDisplayScripts(char, renderContext.scriptContext))) {
@@ -400,12 +365,6 @@ async function parseMarkdownForDisplay(
         let transferred = false
         try {
             if (native.trim) return await trimDisplay(native.html, native.styleHistory)
-            if (inputs && !native.styles && !native.styleHistory
-                && !renderContext.deferredInlays?.hasAssetImages && renderContext.deferredInlays?.nextSlot === 0
-                && native.html.includes('data:image/') && !/<risu-style\b/i.test(native.html)
-                && !inputs.rules.some(value => typeof value === 'string' && /[{}]|<(?:user|char|bot)>/i.test(value))) {
-                renderContext.inlinePicture?.remember({ inputs: inputs.key, html: native.html })
-            }
             if (renderContext.onNativeMarkup) {
                 renderContext.onNativeMarkup(native.styles)
                 transferred = true

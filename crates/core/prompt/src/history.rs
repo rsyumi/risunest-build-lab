@@ -39,7 +39,7 @@ pub(crate) fn parse_current_chat(ctx: &mut Ctx, rows: &[Message<'_>], history_st
             let span = rows.span(index..rows.len(), &budget)?;
             if !span.parse_identity {
                 for at in index..span.end {
-                    if rows.is_record(at, &budget)? {
+                    if !rows.span(at..at + 1, &budget)?.parse_identity && rows.is_record(at, &budget)? {
                         let data = rows.row(at, Projection::Field("data"), &budget)?;
                         parse(ctx, at - rows.floor(), Some(&data))?;
                     }
@@ -301,6 +301,8 @@ pub(crate) struct ScriptHistory<'a> {
     /// window, where scripts see stored positions.
     pub(crate) ordinal_start: Option<usize>,
     pub(crate) effects_start: usize,
+    /// The first row the prompt keeps. An earlier one runs for its effects unless it is plain, and is not counted.
+    pub(crate) keep_from: usize,
 }
 
 impl ScriptHistory<'_> {
@@ -330,9 +332,9 @@ impl ScriptHistory<'_> {
 pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
     rows: &[Message<'a>], selection: &Selection, history: ScriptHistory<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
     max_thought_depth: f64, assets: &PromptAssets, modules: &[Value], mut writer: Option<&mut dyn PreparedWriter>, reuse_counts: bool,
-    owned_memos: &mut OwnedVec<(usize, Value)>)
+    owned_memos: &mut OwnedVec<(usize, Value)>, counted_rows: &mut OwnedVec<(usize, u32)>)
     -> Result<f64, StageError> {
-    let ScriptHistory { character, offset, ordinal_start, .. } = history;
+    let ScriptHistory { character, offset, ordinal_start, keep_from, .. } = history;
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
     let mut tokens = 0.0;
@@ -342,7 +344,19 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
     };
     let covered = ordinal_start.unwrap_or_default();
     let mut relative = covered;
-    for absolute in offset + selection.start..message_count {
+    let mut next = offset + selection.start;
+    while next < message_count {
+        let absolute = next;
+        if let Some(source) = history.source.filter(|_| absolute < keep_from) {
+            let mut span = source.span(absolute..keep_from, &budget)?;
+            if !span.plain_body { span = source.span(absolute..absolute + 1, &budget)?; }
+            if span.plain_body {
+                relative += span.enabled;
+                next = span.end;
+                continue;
+            }
+        }
+        next += 1;
         let local_index = absolute - offset;
         let loaded;
         let row = if let Some(source) = history.source {
@@ -401,7 +415,14 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         entry.attr = Some(Vec::new());
         if !media.is_empty() { entry.multimodals = Some(media); }
         entry.thoughts = Some(thoughts);
-        let counted = ctx.count(&entry).await?;
+        if absolute < keep_from { continue; }
+        let counted = match counted_rows.as_slice().last() {
+            Some(&(at, count)) if at == absolute => {
+                counted_rows.truncate(counted_rows.as_slice().len() - 1);
+                f64::from(count)
+            }
+            _ => ctx.count(&entry).await?,
+        };
         tokens += counted;
         if let Some(writer) = writer.as_deref_mut() {
             let raw = memo.filter(|value| !matches!(value, Value::Text(_))).map(|value| copy(value, &budget)).transpose()?;

@@ -756,23 +756,17 @@ impl Bridge {
         let (edits, lore) = {
             let saved = &output.journal.borrow().saved;
             let edits = saved.effects.iter().filter(|effect| matches!(effect, Effect::Message(_)));
-            (edits.map(|effect| effect.copy(&self.budget)).collect::<Result<Vec<_>, _>>(), !saved.writes_lore())
+            (edits.map(|effect| effect.copy(&self.budget)).collect::<Result<_, _>>(), !saved.writes_lore())
         };
         let Ok(edits) = edits else { return false };
-        let count = edits.len();
         let Some(HostAnswer::Stored { mut effects, cloned }) = send_and_wait(self, HostCall::Reread { edits, lore }) else { return false };
-        let observed = effects.iter().position(|effect| matches!(effect, Effect::ObservedHistory { .. } | Effect::Message(MessageEdit::Replace { .. })));
-        if let Some(position) = observed {
-            let moved = &effects[position + 1..];
-            if moved.len() != count || !moved.iter().all(|effect| matches!(effect, Effect::Message(_))) { return false; }
-        }
         let read = effects.iter().all(|effect| {
             let reads = match effect { Effect::ChatVariable { name, .. } => output.journal.borrow().saved.yields(name), _ => true };
             // The trigger of a script keeps the script's description in its own copy.
             (cloned || output.journal.borrow_mut().saved.yield_field(effect, &self.budget).is_ok())
                 && (!reads || source.observe(effect, cloned).is_ok())
         });
-        if let Some(list) = observed {
+        if let Some(list) = effects.iter().position(|effect| matches!(effect, Effect::Message(_))) {
             output.journal.borrow_mut().saved.follow(effects.split_off(list + 1));
         }
         read

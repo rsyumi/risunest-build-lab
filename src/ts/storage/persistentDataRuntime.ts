@@ -46,7 +46,7 @@ import {
     type WindowedConversationMutationController,
 } from './activeWorkingSet.svelte'
 import type { ActiveConversationMutationEvent, ActiveConversationSession } from './activeConversationSession'
-import type { ConversationRowAppend, ConversationViewportSource } from '../conversationViewportSource'
+import type { ConversationViewportSource } from '../conversationViewportSource'
 import type {
     CharacterDetail,
     DataRevision,
@@ -730,7 +730,6 @@ export interface NativeScriptCommit {
     /** The revision native committed. */
     readonly revision: DataRevision
     readonly affectedUnitKeys: readonly string[]
-    readonly appended?: ConversationRowAppend
 }
 
 /** Why a native generation's committed state could not be adopted into the working set. */
@@ -1154,7 +1153,6 @@ export function createPersistentDataRuntime(
             readonly foreign?: boolean; readonly owed?: Set<string>; readonly replyId?: string; beforeNewerReply?: () => Promise<void>
             readonly lease?: PersistentRevisionLease; readonly afterPause?: (open: () => void) => void
             readonly variableReaders?: ConversationViewportSource
-            readonly appended?: ConversationRowAppend
         },
         target: NativeGenerationGuardTarget, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol,
         retainLease?: (lease: PersistentRevisionLease) => boolean,
@@ -1195,17 +1193,13 @@ export function createPersistentDataRuntime(
                     commit.base === shown && shown + 1 === lease.revision && lease.revision === commit.revision &&
                     commit.affectedUnitKeys.length === 1 && keys.size === 1 &&
                     keys.has(JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']))
-                const append = windowed && messagesChanged && commit.appended && !commit.foreign && !pendingStoredReceiveRecovery &&
-                    commit.base === shown && coordinator.revision === shown && shown + 1 === lease.revision && lease.revision === commit.revision &&
-                    commit.affectedUnitKeys.length === 1 && keys.size === 1 && authority.overlay.storedCount === commit.appended.index
-                    ? { overlay: authority.overlay, row: commit.appended } : undefined
-                const changes = append ? null : variablesOnly ? [] : await readChangesSince(lease, shown)
+                const changes = variablesOnly ? [] : await readChangesSince(lease, shown)
                 const unchanged = !!changes && !changes.some((key) => key.key1 === authority.characterId &&
                     (key.kind === 'character' || key.kind === 'conversation' && key.key2 === authority.conversationId))
                 assertCurrent()
                 // Unsaved edits of the open window follow their rows to the committed revision, as after another writer's commit.
                 await coordinator.prepareWindowedRevision(lease.revision, lease, undefined, windowed ? commit.replyId : undefined,
-                    unchanged ? shown : undefined, append)
+                    unchanged ? shown : undefined)
                 if (windowed && messagesChanged) workingSet.releaseReplacedMessageEditors()
                 if (owner) coordinator.advanceCommittedRefreshFence(owner)
                 assertCurrent()
@@ -1918,8 +1912,8 @@ export function createPersistentDataRuntime(
             dependencies.onLocalRevision?.(revision)
         }),
         onStorageOnlyRevision: (revision, storedTotalMessages) => workingSet.advanceStoreRevision(revision, undefined, false, storedTotalMessages),
-        onWindowedSelectedConversationRevision: (revision, totalMessages, preserveRows, storedTotalMessages, rewritten, appended) => {
-            workingSet.advanceStoreRevision(revision, totalMessages, preserveRows, storedTotalMessages, rewritten, appended)
+        onWindowedSelectedConversationRevision: (revision, totalMessages, preserveRows, storedTotalMessages, rewritten) => {
+            workingSet.advanceStoreRevision(revision, totalMessages, preserveRows, storedTotalMessages, rewritten)
             repinNativeBaselines()
         },
         onSelectedConversationRemoved: (characterId, conversationId, remaining, archived) => {

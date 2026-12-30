@@ -99,32 +99,6 @@ fn numbered(name: &str, count: usize) -> Json {
     (0..count).map(|at| json!([format!("{name} {at:06}"), format!("{name}/{at:06}.png"), "png"])).collect()
 }
 
-#[test]
-fn pinned_send_indexes_are_metered_per_store_and_pending_readers_survive_eviction() {
-    let first = numbered("one", 512).to_string();
-    let second = numbered("two", 512).to_string();
-    let cache = SendAssetCache { retain_bytes: first.len(), ..Default::default() };
-    let pin = |cache: &SendAssetCache, json: &str| {
-        let mut snapshot = SendAssets::default();
-        snapshot.capture(cache, json).unwrap();
-        snapshot.lower(&budget()).unwrap().values().next().unwrap().clone()
-    };
-    // The small allowance permits a miss in an existing index but not an enumeration of all 512 rows.
-    let limited = || Budget::new(Limits { max_work: 256, ..*budget().limits() }, Arc::default()).unwrap();
-    let cold = |list: Arc<dyn PromptAssetList>| {
-        assert!(matches!(list.path(&[], &limited()), Err(StageError::Limit(name)) if name == "work"));
-    };
-    let active = pin(&cache, &first);
-    let name: Vec<_> = "one 000511".encode_utf16().collect();
-    assert_eq!(active.path(&name, &budget()).unwrap().unwrap().as_unicode(), Some("one/000511.png"));
-    assert!(pin(&cache, &first).path(&[], &limited()).unwrap().is_none());
-    cold(pin(&SendAssetCache::default(), &first));
-    cold(pin(&cache, &second));
-    cold(pin(&cache, &first));
-    assert!(active.path(&[], &limited()).unwrap().is_none());
-    assert_eq!(active.path(&name, &budget()).unwrap().unwrap().as_unicode(), Some("one/000511.png"));
-}
-
 fn asset(path: &str) -> Json { json!({"srcPaths": [path], "ext": "png"}) }
 
 fn lore(name: &str, count: usize) -> Json {

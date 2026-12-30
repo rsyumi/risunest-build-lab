@@ -557,11 +557,9 @@ struct Concurrent {
     result: Value,
 }
 
-async fn concurrent(limit: u32, failed: Option<usize>, stage: Option<owner::StageSummaries>, rate: Option<u32>) -> Concurrent {
+async fn concurrent(limit: u32, failed: Option<usize>, stage: Option<owner::StageSummaries>) -> Concurrent {
     let (base, mut entry, result) = recorded(CONCURRENT);
-    let settings = &mut entry["root"]["hypaV3Presets"][0]["settings"];
-    settings["summarizationMaxConcurrent"] = json!(limit);
-    if let Some(rate) = rate { settings["summarizationRequestsPerMinute"] = json!(rate); }
+    entry["root"]["hypaV3Presets"][0]["settings"]["summarizationMaxConcurrent"] = json!(limit);
     if let Some(index) = failed {
         entry["steps"][index] = json!({"phase":"summary", "status":503, "error":"Synthetic summary failure."});
     }
@@ -617,7 +615,7 @@ async fn concurrent_hypa_v3_summaries_stay_within_their_limit_and_are_stored_in_
 
 async fn compare_concurrent(stage: Option<owner::StageSummaries>) {
     use HypaProgress::Summary;
-    let mut run = concurrent(2, None, stage, None).await;
+    let mut run = concurrent(2, None, stage).await;
     let before = run.harness.conversation();
     run.sent(2).await;
     assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2))], "two are open");
@@ -644,7 +642,7 @@ async fn compare_concurrent(stage: Option<owner::StageSummaries>) {
 #[tokio::test]
 async fn a_failed_concurrent_summary_starts_no_other_and_keeps_the_ones_before_it() {
     use HypaProgress::Summary;
-    let mut run = concurrent(3, Some(1), None, None).await;
+    let mut run = concurrent(3, Some(1), None).await;
     run.sent(3).await;
     assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2)), Some(Summary(1))]);
     run.answer(1);
@@ -663,7 +661,7 @@ async fn a_failed_concurrent_summary_starts_no_other_and_keeps_the_ones_before_i
 #[tokio::test]
 async fn unreadable_staged_summary_drains_the_paid_prefix_without_replaying_it() {
     use HypaProgress::Summary;
-    let mut run = concurrent(2, None, Some(staged_summaries::<2>), None).await;
+    let mut run = concurrent(2, None, Some(staged_summaries::<2>)).await;
     run.sent(2).await;
     assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2))]);
     run.answer(1);
@@ -684,35 +682,9 @@ async fn unreadable_staged_summary_drains_the_paid_prefix_without_replaying_it()
 }
 
 #[tokio::test]
-async fn a_staged_summary_waiting_for_its_rate_slot_can_be_stopped() {
-    use crate::native_generation::preparation_owner::tests::gate_service_step;
-    use HypaProgress::Summary;
-    use tokio::time;
-
-    let mut run = concurrent(2, None, Some(staged_summaries::<4>), Some(2)).await;
-    run.sent(2).await;
-    assert_eq!(drained(&mut run.updates), [Some(Summary(3)), Some(Summary(2))]);
-    let (_, control) = preparation_observer(&run.harness, &run.ticket);
-    let (_gate, resumed, proceed) = gate_service_step(&control, 1, true);
-    run.answer(1);
-    run.answer(0);
-    time::timeout(Duration::from_secs(20), resumed).await.expect("both summaries should finish").unwrap();
-    time::pause();
-    proceed.send(()).unwrap();
-    assert!(time::timeout(Duration::from_secs(30), run.updates.recv()).await.is_err(), "third summary started before its rate slot");
-    assert_eq!(service::cancel_generation(&mut run.harness.store, &run.ticket).unwrap().phase, Phase::Running);
-    time::resume();
-    let ended = time::timeout(Duration::from_secs(20), &mut run.task).await.unwrap().unwrap().unwrap();
-    assert!(matches!(&ended, ReadyPreparation::Existing(status) if status.phase == Phase::Cancelled), "{ended:?}");
-    assert_eq!(drained(&mut run.updates), [Some(Summary(0)), None]);
-    run.sent(2).await;
-    run.assert_stored(2);
-}
-
-#[tokio::test]
 async fn a_stop_between_concurrent_summaries_sends_no_other_and_keeps_the_answered_one() {
     for reason in [CancelReason::User, CancelReason::Authority] {
-        let mut run = concurrent(2, None, None, None).await;
+        let mut run = concurrent(2, None, None).await;
         run.sent(2).await;
         run.answer(0);
         // The third request follows the first answer.

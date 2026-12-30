@@ -675,7 +675,7 @@ async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_
     let snapshot = snapshot(&json!({}));
     let prepare::OwnedStart { names, progress, .. } = prepare::start_owned(&snapshot, prepare::AdmissionStage::Owned, &operation, None, Default::default()).unwrap();
     let CoreYield::Done(raw) = progress else { panic!("NoMemory preparation must finish without host requests") };
-    let task = StepTask::new(Work::Finalize { raw, snapshot, names, prepared_inlays: Vec::new(), preview_body: false }, &operation).ok().unwrap();
+    let task = StepTask::new(Work::Finalize { raw, snapshot, names, prepared_inlays: Vec::new() }, &operation).ok().unwrap();
     let (handle, started, release) = gated(task, true);
     started.await.unwrap();
     operation.cancel().cancel_as(CancelOrigin::Owner);

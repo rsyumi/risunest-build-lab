@@ -5,30 +5,14 @@ use super::preparation_effects::{edit_rows, saved_text, selected_persona_id, sto
 use crate::persistent_store::{generation::{Waited, WaitedMessages}, script_access::UnitFence};
 use crate::native_script::cloned_field;
 use risunest_ir::{chat::copy_value, json::parse_json, stage::{Effect, MessageEdit, StageError}, Budget, OwnedVec, Text, Value as Ir};
-use risunest_ir::history::{HistoryRef, HistorySource, Projection};
+use risunest_ir::history::{HistoryRef, Projection};
 use risunest_records::{edits::window_at_index, history::{History, Piece}};
 use serde_json::{Map, Value};
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
-pub(super) type StoreWaits = Arc<dyn Fn(i64, Option<&WaitedMessages>, &[RecordFence]) -> crate::persistent_store::StoreResult<Option<Waited>> + Send + Sync>;
-
-/// Read on the same bounded writer retry interval as a send. A projection error must not
-/// masquerade as an unchanged revision while a Lua call is suspended.
-pub(super) fn read_wait(store: &StoreWaits, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence], budget: &Budget)
-    -> Result<Option<Waited>, StageError> {
-    let started = std::time::Instant::now();
-    loop {
-        budget.check()?;
-        match store(seen, messages, fences) {
-            Ok(waited) => return Ok(waited),
-            Err(error) if super::interaction::passes(&error) && started.elapsed() < super::owner::WRITER_LOOK => {
-                std::thread::sleep(super::owner::WRITER_PAUSE);
-            }
-            Err(error) if crate::persistent_store::generation::past_history_limit(&error) => return Err(StageError::Limit("history-limit".into())),
-            Err(_) => return Err(StageError::Invalid("history-wait".into())),
-        }
-    }
-}
+/// Reads the store past a revision, with the records that are not those of the fences. It finds nothing while the store is
+/// closed, which the next wait tries again.
+pub(super) type StoreWaits = Arc<dyn Fn(i64, Option<&WaitedMessages>, &[RecordFence]) -> Option<Waited> + Send + Sync>;
 
 /// The root's `globalChatVariables` and the conversation's `GLGlobalVariables`.
 pub(super) type Globals = [Value; 2];
@@ -167,7 +151,7 @@ impl OwnFields {
 /// The message edits a waiting send has not stored: those its trigger holds, and those of the trigger's script.
 pub(super) struct OwnEdits<'a> { pub held: Vec<&'a Effect>, pub script: Vec<&'a Effect> }
 
-/// Rebased held writes for the trigger and a snapshot including them for the running script.
+/// How they go on over the messages another writer left, `rows`, which the trigger reads as `list`.
 pub(super) struct FollowedEdits { pub trigger: Vec<Effect>, pub held: Vec<Effect>, pub script: Vec<Effect> }
 
 impl OwnEdits<'_> {
@@ -176,12 +160,18 @@ impl OwnEdits<'_> {
     /// Whether another list keeps the places of the edits.
     pub(super) fn follow(&self) -> bool { message_edits(self.held.iter().chain(&self.script).copied()).all(follows) }
 
-    pub(super) fn over(&self, started: &HistoryRef, current: &HistoryRef, budget: &Budget) -> Result<FollowedEdits, StageError> {
+    pub(super) fn over(&self, started: &[Value], rows: &[Value], list: Ir, offset: usize, budget: &Budget) -> Result<FollowedEdits, StageError> {
         let layers = [message_edits(self.held.iter().copied()).collect(), message_edits(self.script.iter().copied()).collect()];
-        let [held, edits] = moved_history(started, current, layers, budget)?;
-        let mut trigger = Vec::new();
-        for effect in &held { trigger.push(effect.copy(budget)?); }
-        let mut script = vec![Effect::ObservedHistory { source: after_edits(current, &held, budget)? }];
+        let [held, edits] = moved(started, rows, offset, layers, budget)?;
+        let mut trigger = vec![Effect::Message(MessageEdit::Replace { messages: copy_value(&list, 0, budget)? })];
+        let mut conversation = Ir::Object(OwnedVec::new(budget)?);
+        conversation.define(Text::from_str("message", budget)?, list, budget)?;
+        for effect in &held {
+            risunest_records::edits::apply_window_conversation_effect(&mut conversation, offset, effect, budget)?;
+            trigger.push(effect.copy(budget)?);
+        }
+        let list = copy_value(conversation.get(b"message", budget)?.ok_or_else(invalid)?, 0, budget)?;
+        let mut script = vec![Effect::Message(MessageEdit::Replace { messages: list })];
         script.extend(edits);
         Ok(FollowedEdits { trigger, held, script })
     }
@@ -430,28 +420,6 @@ impl HistoryPlaces {
     }
 }
 
-// Waiting writes pass the same storage checks as edit_rows before a peer's deletion or
-// a later local edit can hide one. An out-of-range setter still does nothing.
-fn validate_edit(history: &History, edit: &MessageEdit, budget: &Budget) -> Result<(), StageError> {
-    let valid = |text: &Text| -> Result<bool, StageError> {
-        if text.as_unicode().is_some() { return Ok(true); }
-        budget.work(text.len_units())?;
-        Ok(char::decode_utf16(text.units()).all(|unit| unit.is_ok()))
-    };
-    let data = |value: &Ir| match value { Ir::Text(text) => valid(text), _ => Ok(false) };
-    match edit {
-        MessageEdit::SetData { index, data: value } => {
-            if let Some(at) = window_at_index(*index, history.floor(), history.len() - history.floor()) {
-                if !data(value)? && history.is_record(history.floor() + at, budget)? { return Err(invalid()); }
-            }
-        }
-        MessageEdit::Append { data: value, chat_id, .. } if !data(value)? || !valid(chat_id)? => return Err(invalid()),
-        _ if !follows(edit) => return Err(invalid()),
-        _ => {}
-    }
-    Ok(())
-}
-
 /// Move the writes of each owner while preserving the position of every edit in its journal.
 /// Appended rows follow the new end, including negative field indices resolved before each append.
 pub(super) fn moved_history<const N: usize>(started: &HistoryRef, current: &HistoryRef, layers: [Vec<&MessageEdit>; N], budget: &Budget)
@@ -459,7 +427,7 @@ pub(super) fn moved_history<const N: usize>(started: &HistoryRef, current: &Hist
     const NOWHERE: f64 = 9_007_199_254_740_991.0;
     let mut updated = History::new(started.clone());
     for edit in layers.iter().flatten() {
-        validate_edit(&updated, edit, budget)?;
+        if !follows(edit) { return Err(invalid()); }
         updated.apply(edit, budget)?;
     }
     let mut changes = OwnedVec::new(budget)?;
@@ -570,20 +538,5 @@ mod tests {
             assert_eq!(stored(&live.read(7, Projection::Field("data"), b).unwrap()), Some(json!(expected)));
             assert_eq!(stored(&live.read(8, Projection::Field("data"), b).unwrap()), Some(json!("B")));
         }
-    }
-
-    #[test]
-    fn a_wait_rejects_unstorable_writes_even_when_the_peer_deleted_the_recipient() {
-        let b = &Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
-        let old = source(ir(&json!([null, {"chatId":"gone","data":"A"}]), b).unwrap(), 0);
-        let empty = source(ir(&json!([]), b).unwrap(), 0);
-        let number = |index| MessageEdit::SetData { index, data: Ir::Number(7.) };
-        let invalid = || Ir::Text(Text::from_units(&[0xd800], b).unwrap());
-        for edit in [number(1.), MessageEdit::SetData { index: -1., data: invalid() },
-            MessageEdit::Append { role: MessageRole::User, data: invalid(), chat_id: Text::from_str("new", b).unwrap() }] {
-            assert!(matches!(moved_history(&old, &empty, [vec![&edit]], b), Err(StageError::Invalid(_))));
-        }
-        let [ignored] = moved_history(&old, &empty, [vec![&number(0.), &number(2.)]], b).unwrap();
-        assert!(after_edits(&empty, &ignored, b).unwrap().is_empty());
     }
 }

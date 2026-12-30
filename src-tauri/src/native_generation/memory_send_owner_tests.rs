@@ -1060,7 +1060,8 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
     let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
     let observation = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"];
     let steps = entry["steps"].as_array().unwrap();
-    for cancel in [None, Some(CancelReason::User), Some(CancelReason::Authority)] {
+    let stops = [None, Some(CancelReason::User), Some(CancelReason::Authority)];
+    for (cancel, staged) in stops.into_iter().flat_map(|stop| [(stop, false), (stop, true)]) {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, response(&steps[0])), response(&steps[1])]).await;
         let mut root = database(&cases["base"], entry, &server.origin);
@@ -1069,7 +1070,9 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
         settings["queryChatCount"] = json!(4);
         settings["extraSummarizationRatio"] = json!(0.9);
         settings["summarizationRequestsPerMinute"] = json!(1);
+        if staged { settings["summarizationMaxConcurrent"] = json!(2); }
         let mut harness = setup_database(root);
+        if staged { harness.host.stage_summaries = Some(staged_summaries::<4>); }
         let (page, updates_rx) = tokio::sync::watch::channel(None);
         if cancel == Some(CancelReason::Authority) {
             harness.host.ban_updates = Some((updates_rx, Arc::default()));
@@ -1094,6 +1097,9 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
         if let Some(reason) = cancel {
             if reason == CancelReason::User {
                 assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
+                if staged {
+                    assert_eq!(time::timeout(Duration::from_secs(5), updates.recv()).await.unwrap(), Some(Some(owner::HypaProgress::Summary(0))));
+                }
             } else {
                 drop(page);
             }
@@ -1109,6 +1115,7 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
             assert_eq!(harness.evidence(&ticket).cancel_decision, Some(reason));
         } else {
             assert!(matches!(result, ReadyPreparation::Failed { status, .. } if status.phase == Phase::Failed));
+            if staged { assert_eq!(updates.try_recv().unwrap(), Some(owner::HypaProgress::Summary(0))); }
             assert_eq!(updates.try_recv().unwrap(), None, "failure closes the queue");
         }
         assert!(updates.try_recv().is_err());
