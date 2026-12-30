@@ -33145,6 +33145,12 @@
       "sha256": "4fea36df19840a7e205b167897e866a5abae5d99edffd52b4dcb1580f7afa6ff"
     },
     {
+      "path": "tests/browser/zzcLazy.browser.spec.ts",
+      "mode": "100644",
+      "bytes": 1907,
+      "sha256": "9a35cc5dcac7177565af6bbd7f19ee0bb79fbdcf7bd6efc6a54a075f8b57bb31"
+    },
+    {
       "path": "tests/browser/zzcLib.ts",
       "mode": "100644",
       "bytes": 2035,
