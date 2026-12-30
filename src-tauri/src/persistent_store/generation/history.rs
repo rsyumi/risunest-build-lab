@@ -101,23 +101,6 @@ impl PersistentStore {
         self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, &[], max_bytes, lease))
     }
 
-    /// Transfer the exact read transaction only after the last query against this lease.
-    pub(crate) fn generation_attach_history(&mut self, history: &mut StoredHistory, character_id: &str, conversation_id: &str,
-        lease: &str, explicit: bool) -> StoreResult<()> {
-        if history.lua_history.is_some() { return Err(invalid("shared-history")); }
-        if (explicit || history.window.is_none()) && !history.messages.iter().any(is_partial) { return Ok(()); }
-        if self.read_view(lease)?.1.revision != history.revision { return Err(invalid("stale-target")); }
-        let start = history.offset();
-        let source = if explicit {
-            let reader = self.revision_leases.remove(lease).ok_or(StoreError::SnapshotReleased)?;
-            LuaHistorySource::capture(reader, character_id, conversation_id, start, true)
-        } else {
-            self.take_lua_history_source(character_id, conversation_id, lease, start)?
-        };
-        history.lua_history = Some(source);
-        Ok(())
-    }
-
     pub(super) fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> {
         let mut retries = 0;
         loop {

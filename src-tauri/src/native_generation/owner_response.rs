@@ -1130,8 +1130,8 @@ impl Response {
                         let tail = rows.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: offset + rows.len(),
-                                ranges: vec![preparation_effects::PreparedRange { start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
-                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) }] });
+                                start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
+                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, raw: false, igp: false, resend_chat: applied.resend_chat, message: None,
