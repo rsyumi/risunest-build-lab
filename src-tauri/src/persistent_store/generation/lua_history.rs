@@ -57,7 +57,6 @@ enum Storage {
         facts: Option<Option<history_facts::Snapshot>>,
     },
     Saved(Frozen),
-    Released,
 }
 
 struct Frozen {
@@ -188,13 +187,6 @@ impl LuaHistorySource {
             if let Some(index) = partial_index(row) { through = through.max(index.checked_add(1).ok_or_else(gap)?); }
         }
         origin.detach(if origin.explicit { end } else { 0 }, through, b)
-    }
-
-    /// Closes the reader of a revision that a newer one replaced. A message still asked of it is an error.
-    pub(crate) fn release(&self) {
-        let origin = self.reader().origin.clone();
-        let previous = std::mem::replace(&mut *origin.storage(), Storage::Released);
-        drop(previous);
     }
 
     pub(crate) fn row_masked(&self, index: usize, omit: HistoryMask) -> StoreResult<Value> {
@@ -347,7 +339,6 @@ impl Original {
         match &mut *store {
             Storage::Live { lease, .. } => origin.row(lease, index, |text| project(text, projection, omit, b)),
             Storage::Saved(frozen) => frozen.read(index, projection, omit, b),
-            Storage::Released => Err(gap()),
         }
     }
 }
@@ -364,7 +355,6 @@ impl HistorySource for Original {
         match &*store {
             Storage::Live { lease, .. } => origin.row(lease, index, |text| Ok(text.trim_start().starts_with('{'))),
             Storage::Saved(frozen) => Ok(frozen.row(index)?.fields.is_some()),
-            Storage::Released => Err(gap()),
         }
     }
 

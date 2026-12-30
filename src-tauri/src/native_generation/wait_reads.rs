@@ -1,8 +1,8 @@
 //! What other writers stored while a run waited, as the changes the run reads from then on.
 
-use super::{inputs::PreparationSnapshot, operation::StoredHistory, request_triggers};
+use super::inputs::PreparationSnapshot;
 use super::preparation_effects::{saved_text, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
-use crate::persistent_store::{generation::{is_partial, move_partial_row, past_history_limit, Waited, WaitedMessages}, script_access::UnitFence};
+use crate::persistent_store::{generation::{is_partial, move_partial_row, Waited, WaitedMessages}, script_access::UnitFence};
 use crate::native_script::cloned_field;
 use risunest_ir::{chat::copy_value, json::parse_json, stage::{Effect, MessageEdit, StageError}, Budget, OwnedVec, Text, Value as Ir};
 use risunest_ir::history::{HistoryRef, HistorySource, Projection};
@@ -12,24 +12,22 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 pub(super) type StoreWaits = Arc<dyn Fn(i64, Option<&WaitedMessages>, &[RecordFence]) -> crate::persistent_store::StoreResult<Option<Waited>> + Send + Sync>;
 
-/// Finds nothing new while the store refuses the read, as when the chat is gone or the store is busy or closed. The messages
-/// read before are still complete then, and the next wait reads again. Messages of another writer that cannot be read end
-/// the run.
-pub(super) fn read_wait(store: &StoreWaits, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence])
+/// Read on the same bounded writer retry interval as a send. A projection error must not
+/// masquerade as an unchanged revision while a Lua call is suspended.
+pub(super) fn read_wait(store: &StoreWaits, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence], budget: &Budget)
     -> Result<Option<Waited>, StageError> {
-    match store(seen, messages, fences) {
-        Err(error) if past_history_limit(&error) => Err(StageError::Limit("history-limit".into())),
-        Err(error) if Waited::left_unread(&error) => Err(StageError::History("history-wait".into())),
-        waited => Ok(waited.ok().flatten()),
+    let started = std::time::Instant::now();
+    loop {
+        budget.check()?;
+        match store(seen, messages, fences) {
+            Ok(waited) => return Ok(waited),
+            Err(error) if super::interaction::passes(&error) && started.elapsed() < super::owner::WRITER_LOOK => {
+                std::thread::sleep(super::owner::WRITER_PAUSE);
+            }
+            Err(error) if crate::persistent_store::generation::past_history_limit(&error) => return Err(StageError::Limit("history-limit".into())),
+            Err(_) => return Err(StageError::Invalid("history-wait".into())),
+        }
     }
-}
-
-/// Closes the reader of `older` once a wait has read newer messages, so that a send never keeps two. The request triggers of
-/// a script that began with those messages still read them.
-pub(super) fn leave(older: &StoredHistory, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<(), StageError> {
-    if request_triggers::may_apply(snapshot) { return older.detach(budget); }
-    if let Some(source) = &older.lua_history { source.release(); }
-    Ok(())
 }
 
 /// The root's `globalChatVariables` and the conversation's `GLGlobalVariables`.
@@ -457,20 +455,6 @@ mod tests {
     use risunest_ir::chat::MessageRole;
     use risunest_records::history::stored as source;
     use serde_json::json;
-
-    #[test]
-    fn a_refused_read_finds_nothing_new_unless_it_left_new_messages_unread() {
-        use crate::persistent_store::{generation::invalid, StoreError};
-        let read = |error: StoreError| {
-            let store: StoreWaits = Arc::new(move |_: i64, _: Option<&WaitedMessages>, _: &[RecordFence]| Err(error.clone()));
-            read_wait(&store, 1, None, &[]).map(|waited| waited.is_some())
-        };
-        for refused in [StoreError::CommitBusy, invalid("stale-target"), invalid("missing-conversation"), invalid("segment-skipped")] {
-            assert_eq!(read(refused.clone()), Ok(false), "{refused:?}");
-        }
-        assert_eq!(read(invalid("history-limit")), Err(StageError::Limit("history-limit".into())));
-        assert_eq!(read(invalid("unread-messages")), Err(StageError::History("history-wait".into())));
-    }
 
     #[test]
     fn a_wait_follows_distinct_rows_and_appends_without_replaying_the_earlier_view() {
