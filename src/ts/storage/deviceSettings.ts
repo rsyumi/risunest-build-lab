@@ -19,6 +19,8 @@ export interface RisuNestDeviceSettings {
     nativeFileLogEnabled: boolean
     generationHistoryLimitEnabled: boolean
     generationHistoryLimitMultiplier: number
+    /** Zero uses the native default for the device. */
+    luaMemoryLimitMiB: number
     messageSendKey: MessageSendKey
     sidebarColumns: SidebarColumns
     pluginOutputCurrentChatOnly: boolean
@@ -36,6 +38,8 @@ export interface RisuNestDeviceSettings {
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
 export const MAX_SNAPSHOT_KEEP_COUNT = 8
+export const MIN_LUA_MEMORY_MIB = 256
+export const MAX_LUA_MEMORY_MIB = 8192
 
 const storageKey = 'risuNestDeviceSettings'
 const exclusionsKey = 'risuNestStartupExclusions'
@@ -47,6 +51,7 @@ const defaults: RisuNestDeviceSettings = {
     nativeFileLogEnabled: true,
     generationHistoryLimitEnabled: false,
     generationHistoryLimitMultiplier: 2,
+    luaMemoryLimitMiB: 0,
     messageSendKey: 'enter',
     sidebarColumns: 1,
     pluginOutputCurrentChatOnly: false,
@@ -65,11 +70,17 @@ const addedFields = [
     'pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView',
     'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity',
     'iosPreventFocusZoom', 'iosAllowPinchZoom',
-    'sidebarColumns',
+    'sidebarColumns', 'luaMemoryLimitMiB',
 ] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
+}
+
+// Released versions reject the entire record if it contains an unknown field.
+function serializeSettings(settings: RisuNestDeviceSettings): string {
+    const { luaMemoryLimitMiB, ...rest } = settings
+    return JSON.stringify(luaMemoryLimitMiB === 0 ? rest : settings)
 }
 
 function isExclusionList(value: unknown): value is RecoveryExclusion[] {
@@ -83,6 +94,11 @@ function isExclusionList(value: unknown): value is RecoveryExclusion[] {
 
 function validColumns(value: unknown): value is SidebarColumns {
     return value === 1 || value === 2 || value === 3
+}
+
+function validLuaLimit(value: unknown): boolean {
+    return value === 0 || (typeof value === 'number' && Number.isInteger(value) &&
+        value >= MIN_LUA_MEMORY_MIB && value <= MAX_LUA_MEMORY_MIB)
 }
 
 function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
@@ -99,6 +115,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         typeof settings.generationHistoryLimitMultiplier === 'number' &&
         Number.isFinite(settings.generationHistoryLimitMultiplier) &&
         settings.generationHistoryLimitMultiplier >= 1 &&
+        validLuaLimit(settings.luaMemoryLimitMiB) &&
         (settings.messageSendKey === 'enter' ||
             settings.messageSendKey === 'ctrl-shift-enter' ||
             settings.messageSendKey === 'button') &&
@@ -124,6 +141,7 @@ function withAddedDefaults(value: unknown): unknown {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value
     const missing = addedFields.filter((field) => !(field in value))
     if ('sidebarColumns' in value && !validColumns(value.sidebarColumns)) missing.push('sidebarColumns')
+    if ('luaMemoryLimitMiB' in value && !validLuaLimit(value.luaMemoryLimitMiB)) missing.push('luaMemoryLimitMiB')
     if (missing.length === 0) return value
     return { ...value, ...Object.fromEntries(missing.map((field) => [field, defaults[field]])) }
 }
@@ -194,7 +212,7 @@ export function updateDeviceSettings(
         setRuntimePerformanceProfile(settings.performanceProfile)
     }
     try {
-        storage?.setItem(storageKey, JSON.stringify(settings))
+        storage?.setItem(storageKey, serializeSettings(settings))
         // The change is durable only once its transaction commits, so a commit
         // that fails is reported rather than left in memory unnoticed.
         void flushDeviceSettings().catch(reportStoreFailure)
@@ -207,14 +225,25 @@ export function updateDeviceSettings(
     return snapshot(settings)
 }
 
-/** Only publish a restart setting after the next WebView can read it from disk. */
-export async function commitIOSZoomSetting(key: 'iosPreventFocusZoom' | 'iosAllowPinchZoom', checked: boolean): Promise<void> {
+export function commitIOSZoomSetting(key: 'iosPreventFocusZoom' | 'iosAllowPinchZoom', checked: boolean): Promise<void> {
+    return commitSetting(key, checked)
+}
+
+export async function commitLuaMemoryLimit(limitMiB: number): Promise<void> {
+    if (!validLuaLimit(limitMiB)) throw new Error('Invalid Lua memory limit')
+    await commitSetting('luaMemoryLimitMiB', limitMiB)
+}
+
+/** Publish the change only after the next WebView can read it from disk. */
+async function commitSetting<K extends 'iosPreventFocusZoom' | 'iosAllowPinchZoom' | 'luaMemoryLimitMiB'>(
+    key: K, value: RisuNestDeviceSettings[K],
+): Promise<void> {
     let current = initializeSettings()
     const markers = storage
-    if (!markers?.commitItem) throw new Error('Zoom settings require durable device markers')
-    while (current[key] !== checked) {
-        const next = { ...current, [key]: checked }
-        await markers.commitItem(storageKey, JSON.stringify(next))
+    if (!markers?.commitItem) throw new Error('This setting requires durable device markers')
+    while (current[key] !== value) {
+        const next = { ...current, [key]: value }
+        await markers.commitItem(storageKey, serializeSettings(next))
         if (storage !== markers) return
         if (settings === current) {
             settings = next

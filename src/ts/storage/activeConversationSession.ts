@@ -118,6 +118,8 @@ export interface ActiveConversationMutationEvent {
     displayVariableUpdate?: boolean
     /** Set only for chat-variable commits, which leave every message unchanged. */
     variableUpdate?: ActiveConversationVariableUpdate
+    /** A native projection changed only variables. The owner refreshes their readers. */
+    projectedVariablesOnly?: true
     characterId: string
     conversationId: string
     sessionToken: ConversationSessionToken
@@ -127,6 +129,8 @@ export interface ActiveConversationMutationEvent {
     mutations: readonly ActiveConversationMutationRange[]
     conversation: ConversationMetadata
 }
+
+export type PendingMessageMerge = (before: Message, after: Message, current: Message) => Message
 
 export interface ActiveConversationMutationRange {
     start: number
@@ -575,6 +579,19 @@ function mergeVariableMap(live: unknown, expected: unknown, next: unknown): unkn
     writeVariables(merged, edits)
     if (next === undefined && Object.keys(merged).length === 0) return undefined
     return merged
+}
+
+/** Both sides add tool calls. The stored ones stay beside those changed from `expected` to `next`. */
+function mergeToolCalls(stored: unknown, expected: unknown, next: unknown): unknown {
+    if (!variableMap(stored) || !variableMap(next)) return next
+    const merged = new Map(Object.entries(stored))
+    for (const id of new Set([...Object.keys(expected ?? {}), ...Object.keys(next)])) {
+        const [before, after] = [expected, next].map((calls) => variableMap(calls) && Object.hasOwn(calls, id) ? calls[id] : undefined)
+        if (valuesEqual(before, after)) continue
+        if (after !== undefined) merged.set(id, after)
+        else merged.delete(id)
+    }
+    return Object.fromEntries(merged)
 }
 
 function mergeOperationVariables(
@@ -1164,8 +1181,8 @@ export class ActiveConversationSession {
     readonly conversationId: string
 
     private conversation: Chat
-    private readonly onMutation?: (event: ActiveConversationMutationEvent) => void
-    private readonly onPinReleased?: () => void
+    private onMutation?: (event: ActiveConversationMutationEvent) => void
+    private onPinReleased?: () => void
     private readonly residency: SegmentedConversationResidency
     private readonly pins = new Map<ActiveConversationPinReason, number>()
     private readonly residencyRangePins = new Map<ActiveConversationPinReason, number>()
@@ -1248,7 +1265,7 @@ export class ActiveConversationSession {
         )
     }
 
-    adoptPersistedMetadata(replacement: Chat, revision: DataRevision): boolean {
+    adoptPersistedMetadata(replacement: Chat, revision: DataRevision, variablesOnly = false): boolean {
         this.assertActive()
         if (
             this.transactionActive ||
@@ -1300,6 +1317,7 @@ export class ActiveConversationSession {
             sessionToken: this.locatorRegistry.sessionToken,
             previousVersion: version - 1,
             sessionVersion: version,
+            ...(variablesOnly && replacement === this.conversation ? { projectedVariablesOnly: true as const } : {}),
             commands: ['update-metadata'],
             mutations: [],
             conversation: metadata,
@@ -1307,8 +1325,12 @@ export class ActiveConversationSession {
         return true
     }
 
-    /** Install a changed durable conversation underneath pending writes without replacing the live owner. */
-    adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean): number | null {
+    /**
+     * Install a changed durable conversation underneath pending writes without replacing the live owner.
+     * `mergeRows` places the unsaved rows itself when the stored ones changed.
+     */
+    adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean,
+        mergePendingMessage?: PendingMessageMerge, mergeRows?: (before: readonly Message[], live: readonly Message[], stored: readonly Message[]) => Message[]): number | null {
         this.assertActive()
         const live = this.conversation
         const storedMetadata = captureConversationMetadata(stored)
@@ -1321,18 +1343,33 @@ export class ActiveConversationSession {
                 if (Object.hasOwn(storedMetadata, key)) metadata[key] = storedMetadata[key]
                 else delete metadata[key]
             }
+            const toolCalls = mergeToolCalls(storedMetadata.toolCalls, baseMetadata.toolCalls, localMetadata.toolCalls)
+            if (toolCalls) metadata.toolCalls = toolCalls
         }
 
         let mappedIndex: number | null = outputIndex >= 0 ? outputIndex : null
         let ranges: { start: number; deleteCount: number; messages: Message[] }[]
-        if (publishedPatch || valuesEqual(base.message, stored.message)) {
+        // A request patch and count-preserving edits address the same positions.
+        const merge = mergePendingMessage && base.message.length === stored.message.length &&
+            live.message.length === stored.message.length &&
+            this.pendingMutations.every(range => range.deleteCount === range.messages.length)
+            ? mergePendingMessage : undefined
+        if (publishedPatch || merge || valuesEqual(base.message, stored.message)) {
             // Membership is known. Keep positional writes, including rows with old or duplicate IDs.
             ranges = []
             if (live.message.length === stored.message.length) {
                 live.message.forEach((message, index) => {
+                    if (merge) {
+                        const before = base.message[index]
+                        if (valuesEqual(before, message)) return
+                        if (!valuesEqual(before, stored.message[index])) message = merge(before, stored.message[index], message)
+                    }
                     if (!valuesEqual(message, stored.message[index])) ranges.push({ start: index, deleteCount: 1, messages: [message] })
                 })
             } else ranges.push(messageReplaceRange(stored.message, live.message))
+        } else if (mergeRows) {
+            const range = messageReplaceRange(stored.message, mergeRows(base.message, live.message, stored.message))
+            ranges = range.messages.length || range.deleteCount ? [range] : []
         } else {
             const overlay = new WindowedConversationOverlay(this.characterId, this.conversationId, this.storeRevision, base.message.length)
             const previous = base.message.slice()
@@ -1812,7 +1849,22 @@ export class ActiveConversationSession {
         )
     }
 
+    /** Record the finished call without invalidating the request that made it. */
+    recordToolCall(record: NonNullable<Chat['toolCalls']>[string]): void {
+        const expectedMetadata = cloneConversationMetadata(this.conversation)
+        const toolCalls = { ...this.conversation.toolCalls, [record.call.id]: record }
+        this.commitOperation({
+            expectedVersion: this.sessionVersion,
+            expectedMetadata,
+            metadata: { ...expectedMetadata, toolCalls },
+        }, true)
+    }
+
     applyOperation(commit: ActiveConversationOperationCommit): void {
+        this.commitOperation(commit, false)
+    }
+
+    private commitOperation(commit: ActiveConversationOperationCommit, toolCall: boolean): void {
         this.assertActive()
         if (this.transactionActive) {
             throw new Error('Nested conversation session transactions are not supported')
@@ -1964,6 +2016,7 @@ export class ActiveConversationSession {
                               },
                           ],
                     variableOnly ? { display: commit.origin === 'display' } : undefined,
+                    toolCall,
                 )
 
                 if (!variableOnly) previousLocatorRegistry.clear()
@@ -2417,7 +2470,10 @@ export class ActiveConversationSession {
         this.pins.clear()
         this.residencyRangePins.clear()
         this.locatorRegistry.clear()
+        // A mounted row can keep this session, and the callbacks of its owner refer to the conversation too.
         this.conversation = null as unknown as Chat
+        this.onMutation = undefined
+        this.onPinReleased = undefined
     }
 
     private assertActive(): void {
@@ -2438,6 +2494,7 @@ export class ActiveConversationSession {
         commands: readonly ActiveConversationCommandName[],
         mutations: readonly ActiveConversationMutationRange[] = [],
         variableCommit?: VariableOnlyCommit,
+        toolCall = false,
     ): void {
         let detachedMutations = safeStructuredClone(mutations)
         if (!this.compatibilityFallback && !this.canApplyResidentMutations(detachedMutations)) {
@@ -2462,10 +2519,9 @@ export class ActiveConversationSession {
         if (commands.some((command) => command !== 'update-metadata')) {
             this.lastMessageChangeVersion = this.sessionVersion
         }
-        // Requests, prompts and locators read messages and non-variable metadata only.
         if (!variableCommit) {
             this.lastContentChangeVersion = this.sessionVersion
-            this.generationContinuationStart = this.sessionVersion
+            if (!toolCall) this.generationContinuationStart = this.sessionVersion
         }
         if (this.compatibilityFallback) {
             this.compatibilityBaselineMessageCount = this.conversation.message.length

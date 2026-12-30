@@ -14,8 +14,18 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  visibility: hidden;
+  /* A line hides the row. Chromium uses its bounds to load lazy images,
+     including those that overflow the reserved height. */
+  clip-path: polygon(0 0, 100% 100000px, 0 0);
   overflow-anchor: none;
+}
+
+/* Clipping blocks hits, but a clipped control can still take keyboard focus. */
+.chat-message-container[data-chat-height-pending="true"] :is(
+  a[href], area[href], button, input, select, textarea, summary, iframe, object, embed,
+  audio[controls], video[controls], [tabindex], [contenteditable]
+) {
+  visibility: hidden !important;
 }
 
 /* The chat corrects its own position while a scrollbar press holds rows. */
@@ -23,9 +33,8 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none !important;
 }
 
-/* Images keep authored values: image size reservations defer to authored containment. */
-.chat-message-container[data-chat-measuring-content="true"],
-.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
+.chat-message-container[data-chat-measuring-content="true"]:not([data-chat-height-pending]),
+.chat-message-container [data-chat-measure-auto]:not([hidden], img) {
   content-visibility: visible !important;
 }
 

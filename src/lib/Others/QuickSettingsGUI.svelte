@@ -1,6 +1,6 @@
 <script lang="ts">
     import { BotIcon, PackageIcon, Sailboat } from "@lucide/svelte";
-    import { QuickSettings, sideBarStore } from "src/ts/stores.svelte";
+    import { QuickSettings, sideBarClosing, sideBarStore } from "src/ts/stores.svelte";
     import BotSettings from "../Setting/Pages/BotSettings.svelte";
     import OtherBotSettings from "../Setting/Pages/OtherBotSettings.svelte";
     import ModuleSettings from "../Setting/Pages/Module/ModuleSettings.svelte";
@@ -27,7 +27,7 @@
     {#if QuickSettings.index === 0}
         <BotSettings />
     {:else if QuickSettings.index === 1}
-        <OtherBotSettings />
+        <OtherBotSettings active={$sideBarStore && !$sideBarClosing} />
     {:else if QuickSettings.index === 2}
         <ModuleSettings />
     {/if}

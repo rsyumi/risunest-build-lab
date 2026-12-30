@@ -68,6 +68,10 @@ impl Admission {
             kind: Kind::File(exclusive),
         })
     }
+    /// The exclusive claim of a step that someone waits for. This blocks the thread.
+    pub(crate) fn exclusive_after_sweep(self: &Arc<Self>) -> Result<Permit, &'static str> {
+        claim_after_sweep(|code| *code == "library-operation-busy", || self.file(true))
+    }
     pub(crate) fn staging(self: &Arc<Self>) -> Result<Permit, &'static str> {
         let mut state = self
             .0
