@@ -36,7 +36,10 @@ elif v=='noskipadd': change(V,("            skippedBoxes.add(node)\n            
 elif v=='once': change(V,("if (!node.firstElementChild) {","if (!node.firstElementChild && !watchedBoxes.has(node)) {\n            watchedBoxes.add(node)"),("const skippedBoxes = new WeakSet<Element>()\n","const skippedBoxes = new WeakSet<Element>()\nconst watchedBoxes = new WeakSet<Element>()\n"))
 elif v=='always': change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || element.dataset.chatMeasuringContent === 'true') measureAutoContent([element])\n"))
 elif v=='fixed': # the corrections that the review suggests, together
-    change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || element.dataset.chatMeasuringContent === 'true') measureAutoContent([element])\n"))
+    # Only a row that was drawn again has new nodes; the other caller of clearQueuedRowHeight runs for every row of a reconcile.
+    change(C,("        if (reserved) measureAutoContent([element])\n","        if (reserved || (drawn && element.dataset.chatMeasuringContent === 'true')) measureAutoContent([element])\n"),
+        ("    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null): void {","    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null, drawn = false): void {"),
+        ("for (const element of elements) clearQueuedRowHeight(element, anchor)\n","for (const element of elements) clearQueuedRowHeight(element, anchor, true)\n"))
     change(V,("const skippedBoxes = new WeakSet<Element>()\n","const skippedBoxes = new WeakSet<Element>()\nconst watchedBoxes = new WeakSet<Element>()\n"),
         ("if (!node.firstElementChild) {","if (!node.firstElementChild && !watchedBoxes.has(node)) {\n            watchedBoxes.add(node)"),
         ("""        for (let node = walker.nextNode() as Element | null; node; node = walker.nextNode() as Element | null) {
