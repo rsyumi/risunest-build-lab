@@ -72,48 +72,12 @@ pub(super) fn projected_fields<'a>(text: &'a str, field: Option<&'static str>) -
     Ok(fields)
 }
 
-/// Index field ranges without decoding their values, including keys from imported messages.
-pub(super) fn visit_fields(text: &str, mut visit: impl FnMut(String, &str) -> Result<(), risunest_ir::stage::StageError>)
-    -> Result<(), risunest_ir::stage::StageError> {
-    use risunest_ir::stage::StageError;
-    struct Fields<F>(F);
-    impl<'de, F: FnMut(String, &str) -> Result<(), StageError>> Visitor<'de> for Fields<F> {
-        type Value = Result<(), StageError>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a message") }
-        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut result = Ok(());
-            while let Some((key, raw)) = map.next_entry::<String, &'de RawValue>()? {
-                if result.is_ok() { result = (self.0)(key, raw.get()); }
-            }
-            Ok(result)
-        }
-    }
-    let mut parser = serde_json::Deserializer::from_str(text);
-    parser.deserialize_map(Fields(&mut visit)).map_err(|_| StageError::Invalid("history-row".into()))?
-}
-
 /// The message stored as `text` at `index`, without the fields nothing reads.
 pub(super) fn read_row(text: &str, index: i64) -> StoreResult<Value> {
     // Anything but an object is read as it is.
     let Ok(row) = serde_json::from_str::<ReadRow>(text) else { return Ok(serde_json::from_str(text)?) };
     let mut fields = Map::with_capacity(row.fields.len() + 1);
     for (field, value) in row.fields { fields.insert(field.to_owned(), serde_json::from_str(value.get())?); }
-    if row.partial { fields.insert(PARTIAL.to_owned(), index.into()); }
-    Ok(Value::Object(fields))
-}
-
-pub(super) fn read_masked_row(text: &str, index: i64, omit: impl Fn(&str) -> bool) -> StoreResult<Value> {
-    if !text.trim_start().starts_with('{') {
-        if text.len() > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
-        return Ok(serde_json::from_str(text)?);
-    }
-    let row = serde_json::from_str::<ReadRow>(text)?;
-    let bytes = object_size(row.fields.iter().filter(|(key, _)| !omit(key)).map(|(key, raw)| (*key, raw.get().len())));
-    if bytes > MAX_HISTORY_BYTES { return Err(invalid("history-limit")); }
-    let mut fields = Map::with_capacity(row.fields.len() + 1);
-    for (key, value) in row.fields {
-        fields.insert(key.to_owned(), if omit(key) { Value::Null } else { serde_json::from_str(value.get())? });
-    }
     if row.partial { fields.insert(PARTIAL.to_owned(), index.into()); }
     Ok(Value::Object(fields))
 }

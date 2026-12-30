@@ -6,6 +6,7 @@
 use crate::breakdown::{Parts, PromptSource};
 use crate::machine::{invalid, js, message, Ctx, Prompt};
 use risunest_ir::chat::Role;
+use risunest_ir::history::Projection;
 use risunest_ir::stage::{Effect, MessageEdit, StageError, Step};
 use risunest_ir::{Budget, OwnedVec, Text, TextBuilder, Value};
 use risunest_records::character::Character;
@@ -356,7 +357,7 @@ pub(crate) fn author_note(ctx: &mut Ctx, prompt: &mut Prompt, db: &Settings<'_>,
 
 /// `additionalInformations` reads the first four rows of the active chat, before filtering disabled or `allBefore` rows.
 fn additional_query(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, history_start: usize,
-    effects: &[Effect], budget: &Budget) -> Result<Text, StageError> {
+    ctx: &Ctx, budget: &Budget) -> Result<Text, StageError> {
     let rows = conversation.get("message", budget)?.and_then(Value::array).unwrap_or_default();
     let user = match persona::bound(db.root(), conversation, budget)? {
         Some(bound) => js::stored_units(bound.get("name", budget)?, budget)?,
@@ -368,7 +369,7 @@ fn additional_query(db: &Settings<'_>, character: Character<'_>, conversation: C
     let name = js::stored_units(character.get("name", budget)?, budget)?;
     // The current-chat parser has already rewritten data in the loaded rows. These edits use absolute indices.
     let mut parsed = [None; 4];
-    for effect in effects {
+    for effect in &ctx.effects {
         budget.work(1)?;
         if let Effect::Message(MessageEdit::SetData { index, data }) = effect {
             if let Some(local) = risunest_records::edits::window_index(*index, history_start, parsed.len()) {
@@ -377,7 +378,13 @@ fn additional_query(db: &Settings<'_>, character: Character<'_>, conversation: C
         }
     }
     let mut query = TextBuilder::new(budget)?;
-    for (index, row) in rows.iter().take(parsed.len()).enumerate() {
+    let count = ctx.history.as_ref().map_or(rows.len(), |h| h.len() - h.floor());
+    for index in 0..count.min(parsed.len()) {
+        let loaded;
+        let row = if let Some(history) = &ctx.history {
+            loaded = history.row(history.floor() + index, Projection::Prompt, budget)?;
+            &loaded
+        } else { &rows[index] };
         if index != 0 { query.character('\n')?; query.character('\n')?; }
         let saying = js::stored_units(row.get(b"saying", budget)?, budget)?;
         let speaker = if !saying.is_empty() { &saying }
@@ -385,7 +392,7 @@ fn additional_query(db: &Settings<'_>, character: Character<'_>, conversation: C
         for unit in speaker { query.unit(*unit)?; }
         query.character(':')?;
         query.character(' ')?;
-        let data = parsed[index].or(row.get(b"data", budget)?);
+        let data = if ctx.history.is_some() { row.get(b"data", budget)? } else { parsed[index].or(row.get(b"data", budget)?) };
         if let Some(Value::Text(text)) = data {
             for unit in text.units() { query.unit(unit)?; }
         } else {
@@ -410,7 +417,7 @@ async fn additional_info(ctx: &mut Ctx, db: &Settings<'_>, character: Character<
     };
     if source.len_units() == 0 { return Ok(Vec::new()); }
     let mut search = ctx.stages.additional.take().ok_or_else(|| invalid("additional-search"))?;
-    let query = additional_query(db, character, conversation, history_start.unwrap_or_default(), &ctx.effects, &budget)?;
+    let query = additional_query(db, character, conversation, history_start.unwrap_or_default(), ctx, &budget)?;
     // Charge the list itself even when a long run of line breaks yields only empty paragraphs.
     budget.work(source.len_units())?;
     let mut count = 1usize;
