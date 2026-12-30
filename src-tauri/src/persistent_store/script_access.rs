@@ -499,15 +499,5 @@ pub(crate) fn object_mut(value: &mut Value) -> StoreResult<&mut Map<String, Valu
 }
 
 #[cfg(test)]
-impl PersistentStore {
-    pub(crate) fn review_readers(&self) -> usize { self.active_readers.active_count() }
-    pub(crate) fn review_log(&self) -> u64 {
-        let mut path = self.database_path.clone().into_os_string();
-        path.push("-wal");
-        std::fs::metadata(path).map_or(0, |file| file.len())
-    }
-}
-
-#[cfg(test)]
 #[path = "../native_script/store_tests.rs"]
 mod tests;

@@ -2487,3 +2487,262 @@ fn an_overlay_append_opens_message_edits_for_the_variable_projection() {
         assert_eq!(text_of(&next.value), Some(expected), "{finish:?}");
     }
 }
+
+// Throwaway probe of the review: the same scripts on the base and on the change, one line of JSON each.
+fn probe_out(name: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap_or_else(|_| ".".into()));
+    dir.join(format!("{}-{name}", std::env::var("PROBE_NAME").unwrap_or_else(|_| "x".into())))
+}
+
+fn probe_rows() -> Json {
+    let mut rows = vec![
+        json!({"role":"user","data":"plain","chatId":"a","time":1700000000000i64}),
+        json!({"role":"char","data":"","chatId":"b"}),
+        json!({"role":"char","data":null,"time":null}),
+        json!({"data":"no role"}),
+        json!({"role":"user","data":"nul\u{0}mid","time":0,"chatId":""}),
+        json!({"role":"user","data":"tab\t\"q\"\\/ \u{8}\u{c}\r\n\u{1}\u{1f}\u{7f} 한글 🙂 \u{2028}\u{feff}","time":1e3}),
+        json!({"role":"user","data":true}), json!({"role":"user","data":false}), json!({"role":null,"data":12.0}), json!({"role":7,"data":-3}),
+        json!({"role":"user","data":{"a":[1,null,3,{"x":null,"y":[]}],"10":"ten","2":"two","z":{},"":"empty key","nul\u{0}key":1,"01":"leading"}}),
+        json!({"role":"user","data":[]}), json!({"role":"user","data":[null,null,1]}),
+        json!({"role":"user","data":"x","saying":"s","generationInfo":{"model":"m"},"disabled":true,"name":"n","chatId":"extra"}),
+        json!("text row"), json!(5), json!([1,2]), json!(true), json!({}),
+        json!({"role":"user","data":"é".repeat(1<<19),"chatId":"big"}),
+        json!({"role":"user","data":"\u{1}\\\"".repeat(1<<16),"chatId":"escaped"}),
+        json!({"role":"user","data":"k","k".repeat(60):"long key","chatId":["c",1]}),
+    ];
+    for time in ["1.5","-0.0","-0","1e21","1e20","123456789012345680000","1e300","5e-324","0.1","1e-7","9007199254740991","9007199254740993","9223372036854775807",
+        "-9223372036854775808","18446744073709551615","4611686018427387904","-1","1e3","100000000000000000000000"] {
+        rows.push(serde_json::from_str(&format!(r#"{{"role":"user","data":"n","time":{time}}}"#)).unwrap());
+    }
+    rows.push(json!({"role":"user","data":"time is text","time":"yesterday"}));
+    rows.push(json!({"role":"user","data":"time is false","time":false}));
+    let mut deep = json!("deep");
+    for _ in 0..100 { deep = json!([deep]); }
+    rows.push(json!({"role":"user","data":deep}));
+    Json::Array(rows)
+}
+
+const PROBE_SER: &str = r#"
+local mtype, rnext, kind, str, fmt, sort, cat = math.type, next, type, tostring, string.format, table.sort, table.concat
+local function ser(v, d)
+    local t = kind(v)
+    if t == 'string' then
+        if #v > 200 then
+            local h = 7
+            for i = 1, #v, 97 do h = (h * 31 + v:byte(i)) % 1000000007 end
+            return 's' .. #v .. '#' .. h
+        end
+        return fmt('%q', v)
+    end
+    if t == 'number' then return mtype(v) .. ':' .. fmt(mtype(v) == 'integer' and '%d' or '%.17g', v) end
+    if t ~= 'table' then return t .. ':' .. str(v) end
+    local keys = {}
+    for k in rnext, v do keys[#keys + 1] = k end
+    sort(keys, function(a, b) return kind(a) .. str(a) < kind(b) .. str(b) end)
+    local out = {}
+    for i, k in ipairs(keys) do out[i] = '[' .. ser(k) .. ']=' .. ser(v[k]) end
+    return '#' .. #v .. (getmetatable(v) and 'META' or '') .. '{' .. cat(out, ',') .. '}'
+end
+local function try(f, ...) local r = table.pack(pcall(f, ...)) for i = 1, r.n do r[i] = ser(r[i]) end return cat(r, ' ; ') end
+"#;
+
+fn probe_scripts() -> Vec<(&'static str, String)> {
+    let mut list: Vec<(&'static str, String)> = Vec::new();
+    let mut add = |name, body: &str| list.push((name, format!("{PROBE_SER}\n{body}")));
+    add("one", "function onStart(id) local o = {} for i = -4, getChatLength(id) + 2 do o[#o+1] = i .. '=' .. try(getChat, id, i) end return cat(o, '\\n') end");
+    add("one-args", r#"function onStart(id) local o = {} for i, a in ipairs({'1', 1.7, -1, -1.5, true, false, 'x', 0/0, 1/0, -1/0, 2^53, 2^40, {}, {1}, '', ' 3 ', '0x2', function() end, coroutine.create(function() end), 1e-9}) do
+        o[#o+1] = i .. '=' .. try(getChat, id, a) end o[#o+1] = try(getChat, id) o[#o+1] = try(getChat) o[#o+1] = try(getChat, 'wrong', 0) o[#o+1] = try(getChat, nil, 0) o[#o+1] = try(getChat, {}, 0) return cat(o, '\n') end"#);
+    add("recent", r#"function onStart(id) local o = {} for i, a in ipairs({0, -1, 1, 2, 2.9, '3', true, false, {}, {2}, 'x', 0/0, 1/0, 1000, function() end}) do
+        o[#o+1] = i .. '=' .. try(getRecentChats, id, a) end o[#o+1] = try(getRecentChats, id) o[#o+1] = try(getRecentChats, 'wrong', 1) return cat(o, '\n') end"#);
+    add("full", "function onStart(id) return try(getFullChat, id) .. '\\n' .. try(getFullChat) .. '\\n' .. try(getFullChat, 'wrong', 3) end");
+    add("same-as-main", r#"function onStart(id) local o = {}
+        for i = 0, getChatLength(id) - 1 do local a, b = try(getChat, id, i), try(function() return json.decode(getChatMain(id, i)) end) if a ~= b then o[#o+1] = i .. ': ' .. a .. ' | ' .. b end end
+        if try(getFullChat, id) ~= try(function() return json.decode(getFullChatMain(id)) end) then o[#o+1] = 'full' end
+        if try(getRecentChats, id, 9) ~= try(function() return json.decode(getRecentChatsMain(id, 9)) end) then o[#o+1] = 'recent' end
+        return #o == 0 and 'equal' or cat(o, '\n') end"#);
+    add("main-text", "function onStart(id) return try(getFullChatMain, id) .. '\\n' .. try(getRecentChatsMain, id, 5) .. '\\n' .. try(getChatMain, id, 10) end");
+    add("independent", r#"function onStart(id) local a, b = getFullChat(id), getFullChat(id) assert(a ~= b and a[1] ~= b[1] and a[11].data ~= b[11].data)
+        a[11].data.a[1] = 'changed' a[1].data = 'changed' table.remove(a, 2) a[1].extra = a
+        return ser(getFullChat(id)) == ser(b) and ser(getChat(id, 10)) or 'shared' end"#);
+    add("written", r#"function onStart(id) local before = getChat(id, 0) setChat(id, 0, 'new\0text') setChatRole(id, 0, 'char') local now = getChat(id, 0)
+        addChat(id, 'user', 'added') local last = getChat(id, -1) removeChat(id, 1) insertChat(id, 0, 'char', 'first')
+        return cat({ser(before), ser(now.data), ser(now.role), ser(last.data), ser(getChat(id, 0).data), ser(getRecentChats(id, 1)[1].data), str(#getFullChat(id)), str(getChatLength(id))}, '\n') end"#);
+    add("trace", r#"local function read(id, a) return getChat(id, a) end
+        function onStart(id) local bad = setmetatable({}, {__tostring = function() error('in tostring') end})
+        return try(read, id, bad) .. '\n' .. try(read, id, {[bad] = 1}) .. '\n' .. try(function() local r = getChat(id, 500) return r.data end) .. '\n' .. try(function() return getChat(id, 0).data.x.y end) end"#);
+    add("error-line", "function onStart(id)\n local r = getChat(id, 0)\n local ok, e = pcall(function()\n  local x = getFullChat(id)\n  error('here')\n end)\n local ok2, e2 = pcall(error, 'plain', 1)\n return str(e) .. str(e2) end");
+    add("top-level-error", "local a = 1\nlocal b = getChat\nerror('at the top')");
+    add("top-level-read", "TOP = getFullChat and getChat('k', 0)\nfunction onStart(id) return ser(TOP) end");
+    add("syntax-error", "local a = = 1");
+    add("nil-call", "function onStart(id) return try(function() return nosuch(id) end) end");
+    add("coroutine", r#"function onStart(id) local co = coroutine.wrap(function() for i = 0, 2 do coroutine.yield(getChat(id, i)) end return getRecentChats(id, 1) end)
+        local o = {} for i = 1, 4 do o[i] = ser(co()) end
+        local c2 = coroutine.create(function() local r = getFullChat(id) coroutine.yield(#r) error('later') end)
+        o[5] = ser({coroutine.resume(c2)}) o[6] = ser({coroutine.resume(c2)}) return cat(o, '\n') end"#);
+    add("in-callbacks", r#"function onStart(id) local s = ('0 1 3'):gsub('%d', function(d) return getChat(id, d).data end)
+        local l = {5, 3, 0, 1} table.sort(l, function(a, b) return #tostring(getChat(id, a).data) < #tostring(getChat(id, b).data) end)
+        local t = setmetatable({}, {__index = function(_, k) return getChat(id, k) end}) return s .. ser(l) .. ser(t[3]) end"#);
+    add("finalizer", r#"function onStart(id) local seen = 0 for i = 1, 3000 do setmetatable({}, {__gc = function() local r = getChat(id, 0) if r.data == 'plain' then seen = seen + 1 end end}) getChat(id, i % 20) end
+        collectgarbage() collectgarbage() return seen >= 2999 and 'ran' or 'lost ' .. seen end"#);
+    let read = " return try(getChat, id, 3) .. ' / ' .. try(getRecentChats, id, 1) .. ' / ' .. #try(getFullChat, id) .. ' / ' .. try(getChat, id, 999)";
+    for (name, change) in [
+        ("o-own-json", "json = {decode = function(s) return 'own:' .. #s end, encode = json.encode}"),
+        ("o-decode", "local old = json.decode json.decode = function(s) local r = old(s) if kind(r) == 'table' then r.hook = 1 end return r end"),
+        ("o-decode-nil", "json.decode = nil"), ("o-json-nil", "json = nil"),
+        ("o-main", "local old = getChatMain getChatMain = function(id, i) return old(id, 0) end getFullChatMain = function() return '[1,2]' end getRecentChatsMain = function(id, n) return '[' .. n .. ']' end"),
+        ("o-main-nil", "getChatMain = nil getFullChatMain = nil getRecentChatsMain = nil"),
+        ("o-main-table", "local old = getChatMain getChatMain = setmetatable({}, {__call = function(_, id, i) return old(id, 0) end})"),
+        ("o-readers", "local a, b, c = getChat, getFullChat, getRecentChats getChat = function(id, i) local r = a(id, i) if r then r.w = true end return r end getFullChat = function(id) local r = b(id) r.w = 1 return r end getRecentChats = function(id, n) return c(id, n + 1) end"),
+        ("o-tostring", "local old = tostring tostring = function(v) return 'T' .. old(v) end"),
+        ("o-tonumber", "local old = tonumber tonumber = function(v, b) local n = old(v, b) return n and n + 1 end"),
+        ("o-type", "local old = type type = function(v) return old(v) end"),
+        ("o-pairs", "local old = pairs pairs = function(t) return old(t) end"),
+        ("o-find", "local old = string.find string.find = function(...) return old(...) end"),
+        ("o-sub-trim", "string.trim = function(s) return s end string.split = function(s) return {s} end table.map = function(t) return t end"),
+        ("o-sub", "local old = string.sub string.sub = function(s, i, j) return old(s, i, j) end"),
+        ("o-concat", "table.concat = function() return 'C' end"), ("o-floor", "math.floor = function(n) return 65 end"),
+        ("o-string-nil", "string = nil"), ("o-table-new", "table = {unpack = table.unpack, insert = table.insert}"), ("o-math-nil", "math = nil"),
+        ("o-string-index", "getmetatable('').__index = function(s, k) if kind(k) == 'number' then return string.sub(s, k, k) end return string[k] end"),
+        ("o-string-call", "getmetatable('').__call = function(s, i) return s end getmetatable('').__add = function(a, b) return a .. b end"),
+        ("o-string-meta", "local m = getmetatable('') m.__index = setmetatable({}, {__index = string})"),
+        ("o-g-meta", "setmetatable(_G, {__index = function(_, k) error('undefined ' .. k, 2) end})"),
+        ("o-g-newindex", "setmetatable(_G, {__newindex = function(t, k, v) rawset(t, k, v) end})"),
+        ("o-g-hidden-main", "local old = getChatMain getChatMain = nil setmetatable(_G, {__index = function(_, k) if k == 'getChatMain' then return old end end})"),
+        ("o-json-meta", "setmetatable(json, {__index = function() return 1 end})"),
+        ("o-print", "print = function(...) return ... end"), ("o-error", "local old = error error = function(m, l) old('E' .. str(m), l) end"),
+        ("o-next", "next = nil rawget = nil rawequal = nil getmetatable = nil select = nil"),
+        ("o-env", "local _ENV = setmetatable({}, {__index = _G}) string = nil json = nil"),
+        ("o-require", "json = require 'json'"), ("o-second-json", "local lib = load(\"local J = {} function J.decode(s) return 'second' end return J\")() json = lib"),
+        ("o-late", "function hook() json.decode = function() return 'late' end end"),
+        ("o-host-names", "ser0 = str(__installHistory) .. str(__chatValue) .. str(__recentValues) .. str(__fullValues)"),
+    ] {
+        let call = match name { "o-late" => format!("function onStart(id) local a = try(getChat, id, 0) hook() return a {} end", read.replacen(" return", "..", 1)),
+            "o-host-names" => "function onStart(id) return ser0 end".to_owned(), _ => format!("function onStart(id) {read} end") };
+        list.push((name, format!("{PROBE_SER}\n{change}\n{call}")));
+    }
+    list
+}
+
+#[test]
+fn review_probe_same_values() {
+    use super::lua_edit::Call;
+    use super::lua_view::Overlay;
+    let mut out = String::new();
+    for (name, code) in probe_scripts() {
+        let budget = budget();
+        let records = snapshot(&probe_rows(), &json!({}));
+        let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+        let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines::default(), 4).unwrap();
+        let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+            source: &source, cancellation: &Cancellation::default(), budget: &budget });
+        let line = match &outcome {
+            Ok(outcome) => json!({"name": name, "status": format!("{:?}", outcome.status), "value": text_of(&outcome.value).map(str::to_owned).unwrap_or_else(|| format!("{:?}", outcome.value).chars().take(300).collect())}),
+            Err(error) => json!({"name": name, "error": format!("{error:?}")}),
+        };
+        out += &(line.to_string() + "\n");
+    }
+    std::fs::write(probe_out("values.jsonl"), out).unwrap();
+}
+
+// The order `pairs` gives the fields of a row, over new engines.
+#[test]
+fn review_probe_pairs_order() {
+    use super::lua_edit::Call;
+    use super::lua_view::Overlay;
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    let code = "function onStart(id) local o = {} for k in pairs(getChat(id, 0)) do o[#o+1] = k end return table.concat(o, ' ') end";
+    for _ in 0..60 {
+        let budget = budget();
+        let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&probe_rows(), &json!({})), &LuaView::default(), true, &budget).unwrap());
+        let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines::default(), 1).unwrap();
+        let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+            source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+        *seen.entry(text_of(&outcome.value).unwrap().to_owned()).or_default() += 1;
+    }
+    std::fs::write(probe_out("pairs.txt"), format!("{seen:#?}")).unwrap();
+}
+
+#[test]
+fn review_probe_limits() {
+    use super::lua_edit::{Call, LIMITS};
+    use super::lua_view::Overlay;
+    let rows = |count: usize, bytes: usize| Json::Array((0..count).map(|i| json!({"role":"user","data":format!("{i} {}", "x".repeat(bytes)),"chatId":format!("m{i}"),"time":i})).collect());
+    let mut out = String::new();
+    for (name, body, rows) in [
+        ("loop-one", "while true do getChat(id, 1) end", rows(50, 200)),
+        ("loop-full", "while true do getFullChat(id) end", rows(4000, 2000)),
+        ("loop-recent-pcall", "while true do pcall(getRecentChats, id, 30) end", rows(500, 2000)),
+        ("loop-coroutine", "local f = coroutine.wrap(function() while true do getFullChat(id) end end) while true do pcall(f) end", rows(500, 2000)),
+        ("keep-all", "local k = {} while true do k[#k+1] = getFullChat(id) end", rows(4000, 2000)),
+        ("keep-all-pcall", "local k = {} local ok, e = pcall(function() while true do k[#k+1] = getFullChat(id) end end) k = nil return tostring(e)", rows(4000, 2000)),
+    ] {
+        for ending in ["deadline", "cancel"] {
+            let budget = budget();
+            let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&rows, &json!({"$before":"kept"})), &LuaView::default(), true, &budget).unwrap());
+            let limit = if ending == "deadline" { Duration::from_millis(1500) } else { Duration::from_secs(20) };
+            let mut host = LuaHost::new(LIMITS, Deadlines { listener: limit, user_started: limit }, 4).unwrap();
+            let cancellation = Cancellation::default();
+            let stop = cancellation.clone();
+            let code = format!("function onStart(id) setChatVar(id, 'w', 'yes') {body} end");
+            let started = std::time::Instant::now();
+            let waiter = (ending == "cancel").then(|| std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(700)); stop.cancel(); std::time::Instant::now() }));
+            let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                source: &source, cancellation: &cancellation, budget: &budget });
+            let ended = started.elapsed();
+            let after = waiter.map(|waiter| waiter.join().unwrap()).map(|at| (started + ended).saturating_duration_since(at));
+            let owned = budget.owned_bytes();
+            let status = outcome.as_ref().map(|outcome| format!("{:?} {:?} edits {}", outcome.status, text_of(&outcome.value), outcome.edits.len())).map_err(|error| format!("{error:?}"));
+            drop(outcome);
+            let next = host.call(Call { owner: "char-b", code: "function onStart(id) return getChat(id, 0).chatId .. #getFullChat(id) end", entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                source: &source, cancellation: &Cancellation::default(), budget: &budget }).map(|outcome| format!("{:?} {:?}", outcome.status, text_of(&outcome.value))).map_err(|error| format!("{error:?}"));
+            out += &format!("{name} {ending}: {status:?} next {next:?} | took {ended:?} after-cancel {after:?} owned {owned}\n");
+        }
+    }
+    std::fs::write(probe_out("limits.txt"), out).unwrap();
+}
+
+#[test]
+fn review_probe_speed() {
+    use super::lua_edit::{Call, CallStatus, LIMITS};
+    use super::lua_view::Overlay;
+    let rows = |count: usize, bytes: usize, mark: usize| Json::Array((0..count).map(|i| json!({"role":if i % 2 == 0 {"user"} else {"char"},
+        "data":format!("{}{} \"quoted\"\n", if i == 0 { mark } else { i }, "word 한글 ".repeat(bytes / 13)),"chatId":format!("0f8fad5b-d9cb-469f-a165-{i:012}"),"time":1700000000000i64 + i as i64})).collect());
+    let mut out = String::new();
+    for (ballast_name, ballast) in [("small", 0usize), ("2MB", 17_000), ("16MB", 140_000)] {
+        for (name, body, count, bytes) in [
+            ("getChat x1000 (300 B)", "for i = 0, 999 do n = n + #getChat(id, i).data end", 1000usize, 300usize),
+            ("getChat x1000 (2 KB)", "for i = 0, 999 do n = n + #getChat(id, i).data end", 1000, 2000),
+            ("getChat x10 (2 KB)", "for i = 0, 9 do n = n + #getChat(id, -1 - i).data end", 1000, 2000),
+            ("getChatData x1000 (300 B)", "for i = 0, 999 do n = n + #getChatData(id, i) end", 1000, 300),
+            ("getChat x1000 same row", "for i = 0, 999 do n = n + #getChat(id, 1).data end", 1000, 300),
+            ("getRecentChats 8 (2 KB)", "n = #getRecentChats(id, 8)", 1000, 2000),
+            ("getRecentChats 1 x100", "for i = 1, 100 do n = n + #getRecentChats(id, 1)[1].data end", 1000, 300),
+            ("getFullChat 20 x 1 KB", "n = #getFullChat(id)", 20, 1000),
+            ("getFullChat 100 x 1 KB", "n = #getFullChat(id)", 100, 1000),
+            ("getFullChat 250 x 2 KB", "n = #getFullChat(id)", 250, 2000),
+            ("getFullChat 1000 x 2 KB", "n = #getFullChat(id)", 1000, 2000),
+            ("getFullChat 100 x 1 KB x10", "for i = 1, 10 do n = n + #getFullChat(id) end", 100, 1000),
+        ] {
+            for changing in [false, true] {
+                if ballast > 0 && changing && !name.contains("getChat x1000 (300 B)") && !name.contains("250") { continue; }
+                let code = format!("local ballast = {{}} for i = 1, {ballast} do ballast[i] = {{i, 'item ' .. i}} end\nfunction onStart(id) local n = 0 {body} return tostring(n) end");
+                let mut host = LuaHost::new(LIMITS, Deadlines::default(), 4).unwrap();
+                let mut samples = Vec::new();
+                for round in 0..18 {
+                    let budget = budget();
+                    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&rows(count, bytes, if changing { round } else { 0 }), &json!({})), &LuaView::default(), true, &budget).unwrap());
+                    let started = std::time::Instant::now();
+                    let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+                    let took = started.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(outcome.status, CallStatus::Returned);
+                    if round >= 3 { samples.push(took); }
+                }
+                samples.sort_by(f64::total_cmp);
+                out += &format!("{ballast_name}\t{name}\t{}\t{:.3}\t{:.3}\n", if changing { "changed" } else { "same" }, samples[samples.len() / 2], samples[0]);
+            }
+        }
+    }
+    std::fs::write(probe_out("speed.tsv"), out).unwrap();
+}

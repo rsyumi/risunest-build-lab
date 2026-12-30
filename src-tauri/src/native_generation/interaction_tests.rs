@@ -318,11 +318,6 @@ impl Page {
                 let stopped = tokio::task::block_in_place(|| block_on(self.status(Some(Halt::Stop), Duration::ZERO)));
                 assert_eq!(stopped, InteractionReply::Pending);
             }
-            Some("measure") => {
-                let before = store.review_log();
-                for at in 0..80 { assign(&mut store, &json!({ "variables": { "other": format!("{at}{}", "y".repeat(128 * 1024)) } })); }
-                self.events.lock().unwrap().push(json!({ "readers": store.review_readers(), "log": store.review_log(), "before": before }));
-            }
             Some(_) => change(&mut store, during.as_ref().unwrap()),
         }
         let answer = self.answers.lock().unwrap().pop_front().expect("an answer for each dialog");
@@ -929,6 +924,3 @@ async fn model_server(case: &Value) -> Option<loopback::Server> {
         None => respond("500 Internal Server Error", &[("Content-Type", "application/json")], vec![br#"{"error":"Synthetic failure."}"#.to_vec()], End::Finish),
     }).collect()).await)
 }
-
-#[path = "review_lua_store_tests.rs"]
-mod review_lua_store;
