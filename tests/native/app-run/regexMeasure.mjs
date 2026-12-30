@@ -39,7 +39,7 @@ function installParts() {
     const restore = () => {
         Document.prototype.createTreeWalker = create
         Object.defineProperty(Element.prototype, 'checkVisibility', { value: visible, configurable: true, writable: true })
-        waiting.style.removeProperty('content-visibility'); waiting.style.visibility = 'hidden'
+        for (const name of ['content-visibility', 'clip-path', 'opacity']) waiting.style.removeProperty(name); waiting.style.visibility = 'hidden'
         if (globalThis.__parts.hides) waiting.style.setProperty('content-visibility', 'hidden', 'important')
         ruled.textContent = ''
     }
@@ -53,6 +53,10 @@ function installParts() {
             const has = part => next.split('+').includes(part)
             if (has('visibility')) waiting.style.removeProperty('content-visibility')
             if (has('hiddenonly')) waiting.style.removeProperty('visibility')
+            for (const [name, property, value] of [['clip', 'clip-path', 'inset(100%)'], ['opacity', 'opacity', '0'], ['none', 'overflow-anchor', 'none']]) if (has(name)) {
+                waiting.style.removeProperty('content-visibility'); waiting.style.removeProperty('visibility'); waiting.style.setProperty(property, value)
+            }
+            if (has('none')) ruled.textContent = '.chat-message-container[data-chat-height-pending="true"] > * { display: none !important; }'
             if (has('oldrule')) ruled.textContent = '.chat-message-container[data-chat-measuring-content="true"], .chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) { content-visibility: visible !important; }'
             // The walk over the row that asks for its method first is that of hasSkippedAutoContent.
             Object.defineProperty(Element.prototype, 'checkVisibility', { get() { if (row(this)) asked = true; return visible }, configurable: true })

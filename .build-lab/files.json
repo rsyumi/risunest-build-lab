@@ -36063,8 +36063,8 @@
     {
       "path": "tests/native/app-run/regexMeasure.mjs",
       "mode": "100644",
-      "bytes": 27193,
-      "sha256": "33d0b1da4fbcada53fff4bdd4c2e6a13780074c2b8db93d4109dc6cf6dd831b1"
+      "bytes": 27728,
+      "sha256": "0c464760d3f65f453a2942fd6ea077fc06f8a03ee81b78181e573cae24837688"
     },
     {
       "path": "tests/native/app-run/regexScenes.mjs",
