@@ -1413,14 +1413,18 @@ async fn check_fallback_schema_after_hook(continuing: bool) {
     use std::time::Duration;
 
     // A blank Cohere reply switches to a schema-capable target. Each hook saves a different key.
+    let release = Arc::new(Notify::new());
     let server = serve(vec![
-        Reply::Respond { status: "200 OK", body: br#"{"text":" ","finish_reason":"COMPLETE"}"#.to_vec() },
+        gated(&release, Reply::Respond { status: "200 OK", body: br#"{"text":" ","finish_reason":"COMPLETE"}"#.to_vec() }),
         Reply::Respond { status: "200 OK", body: br#"{"choices":[{"message":{"role":"assistant","content":"{\"answer\":\"Selected.\"}"}}]}"#.to_vec() },
     ]).await;
+    let mut messages = text_fixture()["messages"].clone();
+    messages[0]["data"] = json!("original");
     let mut harness = output_harness(&server.origin, &json!({
         "root":{"openAIKey":"synthetic-openai-key","cohereAPIKey":"synthetic-cohere-key","requestRetrys":0},
         "preset":{"aiModel":"gpt4o","fallbackModels":{"model":["cohere-command-r","gpt4o"]},"fallbackWhenBlankResponse":true,
-            "jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n{{getvar::field}}: string\n}","extractJson":"{{getvar::field}}"},
+            "jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n{{getvar::field}}: string\n{{previouschatlog::0}}: string\n}","extractJson":"{{getvar::field}}"},
+        "messages":messages,
         "conversation":{"scriptstate":{"$field":"initial"}}
     }));
     if continuing { harness.intent.mode = super::inputs::SendMode::Continue { used_continue_tokens: 0 }; }
@@ -1450,6 +1454,17 @@ async fn check_fallback_schema_after_hook(continuing: bool) {
         harness.store.generation_request_patch(&owner, patch).unwrap();
         let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
         assert!(matches!(port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap(), HostExchange::Idle));
+        if index == 0 {
+            server.seen().await;
+            assert_eq!(harness.store.active_revision_readers(), 0);
+            let mut row = harness.messages()[0].clone();
+            row["data"] = json!("updated");
+            harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange {
+                character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
+                messages: vec![row], conversation: None, configured_index: None, patch: None,
+            }]), ..Default::default() });
+            release.notify_one();
+        }
     }
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
@@ -1458,8 +1473,10 @@ async fn check_fallback_schema_after_hook(continuing: bool) {
     assert_eq!(requests[0].path, "/v1/chat");
     assert_eq!(requests[1].path, "/v1/chat/completions");
     let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
-    assert_eq!(body["response_format"]["json_schema"]["schema"]["properties"], json!({"answer":{"type":"string"}}));
+    assert_eq!(body["response_format"]["json_schema"]["schema"]["properties"],
+        json!({"answer":{"type":"string"},"original":{"type":"string"}}));
     let saved = harness.conversation();
+    assert_eq!(saved["message"][0]["data"], "updated");
     assert_eq!(saved["scriptstate"]["$field"], "answer");
     let rows = saved["message"].as_array().unwrap();
     assert_eq!(rows.len(), harness.message_count + usize::from(!continuing));
@@ -1955,6 +1972,7 @@ async fn schema_send_matches_the_typescript_preview_and_persists_the_selected_te
         let task = harness.execute(ready);
         if streaming {
             server.seen().await;
+            assert_eq!(harness.store.active_revision_readers(), 0, "{id}");
             let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
             // Incomplete JSON stays visible until the selected field can be extracted.
             assert_eq!(&*live_text(&live).await, PARTIAL, "{id}");
@@ -3327,6 +3345,7 @@ async fn streamed_send_trigger_failure_keeps_the_parsed_reply_and_variable_prefi
         let mut case: Value = serde_json::from_str(raw.get()).unwrap();
         if deferred {
             // Keep the failing output trigger's variable write, but leave message access to a read-only start handler.
+            case["root"]["localStopStrings"] = json!([]);
             case["messages"][0]["data"] = json!("A".repeat(2048));
             let triggers = case["character"]["triggerscript"].as_array_mut().unwrap();
             triggers[0]["effect"].as_array_mut().unwrap().retain(|effect| effect["type"] != "v2ModifyChat");
@@ -3353,6 +3372,7 @@ async fn streamed_send_trigger_failure_keeps_the_parsed_reply_and_variable_prefi
         let ticket = ready.ticket().clone();
         let task = harness.execute(ready);
         server.seen().await;
+        assert_eq!(harness.store.active_revision_readers(), 0, "{id}");
         let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
         assert_eq!(&*live_text(&live).await, preview, "{id}");
         let before = harness.conversation();
@@ -3442,6 +3462,42 @@ async fn streamed_send_final_uses_the_latest_fenced_variables_and_the_absolute_p
     assert_eq!(requests.len(), 1);
     let prompt: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert!(prompt["messages"].as_array().unwrap().iter().all(|message| message["content"] != "Hidden."));
+}
+
+#[test]
+fn a_deferred_schema_releases_the_preparation_reader_only_when_it_needs_its_own_view() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for (schema, extract, deferred) in [
+        ("interface Reply {\n{{getvar::key}}: string\n}", "answer", true),
+        ("interface Reply {\nanswer: string\n}", "{{getvar::key}}", true),
+        (r#"{"type":"string","description":"{{getvar::key}}"}"#, "answer", false),
+        ("interface Reply {\nanswer: string\n}", "answer", false),
+    ] {
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({
+            "messages":[{"role":"char","data":"A".repeat(10_000),"chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
+            "root":{"openAIKey":"synthetic-openai-key","localStopStrings":[]},
+            "preset":{"aiModel":"gpt4o","maxContext":512,"jsonSchemaEnabled":true,"jsonSchema":schema,"extractJson":extract},
+            "conversation":{"scriptstate":{"$key":"answer"}},
+            "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
+                {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
+        }));
+        let store = &mut harness.store;
+        let (ticket, ..) = store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap();
+        let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
+            else { panic!("not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert_eq!(store.active_revision_readers(), 1);
+        let mut turn = super::prepare::prepare_ollama(&pinned).unwrap();
+        // Only a delayed renderer needs the captured view to outlive the snapshot. Literal settings need no copy.
+        assert_eq!(store.active_revision_readers(), usize::from(!deferred), "{schema}, {extract}");
+        drop(pinned);
+        assert_eq!(store.active_revision_readers(), 0);
+        let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+        let (schema, key) = turn.schema.as_mut().unwrap().resolve(true, false, &budget).unwrap();
+        assert!(schema.is_some());
+        assert_eq!(key.unwrap().as_unicode(), Some("answer"));
+    }
 }
 
 #[test]

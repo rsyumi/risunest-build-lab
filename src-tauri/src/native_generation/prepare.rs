@@ -280,7 +280,8 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
                 }
             }
             turn.stop_strings = stop_strings;
-            turn.schema = machine.schema;
+            turn.schema = machine.schema.map(|schema| schema.for_turn(snapshot, &targets, budget)).transpose()
+                .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
             Ok(PreparedSend::Turn(turn))
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
