@@ -314,8 +314,11 @@ fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages(
     let asked = request(&store, "hello");
     let mut limited = read_with(&mut store, &asked, (WHOLE, WHOLE)).unwrap();
     assert!(limited.snapshot.history.offset() > 0);
-    let prepared = prepare(&mut limited, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(), None,
-        &mut InputLua::default(), &budget(Arc::new(AtomicBool::new(false)))).unwrap();
+    let scope = budget(Arc::new(AtomicBool::new(false)));
+    let listeners = admit_input(&limited, &scope).unwrap().unwrap();
+    let mut state = InputLua { text: Some(asked.text.clone()), ..Default::default() };
+    let prepared = prepare(&mut limited, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(),
+        Some(&listeners), &mut state, &scope).unwrap();
     assert_eq!(prepared.row.unwrap()["data"], "message-000:message-199");
 
     for (trigger, limited) in [(by_index, None), (lua, Some("history-limit"))] {
