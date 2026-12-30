@@ -187,68 +187,6 @@ impl MessageView {
     }
 }
 
-// One bit per view in activation order. A literal hit (even a full word) also
-// contains all units and consecutive triples of its space-stripped UTF-16
-// key. Collisions only send extra candidates to the exact matcher.
-const SLOTS: usize = 1024;
-const MAX_BLOCKS: usize = 64; // At most 512 KiB per selection.
-pub(crate) const BLOCK: usize = u64::BITS as usize;
-
-fn slots(units: &[u16]) -> impl Iterator<Item = usize> + '_ {
-    let singles = units.iter().map(|unit| usize::from(*unit) % SLOTS);
-    let triples = units.windows(3).map(|triple| {
-        let packed = (u64::from(triple[0]) << 32) | (u64::from(triple[1]) << 16) | u64::from(triple[2]);
-        (packed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - SLOTS.ilog2())) as usize
-    });
-    singles.chain(triples)
-}
-
-#[derive(Default)]
-pub(crate) struct RecursiveIndex {
-    blocks: Vec<(usize, OwnedVec<u64>)>,
-}
-
-impl RecursiveIndex {
-    /// Recursive views are append-only. Add just the new views when a search
-    /// reaches a block. Small books and overflow scan directly.
-    pub(crate) fn candidates(&mut self, block: usize, views: &[MessageView], keys: &[SearchKey], budget: &Budget) -> Result<u64, StageError> {
-        if (block == 0 && views.len() < BLOCK) || block >= MAX_BLOCKS { return Ok(u64::MAX); }
-        if block == self.blocks.len() {
-            let mut masks = OwnedVec::new(budget)?;
-            if let Err(error) = masks.extend(&[0; SLOTS]) {
-                use risunest_ir::budget::Error;
-                return match error {
-                    Error::Limit("owned-bytes") | Error::Allocation => Ok(u64::MAX),
-                    _ => Err(error.into()),
-                };
-            }
-            self.blocks.push((0, masks));
-        }
-        let Some((indexed, masks)) = self.blocks.get_mut(block) else { return Ok(u64::MAX) };
-        let mut steps = Steps::new(budget);
-        let masks = masks.as_mut_slice();
-        for (i, view) in views.iter().enumerate().skip(*indexed) {
-            for slot in slots(view.no_space_data.as_slice()) {
-                steps.add(1)?;
-                masks[slot] |= 1 << i;
-            }
-        }
-        *indexed = views.len();
-        let mut candidates = 0;
-        for key in keys {
-            let mut hits = u64::MAX;
-            for slot in slots(&key.no_space) {
-                steps.add(1)?;
-                hits &= masks[slot];
-                if hits == 0 { break; }
-            }
-            candidates |= hits;
-        }
-        steps.finish()?;
-        Ok(candidates)
-    }
-}
-
 /// `String.prototype.indexOf` over UTF-16 units, by Knuth-Morris-Pratt so the scan stays linear.
 pub fn index_of(haystack: &[u16], needle: &[u16], budget: &Budget) -> Result<Option<usize>, StageError> {
     if needle.is_empty() { return Ok(Some(0)); }

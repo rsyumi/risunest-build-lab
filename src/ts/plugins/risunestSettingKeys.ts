@@ -140,8 +140,6 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     removePunctuationHypa: 'boolean',
     memoryLimitThickness: 'number',
     enabledModules: 'array',
-    moduleFolders: 'array',
-    moduleDisplayOrder: 'array',
     sideMenuRerollButton: 'boolean',
     requestInfoInsideChat: 'boolean',
     additionalParams: 'excluded', // request headers

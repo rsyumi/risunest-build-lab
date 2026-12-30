@@ -605,59 +605,6 @@ fn malformed_stored_values_are_read_without_rewriting_untouched_data() {
 }
 
 #[test]
-fn paged_output_skips_only_verified_text_and_keeps_the_reply_after_a_failed_read() {
-    use risunest_ir::history::{HistoryRef, HistorySource, HistorySpan, Projection};
-
-    #[derive(Debug)]
-    struct Original(HistoryRef, bool);
-    impl HistorySource for Original {
-        fn len(&self) -> usize { self.0.len() }
-        fn read(&self, at: usize, projection: Projection, b: &Budget) -> Result<Value, StageError> {
-            if matches!(projection, Projection::Field("data")) && (at == 0 || self.1 && at == 1) {
-                return Err(StageError::Invalid("history-gap".into()));
-            }
-            self.0.read(at, projection, b)
-        }
-        fn span(&self, range: std::ops::Range<usize>, b: &Budget) -> Result<HistorySpan, StageError> {
-            let first = range.start;
-            let mut span = self.0.span(range, b)?;
-            span.parse_identity = first == 0;
-            Ok(span)
-        }
-    }
-
-    let budget = budget();
-    let fixture = entry(CHARACTER, ONE, PLAIN, 0, &budget);
-    let messages = parse(r#"[{"role":"char","data":"Earlier.","chatId":"a"},
-        {"role":"user","data":"{{setvar::mood::ready}}Parsed.","chatId":"b","extra":{"n":3}},
-        {"role":"user","data":"Question?","chatId":"message-a"}]"#, &budget);
-    let stored = risunest_records::history::stored(messages, 0);
-    for fail in [false, true] {
-        let mut inputs = inputs(&fixture, &budget);
-        let mut stages = stages(&mut inputs, None, &budget);
-        stages.pass = PassPolicy::Defer;
-        stages.text = Box::new(Processor::new(Snapshot {
-            source: Source::Database(Box::new(Database { character: Some(Character::default()), ..Database::default() })),
-            ..Snapshot::default()
-        }, Tape::new(Vec::new())));
-        let mut stage = ResponseStage::new(inputs.input, stages).with_history(Arc::new(Original(stored.clone(), fail)));
-        let result = stage.start(&budget);
-        let history = stage.history(&budget).unwrap().unwrap();
-        assert_eq!(stage.output_position(), Some(3));
-        assert_eq!(json(&history.read(3, Projection::Field("data"), &budget).unwrap(), &budget), r#""Answer.""#);
-        if fail {
-            assert!(matches!(result, Err(StageError::Invalid(name)) if name == "history-gap"));
-        } else {
-            let Ok(Step::Done(ResponseOutcome::Applied(applied))) = result else { panic!("response did not complete") };
-            assert_eq!(applied.output, 3);
-            assert_eq!(json(&history.read(1, Projection::Full, &budget).unwrap(), &budget),
-                r#"{"role":"user","data":"Parsed.","chatId":"b","extra":{"n":3}}"#);
-            assert_eq!(json(field(stage.conversation(), "scriptstate", &budget).unwrap(), &budget), r#"{"$mood":"ready"}"#);
-        }
-    }
-}
-
-#[test]
 fn real_cbs_defers_failed_rows_without_leaking_writes_or_losing_later_rows() {
     let fixture_budget = budget();
     let run_budget = Budget::new(risunest_ir::Limits { max_text_units: 96, ..*fixture_budget.limits() },

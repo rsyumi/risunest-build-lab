@@ -266,6 +266,10 @@ impl SummaryService for QualifiedSummary {
     fn summarize_all(&mut self, texts: Vec<Text>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         self.ready()?.0.summarize_all(texts, budget)
     }
+    fn summarize_staged(&mut self, inputs: &mut dyn Iterator<Item = Result<Text, StageError>>,
+        writer: Box<dyn risunest_ir::history::PreparedBatchWriter>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        self.ready()?.0.summarize_staged(inputs, writer, budget)
+    }
     fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> { self.ready()?.0.following() }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
         let paid = self.paid.clone();
@@ -355,7 +359,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
     fn step(&self, step: Result<Step<MemoryOutput>, StageError>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         self.keeper.keep(&step, || self.policy.paid(budget));
         match &step {
-            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LlmBatch(_) | HostRequest::LlmNext | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
+            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LlmBatch(_) | HostRequest::LlmStagedBatch(_)
+                | HostRequest::LlmNext | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
             Ok(Step::NeedsHost(HostRequest::Embed(_) | HostRequest::Http(_))) => match self.policy.queued_embeddings() {
                 Some(queued) => self.cut.wait_for_v3_embedding(queued),
                 // No limit counts the standard mode's requests or the groups of a contextual model.
@@ -370,6 +375,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> {
     fn summary_boundary(&self) -> Option<usize> { self.policy.summary_boundary() }
+
+    fn run_paged(&mut self, source: Arc<dyn risunest_ir::history::PreparedHistory>, current_tokens: f64,
+        max_context: f64, history_start_index: usize, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        let step = self.policy.run_paged(source, current_tokens, max_context, history_start_index, budget);
+        self.step(step, budget)
+    }
 
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, history_start_index: usize, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {

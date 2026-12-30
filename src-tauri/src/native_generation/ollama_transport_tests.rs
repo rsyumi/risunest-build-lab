@@ -410,10 +410,9 @@ pub(super) mod generation {
     #[tokio::test]
     async fn generate_sends_one_exact_chat_request_and_types_each_transport_failure() {
         let text: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap();
-        let prepared = prepare_ollama(&PreparationSnapshot { assets: Default::default(), history: StoredHistory { lua_history: None, window: None, revision: 1, character: text["character"].clone(),
+        let prepared = prepare_ollama(&PreparationSnapshot { history: StoredHistory { lua_history: None, window: None, revision: 1, character: text["character"].clone(),
             conversation: text["conversation"].clone(), messages: text["messages"].as_array().unwrap().clone() },
             root: text["root"].clone(), preset: text["preset"].clone(), selected_preset_id: Some("preset-a".into()), host: None,
-            scratch_root: None,
             hypa_v3_window: None,
             mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }).unwrap();
         assert!(!prepared.messages.is_empty());

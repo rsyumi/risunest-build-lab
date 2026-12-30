@@ -53,10 +53,8 @@ impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
     fn stage(&mut self, snapshot: &mut PreparationSnapshot, plan: PreparedVariablePlan) {
         let history = &mut snapshot.history;
         if let Some(edit) = plan.messages {
-            for change in edit.ranges.into_iter().rev() {
-                let start = change.start - history.offset();
-                history.messages.splice(start..start + change.base.len(), change.rows);
-            }
+            let start = edit.start - history.offset();
+            history.messages.splice(start..start + edit.base.len(), edit.rows);
         }
         if let Some(note) = plan.note { history.conversation["note"] = note.value; }
         for record in plan.records {

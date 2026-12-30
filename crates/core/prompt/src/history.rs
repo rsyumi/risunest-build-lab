@@ -1,7 +1,7 @@
 //! Chat history formatting and selection.
 
 use crate::items::{closing, Template};
-use crate::machine::{js, message, pinned_assets, Ctx, Prompt, PromptAssets};
+use crate::machine::{js, message, Ctx, Prompt};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::thoughts::take_thoughts;
 use risunest_ir::rng::{uuid_v4, OsEntropy};
@@ -130,25 +130,21 @@ fn asset_prompts(text: &[u16]) -> Vec<(usize, usize, js::S)> {
     output
 }
 
-fn asset(name: &[u16], character: Character<'_>, assets: &PromptAssets, modules: &[Value], budget: &Budget) -> Result<Option<Text>, StageError> {
-    let path = |value: Option<&Value>| -> Result<Option<Text>, StageError> {
-        Ok(Some(value.unwrap_or(&Value::Undefined).stored_text(budget)?.unwrap_or(Text::from_str("", budget)?)))
-    };
-    let find = |value: Option<&Value>| -> Result<Option<Text>, StageError> {
-        if let Some(list) = pinned_assets(assets, value, budget)? { return list.path(name, budget); }
-        for entry in value.map_or(&[][..], Value::stored_list) {
+fn asset<'a>(name: &[u16], assets: &'a [Value], modules: &'a [Value], budget: &Budget) -> Result<Option<&'a [Value]>, StageError> {
+    let find = |rows: &'a [Value]| -> Result<Option<&'a [Value]>, StageError> {
+        for entry in rows {
             budget.work(1)?;
             let row = entry.stored_list();
             let Some(Value::Text(key)) = row.first() else { continue };
-            if key.len_units() == name.len() && key.units().eq(name.iter().copied()) { return path(row.get(1)); }
+            if key.len_units() == name.len() && key.units().eq(name.iter().copied()) { return Ok(Some(row)); }
         }
         Ok(None)
     };
-    if let Some(path) = find(character.get("additionalAssets", budget)?)? { return Ok(Some(path)); }
+    if let Some(row) = find(assets)? { return Ok(Some(row)); }
     for module in modules {
-        if let Some(path) = find(module.get(b"assets", budget)?)? { return Ok(Some(path)); }
+        let Some(rows) = module.get(b"assets", budget)? else { continue };
+        if let Some(row) = find(rows.stored_list())? { return Ok(Some(row)); }
     }
-    if js::equals(name, "icon") { return path(character.get("image", budget)?); }
     Ok(None)
 }
 
@@ -217,13 +213,16 @@ async fn resolve_inlays(ctx: &mut Ctx, input: js::S, is_character: bool, media: 
     Ok(content)
 }
 
-async fn resolve_assets(ctx: &mut Ctx, input: js::S, character: Character<'_>, assets: &PromptAssets, modules: &[Value], media: &mut Vec<Multimodal>)
+async fn resolve_assets(ctx: &mut Ctx, input: js::S, character: Character<'_>, assets: &[Value], modules: &[Value], media: &mut Vec<Multimodal>)
     -> Result<js::S, StageError> {
     let prompts = asset_prompts(&input);
     if prompts.is_empty() { return Ok(input); }
     for (_, _, name) in &prompts {
         let budget = ctx.budget();
-        let Some(path) = asset(name, character, assets, modules, &budget)? else { continue };
+        let path = if let Some(row) = asset(name, assets, modules, &budget)? { row.get(1) }
+            else if js::equals(name, "icon") { character.get("image", &budget)? }
+            else { continue };
+        let path = path.unwrap_or(&Value::Undefined).stored_text(&budget)?.unwrap_or(Text::from_str("", &budget)?);
         match read(ctx, InlayRead::AssetImage { path }).await? {
             InlayAnswer::Image { data, .. } => media.push(inline(MultimodalKind::Image, data, None, None)),
             InlayAnswer::Missing => {}
@@ -286,11 +285,12 @@ impl ScriptHistory<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
     rows: &[Message<'a>], selection: &Selection, history: ScriptHistory<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
-    max_thought_depth: f64, assets: &PromptAssets, modules: &[Value])
+    max_thought_depth: f64, modules: &[Value])
     -> Result<f64, StageError> {
     let ScriptHistory { character, offset, ordinal_start, .. } = history;
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
+    let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
     let mut tokens = 0.0;
     let message_count = offset.checked_add(rows.len()).ok_or_else(|| crate::machine::invalid("history-start"))?;
     let covered = ordinal_start.unwrap_or_default();
