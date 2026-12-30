@@ -325,6 +325,26 @@ const scripted = (live: boolean, commit = vi.fn()): NativeDisplayHost['scripts']
 const scriptStep = (value: unknown) => step({ kind: 'scriptStep', value })
 const finished = { kind: 'done', text: 'rendered', edits: [], emotions: [], reads: [], untracked: false, history: { rows: [[1, 2]] } }
 
+it('consumes native inline pictures with their script reads and keeps the scripted fallback on a later decline', async () => {
+    const { source, read } = openHistory([saved])
+    const image = '<img src="data:image/png;base64,AAAA">'
+    const first = step({ kind: 'scripts', text: 'first' })
+    const render = () => renderDisplayNatively({ ...request, context: row(source) }, host({ scripts: scripted(true) }))
+    const calls = serve([first, { response: done(image), script: { ...finished, text: undefined } }])
+    expect(await render()).toMatchObject({ kind: 'done', html: image })
+    expect(read).toEqual([finished.history])
+    expect(calls[1][1].reply).toMatchObject({ kind: 'runScripts', inlineImages: true })
+    expect(calls).toHaveLength(2)
+
+    const fallback = { kind: 'declined', reason: 'budget', scripted: { firstParsed: 'first', data: image } }
+    const script = { ...finished, text: image }
+    serve([first, { script, response: { failed: 'budget' } }])
+    expect(await render()).toEqual(fallback)
+    const mixed = serve([first, { response: step({ kind: 'assetUrls', requests: [{ path: 'a', image: true }] }), script }, { failed: 'budget' }])
+    expect(await render()).toEqual(fallback)
+    expect(mixed[2][1].reply).toEqual({ kind: 'assetUrls', urls: ['url:a:true'] })
+})
+
 it('runs the scripts over the messages of their turn and answers the steps of the page', async () => {
     const { source, read } = openHistory([saved, { ...saved, revision: 8, edits }])
     const commit = vi.fn()

@@ -67,13 +67,18 @@ impl Memory {
     }
 
     /// `cleanOrphanedSummary` (`:1686-1708`): a summary survives when every memo is a chat memo or an additional memo.
-    pub(crate) fn clean(&mut self, chats: &KeyIndex, additional: &KeyIndex, budget: &Budget) -> Result<(), StageError> {
+    pub(crate) fn clean(&mut self, chats: &KeyIndex, additional: &KeyIndex, indexed: Option<&dyn super::EffectiveMemos>,
+        budget: &Budget) -> Result<(), StageError> {
         let mut survivors = OwnedVec::new(budget)?;
         let mut summaries = std::mem::replace(&mut self.summaries, OwnedVec::new(budget)?);
         for summary in summaries.as_mut_slice() {
             let summary = std::mem::replace(summary, Value::Undefined);
             let mut present = true;
             for memo in memos(&summary, budget)? {
+                if let (Some(index), Value::Text(id)) = (indexed, memo) {
+                    budget.work(id.len_units())?;
+                    if id.as_unicode().and_then(|id| index.first_enabled_position(id)).is_some() { continue; }
+                }
                 let found = match Key::of(memo, budget)? {
                     Some(key) => chats.get(&key, budget)?.is_some() || additional.get(&key, budget)?.is_some(),
                     None => false,

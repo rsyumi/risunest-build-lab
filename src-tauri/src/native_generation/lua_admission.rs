@@ -759,12 +759,10 @@ impl Unanswered {
         })
     }
 
-    /// Only a stop still ends the run, and a message of the chat that cannot be read ends the script.
+    /// Only a stop still ends the run.
     fn answer(self, error: StageError, budget: &Budget) -> Result<HostAnswer, StageError> {
         let reason = match error {
             StageError::Cancelled => return Err(error),
-            StageError::History(_) => return Ok(HostAnswer::Unread),
-            StageError::Invalid(name) if name.starts_with("history-") => return Ok(HostAnswer::Unread),
             StageError::Host(message) => String::from_utf16_lossy(&message),
             StageError::Unsupported(name) => match name.strip_prefix("lua-host:") {
                 Some(host) => format!("{host} is not available here"),

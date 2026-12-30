@@ -54,6 +54,7 @@ impl PersistentStore {
         let joined = previous.joined.is_some();
         if !joined && original != previous.fence.count || edits.ranges.is_empty() { return Err(refused()); }
         let mut ranges = Vec::new();
+        let mut predecessor = None;
         let mut end = 0;
         let mut count = original;
         let mut added = previous.reply_place.as_ref().map_or_else(Vec::new, |place| place.added.clone());
@@ -89,8 +90,10 @@ impl PersistentStore {
                         base: range.base.iter().position(|id| id.as_deref() == Some(output_message_id(previous))).ok_or_else(refused)?,
                         set: Vec::new(), removed: Vec::new() },
                 })).collect::<StoreResult<_>>()?;
-                let (placed, _) = place(&self.connection, &previous.target, previous.fence.count, &PlannedRange { start, count: original,
-                    before: range.before.as_deref(), base: range.base.iter().map(Option::as_deref).collect(), rows, written })?;
+                let (placed, before) = place(&self.connection, &previous.target, previous.fence.count, &PlannedRange { start, count: original,
+                    before: range.before.as_deref(), anchors: &range.anchors, previous: predecessor,
+                    base: range.base.iter().map(Option::as_deref).collect(), rows, written })?;
+                predecessor = Some(before);
                 ranges.extend(placed);
             } else {
                 let Some(rows) = self.edited_values(&previous.target, range)? else { return Ok(None) };

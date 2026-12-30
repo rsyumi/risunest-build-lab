@@ -711,6 +711,62 @@ fn prepared_history_deducts_only_the_prompt_prelude_and_keeps_the_saved_summary(
 }
 
 #[test]
+fn indexed_history_uses_absolute_rows_for_selection_and_enabled_ordinals_for_the_prompt() {
+    use risunest_memory::hypa_v3::{EffectiveMemos, HistoryWindowMemos};
+    #[derive(Debug)]
+    struct Index { greeting: bool, floor: usize }
+    impl EffectiveMemos for Index {
+        fn first_enabled_position(&self, memo: &str) -> Option<(usize, usize)> {
+            let ordinal = ["a", "covered", "c", "d", "e", "f"].iter().position(|&id| id == memo)?;
+            Some((ordinal + 2, ordinal))
+        }
+        fn enabled_count(&self) -> usize { 6 }
+        fn greeting(&self) -> bool { self.greeting }
+        fn floor(&self) -> usize { self.floor }
+    }
+
+    let b = budget();
+    let saved = stored(vec![
+        summary(vec![Value::Null, Value::Text(text("covered", &b))], &b),
+        summary(vec![Value::Text(text("gone", &b)), Value::Text(text("e", &b))], &b),
+    ], &b);
+    for reset in [Index { greeting: false, floor: 0 }, Index { greeting: true, floor: 2 }] {
+        assert_eq!(HistoryWindowMemos::indexed_summary_boundary(&reset, &saved, false, 4.0, &b).unwrap(), None);
+    }
+    let index = Index { greeting: true, floor: 0 };
+    assert_eq!(HistoryWindowMemos::indexed_plan(&index, Some(&saved), false, &b).unwrap(), Some(3));
+    assert_eq!(HistoryWindowMemos::indexed_plan(&index, Some(&saved), true, &b).unwrap(), Some(6));
+    assert_eq!(HistoryWindowMemos::indexed_summary_boundary(&index, &saved, true, 2.0, &b).unwrap(), None);
+    let (start, id) = HistoryWindowMemos::indexed_summary_boundary(&index, &saved, false, 4.0, &b).unwrap().unwrap();
+    assert_eq!((start, id.as_str()), (4, "covered"));
+    let mut settings = config(&b);
+    settings.recent_memory_ratio = 1.0;
+    settings.similar_memory_ratio = 0.0;
+    settings.prepared = Some(HypaV3PreparedHistory::Indexed {
+        index: Arc::new(index), boundary_memo: Some(text(&id, &b)), history_start_index: 0,
+    });
+    let mut stage = build(settings, Some(saved), false, &Log::default());
+    assert_eq!(stage.summary_boundary(), Some(2));
+    let mut input = history(&b);
+    input.chats[1].memo = None;
+    input.max_context_tokens = 100.0;
+    let Step::Done(output) = stage.run_with_history(input, OwnedVec::new(&b).unwrap(), 2, &b).unwrap() else { panic!("inline memory") };
+    assert!(output.error.is_none());
+    assert_eq!(output.chats.iter().map(|row| row.content.as_unicode().unwrap()).collect::<Vec<_>>(),
+        ["<Past Events Summary>\nStored.\n</Past Events Summary>", "c", "d", "e", "f"]);
+
+    let mut settings = config(&b);
+    settings.prepared = Some(HypaV3PreparedHistory::Indexed {
+        index: Arc::new(Index { greeting: true, floor: 0 }), boundary_memo: Some(text(&id, &b)), history_start_index: 2,
+    });
+    let stale = stored(vec![summary(vec![Value::Text(text("gone", &b))], &b)], &b);
+    let mut stage = build(settings, Some(stale), true, &Log::default());
+    let Ok(Step::Done(output)) = stage.run(history(&b), &b) else { panic!("stale index") };
+    assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("[HypaV3] Prepared history summary boundary became stale"));
+    assert!(output.effects.is_empty());
+}
+
+#[test]
 fn experimental_window_keeps_offscreen_memos_and_resumes_after_the_last_surviving_summary() {
     let b = budget();
     let saved = stored(vec![
@@ -754,6 +810,93 @@ fn a_stale_prepared_boundary_returns_its_error_before_any_dependency_call() {
         let Ok(Step::Done(output)) = stage.run(history(&b), &b) else { panic!("stale boundary") };
         assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("[HypaV3] Prepared history summary boundary became stale"));
         assert!(output.effects.is_empty() && log.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn paged_tail_charges_all_retained_message_vectors_until_handoff() {
+    use risunest_ir::history::{PreparedHistory, PreparedMeta};
+
+    #[derive(Debug)]
+    struct Pages(usize);
+    impl PreparedHistory for Pages {
+        fn len(&self) -> usize { self.0 }
+        fn meta(&self, _: usize, _: &Budget) -> Result<PreparedMeta, StageError> {
+            Ok(PreparedMeta { role: Role::Assistant, memo: None, raw_memo: None, first_count: Some(1) })
+        }
+        fn row(&self, _: usize, b: &Budget) -> Result<PromptMessage, StageError> {
+            let mut row = PromptMessage::new(Role::Assistant, text("answer", b));
+            row.thoughts = Some((0..(80 << 10) / std::mem::size_of::<Text>()).map(|_| text("", b)).collect());
+            Ok(row)
+        }
+    }
+
+    for count in [1, 2] {
+        let b = budget();
+        let held = b.reserve_owned((16 << 20) - (128 << 10)).unwrap();
+        let mut stage = build(config(&b), None, false, &Log::default());
+        let result = stage.run_paged(Arc::new(Pages(count)), count as f64, 20.0, 0, &b);
+        if count == 1 {
+            let Ok(Step::Done(output)) = result else { panic!("one row should fit") };
+            assert!(!output.chats.last().unwrap().thoughts.as_ref().unwrap().is_empty());
+        } else {
+            assert!(matches!(result, Err(StageError::Limit(_))));
+        }
+        drop(stage);
+        drop(held);
+        assert_eq!(b.owned_bytes(), Budget::context_bytes());
+    }
+}
+
+#[test]
+fn paged_summary_pins_typed_memos_and_keeps_the_paid_prefix_on_a_later_read_failure() {
+    use risunest_ir::history::{PreparedHistory, PreparedMeta};
+
+    #[derive(Debug)]
+    struct Pages { paid: AtomicBool, fail_at: usize }
+    impl PreparedHistory for Pages {
+        fn len(&self) -> usize { 6 }
+        fn meta(&self, i: usize, b: &Budget) -> Result<PreparedMeta, StageError> {
+            if i < 2 && self.paid.load(Ordering::Relaxed) { return Err(StageError::Invalid("expired-page".into())); }
+            Ok(PreparedMeta { role: Role::User, memo: Some(text(&i.to_string(), b)),
+                raw_memo: (i == 0).then_some(Value::Number(0.0)), first_count: Some(3) })
+        }
+        fn row(&self, i: usize, b: &Budget) -> Result<PromptMessage, StageError> {
+            if i == self.fail_at { return Err(StageError::Invalid("short-read".into())); }
+            let mut row = PromptMessage::new(Role::User, text("message", b));
+            row.memo = self.meta(i, b)?.memo;
+            Ok(row)
+        }
+    }
+
+    for fail_at in [2, 4] {
+        let b = budget();
+        let mut settings = config(&b);
+        settings.similar_memory_ratio = 0.0;
+        settings.recent_memory_ratio = 1.0;
+        let mut stage = build(settings, None, true, &Log::default());
+        let pages = Arc::new(Pages { paid: AtomicBool::new(false), fail_at });
+        let mut step = stage.run_paged(pages.clone(), 20.0, 20.0, 0, &b).unwrap();
+        let mut sent = 0;
+        let output = loop {
+            match step {
+                Step::Done(output) => break output,
+                Step::NeedsHost(request) => {
+                    if matches!(request, HostRequest::Llm(_)) {
+                        sent += 1;
+                        pages.paid.store(true, Ordering::Relaxed);
+                    }
+                    step = stage.resume(reply(&request), &b).unwrap();
+                }
+            }
+        };
+        assert_eq!(output.error.unwrap().as_unicode(), Some("[HypaV3] short-read"));
+        assert_eq!(sent, fail_at / 2);
+        let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("paid summaries") };
+        let summaries = value.get(b"summaries", &b).unwrap().unwrap().array().unwrap();
+        assert_eq!(summaries.len(), sent);
+        assert!(matches!(summaries[0].get(b"chatMemos", &b).unwrap().unwrap().array().unwrap(),
+            [Value::Number(0.0), Value::Text(memo)] if memo.equals_ascii(b"1")));
     }
 }
 
