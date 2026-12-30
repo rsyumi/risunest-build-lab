@@ -815,7 +815,8 @@ impl Response {
         let mut listener_history = ListenerHistory::default();
         let mut commit_listener = commit_listener.filter(|_| has_listener || empty_choices);
         let mut writes = ListenerWrites {
-            saved: preparation_effects::SavedResponse::new(expected_id, floor, (!empty_choices).then_some(output_at)),
+            saved: preparation_effects::SavedResponse::new(expected_id, floor, (!empty_choices).then_some(output_at))
+                .with_history(evaluation.input.history.clone(), budget),
             ..Default::default()
         };
         let mut listener_committed = false;
