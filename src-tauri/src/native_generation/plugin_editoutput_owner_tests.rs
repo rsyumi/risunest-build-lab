@@ -289,6 +289,62 @@ async fn a_receive_that_refuses_a_script_write_drops_its_effects_but_not_the_rep
     }
 }
 
+// A commit that was held up and went through leaves nothing behind for a later Stop, and neither does one that is held up
+// only after it. A Stop during the hold drops what the listener was writing.
+#[tokio::test]
+async fn a_stop_drops_what_a_waiting_listener_writes_only_while_a_commit_is_held_up() {
+    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let code = r#"listenEdit("editOutput", function(id, value)
+        setChatVar(id, "busy", "1")
+        alertInput(id, "?"):await()
+        setChatVar(id, "busy", "0")
+        return value .. "!"
+    end)"#;
+    for held in ["never", "before the stop", "after the stop", "during the stop"] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""A""#, None))]).await;
+        let mut harness = output_harness(&server.origin, &json!({"messages":[{"role":"user","data":"U","chatId":"message-a"}],
+            "character":{"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}}));
+        harness.intent.host.as_mut().unwrap().page_calls = true;
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let port = Arc::<HostPort>::default();
+        ready.attach_host_port(|| Some(port.clone()));
+        let task = harness.execute(ready);
+        server.seen().await;
+        let stop = |harness: &mut Harness| { service::cancel_generation(&mut harness.store, &ticket).unwrap(); };
+        if matches!(held, "before the stop" | "during the stop") {
+            let receive = begin_receive(&mut harness.store);
+            let waiting = after_segment(&harness, 3);
+            release.notify_one();
+            waiting.await;
+            if held == "during the stop" { stop(&mut harness); }
+            finish_receive(&harness.store, &receive);
+        } else {
+            release.notify_one();
+        }
+        if held != "during the stop" {
+            let consumer = uuid::Uuid::new_v4();
+            let id = open_choice_dialog(&port, consumer, "?").await;
+            assert_eq!(harness.conversation()["scriptstate"]["$busy"], "1", "{held}");
+            stop(&mut harness);
+            let receive = (held == "after the stop").then(|| (begin_receive(&mut harness.store), after_segment(&harness, 3)));
+            assert!(answer(&port, consumer, id, r#"{"ok":true,"value":""}"#).await.is_none(), "{held}");
+            if let Some((receive, waiting)) = receive {
+                waiting.await;
+                finish_receive(&harness.store, &receive);
+            }
+        }
+        finish(task).await;
+        assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Cancelled, "{held}");
+        let busy = harness.conversation()["scriptstate"]["$busy"].clone();
+        if held == "during the stop" { assert_eq!(busy, Value::Null); continue; }
+        assert_eq!(busy, "0", "{held}");
+        let texts: Vec<Value> = harness.messages().iter().map(|row| row["data"].clone()).collect();
+        assert_eq!(texts, ["U"], "{held}");
+    }
+}
+
 // The reply saved during a receive's wait is older than what a listener stores after it.
 #[tokio::test]
 async fn a_reply_saved_during_a_receive_does_not_replace_a_later_edit_of_its_row() {

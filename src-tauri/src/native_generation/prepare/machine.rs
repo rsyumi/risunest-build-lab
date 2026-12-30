@@ -449,6 +449,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             additional, memory, tokens: Box::new(prompt_tokens) };
         let mut machine = PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules);
+        if snapshot.history.window.is_some() && snapshot.history.explicit_window().is_none() { machine = machine.with_automatic_window(); }
         if paged {
             if let Some(root) = &snapshot.scratch_root {
                 machine = machine.with_prepared_history(root.writer(budget)?, reuse_counts, plain_scripts);

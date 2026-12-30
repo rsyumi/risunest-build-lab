@@ -299,7 +299,7 @@ pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult
 pub(super) struct ReceiveWait { stops: Vec<Cancellation>, limit: Duration, pub(super) look: Duration, state: Mutex<ReceiveState> }
 
 #[derive(Default)]
-struct ReceiveState { waited: bool, outlived: Option<String>, held_out: bool }
+struct ReceiveState { outlived: Option<String>, held_out: bool }
 
 #[derive(Clone, PartialEq)]
 enum Blocker {
@@ -339,11 +339,13 @@ impl ReceiveWait {
             }
             return None;
         }
-        state.waited = true;
         Some(blocker)
     }
 
-    /// `work` runs once, and hears whether a commit of this wait has been held up.
+    /// A Stop that a running script defers counts as well.
+    fn stopped(&self) -> bool { self.stops.iter().any(|stop| stop.is_cancelled() || stop_requested(&stop.flag())) }
+
+    /// `work` runs once, and hears whether a Stop came while it was held up.
     pub(super) fn run<T>(&self, access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         self.run_held(access, |_| true, work)
     }
@@ -354,7 +356,7 @@ impl ReceiveWait {
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
-        let (mut saved, mut place) = (false, None);
+        let (mut saved, mut place, mut before_stop) = (false, None, false);
         loop {
             let (mut output, mut blocked) = (None, None);
             access.segment(&mut |store| {
@@ -363,15 +365,15 @@ impl ReceiveWait {
                 let turn = start.commit_turn(place.as_ref(), false);
                 blocked = self.blocker(store, started, turn.is_none());
                 if let Some(blocker) = &blocked {
-                    if place.is_none() { place = Some(start.wait()); }
+                    if place.is_none() { (place, before_stop) = (Some(start.wait()), !self.stopped()); }
                     // The save itself writes to the device store.
                     saved = saved || *blocker != Blocker::Writer(StoreHolder::Device) && save(store);
                     return;
                 }
                 let _turn = turn.or_else(|| start.commit_turn(None, true));
                 place = None;
-                let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
-                output = work.take().map(|work| store.waiting_for_admission(|store| work(store, waited)));
+                let late = before_stop && self.stopped();
+                output = work.take().map(|work| store.waiting_for_admission(|store| work(store, late)));
             })?;
             let pause = match blocked {
                 None => return output.unwrap_or_else(|| Err(invalid("segment-skipped"))).map_err(StoreError::or_busy),
