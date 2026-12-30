@@ -903,6 +903,12 @@ impl SavedResponse {
         Self { reply_id: reply_id.to_owned(), offset, reply_at, ..Self::default() }
     }
 
+    /// Compares the messages as a script reads them, with the fields that a stored row of the snapshot leaves out.
+    pub(super) fn with_history(mut self, source: Option<risunest_ir::history::HistoryRef>, budget: &Budget) -> Self {
+        self.history = source.map(|source| (source, budget.clone()));
+        self
+    }
+
     pub(super) fn apply_committed_changes(&mut self, changes: GenerationScriptVariables) {
         self.variables.extend(changes.changes);
         self.patched_rows.extend(changes.patched_rows.into_iter().filter_map(|row| match &self.slots {

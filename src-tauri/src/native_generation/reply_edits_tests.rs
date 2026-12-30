@@ -68,6 +68,7 @@ pub(super) fn case_harness(origin: &str, case: &Value) -> Harness {
     let host = harness.intent.host.as_mut().unwrap();
     if case["within"] == "plugin" { host.plugins = Some(PluginCapture { settled: true, edit_output: 1, ..Default::default() }); }
     host.page_calls |= case["within"] == "dialog";
+    if case["paged"] == true { harness.page_history(); }
     harness
 }
 
@@ -637,6 +638,10 @@ async fn a_reply_that_is_gone_ends_the_send_the_same_beside_another_writer() {
     let mut silent = recorded("append-user").0;
     silent["replies"] = json!([{"multiline":[]}]);
     cases.push(("no-answer", silent));
+    // A replaced list holds the fields that a paged read leaves out of its rows.
+    let mut paged = recorded("lua-full-chat-drops-reply").0;
+    paged["paged"] = json!(true);
+    cases.push(("lua-full-chat-drops-reply", paged));
     for (id, mut case) in cases {
         case["second"] = json!(true);
         let sent = Moved { case, replied: Value::Null, moved: Value::Null };
@@ -645,7 +650,7 @@ async fn a_reply_that_is_gone_ends_the_send_the_same_beside_another_writer() {
         let end = (phase(&execution), format!("{:?}", execution.diagnostic));
         assert_eq!(end.0 == Phase::Stale, id != "no-answer", "{id}: {end:?}");
         for segment in 0.. {
-            let label = format!("{id}, edited before segment {segment}");
+            let label = format!("{id}, paged {}, edited before segment {segment}", sent.case["paged"]);
             let (mut harness, ticket, execution) = sent.run(|_, _|
                 at(segment, edited_elsewhere())).await;
             if harness.access.faults.lock().unwrap().front().is_some() { assert!(segment > 2, "{label}"); break; }
