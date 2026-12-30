@@ -6,28 +6,6 @@ use crate::persistent_store::generation::test_rows::add_unread;
 pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
 pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
 
-/// The index covers the whole batch even if the backing lost its last records.
-pub(super) fn staged_summaries<const READABLE: usize>(mut requests: Vec<risunest_ir::stage::SubRequest>)
-    -> Box<dyn risunest_ir::history::PreparedBatch> {
-    use risunest_ir::{history::PreparedBatch, stage::{StageError, SubRequest}, Budget};
-    struct Batch { pending: usize, rows: std::vec::IntoIter<SubRequest> }
-    impl std::fmt::Debug for Batch {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Batch") }
-    }
-    impl PreparedBatch for Batch {
-        fn remaining(&self) -> usize { self.pending }
-        fn take_next(&mut self, budget: &Budget) -> Result<SubRequest, StageError> {
-            budget.check()?;
-            let row = self.rows.next().ok_or_else(|| StageError::Invalid("synthetic private path".into()))?;
-            self.pending -= 1;
-            Ok(row)
-        }
-    }
-    let pending = requests.len();
-    requests.truncate(READABLE);
-    Box::new(Batch { pending, rows: requests.into_iter() })
-}
-
 fn overlay(value: &Value, changes: &Value) -> Value {
     let mut merged = value.as_object().unwrap().clone();
     if let Some(changes) = changes.as_object() {
@@ -1060,8 +1038,7 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
     let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
     let observation = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"];
     let steps = entry["steps"].as_array().unwrap();
-    let stops = [None, Some(CancelReason::User), Some(CancelReason::Authority)];
-    for (cancel, staged) in stops.into_iter().flat_map(|stop| [(stop, false), (stop, true)]) {
+    for cancel in [None, Some(CancelReason::User), Some(CancelReason::Authority)] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, response(&steps[0])), response(&steps[1])]).await;
         let mut root = database(&cases["base"], entry, &server.origin);
@@ -1070,9 +1047,7 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
         settings["queryChatCount"] = json!(4);
         settings["extraSummarizationRatio"] = json!(0.9);
         settings["summarizationRequestsPerMinute"] = json!(1);
-        if staged { settings["summarizationMaxConcurrent"] = json!(2); }
         let mut harness = setup_database(root);
-        if staged { harness.host.stage_summaries = Some(staged_summaries::<4>); }
         let (page, updates_rx) = tokio::sync::watch::channel(None);
         if cancel == Some(CancelReason::Authority) {
             harness.host.ban_updates = Some((updates_rx, Arc::default()));
@@ -1097,9 +1072,6 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
         if let Some(reason) = cancel {
             if reason == CancelReason::User {
                 assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
-                if staged {
-                    assert_eq!(time::timeout(Duration::from_secs(5), updates.recv()).await.unwrap(), Some(Some(owner::HypaProgress::Summary(0))));
-                }
             } else {
                 drop(page);
             }
@@ -1115,7 +1087,6 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
             assert_eq!(harness.evidence(&ticket).cancel_decision, Some(reason));
         } else {
             assert!(matches!(result, ReadyPreparation::Failed { status, .. } if status.phase == Phase::Failed));
-            if staged { assert_eq!(updates.try_recv().unwrap(), Some(owner::HypaProgress::Summary(0))); }
             assert_eq!(updates.try_recv().unwrap(), None, "failure closes the queue");
         }
         assert!(updates.try_recv().is_err());

@@ -3,51 +3,20 @@
 //! have arrived.
 use super::*;
 use futures::{future::BoxFuture, stream::{FuturesUnordered, StreamExt}};
-use risunest_ir::{history::PreparedBatch, stage::{Effect, SubRequest}};
+use risunest_ir::stage::{Effect, SubRequest};
 use risunest_memory::summary::hypa_v3_reply_fails;
 use std::collections::{BTreeMap, VecDeque};
 
-struct Answered { index: usize, config: AuxConfig, reply: Result<HostReply, OwnerError>, slot: Charge }
+struct Answered { index: usize, config: AuxConfig, reply: Result<HostReply, OwnerError> }
 
-struct Answer { reply: HostReply, failed: bool, _slot: Charge }
+struct Answer { reply: HostReply, failed: bool }
 
 enum Event { Stopped, PageClosed, Start(Result<bool, OwnerError>), Read, Answered(Answered) }
-
-enum Waiting {
-    Resident(VecDeque<SubRequest>),
-    Staged(Option<Box<dyn PreparedBatch>>),
-}
-
-impl Waiting {
-    fn len(&self) -> usize {
-        match self {
-            Self::Resident(requests) => requests.len(),
-            Self::Staged(batch) => batch.as_ref().map_or(0, |batch| batch.remaining()),
-        }
-    }
-
-    async fn take_next(&mut self, operation: &Operation) -> Result<SubRequest, OwnerError> {
-        match self {
-            Self::Resident(requests) => Ok(requests.pop_front().expect("a queued summary")),
-            Self::Staged(source) => {
-                // The owner awaits this read before polling the other requests or resuming the policy.
-                let mut batch = source.take().expect("a queued summary batch");
-                let worker = operation.clone();
-                let (batch, request) = tokio::task::spawn_blocking(move || {
-                    let request = batch.take_next(worker.budget());
-                    (batch, request)
-                }).await.map_err(|_| OwnerError::Join)?;
-                *source = Some(batch);
-                request.map_err(|_| StageError::Invalid("Could not read a prepared summary request.".into()).into())
-            }
-        }
-    }
-}
 
 pub(super) struct SummaryBatch {
     limit: usize,
     rate: TaskRate,
-    waiting: Waiting,
+    waiting: VecDeque<SubRequest>,
     /// What the run stored before its requests.
     writes: Vec<Effect>,
     open: FuturesUnordered<BoxFuture<'static, Answered>>,
@@ -58,25 +27,19 @@ pub(super) struct SummaryBatch {
     read: usize,
     /// Nothing starts after a failure or a Stop.
     ended: bool,
-    launch_error: Option<OwnerError>,
     stop: Cancellation,
     port: Option<Arc<HostPort>>,
 }
 
 impl SummaryBatch {
-    pub(super) fn new(request: HostRequest, writes: Vec<Effect>, snapshot: &PreparationSnapshot, resources: &mut Resources)
+    pub(super) fn new(requests: Vec<SubRequest>, writes: Vec<Effect>, snapshot: &PreparationSnapshot, resources: &mut Resources)
         -> Result<Self, OwnerError> {
-        let waiting = match request {
-            HostRequest::LlmBatch(requests) => Waiting::Resident(requests.into()),
-            HostRequest::LlmStagedBatch(batch) => Waiting::Staged(Some(batch)),
-            _ => return Err(StageError::Invalid("summary-batch".into()).into()),
-        };
         let invalid = || StageError::Invalid("memory-config".into());
         let db = effective_settings(snapshot).map_err(|_| invalid())?;
         let (per_minute, limit) = super::super::memory::experimental_summary_limits(snapshot, &db).ok_or_else(invalid)?;
         let port = resources.plugin_port.as_deref().filter(|_| serves_summaries(snapshot, resources.preview));
         Ok(Self {
-            limit, rate: TaskRate::new(per_minute, resources.operation.budget())?, waiting, writes, launch_error: None,
+            limit, rate: TaskRate::new(per_minute, resources.operation.budget())?, waiting: requests.into(), writes,
             open: FuturesUnordered::new(), answers: BTreeMap::new(), started: 0, read: 0, ended: false, stop: Cancellation::new(),
             port: port.map(|port| Arc::new(port.taking_turns())), idle: resources.memory.take().into_iter().collect(),
         })
@@ -89,14 +52,10 @@ impl SummaryBatch {
         let closed = page_closed(resources.host.as_ref().and_then(|host| host.ban_updates.clone()));
         tokio::pin!(closed);
         loop {
-            let startable = !self.ended && self.waiting.len() > 0 && self.open.len() < self.limit;
+            let startable = !self.ended && !self.waiting.is_empty() && self.open.len() < self.limit;
             // TypeScript reports a failure once every open request has answered.
             let readable = self.answers.get(&self.read).is_some_and(|answer| !answer.failed || self.open.is_empty());
-            if !startable && !readable && self.open.is_empty() {
-                // The failed launch follows every open or buffered answer. Let the policy keep its paid prefix first.
-                if let Some(error) = self.launch_error.take() { return failed_memory_call(error, &operation); }
-                return Ok(HostReply::Cancelled);
-            }
+            if !startable && !readable && self.open.is_empty() { return Ok(HostReply::Cancelled); }
             let event = tokio::select! { biased;
                 _ = async { match &stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } },
                     if !self.stop.is_cancelled() => Event::Stopped,
@@ -115,34 +74,21 @@ impl SummaryBatch {
                     operation.check()?;
                     return Ok(HostReply::Cancelled);
                 }
-                Event::Start(started) => {
-                    let result = match started {
-                        Ok(true) => self.waiting.take_next(&operation).await,
-                        Ok(false) => { self.end(resources.host.as_ref(), queue); continue; }
-                        Err(error) => Err(error),
-                    };
-                    operation.check()?;
-                    if stop.as_ref().is_some_and(Cancellation::is_cancelled) {
-                        self.stop.cancel_as(CancelOrigin::Caller);
-                        self.end(resources.host.as_ref(), queue);
-                    } else if let Err(error) = result.and_then(|request| self.start(request, resources, snapshot, names, renamed)) {
-                        self.launch_error = Some(error);
-                        self.end(resources.host.as_ref(), queue);
-                    } else {
-                        queue.show(resources.host.as_ref(), HypaProgress::Summary(self.waiting.len()));
-                    }
-                }
+                Event::Start(started) => if started? {
+                    self.start(resources, snapshot, names, renamed)?;
+                    queue.show(resources.host.as_ref(), HypaProgress::Summary(self.waiting.len()));
+                } else { self.end(resources.host.as_ref(), queue); },
                 Event::Read => {
                     let answer = self.answers.remove(&self.read).expect("a readable answer");
                     self.read += 1;
                     return Ok(answer.reply);
                 }
-                Event::Answered(Answered { index, config, reply, slot }) => {
+                Event::Answered(Answered { index, config, reply }) => {
                     self.idle.push(config);
                     let reply = reply.or_else(|error| failed_memory_call(error, &operation))?;
                     let failed = hypa_v3_reply_fails(&reply, operation.budget())?;
                     if failed { self.end(resources.host.as_ref(), queue); }
-                    self.answers.insert(index, Answer { reply, failed, _slot: slot });
+                    self.answers.insert(index, Answer { reply, failed });
                 }
             }
         }
@@ -150,15 +96,14 @@ impl SummaryBatch {
 
     fn end(&mut self, host: Option<&OwnerHost>, queue: &mut HypaQueue) {
         self.ended = true;
-        let shown = self.started > 0 && self.waiting.len() > 0;
-        self.waiting = Waiting::Resident(VecDeque::new());
+        let shown = self.started > 0 && !self.waiting.is_empty();
+        self.waiting.clear();
         if shown { queue.show(host, HypaProgress::Summary(0)); }
     }
 
-    fn start(&mut self, request: SubRequest, resources: &mut Resources, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>)
+    fn start(&mut self, resources: &mut Resources, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>)
         -> Result<(), OwnerError> {
-        // A slow first answer can leave many later ones buffered. Reserve each slot before starting its paid call.
-        let slot = resources.operation.budget().reserve_owned(size_of::<(usize, Answer)>())?;
+        let Some(request) = self.waiting.pop_front() else { return Ok(()) };
         let writes = self.writes.iter().map(|write| write.copy(resources.operation.budget())).collect::<Result<_, _>>()?;
         // Each open request edits a plan of its own.
         resources.memory = self.idle.pop();
@@ -174,7 +119,7 @@ impl SummaryBatch {
             let mut queue = HypaQueue::default();
             let reply = aux_call(&request, &mut config, None, transport, &operation, Some(&stop), Some((0, &mut queue)),
                 port.as_deref(), host.as_ref(), lost.as_deref()).await;
-            Answered { index, config, reply, slot }
+            Answered { index, config, reply }
         }));
         Ok(())
     }
