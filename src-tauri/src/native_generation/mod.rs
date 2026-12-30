@@ -5,6 +5,7 @@ pub(crate) mod host_port;
 mod inlay_read;
 pub(crate) mod send_mode;
 pub(crate) mod prepare;
+pub(crate) mod prepared_history;
 mod profile;
 pub(crate) mod lua_admission;
 pub(crate) mod lua_lore;

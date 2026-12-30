@@ -187,7 +187,7 @@ pub(crate) struct Prepared {
 /// write with the last value of each, and its author note.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Triggered {
-    pub splice: Option<Splice>,
+    pub splices: Vec<Splice>,
     pub variables: Vec<(String, ScriptVariable)>,
     pub note: Option<Value>,
     pub records: Vec<PreparedRecord>,
@@ -382,12 +382,14 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let mut triggered = Triggered { records: plan.records, untold, ..Triggered::default() };
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
-        let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
+        for change in messages.ranges.into_iter().rev() {
+            let start = change.start.checked_sub(records.input.history_start.unwrap_or(0))
+                .filter(|start| start.saturating_add(change.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+            drop(records.snapshot.history.messages.splice(start..start + change.base.len(), change.rows.iter().cloned()));
+            triggered.splices.push(Splice { start: i64::try_from(change.start).map_err(|_| invalid())?,
+                delete_count: i64::try_from(change.base.len()).map_err(|_| invalid())?, messages: change.rows });
+        }
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
-        triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {
@@ -703,7 +705,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     };
     if request.phase == InputPhase::Stopped { return Ok(InputReply::Cancelled { emotions: prepared.emotions }); }
     // The trigger's edit of the rows, then the user row after the rows it leaves.
-    let mut splices: Vec<Splice> = prepared.trigger.splice.into_iter().collect();
+    let mut splices = prepared.trigger.splices;
     let count = splices.iter().fold(records.total as i64, |count, splice| count - splice.delete_count + splice.messages.len() as i64);
     splices.extend(prepared.row.map(|row| Splice { start: count, delete_count: 0, messages: vec![row] }));
     let staged = match store.script_prepare_with_note(&target, &existence, Some(&fence), &prepared.edits, &splices,
