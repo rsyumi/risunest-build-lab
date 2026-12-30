@@ -19695,14 +19695,14 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 220288,
-      "sha256": "7c5fb869877cfd53f57714413c845300a4347d34573b2017de95a0c1c75db235"
+      "bytes": 220452,
+      "sha256": "3beedb38791c335ef88dc7b80720678c427cdaccf3da5862694cb3eed45c28e2"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
       "mode": "100644",
-      "bytes": 355751,
-      "sha256": "0146cc344e9fd8671b8106caa28b8f393b7c1129ac6cf2715c01f4a1bdb26078"
+      "bytes": 358909,
+      "sha256": "7818be8f696ccbde0d3c0450b0d4302b30e186047489ba6c80ad2ec41e93af86"
     },
     {
       "path": "src/lib/ChatScreens/ChatsHarness.test.svelte",
@@ -22989,8 +22989,8 @@
     {
       "path": "src/ts/characters.selectedRemoval.test.ts",
       "mode": "100644",
-      "bytes": 25138,
-      "sha256": "9dbc4e8a4729390bfddbcfa18e0f747862c2dd7f16b35c5cf63cb7d265da4797"
+      "bytes": 25740,
+      "sha256": "626a4a583f7e66ac13d03ba5ae1f1283ecdcc21647e177862f5eeb61794abb9c"
     },
     {
       "path": "src/ts/characters.ts",
