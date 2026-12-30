@@ -20,7 +20,7 @@ use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::root_defaults;
 use crate::native_generation::service::{history_window_selector, GenerationError};
 use crate::native_tokenizer::GenerationCounter;
-use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
+use crate::persistent_store::generation::{past_history_limit, WindowUse, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
@@ -540,7 +540,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let total = usize::try_from(metadata.total_messages).map_err(|_| ReadError::Reply(stale("history-gap")))?;
     let mut snapshot = PreparationSnapshot {
-        history: StoredHistory { revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },
+        history: StoredHistory { lua_history: None, revision: request.expected_revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None },
         hypa_v3_window: None, root, preset: preset.value, mode: SendMode::Ordinary, streaming: None,
         defer_streaming_display: None, selected_preset_id: Some(request.effective_preset_id.clone()), host: None, record_units: None,
     };
@@ -567,11 +567,11 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     // `maxContext` as the Send route's window reads it from the effective preset.
     let max_context = snapshot.preset.get("maxContext").filter(|value| !value.is_null())
         .map_or(4000.0, |value| value.as_f64().unwrap_or_default());
-    let whole = request.history_window.is_none();
-    let read = |snapshot: &mut PreparationSnapshot, counter| {
+    let usage = if request.history_window.is_none() { WindowUse::Input } else { WindowUse::Explicit };
+    let mut read = |snapshot: &mut PreparationSnapshot, counter| {
         // Memory `none` keeps at least one row and extends to no summary.
         let selector = Selector::new(total, token_budget(max_context, multiplier), 1.0);
-        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, whole, max_bytes)
+        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, usage, max_bytes)
     };
     // The window is an estimate of what the send reads, so a model whose tokens cannot be counted takes a general count.
     let general = || GenerationCounter::Tiktoken(Encoding::O200kBase);
@@ -579,6 +579,12 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let mut result = read(&mut snapshot, counter);
     if matches!(result, Err(GenerationError::Preparation(_))) { result = read(&mut snapshot, general()); }
     match result {
+        Ok(()) if snapshot.history.lua_history.is_some() && cbs_rows(&request.text) => {
+            // The input CBS evaluator cannot read a prefix reserved for Lua.
+            return Err(ReadError::Reply(if request.runs_trigger() {
+                InputReply::Interactive { name: Cow::Borrowed("history-limit") }
+            } else { failed("history-limit") }));
+        }
         Ok(()) => {}
         // A script reads messages past the limit. The interaction refuses it by the same limit, before any effect.
         Err(GenerationError::Store(error)) if past_history_limit(&error) => return Err(ReadError::Reply(

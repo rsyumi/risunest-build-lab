@@ -137,7 +137,7 @@ impl StartWaits {
         let edits = held.as_ref().map(|held| OwnEdits { held: held.iter().collect(), script: script.iter().collect() });
         let whole = &mut self.whole;
         let wanted = match &edits {
-            Some(edits) if edits.follow() => Some(WaitedMessages { start: offset, known: self.messages.clone(),
+            Some(edits) if edits.follow() => Some(WaitedMessages { start: offset, known: self.messages.clone(), lua_history: snapshot.history.lua_history.clone(),
                 whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
                     &snapshot.history.conversation])) }),
             // Another list would not have the places of every edit.
@@ -178,12 +178,13 @@ impl StartWaits {
         self.records.extend(changes.records);
         self.note = changes.note.or(self.note.take());
         let mut followed = None;
-        if let (Some((rows, read)), Some(edits)) = (messages, edits) {
+        if let (Some((rows, update)), Some(edits)) = (messages, edits) {
             let rows = Value::Array(rows);
             let list = ir(&rows, budget)?;
             let Value::Array(rows) = rows else { unreachable!("a message list") };
             let started = self.rows.as_ref().unwrap_or(&snapshot.history.messages);
             let edits = edits.over(started, &rows, list, offset, budget)?;
+            let read = update.adopt().map_err(|_| StageError::Invalid("lua-history".into()))?;
             self.changed.extend(edits.trigger);
             effects.extend(edits.script);
             followed = Some(edits.held);

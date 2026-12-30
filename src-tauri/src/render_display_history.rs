@@ -48,6 +48,8 @@ const CHUNK_ROWS: usize = 32;
 const CACHE_BYTES: usize = 8 << 20;
 /// How long after the last display its records are kept. The page does not tell when a chat is left.
 const KEPT: Duration = Duration::from_secs(60);
+/// A pair of frames for the next ordered row to pick up the same snapshot before its release checkpoints the store.
+const ROW_GAP: Duration = Duration::from_millis(32);
 /// How soon a display that waits for another one notices that it was cancelled.
 pub(crate) const CANCEL_POLL: Duration = Duration::from_millis(20);
 
@@ -110,11 +112,15 @@ enum ReadAt<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum LeaseOwner { Displays, Page, Evaluation }
 
+struct Lease {
+    store: StoreAccess,
+    name: String,
+    owner: LeaseOwner,
+}
+
 /// The records of a conversation while a lease keeps its messages readable.
 pub(crate) struct StoredConversation {
-    store: StoreAccess,
-    lease: String,
-    owner: LeaseOwner,
+    lease: Arc<Lease>,
     records: Arc<StoredRecords>,
     known: Arc<KnownLists>,
     chunks: Mutex<Chunks>,
@@ -122,10 +128,14 @@ pub(crate) struct StoredConversation {
     failure: Mutex<Option<StoreError>>,
 }
 
-impl Drop for StoredConversation {
+impl Drop for Lease {
     fn drop(&mut self) {
-        let (store, lease) = (self.store.clone(), std::mem::take(&mut self.lease));
-        let release = move || { let _ = with_store(&store, |store| Ok(store.release_revision(&lease)?)); };
+        if self.name.is_empty() { return; }
+        let (store, lease) = (self.store.clone(), std::mem::take(&mut self.name));
+        let release = move || { let _ = with_store(&store, |store| {
+            if store.has_revision_lease(&lease) { store.release_revision(&lease)?; }
+            Ok(())
+        }); };
         match self.owner {
             LeaseOwner::Page => {}
             LeaseOwner::Evaluation => release(),
@@ -137,18 +147,20 @@ impl Drop for StoredConversation {
 
 #[derive(Default)]
 struct Known {
-    /// The page loads so far.
-    page: u32,
+    /// A reset or suspension during a read prevents that reader from filling the cache again.
+    epoch: u32,
     /// The conversation the displays read last, while one of them still reads it.
     open: Weak<StoredConversation>,
     /// Its records, for the rows that start after the others ended.
     records: Option<Arc<StoredRecords>>,
+    /// Only for the revision of `records`. A page-owned lease never waits here.
+    next: Option<(Instant, Arc<Lease>)>,
     /// The conversation read last through a lease of the page.
     lent: Weak<StoredConversation>,
     /// When a display opened the conversation last.
     used: Option<Instant>,
-    /// Whether a thread waits to let go of `records`.
-    resting: bool,
+    /// The thread that lets go of the lease and, later, the records.
+    resting: Option<std::thread::Thread>,
     /// Whether a display reads a conversation from the store.
     reading: bool,
 }
@@ -157,15 +169,15 @@ impl Known {
     /// The open conversation of these records, which `lent` may name the lease of.
     fn opened(&self, target: &RecordTarget, revision: i64, lent: Option<&str>) -> Option<Arc<StoredConversation>> {
         let open = if lent.is_some() { &self.lent } else { &self.open }.upgrade()?;
-        (open.records.are_of(target, revision) && !open.is_released() && lent.is_none_or(|lease| open.lease == lease)).then_some(open)
+        (open.records.are_of(target, revision) && !open.is_released() && lent.is_none_or(|lease| open.lease.name == lease)).then_some(open)
     }
 }
 
 /// The conversation the displays read last.
-pub(crate) struct Conversations { known: Arc<Mutex<Known>>, read: Condvar, kept: Duration }
+pub(crate) struct Conversations { known: Arc<Mutex<Known>>, read: Condvar, kept: Duration, row_gap: Duration }
 
 impl Default for Conversations {
-    fn default() -> Self { Self { known: Arc::default(), read: Condvar::new(), kept: KEPT } }
+    fn default() -> Self { Self { known: Arc::default(), read: Condvar::new(), kept: KEPT, row_gap: ROW_GAP } }
 }
 
 /// The only read of a conversation. Its end, a failure included, lets the next display go on.
@@ -182,6 +194,9 @@ impl Conversations {
     #[cfg(test)]
     pub(crate) fn kept_for(kept: Duration) -> Self { Self { kept, ..Self::default() } }
 
+    #[cfg(test)]
+    pub(crate) fn with_row_gap(row_gap: Duration) -> Self { Self { row_gap, ..Self::default() } }
+
     // The page-load hook takes the lock on the main thread, so it is not held while the store is read.
     // `lent` is a lease the page holds on the revision, which the store may have left.
     pub(crate) fn open(&self, store: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, lent: Option<&str>, budget: &Budget)
@@ -192,7 +207,7 @@ impl Conversations {
     fn open_records(&self, store: &StoreAccess, target: &RecordTarget, revision: i64, lent: Option<&str>, budget: &Budget)
         -> Result<Arc<StoredConversation>, DisplayReadError> {
         let mut known = lock(&self.known);
-        let page = known.page;
+        let epoch = known.epoch;
         known.used = Some(Instant::now());
         // The displays of a chat start together, and what one of them reads serves the others.
         loop {
@@ -203,60 +218,87 @@ impl Conversations {
         }
         known.reading = true;
         let records = known.records.clone();
+        let next = known.next.take().filter(|(opened, _)| lent.is_none() && opened.elapsed() < self.row_gap);
         drop(known);
         let _reading = Reading(self);
         let at = lent.map_or(ReadAt::Display(revision), |lease| ReadAt::Lent(revision, lease));
-        let open = Arc::new(StoredConversation::read(store, target, at, records)?);
+        let open = Arc::new(StoredConversation::read(store, target, at, records, next.map(|(_, lease)| lease))?);
         let mut known = lock(&self.known);
-        if known.page == page {
+        if known.epoch == epoch {
             if lent.is_some() { known.lent = Arc::downgrade(&open); } else { known.open = Arc::downgrade(&open); }
             // A lent revision can be an older one, which only stands in for records of the conversation that are not held.
             if lent.is_none() || known.records.as_ref().is_none_or(|held| held.target != *target) { known.records = Some(open.records.clone()); }
-            if !known.resting { known.resting = self.rest(); }
+            if known.resting.is_none() { known.resting = self.rest(); }
+            if lent.is_none() {
+                if let Some(thread) = &known.resting {
+                    thread.unpark();
+                    known.next = Some((Instant::now(), open.lease.clone()));
+                }
+            }
         }
         Ok(open)
     }
 
-    /// Lets go of the records once no display opened them for a while. Returns whether a thread waits for that.
-    fn rest(&self) -> bool {
-        let (known, kept) = (Arc::downgrade(&self.known), self.kept);
+    /// A new lease can have an earlier deadline than the records, so its reader wakes this thread.
+    fn rest(&self) -> Option<std::thread::Thread> {
+        let (known, kept, row_gap) = (Arc::downgrade(&self.known), self.kept, self.row_gap);
         std::thread::Builder::new().name("render-display-rest".into()).spawn(move || {
             let mut left = kept;
             loop {
-                std::thread::sleep(left);
+                std::thread::park_timeout(left);
                 let Some(known) = known.upgrade() else { return };
                 let mut known = lock(&known);
                 left = known.used.map_or(Duration::ZERO, |used| kept.saturating_sub(used.elapsed()));
+                if let Some((opened, _)) = &known.next {
+                    let wait = row_gap.saturating_sub(opened.elapsed());
+                    if wait.is_zero() || left.is_zero() { known.next = None; }
+                    else { left = left.min(wait); }
+                }
                 if !left.is_zero() { continue; }
-                known.resting = false;
+                known.resting = None;
                 let records = known.records.take();
                 drop(known);
                 drop(records);
                 return crate::heap_trim::soon();
             }
-        }).is_ok()
+        }).ok().map(|handle| handle.thread().clone())
     }
 
     /// Lets go of the records at once. A display that runs keeps its own.
     pub(crate) fn release(&self) {
-        let records = lock(&self.known).records.take();
+        let mut known = lock(&self.known);
+        known.epoch = known.epoch.wrapping_add(1);
+        known.next = None;
+        let records = known.records.take();
+        drop(known);
         if records.is_none() { return; }
         drop(records);
         crate::heap_trim::soon();
     }
 
     #[cfg(test)]
-    pub(crate) fn lease(&self) -> Option<String> { lock(&self.known).open.upgrade().map(|open| open.lease.clone()) }
+    pub(crate) fn age_idle_lease(&self, elapsed: Duration) {
+        if let Some((opened, _)) = &mut lock(&self.known).next {
+            *opened -= elapsed;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lease(&self) -> Option<String> {
+        let known = lock(&self.known);
+        known.open.upgrade().map(|open| open.lease.name.clone()).or_else(|| known.next.as_ref().map(|(_, lease)| lease.name.clone()))
+    }
 
     /// A page load ends every lease.
     pub(crate) fn reset(&self) {
         let mut known = lock(&self.known);
-        *known = Known { page: known.page.wrapping_add(1), resting: known.resting, reading: known.reading, ..Known::default() };
+        *known = Known { epoch: known.epoch.wrapping_add(1), resting: known.resting.take(), reading: known.reading, ..Known::default() };
     }
 }
 
 impl StoredConversation {
-    fn read(access: &StoreAccess, target: &RecordTarget, at: ReadAt<'_>, held: Option<Arc<StoredRecords>>) -> Result<Self, DisplayReadError> {
+    fn read(access: &StoreAccess, target: &RecordTarget, at: ReadAt<'_>, held: Option<Arc<StoredRecords>>, mut next: Option<Arc<Lease>>)
+        -> Result<Self, DisplayReadError> {
         with_store(access, |store| {
             let (revision, owner) = match at {
                 ReadAt::Display(revision) => (revision, LeaseOwner::Displays),
@@ -264,6 +306,19 @@ impl StoredConversation {
                 ReadAt::Evaluation(Some(revision)) => (revision, LeaseOwner::Evaluation),
                 ReadAt::Evaluation(None) => (store.revision()?, LeaseOwner::Evaluation),
             };
+            let current = held.as_ref().filter(|held| held.instance == store.instance() && held.are_of(target, revision));
+            // After the last row ended, a save may have advanced the store or a reset may have closed the snapshot.
+            if let (Some(lease), Some(records)) = (&next, current) {
+                if store.has_revision_lease(&lease.name) && store.revision()? == revision {
+                    store.asset_lists().open(target.character_id.as_deref());
+                    return Ok(Self { lease: lease.clone(), records: records.clone(), known: store.asset_lists().clone(),
+                        chunks: Mutex::default(), failure: Mutex::default() });
+                }
+            }
+            // Let the WAL truncate between revisions, unless an earlier row still needs its snapshot.
+            if let Some(lease) = next.as_mut().and_then(Arc::get_mut) {
+                if store.has_revision_lease(&lease.name) { store.release_revision(&std::mem::take(&mut lease.name))?; }
+            }
             let lease = match at {
                 ReadAt::Lent(_, lease) if lease.starts_with(&format!("snapshot-{revision}-")) => lease.to_owned(),
                 ReadAt::Lent(..) => return Err(DisplayReadError::Missing("revision")),
@@ -274,7 +329,7 @@ impl StoredConversation {
                     Err(error) => return Err(error.into()),
                 },
             };
-            let records = match held.as_ref().filter(|held| held.instance == store.instance() && held.are_of(target, revision)) {
+            let records = match current {
                 Some(held) => Ok(held.clone()),
                 None => StoredRecords::read(store, target, revision, &lease, owner != LeaseOwner::Evaluation,
                     held.as_ref().map_or(&[], |held| &held.rules)).map(Arc::new),
@@ -288,13 +343,14 @@ impl StoredConversation {
             };
             let known = store.asset_lists().clone();
             known.open(target.character_id.as_deref());
-            Ok(Self { store: access.clone(), lease, owner, records, known, chunks: Mutex::default(), failure: Mutex::default() })
+            let lease = Arc::new(Lease { store: access.clone(), name: lease, owner });
+            Ok(Self { lease, records, known, chunks: Mutex::default(), failure: Mutex::default() })
         })
     }
 
     /// Opens the records for one evaluation, which reads them at `revision` or at the latest one until it drops them.
     pub(crate) fn evaluation(store: &StoreAccess, target: &RecordTarget, revision: Option<i64>) -> Result<Arc<Self>, DisplayReadError> {
-        Ok(Arc::new(Self::read(store, target, ReadAt::Evaluation(revision), None)?))
+        Ok(Arc::new(Self::read(store, target, ReadAt::Evaluation(revision), None, None)?))
     }
 
     pub(crate) fn revision(&self) -> i64 { self.records.revision }
@@ -319,7 +375,7 @@ impl StoredConversation {
 
     /// Runs a read at the revision of the records.
     pub(crate) fn with_lease<T>(&self, mut read: impl FnMut(&PersistentStore, &str) -> Result<T, DisplayReadError>) -> Result<T, DisplayReadError> {
-        let result = with_store(&self.store, |store| read(store, &self.lease));
+        let result = with_store(&self.lease.store, |store| read(store, &self.lease.name));
         if let Err(DisplayReadError::Store(error)) = &result {
             let mut failure = lock(&self.failure);
             if *failure != Some(StoreError::SnapshotReleased) { *failure = Some(error.clone()); }
@@ -561,7 +617,7 @@ impl History {
     pub(crate) fn renew(&self, conversations: &Conversations, current: &CurrentHistory, budget: &Budget) -> Result<Self, DisplayReadError> {
         let (open, records) = (&self.stored, &self.stored.records);
         let stored = if records.revision == current.revision { open.clone() }
-            else { conversations.open_records(&open.store, &records.target, current.revision, None, budget)? };
+            else { conversations.open_records(&open.lease.store, &records.target, current.revision, None, budget)? };
         Self::new(stored, current.total_messages, &current.edits)
     }
 

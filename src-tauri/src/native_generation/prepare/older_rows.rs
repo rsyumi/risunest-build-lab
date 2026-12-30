@@ -3,28 +3,76 @@
 use super::*;
 
 /// CBS functions that return messages by index or as a list, without the separators a name can hold.
-const CBS_ROWS: [&str; 7] = ["history", "messages", "userhistory", "usermessages", "charhistory", "charmessages", "previouschatlog"];
+const CBS_ROWS: &[&str] = &["history", "messages", "userhistory", "usermessages", "charhistory", "charmessages", "previouschatlog",
+    "previouscharchat", "previoususerchat", "lastcharmessage", "lastusermessage", "messageunixtimearray", "messageidleduration"];
 /// Trigger effects that read or edit messages by index.
-const TRIGGER_ROWS: [&str; 5] = ["cutchat", "modifychat", "v2CutChat", "v2ModifyChat", "v2GetMessageAtIndex"];
+const TRIGGER_ROWS: &[&str] = &["cutchat", "modifychat", "v2CutChat", "v2ModifyChat", "v2GetMessageAtIndex",
+    "v2GetLastUserMessage", "v2GetLastCharMessage", "command", "v2Command"];
 
 pub(crate) struct OlderRows {
     /// The index of the oldest message a record can name, or the message count when none names one.
     pub start: usize,
-    /// Whether a Lua script reads or edits messages.
+    /// Whether a script would lose access to rows when the complete read does not fit.
     pub lua: bool,
+    pub defer_lua: bool,
 }
 
 /// `snapshot` holds the newest messages. A name counts wherever a record holds it, also in a module or a text the send
 /// leaves out.
-pub(crate) fn older_rows(snapshot: &PreparationSnapshot, total: usize) -> Result<OlderRows, PreparationError> {
+pub(crate) fn older_rows(snapshot: &PreparationSnapshot, total: usize, prompt: bool) -> Result<OlderRows, PreparationError> {
     let (budget, evaluation) = evaluation(snapshot)?;
     let lore = lore::capture(&evaluation.input, &evaluation.modules, &budget).and_then(|lore| lore.start(total, &budget))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
-    let lua = lua_admission::reads_rows(&snapshot.history.character, evaluation.lua(), evaluation.module_manual_targets.as_slice());
-    let macros = snapshot.history.messages.iter().any(|row| row["data"].as_str().is_some_and(cbs_rows));
+    // Per-message processing can produce writes, even on rows later cut from the prompt.
+    // The input stage never runs editprocess.
+    let has_process = || {
+        if snapshot.host.as_ref().is_some_and(|host| host.has_edit_process()) { return true; }
+        let Ok(db) = effective_settings(snapshot) else { return true };
+        let Ok(base) = scripts::edit_process_scripts(snapshot, &db) else { return true };
+        !base.is_empty() || !scripts::with_modules(snapshot, &[], &evaluation.modules, "editprocess", &budget)
+            .is_ok_and(|rules| rules.is_empty())
+    };
+    use lua_admission::HistoryAccess;
+    let access = lua_admission::history_access(&snapshot.history.character, evaluation.lua(), evaluation.module_manual_targets.as_slice(), false);
+    let macros = snapshot.history.messages.iter().any(|row| row["data"].as_str().is_some_and(|text|
+        cbs_rows(text) || access == HistoryAccess::Read && prompt && has_message_cbs(text)));
     let records = [&snapshot.root, &snapshot.preset, &snapshot.history.character, &snapshot.history.conversation];
-    let start = if lua || macros { 0 } else { records.into_iter().fold(lore, |start, record| start.min(named(record, total))) };
-    Ok(OlderRows { start, lua })
+    let start = if access == HistoryAccess::Complete || macros || access == HistoryAccess::Read && prompt && has_process() { 0 } else {
+        records.into_iter().fold(lore, |start, record| start.min(named(record, total)))
+    };
+    Ok(OlderRows { start, lua: matches!(access, HistoryAccess::Complete | HistoryAccess::Read), defer_lua: access == HistoryAccess::Read })
+}
+
+/// A press skips the prompt's record scan. Only Lua readers can follow a changing prefix across a dialog.
+pub(in crate::native_generation) fn can_defer_interaction_history(snapshot: &PreparationSnapshot, action: &super::super::interaction::Action) -> bool {
+    use super::super::interaction::Action;
+    use lua_admission::HistoryAccess;
+    use risunest_records::root::is_text;
+
+    let Ok((budget, mut evaluation)) = evaluation(snapshot) else { return false };
+    if let Action::Trigger { name, .. } = action {
+        let Ok(entry) = Text::from_str(name, &budget) else { return false };
+        if evaluation.module_manual_targets.push(entry).is_err() { return false; }
+    }
+    let access = lua_admission::history_access(&snapshot.history.character, evaluation.lua(), evaluation.module_manual_targets.as_slice(), true);
+    if !matches!(access, HistoryAccess::None | HistoryAccess::Read) { return false; }
+    let Ok(input) = super::super::trigger_input(&evaluation.input, &evaluation.modules, &budget) else { return false };
+    let handlers = matches!(action, Action::Button { .. } | Action::Form { .. });
+    let mut found = false;
+    for trigger in input.lists.iter().flat_map(|list| list.triggers.stored_list()) {
+        // Buttons and forms call only the leading Lua effect and ignore the trigger's conditions.
+        if !handlers && !trigger.get(b"conditions", &budget).is_ok_and(|list| list.is_none_or(|value| value.stored_list().is_empty())) {
+            return false;
+        }
+        let Ok(Some(effects)) = trigger.get(b"effect", &budget) else { return false };
+        for effect in effects.stored_list() {
+            let lua = effect.get(b"type", &budget).is_ok_and(|kind| is_text(kind, "triggerlua"));
+            if handlers { if lua { return true; } break; }
+            if !lua { return false; }
+            found = true;
+        }
+    }
+    found
 }
 
 fn named(value: &Value, total: usize) -> usize {
@@ -58,6 +106,14 @@ fn searched(depth: &Value, total: usize) -> usize {
     }
 }
 
+pub(crate) fn has_message_cbs(text: &str) -> bool {
+    text.contains("{{") || text.contains("{#") || text.match_indices('<').any(|(at, _)| {
+        let tag = &text.as_bytes()[at..];
+        tag.get(..5).is_some_and(|name| name.eq_ignore_ascii_case(b"<bot>"))
+            || tag.get(..6).is_some_and(|name| name.eq_ignore_ascii_case(b"<char>") || name.eq_ignore_ascii_case(b"<user>"))
+    })
+}
+
 /// Whether `text` names a CBS function that returns messages by index or as a list.
 pub(crate) fn cbs_rows(text: &str) -> bool { cbs_names(text).any(|(name, _)| CBS_ROWS.contains(&name.as_str())) }
 
@@ -85,7 +141,7 @@ fn cbs_names(text: &str) -> impl Iterator<Item = (String, bool)> + '_ {
     text.match_indices("{{").map(|(at, _)| {
         let call = text[at..].trim_start_matches('{');
         let end = call.find([':', '{', '}']).unwrap_or(call.len());
-        let name = call[..end].chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).take(16).collect();
+        let name = call[..end].chars().filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).take(21).collect();
         (name, call[end..].starts_with(':'))
     })
 }

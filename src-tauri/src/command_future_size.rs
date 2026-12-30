@@ -284,6 +284,7 @@ async_commands![
     native_media::ipc::native_media_persona_png_finish,
     native_script::input_host::native_script_input_host_exchange,
     native_script::lua_syntax::native_script_check_syntax,
+    native_script::lua_thread::memory::native_lua_memory,
 ];
 
 fn compact(path: &str) -> String {
