@@ -19,7 +19,6 @@ const defaults = {
     nativeFileLogEnabled: true,
     generationHistoryLimitEnabled: false,
     generationHistoryLimitMultiplier: 2,
-    luaMemoryLimitMiB: 0,
     messageSendKey: 'enter',
     sidebarColumns: 1,
     pluginOutputCurrentChatOnly: false,
@@ -256,9 +255,6 @@ describe('device settings', () => {
         ['a keep count of zero', { snapshotKeepCount: 0 }],
         ['a keep count above eight', { snapshotKeepCount: 9 }],
         ['a fractional keep count', { snapshotKeepCount: 2.5 }],
-        ['a Lua limit below 256 MiB', { luaMemoryLimitMiB: 255 }],
-        ['a Lua limit above 8 GiB', { luaMemoryLimitMiB: 8193 }],
-        ['a fractional Lua limit', { luaMemoryLimitMiB: 512.5 }],
         ['a non-boolean automatic snapshot switch', { automaticSnapshotsEnabled: 'off' }],
         ['an unknown persona list view', { personaListView: 'table' }],
         ['a non-boolean keep running switch', { androidKeepRunningInBackground: 'on' }],
@@ -330,7 +326,6 @@ describe('device settings', () => {
         ['the Live Activity switch', ['iosLiveActivity']],
         ['the iOS zoom switches', ['iosPreventFocusZoom', 'iosAllowPinchZoom']],
         ['the sidebar column choice', ['sidebarColumns']],
-        ['the device Lua memory limit', ['luaMemoryLimitMiB']],
     ])('keeps settings stored before %s and takes the new defaults', async (_case, added) => {
         const released = Object.fromEntries(Object.entries(defaults).filter(([key]) => !added.includes(key)))
         localStorage.setItem('risuNestDeviceSettings', JSON.stringify({
@@ -446,12 +441,6 @@ describe('device settings', () => {
         expect(runtime.getRuntimePerformanceProfile()).toBe('low-spec')
         device.updateDeviceSettings({ nativeFileLogEnabled: false })
         expect(JSON.parse(localStorage.getItem('risuNestDeviceSettings')!).performanceProfile).toBe('low-spec')
-    })
-
-    it('uses automatic Lua memory for an invalid saved limit while retaining other device choices', async () => {
-        localStorage.setItem('risuNestDeviceSettings', JSON.stringify({ ...defaults, performanceProfile: 'low-spec', luaMemoryLimitMiB: -1 }))
-        const device = await loadDeviceSettings()
-        expect(device.getDeviceSettings()).toEqual({ ...defaults, performanceProfile: 'low-spec' })
     })
 
 })

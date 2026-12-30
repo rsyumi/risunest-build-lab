@@ -177,7 +177,7 @@ import ChatsHarness from './ChatsHarness.test.svelte'
 import { probedDisplayRows } from './ChatBodyCaptureProbe.test.svelte'
 import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
 import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh'
-import { DisplayReadRecord, displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
+import { DisplayReadRecord } from 'src/ts/process/scriptVariableReads'
 import { createLocalDeviceMarkers } from 'src/ts/storage/deviceMarkers'
 import { loadDeviceSettings } from 'src/ts/storage/deviceSettings'
 import type { ChatViewEvent } from 'src/ts/plugins/chatViewEvents'
@@ -584,12 +584,10 @@ describe('Chat frozen capture presentation', () => {
         },
     )
 
-    test('refreshes a greeting only for variables read by its text or custom layout', async () => {
-        const scriptstate = { $hp: '10', $mood: 'calm', $color: 'green' }
+    test('shows a greeting variable again only when a script changes that variable', async () => {
+        const scriptstate = { $hp: '10', $mood: 'calm' }
         live.db = {
             ...live.db,
-            theme: 'customHTML',
-            guiHTML: '<p class="{{getvar::color}}"><RISUTEXTBOX></RISUTEXTBOX></p>',
             characters: [{
                 type: 'character',
                 name: 'Live Character',
@@ -612,7 +610,6 @@ describe('Chat frozen capture presentation', () => {
         })
         const shown = () => target.querySelector('[data-chat-body-probe]')?.textContent
         await vi.waitFor(() => expect(shown()).toBe('HP 10'))
-        expect(target.querySelector('p.green [data-chat-body-probe]')).not.toBeNull()
 
         scriptstate.$hp = '4'
         scriptstate.$mood = 'tense'
@@ -625,10 +622,6 @@ describe('Chat frozen capture presentation', () => {
 
         requestScriptDisplayRefresh({ keys: ['hp'] })
         await vi.waitFor(() => expect(shown()).toBe('HP 4'))
-
-        scriptstate.$color = 'red'
-        requestScriptDisplayRefresh({ keys: ['color'] })
-        await vi.waitFor(() => expect(target.querySelector('p.red [data-chat-body-probe]')?.textContent).toBe('HP 4'))
     })
 
     test('renders normal branch comment presentation from the frozen message', async () => {
@@ -1014,24 +1007,14 @@ describe('Chat frozen capture presentation', () => {
 
         afterEach(() => expect(parserCalls).toEqual([]))
 
-        test('shows the prepared text and layout at once and refreshes for variables only the layout read', async () => {
-            live.reactive = true
-            const guiHTML = '<p class="hp-{{getvar::hp}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
-            const layoutReads = new DisplayReadRecord()
-            layoutReads.note('hp')
+        test('shows the prepared text and layout at once', async () => {
+            const guiHTML = '<p class="{{char}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
             mountRow({
                 preparedText: { source: message.data, text: 'prepared', reads: new DisplayReadRecord() },
-                preparedLayout: { source: guiHTML, text: '<p class="hp-10"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: layoutReads },
+                preparedLayout: { source: guiHTML, text: '<p class="layout"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: new DisplayReadRecord() },
             }, { theme: 'customHTML', guiHTML })
-            expect(target.querySelector('p.hp-10 [data-chat-body-probe]')?.textContent).toBe('prepared')
+            expect(target.querySelector('p.layout [data-chat-body-probe]')?.textContent).toBe('prepared')
             expect(answers).toEqual([])
-            await settle()
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
-            expect(displayRowsToRefresh({ keys: ['mood'] })).toEqual([])
-
-            live.db = { ...live.db, theme: 'cardboard' }
-            await tick()
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([])
         })
 
         test('keeps the shown text until the answer to the last message', async () => {
@@ -1264,7 +1247,7 @@ describe('Chat frozen capture presentation', () => {
         },
     )
 
-    function mountRetainedEditChats(db: Record<string, unknown>, options: { reactiveProps?: boolean, resolver?: any } = {}) {
+    function mountRetainedEditChats(db: Record<string, unknown>, options: { reactiveProps?: boolean } = {}) {
         const messages: Message[] = [
             { role: 'user', data: 'Earlier row', chatId: 'earlier-row' },
             { role: 'char', data: 'Original edited row', chatId: 'edited-row' },
@@ -1304,7 +1287,7 @@ describe('Chat frozen capture presentation', () => {
                     initialCharacter: owner, initialViewportSource: source, selectedConversationOperations: operations,
                 } })
                 : mount(Chats, { target, props: {
-                    currentCharacter: owner, viewportSource: source, selectedConversationOperations: operations, parserProjectionResolver: options.resolver,
+                    currentCharacter: owner, viewportSource: source, selectedConversationOperations: operations,
                     onReroll: () => {}, unReroll: () => {}, currentUsername: 'User', userIcon: '',
                 } })
         }
@@ -1321,107 +1304,6 @@ describe('Chat frozen capture presentation', () => {
         mountList()
         return { owner, conversation, session, source, current, state, mountList, editedRow }
     }
-
-    describe('review layout', () => {
-        const pause = () => new Promise(resolve => setTimeout(resolve, 60))
-        const boxes = () => [...target.querySelectorAll('[data-layout]')].map(element => element.getAttribute('data-layout'))
-        const probes = () => [...target.querySelectorAll('[data-chat-body-probe]')]
-        const gui = (inner: string) => `<div class="l"><p class="${inner}"><RISUTEXTBOX></RISUTEXTBOX><RISUBUTTONS></RISUBUTTONS></p></div>`
-        const classes = () => [...target.querySelectorAll('div.l > p')].map(element => element.className)
-
-        test('web rows', async () => {
-            live.reactive = true
-            const out: unknown[] = []
-            const harness = mountRetainedEditChats({ theme: 'customHTML', guiHTML: gui('c{{getvar::color}}') })
-            try {
-                const state = ((harness.conversation as any).scriptstate = { $color: 'green', $mood: 'calm' } as Record<string, string>)
-                live.db = { ...live.db }
-                await harness.editedRow()
-                await pause()
-                const step = async (name: string, act: () => void) => {
-                    const calls = parserCalls.length, before = probes(), events: MutationRecord[] = []
-                    const observer = new MutationObserver(records => events.push(...records))
-                    observer.observe(target, { childList: true, subtree: true })
-                    act()
-                    await pause()
-                    observer.disconnect()
-                    out.push([name, 'parses', parserCalls.length - calls, 'layout', classes(), 'bodies kept', probes().filter(element => before.includes(element)).length, '/', probes().length, 'nodes added', events.flatMap(event => [...event.addedNodes]).length, 'reads color', displayRowsToRefresh({ keys: ['color'] }), 'reads mood', displayRowsToRefresh({ keys: ['mood'] })])
-                }
-                await step('nothing', () => {})
-                await step('color read by the layout', () => { state.$color = 'red'; requestScriptDisplayRefresh({ keys: ['color'] }) })
-                await step('mood read by nothing', () => { state.$mood = 'tense'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                await step('data', () => { requestScriptDisplayRefresh({ data: true }) })
-                await step('gui pointer', () => { ReloadGUIPointer.update(value => value + 1) })
-                await step('custom HTML reads mood', () => { live.db = { ...live.db, guiHTML: gui('m{{getvar::mood}}') } })
-                await step('mood', () => { state.$mood = 'glad'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                await step('color no more', () => { state.$color = 'blue'; requestScriptDisplayRefresh({ keys: ['color'] }) })
-                ;(await harness.editedRow()).querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-                await pause()
-                const area = target.querySelector<HTMLTextAreaElement>('textarea.message-edit-area')
-                await step('editor open, mood', () => { state.$mood = 'open'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                out.push(['editor kept', !!area && target.querySelector('textarea.message-edit-area') === area])
-                await step('editor open, custom HTML', () => { live.db = { ...live.db, guiHTML: gui('k{{getvar::color}}') } })
-                out.push(['editor kept', !!area && target.querySelector('textarea.message-edit-area') === area])
-                await step('editor closed', () => { (area?.closest('[data-chat-render-key]') as HTMLElement)?.querySelector<HTMLButtonElement>('.button-icon-edit')?.click() })
-                await step('color', () => { state.$color = 'last'; requestScriptDisplayRefresh({ keys: ['color'] }) })
-                await step('theme', () => { live.db = { ...live.db, theme: 'cardboard' } })
-            } finally {
-                console.log(out.map(line => 'LAYOUT web ' + JSON.stringify(line)).join('\n'))
-                harness.source.dispose()
-            }
-        })
-
-        test('app rows', async () => {
-            live.reactive = true
-            app.runtime = 'tauri'
-            const out: unknown[] = []
-            const source = gui('c{{getvar::color}}'), other = gui('m{{getvar::mood}}')
-            const state: Record<string, string> = { color: 'green', mood: 'calm' }
-            const resolved: number[] = []
-            const resolver = { async resolve({ row, totalMessages }: any) {
-                resolved.push(row.absoluteIndex)
-                const markup = live.db.guiHTML as string
-                const reads = new DisplayReadRecord()
-                const text = markup.replace(/\{\{getvar::([^}]+)\}\}/g, (_, key: string) => { reads.note(key); return state[key] })
-                await new Promise(resolve => setTimeout(resolve, 5))
-                const { parserContext, presetRegex, moduleRegexScripts, moduleAssets } = context()
-                return { kind: 'bounded', characterId: 'retained-owner', conversationId: 'retained-chat', revision: 7, totalMessages, chatID: row.absoluteIndex,
-                    projectedChatID: 0, historyOffset: row.absoluteIndex, messages: [row.message],
-                    context: { presetRegex, moduleRegexScripts, moduleAssets, dynamicAssets: false, dynamicAssetsEditDisplay: false, parserContext },
-                    ...live.db.theme === 'customHTML' ? { preparedLayout: { source: markup, text, reads } } : {} } as any
-            } }
-            const harness = mountRetainedEditChats({ theme: 'customHTML', guiHTML: source }, { resolver } as any)
-            try {
-                await harness.editedRow()
-                await pause()
-                const step = async (name: string, act: () => void) => {
-                    const calls = resolved.length, before = probes(), parses = parserCalls.length
-                    act()
-                    await pause(); await pause()
-                    out.push([name, 'prepared', resolved.slice(calls), 'parses', parserCalls.length - parses, 'layout', classes(), 'bodies kept', probes().filter(element => before.includes(element)).length, '/', probes().length, 'reads color', displayRowsToRefresh({ keys: ['color'] }), 'reads mood', displayRowsToRefresh({ keys: ['mood'] })])
-                }
-                await step('nothing', () => {})
-                await step('color', () => { state.color = 'red'; requestScriptDisplayRefresh({ keys: ['color'] }) })
-                await step('color twice', () => { state.color = 'blue'; requestScriptDisplayRefresh({ keys: ['color'] }); setTimeout(() => { state.color = 'pink'; requestScriptDisplayRefresh({ keys: ['color'] }) }, 3) })
-                await step('mood', () => { state.mood = 'tense'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                await step('custom HTML reads mood', () => { live.db = { ...live.db, guiHTML: other } })
-                await step('color', () => { state.color = 'grey'; requestScriptDisplayRefresh({ keys: ['color'] }) })
-                await step('mood', () => { state.mood = 'glad'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                ;(await harness.editedRow()).querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-                await pause()
-                const area = target.querySelector<HTMLTextAreaElement>('textarea.message-edit-area')
-                await step('editor open, mood', () => { state.mood = 'open'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-                out.push(['editor kept', !!area && target.querySelector('textarea.message-edit-area') === area])
-                await step('editor closed', () => { (area?.closest('[data-chat-render-key]') as HTMLElement)?.querySelector<HTMLButtonElement>('.button-icon-edit')?.click() })
-                await step('theme', () => { live.db = { ...live.db, theme: 'cardboard' } })
-                await step('mood', () => { state.mood = 'none'; requestScriptDisplayRefresh({ keys: ['mood'] }) })
-            } finally {
-                console.log(out.map(line => 'LAYOUT app ' + JSON.stringify(line)).join('\n'))
-                harness.source.dispose()
-                app.runtime = 'web'
-            }
-        })
-    })
 
     test.each(['saved', 'refused'] as const)(
         'brings an inline editor back after the chat list is rebuilt and saves it only against an unchanged message (%s)',

@@ -182,7 +182,6 @@ pub(super) struct BufferedOutput {
     input: PromptInput,
     modules: SelectedModules,
     has_module_triggers: bool,
-    keep_failed_variables: bool,
     lua_seed: Option<Arc<OnceLock<LuaSeed>>>,
     host: Option<HostCapture>,
     runtime: RunEntropy,
@@ -202,7 +201,7 @@ pub(super) type OutputGate = Box<dyn FnMut(&Value, &Budget) -> Result<(), StageE
 impl BufferedOutput {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn capture(input: &PromptInput, modules: SelectedModules, has_module_triggers: bool, calls: bool,
-        keep_failed_variables: bool, lua_seed: Option<Arc<OnceLock<LuaSeed>>>, host: Option<&HostCapture>, runtime: RunEntropy,
+        lua_seed: Option<Arc<OnceLock<LuaSeed>>>, host: Option<&HostCapture>, runtime: RunEntropy,
         tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, limits: Option<Arc<OutputLimits>>, budget: &Budget)
         -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
@@ -213,8 +212,7 @@ impl BufferedOutput {
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, keep_failed_variables, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits,
-            models: false, search: None, persona: None, gate: None })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits, models: false, search: None, persona: None, gate: None })
     }
 
     /// The owner answers the model requests, and those of `search`.
@@ -250,7 +248,7 @@ impl BufferedOutput {
     fn output_runner(&mut self, trigger: TriggerInput, text: ScopedText, counter: impl TokenCounter + Send + 'static)
         -> Box<dyn TriggerRunner + Send> {
         let run = TriggerRun::new(trigger, text, counter, Patterns::new(self.limits.clone()), self.runtime.rng.clone(), RandomIds(OsEntropy))
-            .for_buffered_output(self.keep_failed_variables).with_records().with_loop_pauses();
+            .for_buffered_output(self.input.history_start.is_none()).with_records().with_loop_pauses();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
         let run = if self.models { run.with_llm() } else { run };
