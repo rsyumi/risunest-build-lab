@@ -13,7 +13,14 @@ export interface ChatScreenAnchor {
 }
 
 export class ChatComposerState {
-    text = $state('')
+    private value = $state('')
+    /** A retry belongs to the submitted draft, even when another draft has identical text. */
+    draft = {}
+    get text() { return this.value }
+    set text(text: string) {
+        if (text !== this.value) this.draft = {}
+        this.value = text
+    }
     translation = $state('')
     readonly attachments = $state<string[]>([])
 }
@@ -27,6 +34,7 @@ interface ChatScreenEntry {
 export interface SubmittedChatComposer {
     owner: ChatScreenOwner | null
     composer: ChatComposerState
+    draft: object
     text: string
     translation: string
 }
@@ -74,6 +82,7 @@ export class ChatScreenStateStore {
 
     /** Takes an attachment out of its draft and deletes its file when nothing else uses it. */
     removeAttachment(composer: ChatComposerState, index: number): void {
+        composer.draft = {}
         this.discard(composer.attachments.splice(index, 1))
     }
 
@@ -83,6 +92,7 @@ export class ChatScreenStateStore {
      */
     attachUploaded(composer: ChatComposerState, file: string, shownWithoutOwner = false): void {
         if (shownWithoutOwner || [...this.entries.values()].some((entry) => entry.composer === composer)) {
+            composer.draft = {}
             composer.attachments.push(file)
         } else {
             this.discard([file])
@@ -116,12 +126,12 @@ export class ChatScreenStateStore {
 
     captureComposer(owner: ChatScreenOwner): SubmittedChatComposer {
         const composer = this.getComposer(owner)
-        return { owner: { ...owner }, composer, text: composer.text, translation: composer.translation }
+        return { owner: { ...owner }, composer, draft: composer.draft, text: composer.text, translation: composer.translation }
     }
 
     matchesComposer(snapshot: SubmittedChatComposer): boolean {
         return (snapshot.owner === null || this.entries.get(ownerKey(snapshot.owner))?.composer === snapshot.composer) &&
-            snapshot.composer.text === snapshot.text &&
+            snapshot.composer.draft === snapshot.draft && snapshot.composer.text === snapshot.text &&
             snapshot.composer.translation === snapshot.translation
     }
 
@@ -133,6 +143,7 @@ export class ChatScreenStateStore {
             if (index >= 0) attachments.splice(index, 1)
         }
         if (!this.matchesComposer(snapshot)) return false
+        snapshot.composer.draft = {}
         snapshot.composer.text = ''
         snapshot.composer.translation = ''
         return true
