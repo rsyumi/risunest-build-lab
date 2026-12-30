@@ -58,6 +58,22 @@ elif v=='fixed': # the corrections that the review suggests, together
 }
 
 """,""))
+elif v=='held': # rows that a key or the scrollbar holds are laid out as before
+    change(C,("            if (shouldHoldRowRelease(element)) heldRowReleases.add(key)\n","            if (shouldHoldRowRelease(element)) {\n                heldRowReleases.add(key)\n                element.dataset.chatReleaseHeld = 'true'\n            }\n"),
+        ("        delete element.dataset.chatHeightPending\n        if (liveCover","        delete element.dataset.chatHeightPending\n        delete element.dataset.chatReleaseHeld\n        if (liveCover"))
+    change(S,("""  /* Keep the reservation, but defer styling and laying out the message until release. */
+  content-visibility: hidden !important;
+  visibility: hidden;
+  overflow-anchor: none;
+}
+""","""  visibility: hidden;
+  overflow-anchor: none;
+}
+
+.chat-message-container[data-chat-height-pending="true"]:not([data-chat-release-held]) {
+  content-visibility: hidden !important;
+}
+"""))
 elif v=='supportsnot': # what iOS below 18 sees, in any engine
     change(S,("  content-visibility: hidden !important;\n",""),("@supports not (content-visibility: hidden) {","@supports (display: block) {"))
 else: raise SystemExit('no version '+v)
