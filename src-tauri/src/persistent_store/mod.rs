@@ -3025,6 +3025,8 @@ impl PersistentStore {
         )?;
         let revision = reader.target.revision;
         self.revision_leases.insert(lease.clone(), reader);
+        #[cfg(test)]
+        self.review_point("after the lease opened");
         Ok(LeaseResult { lease, revision })
     }
 

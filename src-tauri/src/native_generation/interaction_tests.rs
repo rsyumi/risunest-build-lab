@@ -300,7 +300,14 @@ impl Page {
         }
         let mut store = lock(&self.store);
         self.events.lock().unwrap().push(json!({ "kind": "dialog", "type": shown, "msg": msg, "stored": seen(&store) }));
-        let during = self.during.lock().unwrap().take_if(|_| !self.later);
+        let during = {
+            let mut during = self.during.lock().unwrap();
+            // A list holds one change for each dialog.
+            match during.as_mut().and_then(Value::as_array_mut) {
+                Some(list) => (!list.is_empty()).then(|| list.remove(0)),
+                None => during.take_if(|_| !self.later),
+            }
+        };
         match during.as_ref().map(|during| during.as_str().unwrap_or_default()) {
             None => {}
             Some("leave") => self.left.store(true, Ordering::Release),
@@ -317,6 +324,11 @@ impl Page {
             Some("stop") => {
                 let stopped = tokio::task::block_in_place(|| block_on(self.status(Some(Halt::Stop), Duration::ZERO)));
                 assert_eq!(stopped, InteractionReply::Pending);
+            }
+            Some("measure") => {
+                let before = store.review_log();
+                for at in 0..80 { assign(&mut store, &json!({ "variables": { "other": format!("{at}{}", "y".repeat(128 * 1024)) } })); }
+                self.events.lock().unwrap().push(json!({ "readers": store.review_readers(), "log": store.review_log(), "before": before }));
             }
             Some(_) => change(&mut store, during.as_ref().unwrap()),
         }
@@ -951,3 +963,6 @@ async fn model_server(case: &Value) -> Option<loopback::Server> {
         None => respond("500 Internal Server Error", &[("Content-Type", "application/json")], vec![br#"{"error":"Synthetic failure."}"#.to_vec()], End::Finish),
     }).collect()).await)
 }
+
+#[path = "review_lua_store_tests.rs"]
+mod review_lua_store;

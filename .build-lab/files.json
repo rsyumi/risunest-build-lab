@@ -11089,12 +11089,6 @@
       "sha256": "8b21385b1332a2166596393ed69eed499d0d39ab6f37c796a0945e4d9f4242b0"
     },
     {
-      "path": "scripts/probe/place2.sh",
-      "mode": "100644",
-      "bytes": 538,
-      "sha256": "038a3e43983bb8009733212584f1779686fbf571cca978ea7c655937a3557172"
-    },
-    {
       "path": "scripts/realmBlocklist.mjs",
       "mode": "100644",
       "bytes": 2656,
@@ -15861,8 +15855,8 @@
     {
       "path": "src-tauri/src/native_generation/interaction_tests.rs",
       "mode": "100644",
-      "bytes": 57308,
-      "sha256": "f64f501fd8e87fc620013384c80504d7689a3ad476218474258f6ba8f7a928e7"
+      "bytes": 58027,
+      "sha256": "777e68c237bc0ac27c9f19d2162abf9d3f78d76469b749e9acbee3d387c27663"
     },
     {
       "path": "src-tauri/src/native_generation/legacy_instruct_transport.rs",
@@ -16143,8 +16137,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_tests.rs",
       "mode": "100644",
-      "bytes": 569070,
-      "sha256": "f116e1efbc94714bad6790147334002765c3cda8f5fd07b5d9d61bfb27f8a1af"
+      "bytes": 569129,
+      "sha256": "bdb6696f02cb50066aa1ea82047a74b39f540920c092fff7ecd4fb3ede567101"
     },
     {
       "path": "src-tauri/src/native_generation/page_model.rs",
@@ -16319,6 +16313,18 @@
       "mode": "100644",
       "bytes": 4542,
       "sha256": "b72ded8a3458ddfb4fefe579f6598b30dc66ca04bbe32b9277bf73a9664f8eac"
+    },
+    {
+      "path": "src-tauri/src/native_generation/review_lua_send_tests.rs",
+      "mode": "100644",
+      "bytes": 20872,
+      "sha256": "1eba836e6cdcf606f6640d556a5b9db703acbb6ac2548dbbfd742f53525df4c3"
+    },
+    {
+      "path": "src-tauri/src/native_generation/review_lua_store_tests.rs",
+      "mode": "100644",
+      "bytes": 18320,
+      "sha256": "e32bc0b3f823f04dd82f7001e8a7a8b1d946dc69639584bff23534ce67a8b922"
     },
     {
       "path": "src-tauri/src/native_generation/rng.rs",
@@ -17349,8 +17355,8 @@
     {
       "path": "src-tauri/src/persistent_store/generation/lua_history.rs",
       "mode": "100644",
-      "bytes": 10622,
-      "sha256": "8d3abbfde0ff27d409e0de5cfdf23b8e0b86d947457336e1846d0498ef8fa734"
+      "bytes": 15628,
+      "sha256": "ce35f9d462b8e783199fc341c67a2607fe6f0b7006515a180685cee42e03a396"
     },
     {
       "path": "src-tauri/src/persistent_store/generation/merge.rs",
@@ -17547,8 +17553,8 @@
     {
       "path": "src-tauri/src/persistent_store/mod.rs",
       "mode": "100644",
-      "bytes": 188283,
-      "sha256": "a98ec04071dac8e5f12a5f1b5b2705116af0f3fb6130ecb907948e052ee1ae53"
+      "bytes": 188357,
+      "sha256": "64094aafd9de48dcf0444f55728b66e0e56ca5e05fb9fe85008a8efa957017c6"
     },
     {
       "path": "src-tauri/src/persistent_store/named_fields.rs",
@@ -17679,8 +17685,8 @@
     {
       "path": "src-tauri/src/persistent_store/script_access.rs",
       "mode": "100644",
-      "bytes": 27549,
-      "sha256": "be97028fe32b1ecf4c939fc0804f7fa09bff8a377d74a4272f6b056f7d3a9894"
+      "bytes": 29543,
+      "sha256": "1907ea4e23286131e833e8ac58fa1eb07a6e215a1916821119189ad4346944e4"
     },
     {
       "path": "src-tauri/src/persistent_store/server_sync_journal.rs",
@@ -32487,8 +32493,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 2404,
-      "sha256": "989cec3de792e7c8fc61396776afcebbdec0b54a9b388757978865ee1908fd5f"
+      "bytes": 1060,
+      "sha256": "35e2e22e532fc8e48c02dd3916243c17d0dde87ed085af1e270261cb7a86bd48"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -32625,8 +32631,8 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 6978,
-      "sha256": "4019f927ca20d1193d7eda11748a6acdc62ff5217e2cac6ace6f2cc70b928625"
+      "bytes": 6489,
+      "sha256": "e70862815dbc7ac420e63a2c4fe82e3f1504b00c3f90d991e020db287ded7d03"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
@@ -32855,18 +32861,6 @@
       "mode": "100644",
       "bytes": 183,
       "sha256": "6ac49fee1dd96565f24cdeef2b05b1d5867f1002b8b3af346a4d6175c2ef4c6a"
-    },
-    {
-      "path": "tests/browser/reviewBoth.browser.spec.ts",
-      "mode": "100644",
-      "bytes": 12465,
-      "sha256": "04278a1c40196cab1585b714b7ba6c31882633872828a0ee2de397f7e4d2d083"
-    },
-    {
-      "path": "tests/browser/reviewPlace.browser.spec.ts",
-      "mode": "100644",
-      "bytes": 4559,
-      "sha256": "c9c16890a0ac9227c470cf2499a1ac5259850690f78b143bb2f2b5cfb9b0df65"
     },
     {
       "path": "tests/browser/screenCapture.browser.spec.ts",

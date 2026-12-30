@@ -9284,3 +9284,6 @@ async fn async_preparing_commits_wait_within_their_bound_for_device_admission_a_
         assert_eq!(server.requests().len(), 0);
     }
 }
+
+#[path = "review_lua_send_tests.rs"]
+mod review_lua_send;
