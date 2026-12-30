@@ -177,7 +177,7 @@ import ChatsHarness from './ChatsHarness.test.svelte'
 import { probedDisplayRows } from './ChatBodyCaptureProbe.test.svelte'
 import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
 import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh'
-import { DisplayReadRecord } from 'src/ts/process/scriptVariableReads'
+import { DisplayReadRecord, displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
 import { createLocalDeviceMarkers } from 'src/ts/storage/deviceMarkers'
 import { loadDeviceSettings } from 'src/ts/storage/deviceSettings'
 import type { ChatViewEvent } from 'src/ts/plugins/chatViewEvents'
@@ -1015,6 +1015,20 @@ describe('Chat frozen capture presentation', () => {
             }, { theme: 'customHTML', guiHTML })
             expect(target.querySelector('p.layout [data-chat-body-probe]')?.textContent).toBe('prepared')
             expect(answers).toEqual([])
+        })
+
+        test('review: a variable that only the layout read', async () => {
+            const guiHTML = '<p class="hp{{getvar::hp}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
+            const layout = new DisplayReadRecord()
+            layout.note('hp')
+            const text = new DisplayReadRecord()
+            text.note('mood')
+            mountRow({
+                preparedText: { source: message.data, text: 'prepared', reads: text },
+                preparedLayout: { source: guiHTML, text: '<p class="hp10"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: layout },
+            }, { theme: 'customHTML', guiHTML })
+            await settle()
+            console.log('LAYOUT shown', !!target.querySelector('p.hp10'), 'rows for the text variable', displayRowsToRefresh({ keys: ['mood'] }), 'rows for the layout variable', displayRowsToRefresh({ keys: ['hp'] }))
         })
 
         test('keeps the shown text until the answer to the last message', async () => {

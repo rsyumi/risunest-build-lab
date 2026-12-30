@@ -11095,6 +11095,18 @@
       "sha256": "0979eb55b1aa74d8a23fffab655693282a3cab8dbe81592774bb63b14a442357"
     },
     {
+      "path": "scripts/probe/layout.sh",
+      "mode": "100644",
+      "bytes": 203,
+      "sha256": "fe14800382a11179edbec471f36256d028b85d09209b057e025e11a2521cbc5c"
+    },
+    {
+      "path": "scripts/probe/place.sh",
+      "mode": "100644",
+      "bytes": 447,
+      "sha256": "77924b0e5c20ab9e0b2673a60ca745c84dfda9115641f3790f176b1b043ee1f8"
+    },
+    {
       "path": "scripts/probe/rs.sh",
       "mode": "100644",
       "bytes": 2457,
@@ -19563,8 +19575,8 @@
     {
       "path": "src/lib/ChatScreens/Chat.capturePresentation.test.ts",
       "mode": "100644",
-      "bytes": 116137,
-      "sha256": "b0d4b8a8736f43a2bbc906868f31dbf47f08648ad30c32167aba342c5edae656"
+      "bytes": 117025,
+      "sha256": "796ff3b9cf2f1bd5d5cb5ecf0efa586d81c5eda5290b29d7290af9ee85a35dfb"
     },
     {
       "path": "src/lib/ChatScreens/Chat.messageButtons.test.ts",
