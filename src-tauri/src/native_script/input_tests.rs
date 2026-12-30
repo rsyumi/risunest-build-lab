@@ -1,7 +1,7 @@
 use super::*;
 use crate::native_generation::prepare::cbs_stored_rows;
 use crate::native_generation::operation::{Start, Target as GenerationTarget};
-use crate::persistent_store::{generation::{test_rows::{add_unread, take_unread}, RowReads, ROW_READS}, lww, WorkingSetCommit};
+use crate::persistent_store::{generation::test_rows::{add_unread, take_unread}, lww, WorkingSetCommit};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Tape;
 
@@ -419,37 +419,6 @@ fn the_typed_row_follows_distant_lua_edits_and_uses_them_for_cbs() {
     assert_eq!(saved[200]["data"], "edited first|message-199|edited first|edited near the end");
     assert_eq!(run(&mut store, &asked).unwrap(), reply);
     assert_eq!(rows(&store), saved);
-}
-
-/// Text that needs a message that cannot be read is not stored. A script that asks for it ends alone, with what it wrote
-/// before and a notice.
-#[test]
-fn a_message_that_cannot_be_read_ends_the_input_or_the_script_that_reads_it() {
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let lua = |code: &str| json!({ "type": "triggerlua", "code": code });
-    let count = json!({ "type": "v2GetMessageCount", "outputVar": "count", "indent": 0 });
-    let cases = [
-        (lua("function onInput(id) setChatVar(id, 'before', 'kept') pcall(function() getChatData(id, 0) end) setChatVar(id, 'after', 'lost') end"), "go"),
-        (lua("listenEdit('editInput', function(id, text) pcall(function() getChatData(id, 0) end) return 'lost' end)"), "go"),
-        (json!({ "type": "v2GetMessageAtIndex", "index": "0", "indexType": "value", "outputVar": "first", "indent": 0 }), "go"),
-        (count.clone(), "{{previous_chat_log::0}}"),
-        (count, "{{userhistory}}"),
-    ];
-    let ends: Vec<_> = cases.into_iter().map(|(effect, text)| {
-        let (_directory, mut store) = fixture_with(|database| database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([effect]))]));
-        let asked = request(&store, text);
-        let database = store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
-        ROW_READS.lock().unwrap().insert(database.clone(), RowReads { refused: Some(0), ..Default::default() });
-        let reply = json!(run(&mut store, &asked).unwrap());
-        ROW_READS.lock().unwrap().remove(&database);
-        let notice = |name: &str| reply[name]["errors"][0]["message"].clone();
-        let state = store.read_conversation_metadata(&asked.character_id, &asked.conversation_id, None).unwrap().unwrap().value.conversation["scriptstate"].clone();
-        json!([reply["kind"], reply["name"], notice("luaInputTriggerNotice"), notice("luaInputNotice"), state["$before"], state["$after"],
-            rows(&store)[3..].iter().map(|row| row["data"].clone()).collect::<Vec<_>>()])
-    }).collect();
-    let (unread, failed) = ("a message of the chat cannot be read", json!(["failed", "invalid.history-gap", null, null, null, null, []]));
-    assert_eq!(ends, [json!(["committed", null, unread, null, "kept", null, ["go"]]), json!(["committed", null, null, unread, null, null, ["go"]]),
-        failed.clone(), failed.clone(), failed]);
 }
 
 #[test]

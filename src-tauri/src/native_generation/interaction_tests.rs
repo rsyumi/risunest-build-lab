@@ -4,7 +4,7 @@ use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
 use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
-use crate::persistent_store::generation::{test_rows::{add_unread, as_read, take_unread}, RowReads, ROW_READS};
+use crate::persistent_store::generation::test_rows::{add_unread, as_read, take_unread};
 use crate::persistent_store::{RootMutation, WorkingSetCommit};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
@@ -633,53 +633,6 @@ async fn a_press_expands_lore_with_earlier_messages() {
         assert_eq!(saved["scriptstate"]["$result"], "Earlier reply|Earlier reply|changed", "{reply:?}");
         assert_eq!(saved["rows"], json!(["changed", "Last question"]));
     }
-}
-
-/// A script ends at a message that cannot be read, with what it wrote before and an error that the user sees. Effects
-/// that need the message end the run, which then stores nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_message_that_cannot_be_read_ends_the_press_that_reads_it() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let mut root = oracle.database(&oracle.expected["cases"][0]["result"]);
-    root["enabledModules"] = json!([]);
-    root["characters"][0]["chats"][0]["message"] = json!([
-        { "role": "char", "chatId": "first", "data": "Earlier reply" },
-        { "role": "user", "chatId": "last", "data": "Last question" }
-    ]);
-    let script = |read: &str| json!([{ "type": "triggerlua", "code": format!("function act(id)
-            setChatVar(id, 'before', 'kept')
-            pcall(function() {read} end)
-            setChatVar(id, 'after', 'lost')
-        end
-        onButtonClick = act
-        onFormSubmit = act
-        onInput = act") }]);
-    let set = |name: &str| json!({ "type": "setvar", "operator": "=", "var": name, "value": "kept" });
-    let trigger = Action::Trigger { name: "act".into(), id: None };
-    let mut ends = Vec::new();
-    for (kind, effects, action) in [
-        ("start", script("getChatData(id, 0)"), Action::Button { data: "go".into() }),
-        ("start", script("getFullChat(id)"), Action::Form { data: "go".into(), meta: "{}".into() }),
-        ("start", script("cbs('{{previous_chat_log::0}}')"), trigger.clone()),
-        ("start", script("setChat(id, 0, 'changed')"), Action::Input { text: "go".into() }),
-        ("manual", json!([set("before"), { "type": "v2GetMessageAtIndex", "index": "0", "indexType": "value", "outputVar": "read", "indent": 0 }, set("after")]), trigger.clone()),
-        ("manual", json!([set("before"), { "type": "setvar", "operator": "=", "var": "read", "value": "{{previous_chat_log::0}}" }, set("after")]), trigger),
-    ] {
-        root["characters"][0]["triggerscript"] = json!([{ "type": kind, "comment": "act", "conditions": [], "effect": effects }]);
-        let (_directory, store) = stored_database(root.clone());
-        let database = lock(&store).repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE);
-        ROW_READS.lock().unwrap().insert(database.clone(), RowReads { refused: Some(0), ..Default::default() });
-        let page = Page::new(&store);
-        let reply = json!(page.press(&action, host()).await);
-        ROW_READS.lock().unwrap().remove(&database);
-        let saved = seen(&lock(&store));
-        assert_eq!(saved["rows"], json!(["Earlier reply", "Last question"]));
-        let shown = page.events.lock().unwrap().iter().any(|event| event.to_string().contains("a message of the chat cannot be read"));
-        ends.push(json!([reply["kind"], reply["name"], shown, saved["scriptstate"]["$before"], saved["scriptstate"]["$after"]]));
-    }
-    let (script, effects) = (json!(["committed", null, true, "kept", null]), json!(["declined", "invalid.history-gap", false, null, null]));
-    assert_eq!(ends, [&script, &script, &script, &script, &effects, &effects].map(Value::clone));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

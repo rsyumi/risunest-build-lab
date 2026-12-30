@@ -15879,8 +15879,8 @@
     {
       "path": "src-tauri/src/native_generation/interaction_tests.rs",
       "mode": "100644",
-      "bytes": 63041,
-      "sha256": "1d37b792fef1561a394da7ed2bda51d39ae07f1f5e1382685511f4aa5487a093"
+      "bytes": 59818,
+      "sha256": "9e257a7bc9441a28d0cdcd41a1faa3f5e7d0a1001e015c67df60af2868870f31"
     },
     {
       "path": "src-tauri/src/native_generation/legacy_instruct_transport.rs",
@@ -16161,14 +16161,20 @@
     {
       "path": "src-tauri/src/native_generation/owner_tests.rs",
       "mode": "100644",
-      "bytes": 573227,
-      "sha256": "d1cfbbb36280c296d04305e688eb48c723769bad6c24608ab67df592522f92a9"
+      "bytes": 573277,
+      "sha256": "77852fb81fe87e1781e45d7517ce6462c33f4639cce5dd8d6d970e8e23ddf4ae"
     },
     {
       "path": "src-tauri/src/native_generation/page_model.rs",
       "mode": "100644",
       "bytes": 10103,
       "sha256": "f35b661df231d7ffbc17ab69470b01a3d091b84a9ac244c7f109a026a5343d09"
+    },
+    {
+      "path": "src-tauri/src/native_generation/paged_sends_tests.rs",
+      "mode": "100644",
+      "bytes": 86859,
+      "sha256": "0652772d16188e996ba821a24de9a07217f49c17b6a27f0c815957e4733c5c7f"
     },
     {
       "path": "src-tauri/src/native_generation/paid_memory.rs",
@@ -16323,8 +16329,8 @@
     {
       "path": "src-tauri/src/native_generation/reply_edits_tests.rs",
       "mode": "100644",
-      "bytes": 71402,
-      "sha256": "e968c5550f61f507a34abf458eba394b741c64536a599398ecab8783ff6831dd"
+      "bytes": 71446,
+      "sha256": "b9cb8dbaf9e7393deda94071a3d2f5118b58ad89326a6f0498b0538c2bba67b6"
     },
     {
       "path": "src-tauri/src/native_generation/reply_scripts_tests.rs",
@@ -16761,8 +16767,8 @@
     {
       "path": "src-tauri/src/native_script/input_tests.rs",
       "mode": "100644",
-      "bytes": 73616,
-      "sha256": "c5bb872b62fb24fc7dfadcd306feee37ae8468c3db3df28b352e104ad0a50a12"
+      "bytes": 71132,
+      "sha256": "577b28ec81cd3f049f2af45eed22fc27264790421b548242e471fdc11879da1e"
     },
     {
       "path": "src-tauri/src/native_script/lua_display.rs",
