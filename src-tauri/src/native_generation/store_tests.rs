@@ -3734,14 +3734,12 @@ fn a_reroll_starts_after_nothing_but_the_messages_of_its_own_trigger() {
         }
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        let mut base = stored_rows(&store);
-        let base_count = base.len();
+        let base = stored_rows(&store);
         let own = |id: &str| json!({"role":"user","chatId":id,"data":"Added by the trigger."});
-        if !adds { base.truncate(1); }
         let mut rows = base.clone();
         let mut origins: Vec<_> = (0..base.len()).map(Some).collect();
         if adds { rows.extend([own("own-1"), own("own-2")]); origins.extend([None, None]); } else { rows[0]["data"] = json!("Edited."); }
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base, rows, origins, before: None, anchors: Vec::new() }] }),
+        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&base, rows, &origins, 0),
             selected_preset_id: Some("preset-a".into()), ..Default::default() };
         store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
         store.generation_send_memory(&owner, &lifecycle, None).unwrap();
@@ -3849,7 +3847,7 @@ fn a_reroll_that_goes_on_from_an_edited_reply_never_takes_the_edit_for_its_own()
         let mut rows = base.clone();
         rows[1]["data"] = json!(format!("{} Rewritten.", tail["data"].as_str().unwrap()));
         let text = rows[1]["data"].as_str().unwrap().to_owned();
-        let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 2, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base, rows, origins: vec![Some(0), Some(1)], before: None, anchors: Vec::new() }] }),
+        let plan = PreparedVariablePlan { messages: PreparedMessages::between(&base, rows, &[Some(0), Some(1)], 0),
             ..Default::default() };
         assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
         assert_eq!(recorded(&store, "rewritten")["data"], text);
@@ -3891,7 +3889,7 @@ fn a_reply_never_replaces_an_edit_of_the_text_it_goes_on_from() {
             let history = stored_rows(&store);
             let mut rows = history.clone();
             rows[2]["data"] = json!("Rewritten.");
-            let plan = PreparedVariablePlan { messages: Some(PreparedMessages { base_count: 3, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history, rows, origins: (0..3).map(Some).collect(), before: None, anchors: Vec::new() }] }),
+            let plan = PreparedVariablePlan { messages: PreparedMessages::between(&history, rows, &[Some(0), Some(1), Some(2)], 0),
                 ..Default::default() };
             assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
         }
@@ -4209,7 +4207,7 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
 
     rows[0]["data"] = json!("Edited by the output trigger.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 1, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None, anchors: Vec::new() }] }),
+        messages: PreparedMessages::between(&history, rows.clone(), &[Some(0)], 0),
         original: [("$mood".into(), Some(json!("old")))].into(),
         assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
     };
@@ -4342,7 +4340,7 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
             let history = rows.clone();
             rows[0]["data"] = json!("Edited history");
             let plan = PreparedVariablePlan {
-                messages: Some(PreparedMessages { base_count: 1, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0)], before: None, anchors: Vec::new() }] }),
+                messages: PreparedMessages::between(&history, rows.clone(), &[Some(0)], 0),
                 original: [("$mood".into(), Some(json!("old")))].into(),
                 assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
             };
@@ -5733,7 +5731,7 @@ fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
     rows[0]["data"] = json!("Edited question.");
     rows[1]["data"] = json!("Original. Edited.");
     let plan = PreparedVariablePlan {
-        messages: Some(PreparedMessages { base_count: 2, ranges: vec![crate::native_generation::preparation_effects::PreparedRange { start: 0, base: history.clone(), rows: rows.clone(), origins: vec![Some(0), Some(1)], before: None, anchors: Vec::new() }] }), ..Default::default()
+        messages: PreparedMessages::between(&history, rows.clone(), &[Some(0), Some(1)], 0), ..Default::default()
     };
     store.generation_output_commit_with_variants(&owner, &checkpoint(2, "Original. Edited."), &plan, &info,
         CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();

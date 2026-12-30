@@ -55,12 +55,9 @@ impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
         let history = &mut snapshot.history;
         // The captured view already includes edits across page boundaries, with their original stored fields.
         if let Some(edit) = plan.messages.filter(|_| self.history.is_none()) {
-            let gap = || owner::EditFailure::Trigger(risunest_ir::stage::StageError::Invalid("history-gap".into())).diagnostic();
-            for change in edit.ranges.into_iter().rev() {
-                let start = change.start.checked_sub(history.offset()).ok_or_else(gap)?;
-                let end = start.checked_add(change.base.len()).filter(|end| *end <= history.messages.len()).ok_or_else(gap)?;
-                history.messages.splice(start..end, change.rows);
-            }
+            let offset = history.offset();
+            edit.apply(&mut history.messages, offset).ok_or_else(||
+                owner::EditFailure::Trigger(risunest_ir::stage::StageError::Invalid("history-gap".into())).diagnostic())?;
         }
         if let Some(note) = plan.note { history.conversation["note"] = note.value; }
         for record in plan.records {

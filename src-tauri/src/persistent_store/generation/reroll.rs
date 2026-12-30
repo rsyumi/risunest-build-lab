@@ -10,9 +10,9 @@ struct Segment {
 }
 
 pub(super) fn output_position(db: &Connection, target: &Target, id: &str) -> StoreResult<Option<i64>> {
-    let (first, last): (Option<i64>, Option<i64>) = db.query_row(
+    let (first, last): (Option<i64>, Option<i64>) = db.prepare_cached(
         "SELECT MIN(message_index), MAX(message_index) FROM messages
-         WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_id=?4",
+         WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_id=?4")?.query_row(
         params![target.library_identity, target.character_id, target.conversation_id, id],
         |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(if first == last { first } else { None })

@@ -31,7 +31,7 @@ pub(crate) use lua_history::LuaHistorySource;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
-pub(crate) use partial_rows::{is_partial, move_partial_row, restored_rows};
+pub(crate) use partial_rows::{is_partial, move_partial_row, remove_field, restored_rows};
 #[cfg(test)]
 pub(crate) use partial_rows::test_rows;
 mod request_patch;
@@ -443,7 +443,7 @@ fn variable_mutation(db: &Connection, history: &StoredHistory, root: Option<&Val
         if let Some(mutation) = record_mutation(write, &record.target.character_id, &record.target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
-        let Some(messages) = merge::message_edits(db, record, plan, edits, count)? else { return Ok(EffectPlan::Stale) };
+        let Some(messages) = merge::message_edits(db, record, edits, count)? else { return Ok(EffectPlan::Stale) };
         // Every edited message is gone.
         if !messages.ranges.is_empty() { return Ok(EffectPlan::Edits { units: mutations, messages }); }
     }
