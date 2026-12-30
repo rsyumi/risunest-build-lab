@@ -101,7 +101,7 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
     let mut run = || -> Result<super::triggers::OutputNeeds, StageError> {
         // processScriptFull returns early only if the list is empty before filtering by mode.
         evaluation.dynamic_assets = truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
-            && (!array(&chara["additionalAssets"]).is_empty() || snapshot.assets.has_entries(&chara["additionalAssets"]))
+            && !array(&chara["additionalAssets"]).is_empty()
             && super::scripts::has_scripts(snapshot, db, &evaluation.modules, budget)?;
         let needs = if !matches!(scope, OutputScope::EditOnly) && (evaluation.output_modules() || super::triggers::has_card_output(chara)) {
             super::triggers::BufferedOutput::admit_selected(evaluation, snapshot, db, evaluation.output_lua(chara), budget)?

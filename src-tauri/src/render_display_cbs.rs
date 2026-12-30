@@ -162,7 +162,6 @@ pub(crate) fn read_display_window(store: &PersistentStore, target: &DisplayTarge
     let total = fields.total;
     if expected_total.is_some_and(|expected| expected != total) { return Err(DisplayReadError::Missing("length")); }
     let input = PromptInput {
-        assets: Default::default(),
         root: record(&fields.root, budget)?,
         preset: fields.preset.as_ref().map(|preset| record(preset, budget)).transpose()?,
         character: record(&fields.character, budget)?,
