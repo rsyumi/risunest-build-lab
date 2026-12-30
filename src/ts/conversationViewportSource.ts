@@ -57,6 +57,12 @@ export type ConversationViewportPinReason =
     | 'playing-media'
     | 'streaming'
 
+/** The only change to this history was one saved row at its end. */
+export interface ConversationRowAppend {
+    readonly index: number
+    readonly message: Message
+}
+
 /** Stored rows a commit replaced one for one, from `start`. */
 export interface ConversationRowsRewrite {
     start: number
@@ -643,7 +649,8 @@ implements ConversationViewportSource {
         this.positionProofs = next
     }
 
-    installProjection(revision: DataRevision, storedCount: number, structureChanged: boolean, rewritten: readonly ConversationRowsRewrite[] = []): void {
+    installProjection(revision: DataRevision, storedCount: number, structureChanged: boolean, rewritten: readonly ConversationRowsRewrite[] = [],
+        appended?: ConversationRowAppend): void {
         this.assertUsable()
         this.validateRevision(revision)
         this.validateMessageCount(storedCount)
@@ -661,7 +668,15 @@ implements ConversationViewportSource {
         if (!structureChanged && previousCount === this.totalMessages && previousStoredCount === storedCount && !rewritten.length) return
         this.latestPair = null
         if (structureChanged) {
+            // Refresh every parser as for a full rebase, but keep the same committed bodies available to the first render.
+            const keep = appended && appended.index === previousCount && previousStoredCount === previousCount &&
+                storedCount === previousCount + 1 && storedCount === this.totalMessages ? this.captureResidentRows() : undefined
             this.resetPositions()
+            if (keep && appended) {
+                for (const row of keep) this.cacheRow(row.absoluteIndex, row.message)
+                this.cacheRow(appended.index, appended.message)
+                this.evictUnpinnedRows()
+            }
             this.invalidatePositionProofs(0)
             this.recordHistoryChange(0, Math.max(previousCount, this.totalMessages), previousCount !== this.totalMessages)
         } else for (const { start, messages } of rewritten) {
