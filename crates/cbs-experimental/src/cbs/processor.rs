@@ -8,6 +8,7 @@
 use super::{host, units, Units};
 use rcbs::{JsStr, JsString};
 use risunest_ir::clock::{Clock, LocalDate, System};
+use risunest_ir::history::HistoryRef;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget as StageBudget, Text, Value};
@@ -259,6 +260,8 @@ pub struct Chat {
     /// `message`, each row an object in its stored property order. A row that is not an object reads as one without
     /// fields, and its `role` and `data` read as text where a registration reads them as text.
     pub messages: Vec<Value>,
+    /// The logical message list, including any edits captured before this processor was created.
+    pub history_source: Option<HistoryRef>,
     /// `localLore ?? []`.
     pub local_lore: AssetEntries,
     /// `getHistoryWindowStart(chat)`: the absolute index of `messages[0]`; None for a chat without a window.
@@ -327,10 +330,14 @@ impl<R: Rng + Send> Processor<R> {
     }
     /// The [`CallArgs`] of every following call.
     pub fn set_call(&mut self, call: CallArgs) { host::set_call(&mut self.host, call); }
+
+    pub fn history_source(&self, budget: &StageBudget) -> Result<Option<HistoryRef>, StageError> {
+        self.host.logical.as_ref().map(|history| history.as_source(budget)).transpose()
+    }
 }
 
 // The engine's reason as a stage error: limits and cancellation keep their meaning, every other reason is a decline.
-fn stage_error(reason: String) -> StageError {
+pub(super) fn stage_error(reason: String) -> StageError {
     match reason.as_str() {
         "cancelled" => StageError::Cancelled,
         "budget" => StageError::Limit(Cow::Borrowed("work")),
@@ -440,7 +447,7 @@ impl<R: Rng + Send> Processor<R> {
             }
         };
         let mode = host::Mode { visualize: context.visualize, tokenize_accurate: self.tokenize_accurate };
-        let output = host::render(&mut self.host, source, mode, &mut self.rng, scope, budget).map_err(stage_error).and_then(|output| {
+        let output = host::render(&mut self.host, source, mode, &mut self.rng, scope, budget).and_then(|output| {
             let text = rendered_text(&output, budget)?;
             let mut effects = Vec::new();
             for (name, value) in host::writes(&self.host) {
@@ -477,7 +484,7 @@ impl<R: Rng + Send> Calculator for Processor<R> {
         let mode = host::Mode { visualize: false, tokenize_accurate: false };
         let output = host::render(&mut self.host, JsStr::from_str("{{? {{user}}}}"), mode, &mut self.rng, None, budget);
         self.host.user = user;
-        let output = output.map_err(stage_error)?;
+        let output = output?;
         Ok(if output.as_bytes().starts_with(b"{{? ") { None } else { Some(rendered_text(&output, budget)?) })
     }
 }
@@ -526,6 +533,11 @@ impl<R: Rng + Send> TextProcessor for Processor<R> {
                 .iter().any(|name| field.equals_ascii(name)) => Ok(()),
             Effect::Message(edit) => {
                 host::apply_message(&mut self.host, edit, budget)
+            }
+            Effect::ObservedHistory { source } => {
+                budget.check()?;
+                self.host.logical = Some(Arc::new(risunest_records::history::History::new(source.clone())));
+                Ok(())
             }
             Effect::CharacterValue { field, value } if field.equals_ascii(b"desc") || field.equals_ascii(b"globalLore") => {
                 host::apply_character_value(&mut self.host, field.equals_ascii(b"desc"), value, budget)
@@ -928,7 +940,7 @@ mod tests {
         let expected = field(&expected, "cases", &b).stored_list();
         assert_eq!(cases.len(), expected.len());
         assert!(!cases.is_empty());
-        for (case, recorded) in cases.iter().zip(expected) {
+        for ((case, recorded), paged) in cases.iter().zip(expected).flat_map(|pair| [(pair, false), (pair, true)]) {
             let id = text(field(case, "id", &b));
             assert_eq!(id, text(field(recorded, "id", &b)));
             let mut source = history_snapshot(&b);
@@ -937,9 +949,14 @@ mod tests {
             character.id = text_units(&text(field(case, "characterId", &b)));
             character.first_message = Some(text_units(&text(field(case, "greeting", &b))));
             character.chat.id = Some(text_units(&text(field(case, "chatId", &b))));
-            character.chat.messages = field(case, "messages", &b).stored_list().iter()
-                .map(|row| risunest_records::root::copy(row, &b).unwrap()).collect();
-            character.chat.window_start = Some(number(field(case, "historyStart", &b)) as usize);
+            let start = number(field(case, "historyStart", &b)) as usize;
+            let messages = field(case, "messages", &b);
+            if paged {
+                character.chat.history_source = Some(risunest_records::history::stored(risunest_records::root::copy(messages, &b).unwrap(), start));
+            } else {
+                character.chat.messages = messages.stored_list().iter().map(|row| risunest_records::root::copy(row, &b).unwrap()).collect();
+                character.chat.window_start = Some(start);
+            }
 
             let mut p = Processor::new(source, Tape::new(Vec::new()));
             let context = TextContext { chat_index: number(field(case, "chatIndex", &b)) as i64, ..TextContext::default() };
@@ -965,8 +982,70 @@ mod tests {
             }
             let expected: Vec<_> = field(field(recorded, "result", &b), "outputs", &b).stored_list().iter()
                 .map(|value| text(value).as_unicode().unwrap().to_owned()).collect();
-            assert_eq!(outputs, expected, "{}", id.as_unicode().unwrap());
+            assert_eq!(outputs, expected, "{} paged={paged}", id.as_unicode().unwrap());
         }
+    }
+
+    #[test]
+    fn logical_history_follows_edits_without_losing_the_original_fields_or_updating_other_processors() {
+        let (b, _) = budget(limits());
+        let mut source = history_snapshot(&b);
+        let Source::Database(db) = &mut source.source;
+        let chat = &mut db.character.as_mut().unwrap().chat;
+        let rows = risunest_ir::parse_json(r#"[{"role":"user","data":"before","extra":7,"time":1},{"role":"char","data":"later"}]"#, &b).unwrap();
+        chat.history_source = Some(risunest_records::history::stored(rows, 0));
+        let mut p = Processor::new(source, Tape::new(Vec::new()));
+        let mut frozen = p.clone();
+        let data = Value::Text(Text::from_str("after", &b).unwrap());
+        p.apply(&Effect::Message(MessageEdit::SetData { index: 0.0, data }), &b).unwrap();
+        let context = TextContext { chat_index: 1, ..TextContext::default() };
+        let text = "{{previous_user_chat}}|{{role}}|{{previous_chat_log::0}}|{{message_unixtime_array}}";
+        assert_eq!(process(&mut frozen, text, &context, &b).unwrap(), r#"before|char|before|["1","0"]"#);
+        let source = p.history_source(&b).unwrap().unwrap();
+        frozen.apply(&Effect::ObservedHistory { source }, &b).unwrap();
+        assert_eq!(process(&mut frozen, text, &context, &b).unwrap(), r#"after|char|after|["1","0"]"#);
+        let list = process(&mut frozen, "{{userhistory}}", &context, &b).unwrap();
+        let rows = risunest_ir::parse_json(&list, &b).unwrap();
+        assert_eq!(rows.array().unwrap()[0].to_text(&b).unwrap().as_unicode(), Some(r#"{"role":"user","data":"after","extra":7,"time":1}"#));
+    }
+
+    #[test]
+    fn logical_history_can_search_roles_and_times_past_a_body_that_will_not_fit() {
+        let (setup, _) = budget(limits());
+        let (b, _) = budget(Limits { max_text_units: 128, ..limits() });
+        let rows = risunest_ir::parse_json(&format!(r#"[{{"role":"user","data":"older","time":1000}},
+            {{"role":"char","data":"{}","time":2000}},{{"role":"user","data":"now","time":4000}}]"#, "x".repeat(256)), &setup).unwrap();
+        let mut p = Processor::new(history_snapshot(&setup), Tape::new(Vec::new()));
+        let source = risunest_records::history::stored(rows, 0);
+        p.apply(&Effect::ObservedHistory { source }, &b).unwrap();
+        let context = TextContext { chat_index: 2, ..TextContext::default() };
+        let input = "{{previoususerchat}}|{{messageidleduration}}|{{messageunixtimearray}}";
+        let expected = process(&mut p, input, &context, &setup).unwrap();
+        assert!(expected.starts_with("older|"));
+        assert_eq!(process(&mut p, input, &context, &b).unwrap(), expected);
+        assert_eq!(process(&mut p, "{{history::role}}", &context, &b), Err(StageError::Limit("text-units".into())));
+    }
+
+    #[test]
+    fn logical_history_propagates_read_failure_instead_of_returning_a_missing_value() {
+        #[derive(Debug)]
+        struct FailedRead;
+        impl risunest_ir::history::HistorySource for FailedRead {
+            fn len(&self) -> usize { 1 }
+            fn read(&self, _: usize, _: risunest_ir::history::Projection, _: &StageBudget) -> Result<Value, StageError> {
+                Err(StageError::Host(units("read failed")))
+            }
+        }
+        let (b, _) = budget(limits());
+        let mut p = Processor::new(history_snapshot(&b), Tape::new(vec![0.25]));
+        p.apply(&Effect::ObservedHistory { source: Arc::new(FailedRead) }, &b).unwrap();
+        let context = TextContext { run_var: true, chat_index: 1, ..TextContext::default() };
+        assert_eq!(process(&mut p, "{{previous_chat_log::1}}", &context, &b).unwrap(), "Out of range");
+        for input in ["{{setvar::x::y}}{{random::a::b}}{{previous_chat_log::0}}", "{{previoususerchat}}", "{{history::role}}"] {
+            assert_eq!(process(&mut p, input, &context, &b), Err(StageError::Host(units("read failed"))));
+        }
+        assert_eq!(process(&mut p, "{{getvar::x}}", &context, &b).unwrap(), "null");
+        assert_eq!(p.draws(), 1);
     }
 
     #[test]

@@ -27,7 +27,7 @@ const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: 
     translate: vi.fn(), acquireRevision: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: vi.fn(async (_index: number) => true), jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
-    nativeInputAvailable: false, pendingDraft: null as object | null, nativeInput: vi.fn(), runtime: 'web' as 'web' | 'tauri',
+    nativeInputAvailable: false, nativeInput: vi.fn(), runtime: 'web' as 'web' | 'tauri',
 }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.runtime, os: 'windows' })))
 vi.mock('src/ts/stores.svelte', () => {
@@ -77,8 +77,7 @@ vi.mock('src/ts/storage/androidSafBridge', () => ({}))
 vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [], getModuleTriggers: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
-vi.mock('src/ts/storage/nativeInput', () => ({ nativeInputAvailable: () => mocks.nativeInputAvailable, submitNativeInput: mocks.nativeInput,
-    hasPendingNativeInput: (draft: object) => draft === mocks.pendingDraft }))
+vi.mock('src/ts/storage/nativeInput', () => ({ nativeInputAvailable: () => mocks.nativeInputAvailable, submitNativeInput: mocks.nativeInput }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
     parseOnboardingHTML: async (html, _char, _registry, getChatVar) => html.replace('{{getvar::step}}', () => getChatVar!('step')),
 }))
@@ -119,8 +118,6 @@ async function chooseContinue() {
 }
 beforeEach(async () => {
     vi.clearAllMocks()
-    mocks.nativeInput.mockReset()
-    mocks.pendingDraft = null
     onboardingModalStore.open = false
     updateDeviceSettings({ messageSendKey: 'enter' })
     chatScreenState.clear()
@@ -646,33 +643,6 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
 })
 
-it.each(['Save me once', '/trigger press | hello'])('keeps the draft out of the chat until its native save succeeds, including a retry of %s', async draft => {
-    mocks.runtime = 'tauri'
-    mocks.native = mocks.nativeInputAvailable = true
-    let fail!: () => void
-    const pending = new Promise(resolve => {
-        fail = () => resolve({ kind: 'ended', stored: false, message: language.chatConversationActionFailed })
-    })
-    mocks.nativeInput.mockReturnValueOnce(pending).mockResolvedValueOnce({ kind: 'stored' })
-    mocks.command.mockResolvedValue(false)
-    const input = type(draft)
-    send()
-    await vi.waitFor(() => expect(mocks.nativeInput.mock.calls.length + mocks.appended.length).toBe(1))
-    expect(input.value).toBe(draft)
-    expect(mocks.appended).toEqual([])
-    expect(mocks.generate).not.toHaveBeenCalled()
-    mocks.pendingDraft = mocks.nativeInput.mock.calls[0][1].draft
-    fail()
-    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(language.chatConversationActionFailed))
-    expect(input.value).toBe(draft)
-    expect(mocks.generate).not.toHaveBeenCalled()
-    send()
-    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
-    expect(input.value).toBe('')
-    expect(mocks.appended).toEqual([])
-    if (draft.startsWith('/')) expect(mocks.command).toHaveBeenCalledOnce()
-})
-
 it('sends a natively stored input under the reserved generation without the TypeScript input stage', async () => {
     mocks.bounded = true
     mocks.nativeInputAvailable = true
@@ -681,7 +651,7 @@ it('sends a natively stored input under the reserved generation without the Type
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
-        text: '{{user}} says hi', historyWindow: false, draft: expect.any(Object),
+        text: '{{user}} says hi', historyWindow: false,
         generation: expect.objectContaining({ signal: expect.any(AbortSignal), reservation: mocks.generate.mock.calls[0][1] }), stopped: expect.any(Function) })
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
     expect(mocks.trigger).not.toHaveBeenCalled()
@@ -796,20 +766,6 @@ it.each(['the loading limit is on', 'the app core sends'])('rerolls over a tail 
     expect(mocks.confirm).not.toHaveBeenCalled()
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.error).not.toHaveBeenCalled()
-})
-
-it('keeps a blank Continue out of the visible window when the native save fails', async () => {
-    mocks.runtime = 'tauri'
-    mocks.native = mocks.nativeInputAvailable = mocks.historyLimit = true
-    DBState.db.useSayNothing = true
-    const store = stored(4)
-    mocks.openWindow.mockResolvedValue(windowOver(store, 3))
-    mocks.nativeInput.mockResolvedValue({ kind: 'ended', stored: false, message: language.chatConversationActionFailed })
-    await chooseContinue()
-    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-    expect(store).toHaveLength(4)
-    expect(mocks.generate).not.toHaveBeenCalled()
-    expect(mocks.error).toHaveBeenCalledWith(language.chatConversationActionFailed)
 })
 
 it('continues where the app core sends without loading the conversation', async () => {

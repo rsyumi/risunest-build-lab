@@ -330,6 +330,39 @@ pub fn preview_repeat_back_row(conversation: &Value, character: &Value, continui
     previous_source(conversation, character, rows, &role, budget)
 }
 
+/// A missing target denotes the virtual character slot of an ordinary stream. Positions are relative to the visible floor.
+pub fn history_repeat_back(conversation: &Value, character: &Value, history: &dyn risunest_ir::history::HistorySource,
+    target: Option<i64>, budget: &Budget) -> Result<(Option<usize>, HostReply), StageError> {
+    use risunest_ir::history::Projection;
+    let missing = || Ok((None, HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }));
+    let role = |at| -> Result<Option<Value>, StageError> {
+        let value = history.read(at, Projection::Field("role"), budget)?;
+        if matches!(value, Value::Undefined) && !history.is_record(at, budget)?
+            && nullish(Some(&history.read(at, Projection::Prompt, budget)?)) {
+            return Ok(None);
+        }
+        Ok(Some(value))
+    };
+    let (end, target_role) = match target {
+        None => (history.len(), Value::Text(Text::from_str("char", budget)?)),
+        Some(index) if index <= 0 => return Ok((None, greeting_source(conversation, character, budget)?)),
+        Some(index) => {
+            let Some(at) = history.floor().checked_add(index as usize).filter(|&at| at < history.len()) else { return missing() };
+            let Some(target_role) = role(at)? else { return missing() };
+            (at, target_role)
+        }
+    };
+    for at in (history.floor()..end).rev() {
+        budget.work(1)?;
+        let Some(current) = role(at)? else { return missing() };
+        if strict_equals(&current, &target_role) {
+            let data = history.read(at, Projection::Field("data"), budget)?;
+            return Ok((Some(at - history.floor()), repeat_back_text(Some(&data), budget)?));
+        }
+    }
+    Ok((None, greeting_source(conversation, character, budget)?))
+}
+
 /// The selected greeting belongs to the original conversation even when a start trigger has replaced its rows.
 pub(crate) fn repeat_back_source(conversation: &Value, character: &Value, adopted: Option<&Value>, chat_index: i64, budget: &Budget)
     -> Result<(Option<usize>, HostReply), StageError> {
