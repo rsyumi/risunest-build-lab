@@ -19719,8 +19719,8 @@
     {
       "path": "src/lib/ChatScreens/Chats.svelte",
       "mode": "100644",
-      "bytes": 221149,
-      "sha256": "1b7059457454225ab3092360025b36c12d7f6155639d23ac2317a8de126ade66"
+      "bytes": 221893,
+      "sha256": "2782b6e49fa3780ec3e6cea69036352032c32faaee128e6768b10d1b34bab1cb"
     },
     {
       "path": "src/lib/ChatScreens/Chats.test.ts",
@@ -22743,8 +22743,8 @@
     {
       "path": "src/styles.css",
       "mode": "100644",
-      "bytes": 72531,
-      "sha256": "089e5edcf6fdada0d077488d8f317a95b0f667008e0dd907dac5adf720c6680f"
+      "bytes": 72893,
+      "sha256": "6e9be55164e51943d5349b323ea7691c12016d96e4f32f28456c6f17e543c42a"
     },
     {
       "path": "src/ts/3d/threeload.ts",
@@ -23055,8 +23055,8 @@
     {
       "path": "src/ts/chatContentVisibility.ts",
       "mode": "100644",
-      "bytes": 1263,
-      "sha256": "865d269ca0c1e77d8c31f0d3fef5902164649769559485b0a3369bba0944de72"
+      "bytes": 3894,
+      "sha256": "a511b6f5d45797be007994e93194098a3216f1fcf528f38bfbdb60767d816c74"
     },
     {
       "path": "src/ts/chatDisplayRefresh.ts",
@@ -32481,8 +32481,8 @@
     {
       "path": "tests/browser/ChatPlaceRow.svelte",
       "mode": "100644",
-      "bytes": 980,
-      "sha256": "726f9946c352cb78ad25be58cf4ea8dcf52b5836f404d2214537b10145c80684"
+      "bytes": 1060,
+      "sha256": "35e2e22e532fc8e48c02dd3916243c17d0dde87ed085af1e270261cb7a86bd48"
     },
     {
       "path": "tests/browser/DragDrop.svelte",
@@ -32601,8 +32601,8 @@
     {
       "path": "tests/browser/chatPlace.browser.spec.ts",
       "mode": "100644",
-      "bytes": 21877,
-      "sha256": "3122c9d013ac0607eef281ae1fb7989f17b614304bfdc06c33ba091f1c1ca853"
+      "bytes": 26532,
+      "sha256": "a770975ad039e485a774bea3e51ae9e0b7ca3d8f0490f92e4f75cdac0bd47dc1"
     },
     {
       "path": "tests/browser/chatPlace.html",
@@ -32619,14 +32619,14 @@
     {
       "path": "tests/browser/chatPlaceMain.ts",
       "mode": "100644",
-      "bytes": 6478,
-      "sha256": "88a60ad796ed7885296ea86a322cb040ca85685387523e77f38e1cf8f3e6957a"
+      "bytes": 6489,
+      "sha256": "e70862815dbc7ac420e63a2c4fe82e3f1504b00c3f90d991e020db287ded7d03"
     },
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
       "mode": "100644",
-      "bytes": 15285,
-      "sha256": "7be4893d7846f66fc32ea581ca89acedcd541d3d632c9a58701ff4e24b2ecf61"
+      "bytes": 18679,
+      "sha256": "21f2261f80b4667e83f31486fd95003387ab55da35369eee4d8f9a791d8fbb45"
     },
     {
       "path": "tests/browser/chatRendering.html",
@@ -32637,8 +32637,8 @@
     {
       "path": "tests/browser/chatRenderingMain.ts",
       "mode": "100644",
-      "bytes": 652,
-      "sha256": "d88850f4239b9ce191c624e0e27ef1821647ec73dfa5d412893305d7d123d12b"
+      "bytes": 744,
+      "sha256": "8b2d0166e056eff059e0236be0193bf145fd6e5b792032815c160553fb7ea353"
     },
     {
       "path": "tests/browser/dragDrop.browser.spec.ts",

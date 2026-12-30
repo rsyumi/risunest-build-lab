@@ -77,7 +77,7 @@
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
     import { ChatParserHistoryProjectionStaleError } from 'src/ts/chatParserHistoryProjection'
-    import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
+    import { finishContentMeasurement, hasSkippedAutoContent, measureAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
         messages,
@@ -2390,7 +2390,7 @@
         if (!mountInstances.has(key)) {
             const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
             element.dataset.chatHeightPending = 'true'
-            // Lays out content-visibility: auto content until the settled row is measured.
+            element.setAttribute('aria-hidden', 'true')
             element.dataset.chatMeasuringContent = 'true'
             element.style.minHeight = `${height}px`
             element.style.flexBasis = `${height}px`
@@ -2401,7 +2401,11 @@
         element.style.removeProperty('min-height')
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
-        delete element.dataset.chatHeightPending
+        if (element.dataset.chatHeightPending) {
+            delete element.dataset.chatHeightPending
+            element.removeAttribute('aria-hidden')
+            element.removeAttribute('inert')
+        }
         if (liveCover?.stored === element) releaseLiveRow(place)
         if (element.dataset.chatMeasuringContent) {
             // Report the settled size even when it equals the reservation.
@@ -2455,10 +2459,12 @@
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
         leaveEndWhenMoved()
-        // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
+        // A redraw at or below the reader can already have moved the text. A redraw above
+        // cannot, and must not undo a height change that left the reader at the end.
         const staysAtEnd = goesAlong()
+        const aboveReader = viewportAnchor && elements.every(row => Number(row.dataset.chatViewportIndex) < viewportAnchor!.indexHint)
         const anchor = initialLatestFollow || currentPendingJump() || staysAtEnd ? null
-            : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
+            : (isReserved || aboveReader) && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = placedRect(element)
@@ -2466,6 +2472,8 @@
         })
         beginViewportLayoutChange()
         for (const element of elements) clearQueuedRowHeight(element, anchor)
+        // A redraw during a width change can replace the boxes marked for measurement.
+        measureAutoContent(elements.filter(row => row.dataset.chatMeasuringContent === 'true'))
         if (staysAtEnd) stayAtReplyEnd()
         else {
             correctDomAnchor(anchor)
@@ -2665,8 +2673,11 @@
         if (destroyed || activeRowPreparations.get(key) !== token) return
         const element = mountedElements.get(key)
         if (element?.dataset.chatMountPending === 'true') {
-            if (shouldHoldRowRelease(element)) heldRowReleases.add(key)
-            else releaseRowReservations([element])
+            if (shouldHoldRowRelease(element)) {
+                // A held row can survive a Tab press. Even an overflow box can receive focus.
+                element.inert = true
+                heldRowReleases.add(key)
+            } else releaseRowReservations([element])
         }
         if (element && !element.dataset.chatConversationStartSignature) {
             if (rowsStartedAt !== null) {
@@ -3765,6 +3776,7 @@
                         resizeObserver?.unobserve(row)
                         resizeObserver?.observe(row, { box: 'border-box' })
                     }
+                    measureAutoContent(remeasuredRows)
                 }
                 containerWidth = width
                 containerHeight = height
@@ -3789,7 +3801,7 @@
             // measurement ends, since the browser skips far content again as soon as it does.
             const skipped = !unchanged && hasSkippedAutoContent(element)
             if (measuringContent && element.dataset.chatMountPending !== 'true')
-                delete element.dataset.chatMeasuringContent
+                finishContentMeasurement(element)
             if (unchanged || skipped) continue
             const previousHeight = measuredHeights.get(key)
             changedHeights += Math.abs(height - (previousHeight ?? measuredHeightIndices.get(index) ?? ESTIMATED_MESSAGE_HEIGHT))
