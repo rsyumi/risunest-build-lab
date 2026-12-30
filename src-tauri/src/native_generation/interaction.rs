@@ -1616,13 +1616,15 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 #[allow(clippy::too_many_arguments)]
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, view: ReadView, action: &Action, preset: &str,
     host: HostCapture, max_bytes: usize) -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let records = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
+    let (root, mut assets) = (records.root, records.assets);
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
-    let mut character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
+    let mut character = store.generation_character(&target.character_id, lease, &mut assets)?.ok_or_else(|| error("missing-character"))?;
     let mut metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
         .ok_or_else(|| error("missing-conversation"))?.value;
     root_defaults::load_lorebooks(&mut character, &mut metadata.conversation);
     let mut snapshot = PreparationSnapshot {
+        assets,
         history: StoredHistory { revision: view.revision, character, conversation: metadata.conversation, messages: Vec::new(), window: None, lua_history: None },
         hypa_v3_window: None, root, preset: stored.value, mode: SendMode::Ordinary, streaming: None, defer_streaming_display: None,
         selected_preset_id: Some(preset.to_owned()), host: Some(host), record_units: None,

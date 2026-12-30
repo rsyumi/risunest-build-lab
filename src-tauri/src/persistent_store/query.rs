@@ -930,6 +930,19 @@ pub(super) fn read_character(
     id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<Value>>> {
+    read_character_with(connection, id, target, || {
+        let detail = record_text(connection, &target.generation, character_owner(id))?
+            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
+        Ok(serde_json::from_str(&detail)?)
+    })
+}
+
+pub(super) fn read_character_with(
+    connection: &Connection,
+    id: &str,
+    target: &ReadTarget,
+    decode: impl FnOnce() -> StoreResult<Value>,
+) -> StoreResult<Option<Versioned<Value>>> {
     one_snapshot(connection, || {
         let archived_object: Option<Option<String>> = connection
             .query_row(
@@ -947,12 +960,7 @@ pub(super) fn read_character(
         if archived_object.is_some() {
             return Err(super::archive::archived_error(id));
         }
-        let detail = record_text(connection, &target.generation, character_owner(id))?
-            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
-        Ok(Some(Versioned {
-            revision: target.revision,
-            value: serde_json::from_str(&detail)?,
-        }))
+        Ok(Some(Versioned { revision: target.revision, value: decode()? }))
     })
 }
 
