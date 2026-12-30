@@ -16731,8 +16731,8 @@
     {
       "path": "src-tauri/src/native_script/input_tests.rs",
       "mode": "100644",
-      "bytes": 66144,
-      "sha256": "bc6979ce3f3f73defc03a81def495870bcb1fd1c837e16270e759a202a1454c8"
+      "bytes": 67157,
+      "sha256": "cddab869cbe72f129db400305000669d4bfcddcc5cc88a87043d36b34966e8bb"
     },
     {
       "path": "src-tauri/src/native_script/lua_display.rs",
@@ -19755,8 +19755,8 @@
     {
       "path": "src/lib/ChatScreens/DefaultChatScreen.svelte.test.ts",
       "mode": "100644",
-      "bytes": 78015,
-      "sha256": "91a667f0523ed686402bcac25a07f2fc3818de4c851b725f45c180edf9684277"
+      "bytes": 79152,
+      "sha256": "29898d4afc1a4c00c34abaa6966249f9d1805ec8c92a332f4dcbbb8e7a7555b2"
     },
     {
       "path": "src/lib/ChatScreens/EmotionBox.svelte",
@@ -29889,8 +29889,8 @@
     {
       "path": "src/ts/storage/nativeInput.test.ts",
       "mode": "100644",
-      "bytes": 44172,
-      "sha256": "fdb9591cd0a31abf69d5d5fcab844e41e7ff54073550f4d1e4ca35c41e29b5ed"
+      "bytes": 45539,
+      "sha256": "7cd7886e7c34a97fe07926d812ecdd26b3dc6d7ef454caf4cade0505e0c1df8d"
     },
     {
       "path": "src/ts/storage/nativeInput.ts",

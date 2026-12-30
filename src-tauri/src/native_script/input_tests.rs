@@ -88,8 +88,26 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
     assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     let rows = rows(&store);
     assert_eq!(rows.len(), 4);
+    assert_eq!(serde_json::to_value(&reply).unwrap()["appended"], json!({ "index": 3, "message": rows[3] }));
     assert_eq!(serde_json::to_string(&rows[3]).unwrap(),
         r#"{"role":"user","data":"hi Fixture User","time":1765000000123,"name":null,"chatId":"id-1"}"#);
+}
+
+#[test]
+fn a_plain_append_replays_the_same_row_without_opening_the_history_window() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["chats"][0]["message"][1].as_object_mut().unwrap().remove("chatId");
+    });
+    let mut plain = request(&store, "one line");
+    plain.phase = serde_json::from_value(json!("append")).unwrap();
+    plain.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+    let first = run(&mut store, &plain).unwrap();
+    assert_eq!(run(&mut store, &plain).unwrap(), first);
+    let saved = rows(&store);
+    assert_eq!(saved.len(), 4);
+    assert!(saved[1].get("chatId").is_none());
+    assert_eq!(saved[3], json!({ "role": "user", "data": "one line", "time": NOW as i64, "name": null, "chatId": "id-1" }));
+    assert_eq!(serde_json::to_value(first).unwrap()["appended"], json!({ "index": 3, "message": saved[3] }));
 }
 
 #[test]
