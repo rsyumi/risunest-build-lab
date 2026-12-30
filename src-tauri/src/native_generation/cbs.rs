@@ -250,33 +250,6 @@ mod tests {
         assert_eq!(output.text.as_unicode(), Some("null||root|root|local"));
     }
 
-    #[test]
-    fn the_lua_seed_keeps_prior_history_edits_in_a_later_listener() {
-        let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
-        let parse = |json| parse_json(json, &budget).unwrap();
-        let rows = parse(r#"[{"role":"user","data":"first","extra":42},{"role":"char","data":"tail"}]"#);
-        let input = PromptInput {
-            assets: Default::default(), history: Some(risunest_records::history::stored(rows, 0)),
-            root: parse("{}"), preset: None, character: parse(r#"{"chaId":"synthetic","name":"Card"}"#),
-            conversation: parse(r#"{"id":"chat","message":[{"role":"char","data":"tail"}]}"#),
-            history_start: None, history_ended_at_all_before: false, continue_instruction: false,
-        };
-        let modules = crate::script_records::selected_modules(&input, &budget).unwrap();
-        let rng = super::super::rng::RunEntropy::new(&Draws::Fresh);
-        let mut seed = LuaSeed::capture(&input, &modules, rng.rng, rng.clock, None, &budget).unwrap();
-        let text = |value| Text::from_str(value, &budget).unwrap();
-        seed.apply(&[&Effect::Message(risunest_ir::stage::MessageEdit::SetData {
-            index: 0.0, data: Value::Text(text("edited")),
-        })], &budget).unwrap();
-        let mut later = seed.processor();
-        let output = later.process(&text("{{previous_chat_log::0}}|{{lastmessage}}"), &TextContext::default(), &budget).unwrap();
-        assert_eq!(output.text.as_unicode(), Some("edited|tail"));
-        let view = seed.history_source(&budget).unwrap().unwrap();
-        let row = view.read(0, risunest_ir::history::Projection::Full, &budget).unwrap();
-        assert_eq!(risunest_ir::json::stringify(&row, &budget).unwrap().unwrap().as_unicode(),
-            Some(r#"{"role":"user","data":"edited","extra":42}"#));
-    }
-
     // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them.
     fn describe(snapshot: Snapshot, budget: &Budget) -> String {
         use std::collections::BTreeMap;

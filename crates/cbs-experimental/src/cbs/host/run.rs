@@ -103,11 +103,7 @@ impl Run<'_> {
     fn read(&mut self, at: usize, projection: Projection) -> Option<Value> {
         let history = self.host.logical.as_ref()?;
         if self.failure.is_some() || !(history.floor()..history.len()).contains(&at) { return None; }
-        // A broken page at a valid index is a host failure. A trigger can catch an invalid matcher.
-        self.checked(history.row(at, projection, self.budget).map_err(|error| match error {
-            StageError::Invalid(code) => StageError::Host(code.encode_utf16().collect()),
-            other => other,
-        }))
+        self.checked(history.row(at, projection, self.budget))
     }
 
     fn logical_text(&mut self, key: ListContext, at: usize) -> Option<&JsStr> {
@@ -670,9 +666,8 @@ pub(in crate::cbs) fn render(host: &mut Host, source: &JsStr, mode: Mode, rng: &
     run.note_count();
     let Run { failure, tokens, .. } = run;
     let charged = charge(budget, tokens % CHARGED_TOKENS + 1);
-    // Declined calls must still stop on exhaustion. A failed read keeps its own diagnostic.
-    if matches!(failure, None | Some(StageError::Unsupported(_))) { charged.map_err(stage_error)?; }
     if let Some(error) = failure { return Err(error); }
+    charged.map_err(stage_error)?;
     rendered.map_err(|error| stage_error(match error {
         Error::Throw => "invalid:matcher-result".into(),
         Error::AllocBudget { .. } => "output-limit".into(),
