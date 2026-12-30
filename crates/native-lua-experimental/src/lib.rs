@@ -1,5 +1,7 @@
 //! Isolated Lua 5.4 terminal-interrupt experiment. Production use is not enabled.
 mod conversion;
+mod history;
+pub use history::{HistoryEvent, HistorySink};
 mod scalar;
 mod syntax;
 mod value_input;
@@ -24,6 +26,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum HistoryMode { Raw, Budgeted, Direct }
 
 #[derive(Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
@@ -636,7 +641,7 @@ impl Runtime {
         fence: impl Fn() -> Result<String, String> + 'static,
         callback: impl Fn(PreparedHistory) -> Result<R, String> + 'static,
     ) -> mlua::Result<()> {
-        self.register_history_reader_with_quota(name,reader,fence,callback,|_|Ok(Box::new(())),false)
+        self.register_history_reader_with_quota(name, reader, fence, move |request, _| callback(request).map(Some), |_| Ok(Box::new(())), HistoryMode::Raw)
     }
 
     pub fn register_history_reader_budgeted<R:AsRef<str>+'static>(
@@ -645,16 +650,35 @@ impl Runtime {
         callback:impl Fn(PreparedHistory)->Result<R,String>+'static,
         reserve:impl Fn(usize)->Result<Box<dyn std::any::Any>,String>+'static,
     )->mlua::Result<()> {
-        self.register_history_reader_with_quota(name,reader,fence,callback,reserve,true)
+        self.register_history_reader_with_quota(name, reader, fence, move |request, _| callback(request).map(Some), reserve, HistoryMode::Budgeted)
     }
 
-    fn register_history_reader_with_quota<R:AsRef<str>+'static>(
-        &mut self,name:&str,reader:HistoryReader,
-        fence:impl Fn()->Result<String,String>+'static,
-        callback:impl Fn(PreparedHistory)->Result<R,String>+'static,
-        reserve:impl Fn(usize)->Result<Box<dyn std::any::Any>,String>+'static,
-        terminal_limits:bool,
-    )->mlua::Result<()> {
+    /// The wrapper installs the direct readers only after it has defined the three script-visible helpers.
+    pub fn install_history_views(&mut self) -> mlua::Result<()> {
+        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
+        let install = self.lua.load(include_str!("history.lua")).set_name("history").eval::<mlua::Function>()?;
+        self.lua.globals().raw_set("__installHistory", install)
+    }
+
+    /// Register the public JSON reader and a private reader captured by the trusted wrapper before the script runs.
+    pub fn register_history_views<R: AsRef<str> + 'static>(
+        &mut self, names: (&str, &str), reader: HistoryReader,
+        fence: impl Fn() -> Result<String, String> + Clone + 'static,
+        callback: impl Fn(PreparedHistory, &mut dyn HistorySink) -> Result<Option<R>, String> + Clone + 'static,
+        reserve: impl Fn(usize) -> Result<Box<dyn std::any::Any>, String> + Clone + 'static,
+    ) -> mlua::Result<()> {
+        self.register_history_reader_with_quota(names.0, reader, fence.clone(), callback.clone(), reserve.clone(), HistoryMode::Budgeted)?;
+        self.register_history_reader_with_quota(names.1, reader, fence, callback, reserve, HistoryMode::Direct)
+    }
+
+    fn register_history_reader_with_quota<R: AsRef<str> + 'static>(
+        &mut self, name: &str, reader: HistoryReader,
+        fence: impl Fn() -> Result<String, String> + 'static,
+        callback: impl Fn(PreparedHistory, &mut dyn HistorySink) -> Result<Option<R>, String> + 'static,
+        reserve: impl Fn(usize) -> Result<Box<dyn std::any::Any>, String> + 'static,
+        mode: HistoryMode,
+    ) -> mlua::Result<()> {
+        let terminal_limits = !matches!(mode, HistoryMode::Raw);
         if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
         if name.len() > self.limits.values.utf8_bytes || name.contains('\0') { return Err(mlua::Error::runtime("invalid history host name")); }
         let key_string = self.lua.globals().raw_get::<mlua::Function>("tostring")?;
@@ -679,23 +703,32 @@ impl Runtime {
                     return Err(mlua::Error::runtime("Lua invocation ended"));
                 }
                 conversion.check()?;
-                let text = guarded(lua, &panicked, || callback(prepared));
+                let memory_error = |error| {
+                    if lua.terminal_reason().is_none() && terminal_limits && wasmoon::is_memory_error(&error) {
+                        wasmoon::decline_error(lua, &slot, b"lua-memory")
+                    } else { error }
+                };
+                let direct = matches!(mode, HistoryMode::Direct);
+                let mut tables = history::Tables::new(lua, &conversion, direct);
+                // The projection borrows live rows. A Lua allocation must not run a script finalizer under that borrow.
+                let resume_gc = direct && lua.gc_is_running();
+                if resume_gc { lua.gc_stop(); }
+                let projected = guarded(lua, &panicked, || callback(prepared, &mut tables));
+                if resume_gc { lua.gc_restart(); }
                 conversion.check()?;
+                if let Some(error) = tables.error.take() { return Err(memory_error(error)); }
                 // This label comes only from the trusted host callback, after Lua argument conversion.
-                let text = text.map_err(|error| if terminal_limits && error == "lua-host-limit" {
+                let text = projected.map_err(|error| if terminal_limits && error == "lua-host-limit" {
                     wasmoon::decline_error(lua, &slot, b"lua-host-limit")
                 } else { mlua::Error::runtime(error) })?;
+                let Some(text) = text else { return tables.finish() };
                 if text.as_ref().len() > limits.utf8_bytes {
                     return Err(if terminal_limits { wasmoon::decline_error(lua, &slot, b"lua-host-limit") }
                         else { mlua::Error::runtime("values output byte limit exceeded") });
                 }
-                let value = lua.create_string(text.as_ref().as_bytes()).map_err(|error| {
-                    if lua.terminal_reason().is_none() && terminal_limits && wasmoon::is_memory_error(&error) {
-                        wasmoon::decline_error(lua, &slot, b"lua-memory")
-                    } else { error }
-                })?;
+                let value = lua.create_string(text.as_ref().as_bytes()).map_err(memory_error)?;
                 conversion.check()?;
-                Ok(value)
+                Ok(Value::String(value))
             }))?;
             self.lua.globals().raw_set(name, function)
         })();
