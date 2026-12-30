@@ -161,6 +161,44 @@ fn buffered_output_waits_deliver_each_variable_once_and_hold_message_edits() {
 }
 
 #[test]
+fn buffered_output_follows_repeated_history_changes_without_replaying_held_edits() {
+    let budget = budget();
+    let wait = r#"{"type":"v2Wait","valueType":"value","value":"0","indent":0}"#;
+    let first = r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"observed","indent":0}"#;
+    let cbs = r#"{"type":"v2SetVar","operator":"=","var":"cbs","valueType":"value","value":"{{previous_chat_log::0}}","indent":0}"#;
+    let count = r#"{"type":"v2GetMessageCount","outputVar":"count","indent":0}"#;
+    let script = trigger("output", "t", &[IMPERSONATE, wait, first, wait, cbs, count].join(","));
+    let database = case_database(&character_triggers(&[script]), &budget);
+    let card = character(&database, &budget);
+    let mut input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+    input.history_start = 7;
+    let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(true);
+    let started = run.run(request(TriggerMode::Output, None, None, &budget), &budget).unwrap();
+    assert!(matches!(started, Step::NeedsHost(HostRequest::Wait { .. })));
+    assert!(run.take_effects().is_empty());
+    let held = run.held()[0].copy(&budget).unwrap();
+    let source = risunest_records::history::stored(parse_json(r#"[{"role":"char","data":"fresh"}]"#, &budget).unwrap(), 0);
+    let previous = std::sync::Arc::downgrade(&source);
+    run.observe(&Effect::ObservedHistory { source }, &budget).unwrap();
+    run.observe(&held, &budget).unwrap();
+    let next = run.resume(HostReply::Value(Value::Undefined), &budget).unwrap();
+    assert!(matches!(next, Step::NeedsHost(HostRequest::Wait { .. })));
+    assert!(matches!(run.take_effects().as_slice(), [Effect::ChatVariable { name, value: Value::Text(text) }]
+        if name.equals_ascii(b"observed") && text.equals_ascii(b"fresh")));
+    let source = risunest_records::history::stored(parse_json("[]", &budget).unwrap(), 0);
+    run.observe(&Effect::ObservedHistory { source }, &budget).unwrap();
+    assert!(previous.upgrade().is_none());
+    run.observe(&held, &budget).unwrap();
+    let Step::Done(output) = run.resume(HostReply::Value(Value::Undefined), &budget).unwrap() else { panic!("unexpected host request") };
+    assert!(matches!(output.effects.as_slice(), [
+        Effect::Message(MessageEdit::Append { data: Value::Text(held), .. }),
+        Effect::ChatVariable { name: first, value: Value::Text(cbs) },
+        Effect::ChatVariable { name: second, value: Value::Text(count) },
+    ] if held.equals_ascii(b"hi") && first.equals_ascii(b"cbs") && cbs.equals_ascii(b"hi")
+        && second.equals_ascii(b"count") && count.equals_ascii(b"1")), "{:?}", output.effects);
+}
+
+#[test]
 fn buffered_output_needs_a_page_only_for_enabled_dialogs_and_images() {
     let budget = budget();
     let check = |effects: &str, low_level: bool, decline: Option<&'static str>| {
@@ -614,6 +652,48 @@ fn a_failed_run_keeps_its_variable_and_note_writes_without_its_message_edits() {
     let failed = start(&format!("{SET_A},{IMPERSONATE},{SET_NOTE},{invalid}"), "{}");
     assert!(matches!(failed.result, Err(StageError::Invalid(_))));
     assert_eq!(kinds(&failed), ["variable", "field"]);
+}
+
+#[test]
+fn manual_history_reads_only_needed_fields_and_reports_an_oversized_requested_body() {
+    let records = budget();
+    let rows = parse_json(&format!(r#"[
+        {{"role":"user","data":"first"}},{{"role":"char","data":"{}","chatId":"drop"}},
+        {{"role":"char","data":"also removed","chatId":"drop"}},{{"role":"char","data":"tail"}}
+    ]"#, "x".repeat(8192)), &records).unwrap();
+    let source = risunest_records::history::stored(rows, 0);
+    let manual = |effects: &str| {
+        let mut limits = *records.limits();
+        limits.max_text_units = 4096;
+        let budget = Budget::new(limits, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap();
+        let database = case_database(&character_triggers(&[trigger("manual", "read", effects)]), &budget);
+        let card = character(&database, &budget);
+        let input = TriggerInput::from_records_on_history(&database, card, conversation(card, &budget), None, source.clone(), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
+        run.apply(&Effect::Message(MessageEdit::SetData { index: -1.0, data: Value::Text(Text::from_str("edited", &budget).unwrap()) }), &budget).unwrap();
+        drive(&mut run, request(TriggerMode::Manual, Some("read"), None, &budget), &budget)
+    };
+    let read = r#"{"type":"v2GetMessageAtIndex","index":"1","indexType":"value","outputVar":"at","indent":0}"#;
+    let driven = manual(&format!(r#"{{"type":"v2GetLastUserMessage","outputVar":"user","indent":0}},
+        {{"type":"v2Command","valueType":"value","value":"/cut drop","indent":0}},{read},
+        {{"type":"v2GetMessageAtIndex","index":"-1","indexType":"value","outputVar":"negative","indent":0}}"#));
+    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
+    assert_eq!(writes(&driven), pairs(&[("user", "first"), ("at", "edited"), ("negative", "null")]));
+    assert_eq!(manual(read).result.unwrap_err(), StageError::Limit("text-units".into()));
+}
+
+#[test]
+fn object_data_keeps_its_identity_after_a_trigger_assignment_and_cut() {
+    let effects = r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"source","indent":0},
+        {"type":"v2ModifyChat","index":"1","indexType":"value","value":"source","valueType":"var","indent":0},
+        {"type":"v2CutChat","start":"1","startType":"value","end":"2","endType":"value","indent":0},
+        {"type":"v2GetLastMessage","outputVar":"after","indent":0},
+        {"type":"v2IfAdvanced","condition":"=","sourceType":"var","source":"source","targetType":"var","target":"after","indent":0},
+        {"type":"v2SetVar","operator":"=","var":"same","valueType":"value","value":"yes","indent":1},
+        {"type":"v2EndIndent","indent":1,"endOfLoop":false}"#;
+    let driven = start_case(effects, r#"},"chat":{"message":[{"data":{"key":1}},{"data":"last"}]"#);
+    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
+    assert_eq!(written(&driven, "same"), r#""yes""#);
 }
 
 #[test]

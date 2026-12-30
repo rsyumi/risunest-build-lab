@@ -1,4 +1,5 @@
 use risunest_sync_wire::stamp::DecimalU64;
+use risunest_ir::{Budget, history::{HistoryMask, HistoryRef}, stage::StageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -90,7 +91,7 @@ pub(crate) struct StoredHistory {
     pub conversation: Value,
     pub messages: Vec<Value>,
     pub window: Option<StoredWindow>,
-    /// A pinned, read-only prefix for Lua when the prompt keeps just the suffix.
+    /// The captured revision for earlier rows and for fields omitted from projected rows.
     pub lua_history: Option<crate::persistent_store::LuaHistorySource>,
 }
 
@@ -106,6 +107,74 @@ impl StoredHistory {
     pub(crate) fn offset(&self) -> usize { self.window.map_or(0, |window| window.start) }
 
     pub(crate) fn total(&self) -> usize { self.offset() + self.messages.len() }
+
+    pub(crate) fn explicit_window(&self) -> Option<StoredWindow> {
+        self.window.filter(|_| self.lua_history.as_ref().is_none_or(|source| source.explicit()))
+    }
+
+    pub(crate) fn paged_default(&self) -> bool { self.lua_history.as_ref().is_some_and(|source| source.paged_default()) }
+
+    pub(crate) fn visibility_floor(&self) -> usize { self.explicit_window().map_or(0, |window| window.start) }
+
+    pub(crate) fn source(&self, b: &Budget) -> Result<Option<HistoryRef>, risunest_ir::Error> {
+        self.lua_history.as_ref().map(|source| {
+            if source.len() != self.offset() { return Err(risunest_ir::Error::Invariant("history-gap")); }
+            source.source(&self.messages, b)
+        }).transpose()
+    }
+
+    pub(crate) fn required_source(&self, b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
+        match self.source(b)? {
+            Some(source) => Ok(source),
+            None => crate::persistent_store::LuaHistorySource::resident(self.offset(), &self.messages, b),
+        }
+    }
+
+    pub(crate) fn detach(&self, b: &Budget) -> Result<(), StageError> {
+        if let Some(source) = &self.lua_history { source.detach(&self.messages, b)?; }
+        Ok(())
+    }
+
+    /// Store edits retain the omitted-field marker until they can be completed on a matching fence.
+    pub(crate) fn stored_row(&self, absolute: usize) -> crate::persistent_store::StoreResult<Value> {
+        self.stored_row_masked(absolute, HistoryMask::default())
+    }
+
+    pub(crate) fn stored_row_masked(&self, absolute: usize, omit: HistoryMask) -> crate::persistent_store::StoreResult<Value> {
+        if let Some(row) = absolute.checked_sub(self.offset()).and_then(|i| self.messages.get(i)) {
+            let Some(fields) = row.as_object() else { return Ok(row.clone()) };
+            return Ok(Value::Object(fields.iter().map(|(key, value)| {
+                let skip = match key.as_str() {
+                    "role" => omit.role, "data" => omit.data, "chatId" => omit.chat_id, _ => false,
+                };
+                (key.clone(), if skip { Value::Null } else { value.clone() })
+            }).collect()));
+        }
+        self.lua_history.as_ref().ok_or(crate::persistent_store::StoreError::SnapshotReleased)?.row_masked(absolute, omit)
+    }
+
+    pub(crate) fn id_at(&self, absolute: usize) -> crate::persistent_store::StoreResult<Option<String>> {
+        if let Some(row) = absolute.checked_sub(self.offset()).and_then(|i| self.messages.get(i)) {
+            return Ok(row["chatId"].as_str().map(str::to_owned));
+        }
+        self.lua_history.as_ref().ok_or(crate::persistent_store::StoreError::SnapshotReleased)?.id_at(absolute)
+    }
+
+    /// The visible suffix may have new IDs, or no longer contain the original last reply.
+    pub(crate) fn unique_id(&self, absolute: usize) -> crate::persistent_store::StoreResult<Option<String>> {
+        let Some(id) = self.id_at(absolute)?.filter(|id| !id.is_empty()) else { return Ok(None) };
+        let resident = self.messages.iter().filter(|row| row["chatId"].as_str() == Some(id.as_str())).take(2).count();
+        if resident > 1 { return Ok(None); }
+        let prefix = match &self.lua_history {
+            Some(source) if self.visibility_floor() < self.offset() => source.occurrences(&id)?,
+            _ => 0,
+        };
+        Ok((resident + prefix == 1).then_some(id))
+    }
+}
+
+pub(crate) fn history_value(value: &Value, b: &Budget) -> Result<risunest_ir::Value, risunest_ir::Error> {
+    super::prepare::ir_value(value, 2, b)
 }
 
 pub(crate) fn first_prompt_row(messages: &[Value]) -> usize {

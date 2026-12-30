@@ -318,10 +318,6 @@ struct Occurrences {
     duplicate: bool,
 }
 
-fn compare(a: &Text, b: &Text) -> std::cmp::Ordering {
-    a.len_units().cmp(&b.len_units()).then_with(|| a.units().cmp(b.units()))
-}
-
 fn same(left: &Ir, right: &Ir, budget: &Budget) -> Result<bool, StageError> {
     budget.work(1)?;
     Ok(match (left, right) {
@@ -339,24 +335,8 @@ fn same(left: &Ir, right: &Ir, budget: &Budget) -> Result<bool, StageError> {
             true
         }
         (Ir::Object(a), Ir::Object(b)) if a.as_slice().len() == b.as_slice().len() => {
-            // A peer can rebuild the same object in another key order.
-            let mut fields = OwnedVec::new(budget)?;
             for ((key, value), (other, item)) in a.as_slice().iter().zip(b.as_slice()) {
-                budget.work(key.len_units())?;
-                let item = if key == other { item } else {
-                    let depth = b.as_slice().len().ilog2() as usize + 1;
-                    if fields.as_slice().is_empty() {
-                        for (name, item) in b.as_slice() {
-                            budget.work((name.len_units() + 1).saturating_mul(depth))?;
-                            fields.push((name, item))?;
-                        }
-                        fields.as_mut_slice().sort_unstable_by(|a, b| compare(a.0, b.0));
-                    }
-                    budget.work((key.len_units() + 1).saturating_mul(depth))?;
-                    let Ok(i) = fields.as_slice().binary_search_by(|(name, _)| compare(name, key)) else { return Ok(false) };
-                    fields.as_slice()[i].1
-                };
-                if !same(value, item, budget)? { return Ok(false); }
+                if key != other || !same(value, item, budget)? { return Ok(false); }
             }
             true
         }
@@ -377,6 +357,7 @@ impl HistoryPlaces {
             }
         }
         if places.as_slice().is_empty() { return Ok(Self(places)); }
+        let compare = |a: &Text, b: &Text| a.len_units().cmp(&b.len_units()).then_with(|| a.units().cmp(b.units()));
         ids.as_mut_slice().sort_unstable_by(|a, b| compare(&a.id, &b.id));
         let hit = |ids: &[Occurrences], value: &Ir| match value {
             Ir::Text(value) => ids.binary_search_by(|entry| compare(&entry.id, value)).ok(),
@@ -530,7 +511,7 @@ mod tests {
     fn a_wait_keeps_an_unchanged_unidentified_row_only_when_visible_ids_align() {
         let b = &Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
         let view = |id: &str, extra: i32| source(ir(&json!([{"data":"A","extra":extra},{"chatId":id,"data":"B"}]), b).unwrap(), 7);
-        let old = source(ir(&json!([{"extra":1,"data":"A"},{"chatId":"second","data":"B"}]), b).unwrap(), 7);
+        let old = view("second", 1);
         let write = |index| MessageEdit::SetData { index, data: Ir::Text(Text::from_str("Changed", b).unwrap()) };
         for (fresh, expected) in [(view("second", 1), "Changed"), (view("second", 2), "A"), (view("other", 1), "A")] {
             let [edits] = moved_history(&old, &fresh, [vec![&write(6.), &write(-2.)]], b).unwrap();

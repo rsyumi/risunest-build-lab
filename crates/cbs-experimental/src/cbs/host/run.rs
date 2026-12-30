@@ -1,7 +1,9 @@
 // One parse by the template engine over the captured records. The engine asks for texts, lists and variables as UTF-8 that
 // can hold isolated surrogates; the records and the trigger scope hold UTF-16.
 use super::*;
+use super::super::processor::stage_error;
 use rcbs::{BoolContext, CompatFlags, Error, JsStr, JsString, ListContext, Options, TextContext, VarRead, VarValue, VarWrites};
+use risunest_ir::history::Projection;
 use risunest_ir::rng::Rng;
 
 // All text bytes one parse may evaluate, whatever the platform.
@@ -44,10 +46,11 @@ struct Run<'a> {
     mode: Mode,
     budget: &'a StageBudget,
     // Why the run cannot go on. The engine stops before its next token.
-    failure: Option<String>,
+    failure: Option<StageError>,
     tokens: usize,
     // The text the last call returned a reference to, unless one of the maps below holds it.
     answer: JsString,
+    answer_charge: Option<Charge>,
     texts: HashMap<TextContext, Option<JsString>>,
     rows: HashMap<(ListContext, usize), JsString>,
     lists: HashMap<ListContext, Option<Vec<JsString>>>,
@@ -75,14 +78,64 @@ fn json_text(value: Option<&Json>) -> JsString {
 
 impl Run<'_> {
     fn fail(&mut self, reason: impl Into<String>) {
-        self.failure.get_or_insert_with(|| reason.into());
+        self.failure.get_or_insert_with(|| stage_error(reason.into()));
     }
     fn ok<T>(&mut self, result: Result<T, String>) -> Option<T> {
         result.map_err(|reason| self.fail(reason)).ok()
     }
     fn answer(&mut self, text: JsString) -> &JsStr {
+        self.answer_charge = None;
         self.answer = text;
         &self.answer
+    }
+
+    // Context can express an absent value but not a failed read. Keep the error across the engine's fallback.
+    fn checked<T, E: Into<StageError>>(&mut self, result: Result<T, E>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+                None
+            }
+        }
+    }
+
+    fn read(&mut self, at: usize, projection: Projection) -> Option<Value> {
+        let history = self.host.logical.as_ref()?;
+        if self.failure.is_some() || !(history.floor()..history.len()).contains(&at) { return None; }
+        self.checked(history.row(at, projection, self.budget))
+    }
+
+    fn logical_text(&mut self, key: ListContext, at: usize) -> Option<&JsStr> {
+        // A list visits the whole chat. Only the current answer has to survive until the next callback.
+        self.answer = JsString::new();
+        self.answer_charge = None;
+        let text = if key == ListContext::Messages {
+            let mut row = self.read(at, Projection::Full)?;
+            let Value::Object(fields) = &mut row else { return Some(JsStr::from_str("{}")); };
+            for (name, value) in fields.as_mut_slice() {
+                if name.units().next() == Some(0) { *value = Value::Undefined; }
+            }
+            self.checked(risunest_ir::json::stringify(&row, self.budget))??
+        } else {
+            let field = if key == ListContext::MessageRoles { "role" } else { "data" };
+            match self.read(at, Projection::Field(field))? {
+                Value::Text(text) => text,
+                value => self.checked(value.stored_text(self.budget))??,
+            }
+        };
+        self.checked(self.budget.work(text.len_units()))?;
+        let bytes = text.as_unicode().map_or_else(|| text.len_units().saturating_mul(3), str::len);
+        self.answer_charge = Some(self.checked(self.budget.reserve_owned(bytes))?);
+        self.answer = match text.as_unicode() {
+            Some(value) => JsString::from(value),
+            None => {
+                let mut value = JsString::with_capacity(bytes);
+                value.extend(text.units());
+                value
+            }
+        };
+        Some(&self.answer)
     }
 
     // None once the run has failed.
@@ -95,6 +148,7 @@ impl Run<'_> {
 
     // The absolute index of the first row the history holds.
     fn start(&self, data: &Data) -> usize {
+        if let Some(history) = &self.host.logical { return history.floor(); }
         if self.access().is_some_and(|access| access.absolute) { 0 } else { window_start(data.character.as_ref()) }
     }
     fn row<T>(&mut self, at: usize, read: impl FnOnce(&Row) -> Option<T>) -> Option<T> {
@@ -106,6 +160,7 @@ impl Run<'_> {
         read(self.ok(row)??)
     }
     fn row_text(&mut self, key: ListContext, at: usize) -> Option<&JsStr> {
+        if self.host.logical.is_some() { return self.logical_text(key, at); }
         if !self.rows.contains_key(&(key, at)) {
             let text = self.row(at, |row| match key {
                 ListContext::MessageTexts => match &row.data {
@@ -388,6 +443,7 @@ impl rcbs::Context for Run<'_> {
         match key {
             ListContext::Messages | ListContext::MessageTexts | ListContext::MessageRoles => {
                 let data = self.data()?;
+                if let Some(history) = &self.host.logical { return Some(history.len()); }
                 match self.access() {
                     Some(access) => {
                         self.counted = true;
@@ -453,6 +509,13 @@ impl rcbs::Context for Run<'_> {
         if self.host.index >= 0 { self.counted = false; } else { self.note_count(); }
         let start = self.start(&data);
         let role = role.to_utf16();
+        if let Some(history) = &self.host.logical {
+            for at in (start..end.min(history.len())).rev() {
+                let value = self.read(at, Projection::Field("role"))?;
+                if matches!(value, Value::Text(text) if text.units().eq(role.iter().copied())) { return Some(at); }
+            }
+            return None;
+        }
         let access = self.access();
         let rows = match &access {
             Some(access) => {
@@ -474,12 +537,31 @@ impl rcbs::Context for Run<'_> {
         rows[..end].iter().rposition(|row| row.role.as_ref() == Some(&role)).map(|at| at + start)
     }
 
-    fn get_msg_time(&mut self, at: usize) -> Option<Option<f64>> { self.row(at, |row| Some(row.time)) }
+    fn get_msg_time(&mut self, at: usize) -> Option<Option<f64>> {
+        if self.host.logical.is_some() {
+            let time = self.read(at, Projection::Field("time"))?;
+            return self.checked(time.stored_number(self.budget));
+        }
+        self.row(at, |row| Some(row.time))
+    }
 
     // A prepared history searches back from its end where the loaded chat has no such message and throws.
     fn clamps_search(&mut self) -> bool { self.host.call.access.is_some() }
 
     fn push_msg_time(&mut self, at: usize, out: &mut JsString) -> Option<()> {
+        if self.host.logical.is_some() {
+            let time = self.read(at, Projection::Field("time"))?;
+            if matches!(time, Value::Null | Value::Undefined) {
+                out.push_str("0");
+            } else {
+                let text = match time.to_text(self.budget) {
+                    Err(risunest_ir::Error::Type { .. }) => return None,
+                    result => self.checked(result)?,
+                };
+                out.extend(text.units());
+            }
+            return Some(());
+        }
         let text = self.row(at, |row| {
             let time = row.fields.iter().find(|(name, _)| name.iter().copied().eq("time".encode_utf16()));
             match time {
@@ -554,7 +636,7 @@ fn budget_reason(error: risunest_ir::Error) -> String { reason(error.into()) }
 
 /// `risuChatParser(source, matcherArg)`. An error keeps the writes made so far, which `finish` takes back.
 pub(in crate::cbs) fn render(host: &mut Host, source: &JsStr, mode: Mode, rng: &mut dyn Rng, scope: Option<&mut dyn Scope>,
-    budget: &StageBudget) -> Result<JsString, String> {
+    budget: &StageBudget) -> Result<JsString, StageError> {
     let Flags { rm_var, run_var, .. } = host.flags;
     // Without a selected chat the write throws inside the matcher, which keeps the tag.
     let applies = run_var && (host.has_character() || scope.is_some());
@@ -576,17 +658,19 @@ pub(in crate::cbs) fn render(host: &mut Host, source: &JsStr, mode: Mode, rng: &
     // Shortens the borrow, which the trait object would otherwise keep for the caller's lifetime.
     let scope = scope.map(|scope| -> &mut dyn Scope { scope });
     let mut run = Run {
-        host, rng, scope, mode, budget, failure: None, tokens: 0, answer: JsString::new(), texts: HashMap::new(), rows: HashMap::new(),
+        host, rng, scope, mode, budget, failure: None, tokens: 0, answer: JsString::new(), answer_charge: None,
+        texts: HashMap::new(), rows: HashMap::new(),
         lists: HashMap::new(), module: None, found: Vec::new(), counted: false,
     };
     let rendered = rcbs::render(source, &options, &mut run).map(std::borrow::Cow::into_owned);
     run.note_count();
     let Run { failure, tokens, .. } = run;
-    charge(budget, tokens % CHARGED_TOKENS + 1)?;
-    if let Some(reason) = failure { return Err(reason); }
-    rendered.map_err(|error| match error {
+    let charged = charge(budget, tokens % CHARGED_TOKENS + 1);
+    if let Some(error) = failure { return Err(error); }
+    charged.map_err(stage_error)?;
+    rendered.map_err(|error| stage_error(match error {
         Error::Throw => "invalid:matcher-result".into(),
         Error::AllocBudget { .. } => "output-limit".into(),
         _ => "budget".into(),
-    })
+    }))
 }

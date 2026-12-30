@@ -34,11 +34,28 @@ struct StreamPass<'a> {
 /// Runs before the output triggers of a stream. The scripts of the reply are done, so a Stop no longer waits for them, and
 /// after a Stop that did wait nothing more may start.
 fn trigger_gate(latest: Arc<LiveOutput>, cancel: Cancellation, id: String, max_bytes: usize) -> super::triggers::OutputGate {
-    Box::new(move |conversation, budget| {
-        let rows = conversation.get(b"message", budget)?.and_then(Value::array).unwrap_or_default();
-        let owned = |row: &&Value| matches!(row.get(b"chatId", budget), Ok(Some(Value::Text(value))) if value.as_unicode() == Some(id.as_str()));
-        if let Some(Value::Text(data)) = rows.iter().rev().find(owned).map(|row| row.get(b"data", budget)).transpose()?.flatten() {
-            if let Ok(text) = bounded_text(data, budget, max_bytes, "output") { latest.keep(text); }
+    Box::new(move |conversation, history, budget| {
+        let keep = |data: Option<&Value>| {
+            if let Some(Value::Text(data)) = data {
+                if let Ok(text) = bounded_text(data, budget, max_bytes, "output") { latest.keep(text); }
+            }
+        };
+        if let Some(history) = history {
+            use risunest_ir::history::Projection;
+            for index in (history.floor()..history.len()).rev() {
+                if matches!(history.read(index, Projection::Field("chatId"), budget)?, Value::Text(value) if value.as_unicode() == Some(id.as_str())) {
+                    keep(Some(&history.read(index, Projection::Field("data"), budget)?));
+                    break;
+                }
+            }
+        } else {
+            let rows = conversation.get(b"message", budget)?.and_then(Value::array).unwrap_or_default();
+            for row in rows.iter().rev() {
+                if matches!(row.get(b"chatId", budget)?, Some(Value::Text(value)) if value.as_unicode() == Some(id.as_str())) {
+                    keep(row.get(b"data", budget)?);
+                    break;
+                }
+            }
         }
         latest.processed();
         latest.hold_worker(&cancel);
@@ -338,14 +355,17 @@ impl Response {
         keep(&mut current.root, &issued.root, &["modules", "enabledModules", "moduleIntergration"]);
         keep(&mut current.history.character, &issued.history.character, &["modules"]);
         keep(&mut current.history.conversation, &issued.history.conversation, &["modules"]);
-        let embedded = |snapshot: &PreparationSnapshot| {
+        fn embedded(snapshot: &PreparationSnapshot) -> [Option<&serde_json::Value>; 2] {
             let (selected, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
-            [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")).cloned())
-        };
-        if embedded(issued) != embedded(current) {
+            [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")))
+        }
+        if !embedded(current).into_iter().zip(embedded(issued)).all(|(module, previous)| {
+            current.assets.same_module(module, &issued.assets, previous)
+        }) {
             keep(&mut current.root, &issued.root, &["personas", "selectedPersona"]);
             keep(&mut current.history.conversation, &issued.history.conversation, &["bindedPersona"]);
         }
+        current.assets.keep_referenced(&issued.assets, &current.root, &current.history.character);
     }
 
     /// The card may have changed while waiting for the reply. Never let a new writer
@@ -368,7 +388,7 @@ impl Response {
         cancel: Option<&Cancellation>) -> Result<Option<DynamicAssets>, StageError> {
         use tokio::sync::Semaphore;
         static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let Some(names) = dynamic_assets::names(evaluation, budget)? else { return Ok(None); };
+        let Some(sources) = dynamic_assets::sources(evaluation, budget)? else { return Ok(None); };
         let cancel = cancel.ok_or(StageError::Cancelled)?;
         // The HTTP decoder reserves more than the response budget. Use the embedding limits with this reply's Stop.
         let search_budget = Budget::new(prepare::PREPARATION_LIMITS, cancel.flag())?;
@@ -377,7 +397,7 @@ impl Response {
         let search = super::trigger_similarity::asset_search(snapshot, &operation, self.lua_cache.clone(), self.lua_transport,
             self.lua_embedding.clone())?;
         let matches = self.asset_matches.get_or_init(AssetMatches::default).clone();
-        Ok(Some(DynamicAssets::new(names, search, matches)))
+        Ok(Some(DynamicAssets::new(sources, search, matches)))
     }
 
     fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool) {
@@ -605,9 +625,16 @@ impl Response {
                 row: self.plugin_stream_row(&snapshot, message_time, &budget)? })
         } else { None };
         let repeat_back = if scripts.needs_repeat_back(index as i64, &budget).map_err(stage_error)? {
-            let (row, source) = response::preview_repeat_back_row(&evaluation.input.conversation, &evaluation.input.character,
-                snapshot.mode.is_continue(), &budget).map_err(stage_error)?;
-            Some((row.map(|row| snapshot.history.offset() + row), source))
+            let conversation = &evaluation.input.conversation;
+            let character = &evaluation.input.character;
+            let (row, source) = if let Some(history) = &evaluation.input.history {
+                let target = snapshot.mode.is_continue().then(|| (history.len() - history.floor()) as i64 - 1);
+                response::history_repeat_back(conversation, character, history.as_ref(), target, &budget)
+            } else {
+                response::preview_repeat_back_row(conversation, character, snapshot.mode.is_continue(), &budget)
+            }.map_err(stage_error)?;
+            let floor = evaluation.input.history.as_ref().map_or_else(|| snapshot.history.offset(), |history| history.floor());
+            Some((row.map(|row| floor + row), source))
         } else { None };
         let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
         let listener = if let Some(seed) = seed {
@@ -703,13 +730,14 @@ impl Response {
         let calls = if has_output_trigger { super::output_hosts::OutputHosts::capture(snapshot, evaluation.output_trigger_calls,
             self.lua_cache.clone(), &runtime.cut).map_err(stage_error)? } else { None };
         let (mut trigger_hosts, trigger_search) = calls.map_or((None, None), |(hosts, search)| (Some(hosts), search));
-        let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        let floor = evaluation.input.history.as_ref().map_or_else(|| snapshot.history.offset(), |history| history.floor());
+        let output_at = (snapshot.history.total() - floor).checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
         let expected_id = if stream.is_some() && snapshot.mode.is_continue() {
-            snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
+            snapshot.history.messages.last().and_then(|row| row["chatId"].as_str()).ok_or_else(missing_output)?
         } else { self.message_id.as_str() };
         let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
         // A read-only Lua prefix keeps the complete chat's failure semantics even with a physical suffix.
-        let keep_failed_variables = snapshot.history.window.is_none() || snapshot.history.lua_history.is_some();
+        let keep_failed_variables = snapshot.history.explicit_window().is_none();
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
                 evaluation.output_calls, keep_failed_variables, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
@@ -737,7 +765,7 @@ impl Response {
         let mut stage = ResponseStage::new(ResponseInput {
             character,
             conversation,
-            history_start: snapshot.history.offset(),
+            history_start: floor,
             module_triggers,
             reply,
             continue_generation: snapshot.mode.is_continue(),
@@ -756,6 +784,7 @@ impl Response {
             triggers,
             clock: Box::new(Fixed(message_time as f64)),
         });
+        if let Some(history) = &evaluation.input.history { stage = stage.with_history(history.clone()); }
         let read_row = |row: &Value, with_variants: bool| {
             let get = |field: &[u8]| row.get(field, budget).map_err(|error| compat(error, "output"));
             if !matches!(get(b"chatId")?, Some(Value::Text(id)) if id.as_unicode() == Some(expected_id)) {
@@ -768,9 +797,8 @@ impl Response {
         };
         // The output trigger can move the reply, so its row is where the stage follows it.
         let live_row = |stage: &ResponseStage, output: usize, failure: Option<&FailureDescriptor>, with_variants: bool| {
-            let row = stage.conversation().get(b"message", budget).map_err(|error| compat(error, "output"))?
-                .and_then(Value::array).and_then(|rows| rows.get(output));
-            match row.filter(|_| output == stage.output_index().unwrap_or(output_at)) {
+            let row = stage.output_message(budget).map_err(stage_error)?;
+            match row.as_ref().filter(|_| output == stage.output_index().unwrap_or(output_at)) {
                 Some(row) => read_row(row, with_variants),
                 None => Err(failure.cloned().map_or_else(missing_output, Refusal::Failed)),
             }
@@ -786,7 +814,7 @@ impl Response {
         let mut listener_history = ListenerHistory::default();
         let mut commit_listener = commit_listener.filter(|_| has_listener || empty_choices);
         let mut writes = ListenerWrites {
-            saved: preparation_effects::SavedResponse::new(expected_id, snapshot.history.offset(), (!empty_choices).then_some(output_at)),
+            saved: preparation_effects::SavedResponse::new(expected_id, floor, (!empty_choices).then_some(output_at)),
             ..Default::default()
         };
         let mut listener_committed = false;
@@ -1130,8 +1158,8 @@ impl Response {
                         let tail = rows.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: offset + rows.len(),
-                                start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
-                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) });
+                                ranges: vec![preparation_effects::PreparedRange { start: offset + applied.output, base: vec![tail.clone()], rows: vec![tail.clone()], origins: vec![Some(0)],
+                                before: applied.output.checked_sub(1).and_then(|index| rows[index]["chatId"].as_str()).map(str::to_owned) }] });
                         }
                     }
                     return Ok(StorageText { text: None, effects, failure: None, raw: false, igp: false, resend_chat: applied.resend_chat, message: None,
