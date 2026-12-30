@@ -9,6 +9,7 @@ mod asset_alias_orphans;
 pub(crate) mod asset_lists;
 pub(crate) mod gallery;
 pub(crate) mod generation;
+pub(crate) use generation::LuaHistorySource;
 mod reroll;
 pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
@@ -3008,6 +3009,10 @@ impl PersistentStore {
         commit::purge_retired_batch(&mut self.connection, limit_rows)
     }
 
+    pub(crate) fn has_revision_lease(&self, lease: &str) -> bool {
+        self.revision_leases.contains_key(lease)
+    }
+
     pub(crate) fn acquire_revision(&mut self, revision: i64) -> StoreResult<LeaseResult> {
         self.pin_revision(Some(revision))
     }
@@ -3020,6 +3025,8 @@ impl PersistentStore {
         )?;
         let revision = reader.target.revision;
         self.revision_leases.insert(lease.clone(), reader);
+        #[cfg(test)]
+        self.review_point("after the lease opened");
         Ok(LeaseResult { lease, revision })
     }
 

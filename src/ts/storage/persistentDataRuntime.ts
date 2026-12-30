@@ -1152,6 +1152,7 @@ export function createPersistentDataRuntime(
             readonly revision: DataRevision; readonly affectedUnitKeys: readonly string[]; readonly base?: DataRevision
             readonly foreign?: boolean; readonly owed?: Set<string>; readonly replyId?: string; beforeNewerReply?: () => Promise<void>
             readonly lease?: PersistentRevisionLease; readonly afterPause?: (open: () => void) => void
+            readonly variableReaders?: ConversationViewportSource
         },
         target: NativeGenerationGuardTarget, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol,
         retainLease?: (lease: PersistentRevisionLease) => boolean,
@@ -1185,7 +1186,14 @@ export function createPersistentDataRuntime(
             let baselineLease: PersistentRevisionLease | undefined
             if (authority?.overlay && (!pendingStoredReceiveRecovery || pendingStoredReceiveRecovery.received)) {
                 const shown = authority.overlay.revision
-                const changes = await readChangesSince(lease, shown)
+                // Only a command with an exact base names all writes over the shown revision.
+                // A send proof may name an earlier effect at a head containing another writer's edit.
+                const variablesOnly = windowed && commit.variableReaders === workingSet.activeConversationViewportSource &&
+                    !commit.foreign && !pendingStoredReceiveRecovery && !commit.replyId &&
+                    commit.base === shown && shown + 1 === lease.revision && lease.revision === commit.revision &&
+                    commit.affectedUnitKeys.length === 1 && keys.size === 1 &&
+                    keys.has(JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']))
+                const changes = variablesOnly ? [] : await readChangesSince(lease, shown)
                 const unchanged = !!changes && !changes.some((key) => key.key1 === authority.characterId &&
                     (key.kind === 'character' || key.kind === 'conversation' && key.key2 === authority.conversationId))
                 assertCurrent()
@@ -1221,7 +1229,8 @@ export function createPersistentDataRuntime(
             adoptingNativeTarget = target
             try {
                 await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys] }, working?.baseline, false,
-                    observer, { owner, lease, baselineLease, allowLocalFields: true, residency, rebased, afterPause: commit.afterPause })
+                    observer, { owner, lease, baselineLease, allowLocalFields: true, residency, rebased, afterPause: commit.afterPause,
+                        variableReaders: commit.variableReaders })
                 owed.clear()
                 coordinator.refreshPendingConversationMetadata(characterId, conversationId)
             } finally {
@@ -1367,8 +1376,7 @@ export function createPersistentDataRuntime(
         }
         const variables = watchChatVariables(record.target)
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            variables.capture()
-            await projectNativeCommit(commit, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
+            await projectNativeCommit({ ...commit, variableReaders: variables.capture() }, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
                 // A ticket that keeps running is rebased from this revision next.
                 if (ended || coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) !== lease.revision) return false
                 const previous = record.pin
@@ -1413,7 +1421,10 @@ export function createPersistentDataRuntime(
     const watchChatVariables = (target: NativeGenerationGuardTarget) => {
         let before: ReturnType<typeof captureSelectedChatVariables> = null
         return {
-            capture() { before = captureSelectedChatVariables(target) },
+            capture() {
+                before = captureSelectedChatVariables(target)
+                return before && dependencies.state.afterChatVariablesChange ? workingSet.activeConversationViewportSource ?? undefined : undefined
+            },
             /** `placed` names every variable when none changed, because a save may have placed the commit first. */
             show(placed = false) {
                 const [old, now] = [before, captureSelectedChatVariables(target)]
@@ -1468,8 +1479,7 @@ export function createPersistentDataRuntime(
         const variables = watchChatVariables(target)
         const owed = new Set<string>()
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            variables.capture()
-            await projectNativeCommit({ ...commit, base: commit.expectedRevision, owed }, target, null, assertCurrent)
+            await projectNativeCommit({ ...commit, base: commit.expectedRevision, owed, variableReaders: variables.capture() }, target, null, assertCurrent)
         })
         // A generation guarding the target follows the baseline this projection moved.
         repinNativeBaselines()
@@ -2469,6 +2479,8 @@ export function createPersistentDataRuntime(
         provisional?: boolean; verifyProjection?(): Promise<void>; afterPause?(open: () => void): void
         /** The open complete session whose rows already moved to the projected revision. */
         rebased?: { session?: ActiveConversationSession }
+        /** This viewport's readers are refreshed by changed variable name after adoption. */
+        variableReaders?: ConversationViewportSource
         journalPublished?(baseline: LwwWorkingSetBaseline): void; coordinatorPublished?(): void }
     type UnitProjection = Pick<LwwApplyResult, 'revision' | 'affectedKeys'>
     const openProjectedSelection = (reopen: string | null, database: Database | null | undefined, result: UnitProjection,
@@ -2567,9 +2579,11 @@ export function createPersistentDataRuntime(
             : undefined
         const authorityEpoch = coordinator.storageAuthorityEpoch
         const refreshSelectedSession = () => {
+            const variablesOnly = recovery?.variableReaders === workingSet.activeConversationViewportSource &&
+                selectedFields?.size === 1 && selectedFields.has('scriptstate')
             if (selectedFields && recovery?.rebased?.session !== selectedSession && [...selectedFields].some(([field, value]) => (selectedChat as unknown as Record<string, unknown>)[field] !== value) &&
                 selectedSession!.matchesConversation(selectedTarget!.characterId, selectedChat!) &&
-                !selectedSession!.adoptPersistedMetadata(selectedChat!, lease.revision)) {
+                !selectedSession!.adoptPersistedMetadata(selectedChat!, lease.revision, variablesOnly)) {
                 const index = selectedOwner!.chats.indexOf(selectedChat!)
                 if (index >= 0) selectedOwner!.chats[index] = { ...selectedChat! }
             }

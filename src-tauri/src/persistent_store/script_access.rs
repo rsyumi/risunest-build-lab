@@ -116,14 +116,20 @@ impl ReadView {
         Ok(result.value.messages)
     }
 
-    /// Every message as `generation_read_rows` reads it, or none when they hold more than `max_bytes`.
-    pub(crate) fn read_all(&self, target: &Target, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
+    /// The suffix as `generation_read_rows` reads it, or none if it holds more than `max_bytes`.
+    pub(crate) fn read_range(&self, target: &Target, start: usize, whole: bool, max_bytes: usize) -> StoreResult<Option<Vec<Value>>> {
         let count = usize::try_from(self.messages.count).map_err(|_| error("history-gap"))?;
         match super::generation::read_rows(&self.lease.connection, &self.lease.target.generation, &target.character_id,
-            &target.conversation_id, 0..count, whole, max_bytes) {
+            &target.conversation_id, start..count, whole, max_bytes) {
             Err(failure) if failure == super::generation::invalid("history-limit") => Ok(None),
             rows => rows.map(Some),
         }
+    }
+
+    pub(crate) fn into_lua_history_source(self, target: &Target, end: usize) -> StoreResult<super::LuaHistorySource> {
+        if end > usize::try_from(self.messages.count).map_err(|_| error("history-gap"))? { return Err(error("history-gap")); }
+        if self.lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
+        Ok(super::LuaHistorySource::new(self.lease, &target.character_id, &target.conversation_id, end))
     }
 
     /// Gives `rows` the stored fields back that were not read.
@@ -490,6 +496,44 @@ fn commit_bytes(commit: &WorkingSetCommit) -> usize {
 
 pub(crate) fn object_mut(value: &mut Value) -> StoreResult<&mut Map<String, Value>> {
     value.as_object_mut().ok_or_else(|| error("invalid-message"))
+}
+
+/// The library, how many points still pass, the write, and where it was made.
+#[cfg(test)]
+type ReviewWrite = (std::path::PathBuf, usize, Option<Box<dyn FnOnce() + Send>>, Option<&'static str>);
+#[cfg(test)]
+static REVIEW_WRITES: std::sync::Mutex<Vec<ReviewWrite>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+impl PersistentStore {
+    /// Another connection commits at the (`skip` + 1)th point of this library.
+    pub(crate) fn review_write_at(&self, skip: usize) {
+        let mut other = self.open_native_job_store().unwrap();
+        REVIEW_WRITES.lock().unwrap().push((self.database_path.clone(), skip, Some(Box::new(move || {
+            let expected_revision = other.revision().unwrap();
+            let stored = other.commit(&WorkingSetCommit { expected_revision, root_mutations: Some(vec![super::RootMutation::Set {
+                key: "globalChatVariables".into(), value: serde_json::json!({ "toggle_other": "1" }) }]), ..Default::default() });
+            if let Err(error) = stored { println!("REVIEW the other write failed: {error:?}"); }
+        })), None));
+    }
+    pub(crate) fn review_written_at(&self) -> Option<&'static str> {
+        REVIEW_WRITES.lock().unwrap().iter().find(|write| write.0 == self.database_path).and_then(|write| write.3)
+    }
+    pub(crate) fn review_point(&self, place: &'static str) {
+        let due = REVIEW_WRITES.lock().unwrap().iter_mut().find(|write| write.0 == self.database_path).and_then(|write| {
+            if write.2.is_none() { return None; }
+            if write.1 > 0 { write.1 -= 1; return None; }
+            write.3 = Some(place);
+            write.2.take()
+        });
+        if let Some(write) = due { write(); }
+    }
+    pub(crate) fn review_readers(&self) -> usize { self.active_readers.active_count() }
+    pub(crate) fn review_log(&self) -> u64 {
+        let mut path = self.database_path.clone().into_os_string();
+        path.push("-wal");
+        std::fs::metadata(path).map_or(0, |file| file.len())
+    }
 }
 
 #[cfg(test)]

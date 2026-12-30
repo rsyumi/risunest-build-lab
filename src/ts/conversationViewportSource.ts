@@ -336,7 +336,7 @@ implements ConversationViewportSource {
         // Other variable commits leave messages unchanged too; the rows that read
         // a changed variable are refreshed by the script display refresh instead.
         if (
-            (event.displayVariableUpdate || event.variableUpdate) &&
+            (event.displayVariableUpdate || event.variableUpdate || event.projectedVariablesOnly) &&
             event.previousVersion === this.lastSessionVersion
         ) {
             this.lastSessionVersion = event.sessionVersion
