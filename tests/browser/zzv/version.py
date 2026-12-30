@@ -40,6 +40,7 @@ elif v=='fixa': change(V,("    if (this.hasAttribute('data-chat-measure-auto')) 
 # Chromium lets a clip of no size keep pictures from loading and observers from firing: a clip without an area whose box is the whole row
 elif v=='diag': change(S,("  clip-path: inset(100%);\n","  clip-path: polygon(0 0, 100% 100%, 0 0);\n"))
 elif v=='both': change(V,("    if (this.hasAttribute('data-chat-measure-auto')) return\n","    if (isWebKit && this.hasAttribute('data-chat-measure-auto')) return\n"),("const skippedBoxes = new WeakMap<Element, boolean>()\n","const skippedBoxes = new WeakMap<Element, boolean>()\nconst isWebKit = /AppleWebKit\\/605\\./.test(navigator.userAgent)\n")); change(S,("  clip-path: inset(100%);\n","  clip-path: polygon(0 0, 100% 100%, 0 0);\n"))
+elif v=='far': change(S,("  clip-path: inset(100%);\n","  clip-path: polygon(0 0, 100% 100000px, 0 0);\n"))
 elif v=='strip': change(S,("  clip-path: inset(100%);\n","  clip-path: inset(0 100% 0 0);\n"))
 # is a waiting row ever let go by a reconcile, without a mark?
 elif v=='direct': change(C,(DIRECT,"                if (!activeRowPreparations.has(key) && !(rowReleaseHold && heldRowReleases.has(key))) {\n                    if (element.dataset.chatHeightPending) throw new Error('ZZ let go by a reconcile')\n                    clearQueuedRowHeight(element)\n                }\n"))
