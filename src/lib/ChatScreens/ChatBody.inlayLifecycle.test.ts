@@ -1561,32 +1561,6 @@ describe('ChatBody deferred inlay lifecycle', () => {
         ])
     })
 
-    test('refreshes a native row until its script and style variable reads arrive', async () => {
-        const row = registerDisplayRow(() => 6)
-        const projection = boundedLiveProjection()
-        Object.assign(projection.context.parserContext, { displayHistory: {} })
-        const first = deferred<string>()
-        parserMocks.ParseMarkdown.mockImplementationOnce(async (_message: string, ...args: unknown[]) => {
-            const result = await first.promise
-            ;(args[4] as ParseMarkdownRenderContext).variableReads?.note('hp')
-            return result
-        })
-        try {
-            mounted = mount(ChatBodyInlayHarness, {
-                target,
-                props: { idx: 6, displayRow: row, parserProjection: projection as any },
-            })
-            await vi.waitFor(() => expect(parserMocks.ParseMarkdown).toHaveBeenCalled())
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
-            first.resolve('<p>shown</p>')
-            await vi.waitFor(() => expect(target.textContent).toContain('shown'))
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
-            expect(displayRowsToRefresh({ keys: ['mood'] })).toEqual([])
-        } finally {
-            row.dispose()
-        }
-    })
-
     test('translates a bounded live projection as a row of the live chat', async () => {
         chatState.db = { autoTranslate: true, translatorType: 'mock', legacyTranslation: false }
         parserMocks.ParseMarkdown.mockResolvedValue('<span>projected</span>')

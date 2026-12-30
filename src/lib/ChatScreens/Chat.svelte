@@ -207,7 +207,6 @@
         if (hasActiveEditor() && retainedLayout) return retainedLayout
         const theme = captureSettings?.theme ?? DBState.db.theme
         const gui = theme === 'customHTML' ? RenderGUIHtml(captureSettings?.guiHTML ?? DBState.db.guiHTML) : null
-        if (!gui && retainedLayout?.gui) displayRow?.track('layout', new DisplayReadRecord())
         retainedLayout = { theme, gui }
         return retainedLayout
     })
@@ -1058,12 +1057,12 @@
             unsubscribers.push(ReloadGUIPointer.subscribe(() => {
                 updateDisplayedMessage()
             }))
-            // Rows outside the chat list, such as the greeting, refresh their text and layout here.
+            // Rows outside the chat list, such as the greeting, refresh their message text here.
             let shownReloadPointer: number | undefined
             unsubscribers.push(ReloadChatPointer.subscribe((pointers) => {
                 const pointer = pointers[idx] ?? 0
                 if (shownReloadPointer !== undefined && pointer !== shownReloadPointer) {
-                    displayRequest = {}
+                    updateDisplayedMessage()
                 }
                 shownReloadPointer = pointer
             }))
@@ -1094,24 +1093,17 @@
     })
 
     function layoutMarkup(html: string): string {
-        const captured = captureContext?.preparedLayout?.[idx]
-        if (captured?.source === html) return captured.text
-        const prepared = captured ? undefined : parserProjection?.preparedLayout
-        const native = routesDisplayNatively(html)
-        // A live row keeps its prepared layout and its reads until the new markup is prepared.
-        if (prepared && (prepared.source === html || (native && !captureContext && hasCbsSyntax(html)))) {
-            displayRow?.track('layout', prepared.reads)
-            return prepared.text
+        const prepared = captureContext?.preparedLayout?.[idx] ?? parserProjection?.preparedLayout
+        if (prepared?.source === html) return prepared.text
+        if (routesDisplayNatively(html)) {
+            if (!hasCbsSyntax(html)) return html
+            // The row keeps the layout it was prepared with until it is prepared again.
+            if (!captureContext) return prepared?.text ?? html
         }
-        const reads = new DisplayReadRecord()
-        displayRow?.track('layout', reads)
-        if (native && (!captureContext || !hasCbsSyntax(html))) return html
-        // A greeting or a complete-history row can refresh without a new projection.
-        void displayRequest
-        return recordChatVariableReads(reads, () => risuChatParser(html, {
+        return risuChatParser(html, {
             cbsConditions: getCbsCondition(),
             ...parserArgs(),
-        }))
+        })
     }
 
     function RenderGUIHtml(html:string){

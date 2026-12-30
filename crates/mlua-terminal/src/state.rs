@@ -1109,22 +1109,6 @@ impl Lua {
         }
     }
 
-    /// Charge the current heap and all further allocations to one shared budget.
-    /// Attach once, after enabling the per-state limit and before loading user code.
-    pub fn attach_memory_budget(&self, budget: std::sync::Arc<dyn crate::MemoryBudget>) -> Result<()> {
-        let lua = self.lock();
-        let state = unsafe { MemoryState::get(lua.state()).as_mut() }
-            .ok_or(Error::MemoryControlNotAvailable)?;
-        if state.budget.is_some() || state.memory_limit() == 0 {
-            return Err(Error::MemoryControlNotAvailable);
-        }
-        if !budget.try_reserve(state.used_memory()) {
-            return Err(Error::MemoryError("not enough memory".into()));
-        }
-        state.budget = Some(budget);
-        Ok(())
-    }
-
     /// Sets a memory limit (in bytes) on this Lua state.
     ///
     /// Once an allocation occurs that would pass this memory limit, a `Error::MemoryError` is
@@ -1138,8 +1122,7 @@ impl Lua {
             match MemoryState::get(lua.state()) {
                 mem_state if !mem_state.is_null() => {
                     let prev_limit = (*mem_state).set_memory_limit(limit);
-                    (*lua.extra.get()).unlikely_memory_error =
-                        (*mem_state).memory_limit() == 0 && (*mem_state).budget.is_none();
+                    (*lua.extra.get()).unlikely_memory_error = (*mem_state).memory_limit() == 0;
                     Ok(prev_limit)
                 }
                 _ => Err(Error::MemoryControlNotAvailable),

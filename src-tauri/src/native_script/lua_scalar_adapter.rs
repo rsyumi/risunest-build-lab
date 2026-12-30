@@ -1,6 +1,5 @@
 use super::access::{HistorySelection, NumberArgument};
 use super::lua_view::{Assigned, Conversation};
-use super::lua_values::HistoryOutput;
 use risunest_ir::{Budget, Charge, Value};
 use risunest_native_lua_experimental::{HistoryReader, PreparedHistory, NumberArgument as InputNumber};
 use risunest_native_lua_experimental::{Limits, LuaResult, Runtime, Scalar, ScalarReturn};
@@ -149,18 +148,14 @@ pub(super) fn register_values_api<R: AsRef<ScalarReturn> + 'static>(runtime: &mu
 pub(super) fn register_budgeted_values_api<R: AsRef<ScalarReturn> + 'static>(runtime:&mut Runtime,binding:&Rc<RefCell<Option<Binding>>>,limits:Limits,
     scalar:impl Fn(&str,Vec<Scalar>)->Result<R,String>+Clone+'static,reserve:ReserveValues)->LuaResult<()> {
     for name in SCALAR_API { runtime.register_values_scalar_owned(name, scalar.clone())?; }
-    for (name, direct, reader) in [
-        ("getChatMain", "__chatValue", HistoryReader::One),
-        ("getRecentChatsMain", "__recentValues", HistoryReader::Recent),
-        ("getFullChatMain", "__fullValues", HistoryReader::Full),
-    ] {
+    for (name, reader) in [("getChatMain", HistoryReader::One), ("getRecentChatsMain", HistoryReader::Recent), ("getFullChatMain", HistoryReader::Full)] {
         let fence = binding.clone();
         let host_binding = binding.clone();
         let reserve=reserve.clone();
-        runtime.register_history_views((name, direct), reader, move || {
+        runtime.register_history_reader_budgeted(name, reader, move || {
             let active = fence.try_borrow().map_err(|_| "Lua host binding is busy")?;
             Ok(active.as_ref().ok_or("Lua invocation ended")?.key.clone())
-        }, move |prepared, sink| {
+        }, move |prepared| {
             let current = host_binding.try_borrow().map_err(|_| "Lua host binding is busy")?
                 .as_ref().cloned().ok_or("Lua invocation ended")?;
             let number = |value| match value { InputNumber::Value(value) => NumberArgument::Value(value), InputNumber::Invalid => NumberArgument::Invalid };
@@ -169,10 +164,10 @@ pub(super) fn register_budgeted_values_api<R: AsRef<ScalarReturn> + 'static>(run
                 PreparedHistory::Recent(value) => HistorySelection::Recent(number(value)),
                 PreparedHistory::Full => HistorySelection::FullExposed,
             };
-            current.source.history(selection, HistoryOutput { full: reader == HistoryReader::Full, limits: limits.values, sink: Some(sink) })
+            current.source.history(selection, reader == HistoryReader::Full, limits.values)
         },move |bytes|reserve(bytes))?;
     }
-    runtime.install_history_views()
+    Ok(())
 }
 
 #[cfg(test)]

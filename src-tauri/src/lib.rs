@@ -1287,7 +1287,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_media::ipc::native_media_persona_png_finish,
         native_script::input_host::native_script_input_host_exchange,
         native_script::lua_syntax::native_script_check_syntax,
-        native_script::lua_thread::memory::native_lua_memory,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

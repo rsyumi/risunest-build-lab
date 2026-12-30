@@ -288,7 +288,7 @@ fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages(
     const MOST: usize = 1 << 20;
     let first = |value: Value| stored_trigger(json!([value]));
     let by_index = first(json!({ "type": "v2GetMessageAtIndex", "index": "0", "indexType": "value", "outputVar": "first", "indent": 0 }));
-    let lua = first(json!({ "type": "triggerlua", "code": "function onInput(id) setChat(id, 0, 'edit') end" }));
+    let lua = first(json!({ "type": "triggerlua", "code": "function onInput(id) getChat(id, 0) end" }));
     let count = first(json!({ "type": "v2GetMessageCount", "outputVar": "count", "indent": 0 }));
 
     let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([count]));
@@ -307,23 +307,6 @@ fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages(
     asked.text = "{{history}}".into();
     let records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
     assert_eq!((records.snapshot.history.window.is_none(), records.snapshot.history.messages.len()), (true, 200));
-
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let reader = first(json!({ "type": "triggerlua", "code": "listenEdit('editInput', function(id, text) return getChat(id, 0).data .. ':' .. getChatData(id, 199) end)" }));
-    let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([reader]));
-    let asked = request(&store, "hello");
-    let mut limited = read_with(&mut store, &asked, (WHOLE, WHOLE)).unwrap();
-    assert!(limited.snapshot.history.offset() > 0);
-    let scope = budget(Arc::new(AtomicBool::new(false)));
-    let listeners = admit_input(&limited, &scope).unwrap().unwrap();
-    let mut state = InputLua { text: Some(asked.text.clone()), ..Default::default() };
-    let prepared = prepare(&mut limited, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(),
-        Some(&listeners), &mut state, &scope).unwrap();
-    assert_eq!(prepared.row.unwrap()["data"], "message-000:message-199");
-    // The text itself is expanded by CBS, which cannot see the Lua-only prefix.
-    let all = request(&store, "{{history}}");
-    assert_eq!(read_with(&mut store, &all, (WHOLE, WHOLE)).err(),
-        Some(InputReply::Interactive { name: Cow::Borrowed("history-limit") }));
 
     for (trigger, limited) in [(by_index, None), (lua, Some("history-limit"))] {
         let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([trigger]));

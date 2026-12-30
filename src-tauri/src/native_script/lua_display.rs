@@ -3,9 +3,9 @@
 //! and the listeners after it run.
 use super::super::access::{HistorySelection, NumberArgument};
 use super::super::lua_edit::{edit_reply, ir_limits, note, property_key, Batch, EditMode, LuaHost, OwnerCalls, Status};
-use super::super::lua_values::{HistoryOutput, HistoryText};
+use super::super::lua_values::{project_rows, HistoryText, Rows};
 use super::super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
-use super::super::lua_view::{message_ir_value, Assigned, Conversation, Overlay, PersonaProcessor, RecordValues};
+use super::super::lua_view::{ir_value, Assigned, Conversation, Overlay, PersonaProcessor, RecordValues};
 use super::super::access::FullMessage;
 use super::{ConversationSnapshot, Deadlines, HostAnswer, HostCall, LuaFailure, LuaJob, LuaResponse, LuaThread, LuaThreadConfig, NestedCall,
     RequestListenerNotice, RequestListenerNoticeSink, Turn, CALL_QUEUE, LIMITS};
@@ -18,7 +18,7 @@ use risunest_lorebook::selector::LoreInput;
 use risunest_native_lua_experimental::{Cancellation, DateRead, Scalar, ValueLimits, VariableValue};
 use risunest_records::edits::window_at_index;
 use serde_json::Value as Json;
-use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, rc::Rc,
+use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, ops::Range, rc::Rc,
     sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex, PoisonError}, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 /// `ENGINE_LIMIT` and `ROW_FAILURE_LIMIT` of `luaDisplayTimeouts.ts`.
@@ -305,11 +305,16 @@ impl DisplaySource {
 
     fn at(&self, index: f64) -> Option<usize> { window_at_index(index, 0, self.rows.len()) }
 
-    fn read(&self, index: usize, budget: &Budget) -> Result<(Json, Charge), String> {
-        budget.work(1).map_err(limit)?;
-        let row = self.rows.json(index).map_err(|_| "lua-display-history")?;
-        let held = budget.reserve_owned(owned_value_bytes(&row)).map_err(limit)?;
-        Ok((row, held))
+    fn read(&self, range: Range<usize>) -> Result<(Vec<Json>, Vec<Charge>), String> {
+        let budget = self.budget();
+        let (mut rows, mut held) = (Vec::with_capacity(range.len()), Vec::with_capacity(range.len()));
+        for index in range {
+            budget.work(1).map_err(limit)?;
+            let row = self.rows.json(index).map_err(|_| "lua-display-history")?;
+            held.push(budget.reserve_owned(owned_value_bytes(&row)).map_err(limit)?);
+            rows.push(row);
+        }
+        Ok((rows, held))
     }
 
     fn observe_name(&self, key: &str) { (self.observe)(Some(&key.encode_utf16().collect::<Vec<_>>())); }
@@ -373,24 +378,23 @@ impl Conversation for DisplaySource {
     fn message_field(&self, index: f64, field: &str) -> Result<Option<Json>, String> {
         let Some(at) = self.at(index) else { return Ok(None) };
         if field == "role" { return self.rows.role(at).map_err(|_| "lua-display-history".into()); }
-        let (mut row, _held) = self.read(at, &self.budget())?;
-        Ok(row.get_mut(field).map(Json::take))
+        let (mut rows, _held) = self.read(at..at + 1)?;
+        Ok(rows[0].get_mut(field).map(Json::take))
     }
 
     fn message_value(&self, index: f64, field: &str, budget: &Budget) -> Result<Option<Value>, String> {
         budget.work(1).map_err(limit)?;
-        self.message_field(index, field)?.map(|value| message_ir_value(&value, budget)).transpose()
+        self.message_field(index, field)?.map(|value| ir_value(&value, budget)).transpose()
     }
 
-    fn history(&self, selection: HistorySelection, output: HistoryOutput<'_>) -> Result<Option<HistoryText>, String> {
+    fn history(&self, selection: HistorySelection, full: bool, limits: ValueLimits) -> Result<HistoryText, String> {
         let total = self.rows.len();
-        let budget = self.budget();
-        match selection {
+        let result = match selection {
             HistorySelection::One(NumberArgument::Invalid) | HistorySelection::Recent(NumberArgument::Invalid) =>
                 return Err("script access: HistoryCoercion".into()),
             HistorySelection::One(NumberArgument::Value(index)) => {
-                let row = self.at(index).map(|at| self.read(at, &budget)).transpose()?;
-                output.one(row.as_ref().map(|(row, _)| row), &budget)
+                let (rows, _held) = self.at(index).map_or(Ok(Default::default()), |at| self.read(at..at + 1))?;
+                project_rows(Rows::One(rows.first()), full, limits, &self.budget())
             }
             selection => {
                 let start = match selection {
@@ -399,15 +403,14 @@ impl Conversation for DisplaySource {
                         if count <= 0.0 { total } else { total - count as usize },
                     _ => 0,
                 };
-                output.many(total - start, &budget, |write| {
-                    for at in start..total {
-                        let (row, _held) = self.read(at, &budget)?;
-                        write(&row)?;
-                    }
-                    Ok(())
-                })
+                let (rows, _held) = self.read(start..total)?;
+                project_rows(Rows::Many(&mut rows.iter()), full, limits, &self.budget())
             }
-        }
+        };
+        result.map_err(|error| match error {
+            super::super::access::Error::Limit(_) => "lua-host-limit".into(),
+            error => format!("script access: {error:?}"),
+        })
     }
 
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String> { self.overlay.cut(start, end) }
