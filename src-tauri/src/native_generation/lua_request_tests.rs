@@ -244,3 +244,36 @@ async fn lua_request_adopts_output_scripts_added_after_dispatch_without_a_page()
     assert_eq!(harness.messages().last().unwrap()["data"], "Answer. Listener nil");
     assert_eq!(response(&harness.conversation()["scriptstate"], "$result"), json!({"status":200,"data":"Adopted."}));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r2mem_sends_while_other_engines_hold_the_allowance() {
+    use crate::native_script::lua_thread::memory::ReviewHeld;
+    let code = r#"
+        function onStart(id) setChatVar(id, "start", "ran") end
+        listenEdit("editRequest", function(id, messages) messages[#messages].content = "Edited request" return messages end)
+        listenEdit("editOutput", function(id, text) return text .. " Edited output" end)
+        function onOutput(id) setChatVar(id, "output", "ran") end
+    "#;
+    for streaming in [false, true] {
+        for (when, left) in [("never", 0u64), ("before", 0), ("before", 200_000), ("before", 330_000), ("before", 600_000), ("output", 0), ("output", 200_000), ("output", 330_000), ("output", 600_000)] {
+            let provider = serve("200 OK", &(reply(json!("Paid answer.")) + "\n"), true).await;
+            let harness = setup_requests(&provider, streaming, false, code, |_| unreachable!());
+            let rows = harness.messages().len();
+            let ticket = harness.reserve().await;
+            let mut held = (when == "before").then(|| ReviewHeld::all_but(left));
+            let execute = spawn_execute(&harness, &ticket);
+            if when != "before" {
+                provider.requested(1).await;
+                if when == "output" { held = Some(ReviewHeld::all_but(left)); }
+            }
+            provider.release();
+            let ended = bounded(execute).await;
+            let status = harness.settled(&ticket).await;
+            drop(held);
+            let messages = harness.messages();
+            let state = harness.conversation()["scriptstate"].clone();
+            println!("R2 SEND streaming {streaming} held {when} left {left}: ended {} phase {:?} failure {:?} provider {} rows {rows} -> {} last {:?} start {} output {}", ended.is_ok(),
+                status.phase, status.failure, provider.requests(), messages.len(), messages.last().unwrap()["data"], state["$start"], state["$output"]);
+        }
+    }
+}
