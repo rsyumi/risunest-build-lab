@@ -3801,14 +3801,14 @@
     {
       "path": "crates/core/memory/src/hypa_v3.rs",
       "mode": "100644",
-      "bytes": 56015,
-      "sha256": "83b1e90cfe59979b462798049250f376601c197b9279ba8c13de646996c94ac2"
+      "bytes": 57272,
+      "sha256": "d19249f336962898b59e6a663f10a69458c3eb9f5ba085221d33c4e15415471a"
     },
     {
       "path": "crates/core/memory/src/hypa_v3/data.rs",
       "mode": "100644",
-      "bytes": 6979,
-      "sha256": "e9d0544a09e2e2b15e9fe11e8ffc746fa9830fec4a88ee3157c9c2846999c365"
+      "bytes": 7285,
+      "sha256": "312c221384ee424884ac1ebf1897eade256fc72844640d72faaa709c41f4d306"
     },
     {
       "path": "crates/core/memory/src/hypa_v3/text.rs",
@@ -3819,8 +3819,8 @@
     {
       "path": "crates/core/memory/src/hypa_v3/window.rs",
       "mode": "100644",
-      "bytes": 5368,
-      "sha256": "edb952367ade85c3a06a68968712dc303663823d8c9d06119b71518350ccc85f"
+      "bytes": 7775,
+      "sha256": "2b3de8d66f04c9f6490706393d4ac64648328a579f5f6ad32e76bf0e7f6b7cf8"
     },
     {
       "path": "crates/core/memory/src/lib.rs",
@@ -3891,8 +3891,8 @@
     {
       "path": "crates/core/memory/tests/hypa_v3_protocol.rs",
       "mode": "100644",
-      "bytes": 47394,
-      "sha256": "dd3f674264c70b0a63647bb1371c79fc1e99c0bd32ab643662665a1677967cfd"
+      "bytes": 49547,
+      "sha256": "d17ad054618fe99d47327b8bd87f6ef41c3c85a75528497fccbb4458a8757c63"
     },
     {
       "path": "crates/core/memory/tests/oracle_policy.rs",
