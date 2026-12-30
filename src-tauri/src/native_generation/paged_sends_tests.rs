@@ -178,7 +178,11 @@ async fn send(case: &Value, paged: bool) -> Value {
         host.plugins = Some(PluginCapture { settled: true, edit_process: 1, edit_output: 1, replacer_before_request: 1, replacer_after_request: 1, ..Default::default() });
     }
     harness.intent.history_window = case["window"].as_f64().map(|multiplier| HistoryWindowRequest { multiplier });
-    if paged { harness.page_history(); }
+    // Neither way depends on how the product reads a chat of this size.
+    if paged { harness.page_history(); } else {
+        harness.store.history_paging = None;
+        harness.access.store.lock().unwrap().history_paging = None;
+    }
     let shown = Arc::new(Mutex::new(Vec::new()));
     let mut page = Beside { consumer: uuid::Uuid::new_v4(), port: case["within"].is_string().then(Default::default), release, met: false, shown: shown.clone() };
     let show = |kind: &'static str| { let shown = shown.clone(); move |text: String| shown.lock().unwrap().push(format!("{kind}: {text}")) };
