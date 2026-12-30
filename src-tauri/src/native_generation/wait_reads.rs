@@ -2,7 +2,7 @@
 
 use super::inputs::PreparationSnapshot;
 use super::preparation_effects::{saved_text, selected_persona_id, stored, RecordUnit, CHARACTER_RECORD_FIELDS};
-use crate::persistent_store::{generation::{Waited, WaitedMessages}, script_access::UnitFence};
+use crate::persistent_store::{generation::{is_partial, move_partial_row, Waited, WaitedMessages}, script_access::UnitFence};
 use crate::native_script::cloned_field;
 use risunest_ir::{chat::copy_value, json::parse_json, stage::{Effect, MessageEdit, StageError}, Budget, OwnedVec, Text, Value as Ir};
 use risunest_ir::history::{HistoryRef, HistorySource, Projection};
@@ -338,15 +338,22 @@ impl HistoryPlaces {
             let right = check(current, current.floor() + index, false)?;
             if aligned { aligned = same(&left.ok_or_else(invalid)?, &right.ok_or_else(invalid)?, budget)?; }
         }
+        let unchanged = |at: usize| -> Result<bool, StageError> {
+            let row = started.read(at, Projection::Full, budget)?;
+            let mut read = stored(&row).filter(is_partial);
+            // A message without the fields that no stage reads is compared in those it has.
+            if let Some(fields) = read.as_mut().and_then(Value::as_object_mut) {
+                move_partial_row(fields, |_| None);
+                return Ok(read == stored(&current.read(at, Projection::Prompt, budget)?));
+            }
+            same(&row, &current.read(at, Projection::Full, budget)?, budget)
+        };
         for (at, place) in places.as_mut_slice() {
             if let Some(i) = hit(ids.as_slice(), &started.read(*at, id, budget)?) {
                 let entry = &ids.as_slice()[i];
                 if entry.before == 1 && !entry.duplicate { *place = entry.now; }
             }
-            if place.is_none() && aligned && same(&started.read(*at, Projection::Full, budget)?,
-                &current.read(*at, Projection::Full, budget)?, budget)? {
-                *place = Some(*at);
-            }
+            if place.is_none() && aligned && unchanged(*at)? { *place = Some(*at); }
         }
         places.as_mut_slice().sort_unstable_by_key(|(at, _)| *at);
         Ok(Self(places))
@@ -491,8 +498,13 @@ mod tests {
         let view = |id: &str, extra: i32| source(ir(&json!([{"data":"A","extra":extra},{"chatId":id,"data":"B"}]), b).unwrap(), 7);
         let old = source(ir(&json!([{"extra":1,"data":"A"},{"chatId":"second","data":"B"}]), b).unwrap(), 7);
         let write = |index| MessageEdit::SetData { index, data: Ir::Text(Text::from_str("Changed", b).unwrap()) };
-        for (fresh, expected) in [(view("second", 1), "Changed"), (view("second", 2), "A"), (view("other", 1), "A")] {
-            let [edits] = moved_history(&old, &fresh, [vec![&write(6.), &write(-2.)]], b).unwrap();
+        let read = json!([{"data":"A","\u{0}partial":7},{"chatId":"second","data":"B"}]);
+        assert!(is_partial(&read[0]));
+        let read = source(ir(&read, b).unwrap(), 7);
+        let page = |data: &str| crate::persistent_store::LuaHistorySource::resident(7, &[json!({"extra":2,"data":data}), json!({"chatId":"second","data":"B"})], b).unwrap();
+        for (old, fresh, expected) in [(&old, view("second", 1), "Changed"), (&old, view("second", 2), "A"), (&old, view("other", 1), "A"),
+            (&read, page("A"), "Changed"), (&read, page("Theirs"), "Theirs")] {
+            let [edits] = moved_history(old, &fresh, [vec![&write(6.), &write(-2.)]], b).unwrap();
             let live = after_edits(&fresh, &edits, b).unwrap();
             assert_eq!(stored(&live.read(7, Projection::Field("data"), b).unwrap()), Some(json!(expected)));
             assert_eq!(stored(&live.read(8, Projection::Field("data"), b).unwrap()), Some(json!("B")));

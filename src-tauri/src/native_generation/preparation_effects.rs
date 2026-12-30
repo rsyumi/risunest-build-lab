@@ -1413,3 +1413,49 @@ pub(crate) fn buffered_response_variables(snapshot: &PreparationSnapshot, effect
     plan.reply_edits = saved.moves(snapshot, &effects)?;
     Ok(plan)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_edit_of_a_message_list_meets_the_run_of_its_message() {
+        fn read<'a>(slots: impl Iterator<Item = std::borrow::Cow<'a, Slot>>) -> Vec<(Option<usize>, usize)> {
+            slots.map(|slot| (slot.origin.history(), slot.changes.len())).collect()
+        }
+        let row = |origin, changed| Slot { origin, changes: (0..changed).map(|field| (field.to_string(), Value::Null)).collect() };
+        // One run, a row at each place between two runs, and rows alone.
+        for edited in 0..32_usize {
+            let mut slots = Slots::initial(5);
+            let mut list: Vec<_> = (0..5).map(|index| (Some(index), 0)).collect();
+            for at in (0..5).filter(|at| edited & (1 << at) != 0) {
+                slots.edit(at).changes.insert("0".into(), Value::Null);
+                list[at].1 = 1;
+            }
+            assert_eq!(read(slots.iter()), list);
+            for start in 0..=5 {
+                for end in start..=5 {
+                    for rows in [vec![], vec![row(Origin::New(Some(9)), 1)], vec![row(Origin::History(7), 0), row(Origin::History(8), 0), row(Origin::Reply, 0)]] {
+                        let (mut slots, mut list) = (slots.clone(), list.clone());
+                        list.splice(start..end, read(rows.iter().map(std::borrow::Cow::Borrowed)));
+                        slots.splice(start..end, rows);
+                        slots.push(row(Origin::New(None), 2));
+                        list.push((None, 2));
+                        assert_eq!((read(slots.iter()), slots.len), (list.clone(), list.len()), "{edited:05b}, {start}..{end}");
+                        assert!(slots.get(list.len()).is_none());
+                        for at in 0..list.len() {
+                            assert_eq!(read(slots.get(at).into_iter()), [list[at]], "{edited:05b}, {start}..{end}, {at}");
+                            let origin = slots.row(at).origin;
+                            assert_eq!(slots.position(origin), Some(at), "{edited:05b}, {start}..{end}, {at}");
+                            let mut slots = slots.clone();
+                            slots.edit(at).changes.insert("edited".into(), Value::Null);
+                            let mut list = list.clone();
+                            list[at].1 += 1;
+                            assert_eq!(read(slots.iter()), list, "{edited:05b}, {start}..{end}, {at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

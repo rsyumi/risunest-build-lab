@@ -148,7 +148,10 @@ impl StartWaits {
             read_wait(&self.store.read, self.revision, wanted.as_ref(), self.fields.fences(), budget)? else { return Ok(Vec::new()) };
         let followed = if let (Some((read, history, _)), Some(edits)) = (messages, edits) {
             let source = history.required_source(budget)?;
-            let before = if edits.is_empty() { source.clone() } else { started.required_source(budget)? };
+            let before = if edits.is_empty() { source.clone() } else if let Some(started) = started.source(budget)? { started } else {
+                // A complete chat has no source, even when it was read without the fields that no stage reads.
+                risunest_records::history::stored(ir(&Value::Array(started.messages.clone()), budget)?, started.offset())
+            };
             let edits = edits.over(&before, &source, budget)?;
             Some((read, history, source, edits))
         } else { None };
