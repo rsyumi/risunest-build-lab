@@ -876,11 +876,6 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                 }
-                #[cfg(test)]
-                let request = match (request, resources.host.as_ref().and_then(|host| host.stage_summaries)) {
-                    (HostRequest::LlmBatch(requests), Some(stage)) => HostRequest::LlmStagedBatch(stage(requests)),
-                    (request, _) => request,
-                };
                 match request {
                     HostRequest::Inlay(request) if context.is_some() => {
                         let (snapshot, _) = context.as_ref().unwrap();
@@ -976,12 +971,13 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             }
                         }
                     }
-                    request @ (HostRequest::LlmBatch(_) | HostRequest::LlmStagedBatch(_) | HostRequest::LlmNext) if resources.host.is_some()
+                    request @ (HostRequest::LlmBatch(_) | HostRequest::LlmNext) if resources.host.is_some()
                         && core.waiting_on_hypa_v3_summary() && context.is_some() => {
                         let (snapshot, names) = context.as_ref().unwrap();
                         let batch = match (request, summaries.take()) {
-                            (HostRequest::LlmNext, Some(batch)) => Ok(batch),
-                            (request, _) => SummaryBatch::new(request, core.request_view().writes, snapshot, &mut resources),
+                            (HostRequest::LlmBatch(requests), _) => SummaryBatch::new(requests, core.request_view().writes, snapshot, &mut resources),
+                            (_, Some(batch)) => Ok(batch),
+                            _ => Err(StageError::Invalid("summary-batch".into()).into()),
                         };
                         let mut batch = match batch {
                             Ok(batch) => batch,

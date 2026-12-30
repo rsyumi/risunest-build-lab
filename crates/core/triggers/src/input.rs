@@ -2,11 +2,13 @@
 
 use crate::js::{copy_value, unsupported};
 use risunest_ir::budget::{Budget, OwnedVec};
+use risunest_ir::history::{HistoryRef, Projection};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, StageError};
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::edits::edit_window_messages;
+use risunest_records::history::{self, History};
 use risunest_records::modules::{bound_persona, select_conversation_modules, ModuleSources, SelectedModules};
 use risunest_records::persona;
 use risunest_records::root::{nullish, Root};
@@ -25,10 +27,11 @@ pub struct TriggerInput {
     /// `char.triggerscript` with `char.lowLevelAccess ?? false`, then the `trigger` list of each module
     /// `getModuleTriggers()` reads (`src/ts/process/modules.ts:545-561`), with that module's `lowLevelAccess`.
     pub lists: Vec<TriggerList>,
-    /// The conversation's loaded message suffix.
+    /// The loaded suffix for a caller without a separate history reader.
     pub messages: Value,
-    /// Absolute index of the first loaded row, zero for complete history.
+    /// Absolute index of the first visible row, zero for complete history.
     pub history_start: usize,
+    history: Option<History>,
     pub scriptstate: Value,
     pub note: Value,
     pub author_note_binding: Option<risunest_records::author_note::Binding>,
@@ -64,12 +67,12 @@ impl TriggerInput {
     pub fn from_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
         let sources = ModuleSources::for_conversation(root, character, conversation, budget)?;
         let modules = select_conversation_modules(&sources, budget)?;
-        Self::from_selected(root, character, conversation, &modules, budget)
+        Self::from_selected(root, character, conversation, &modules, None, budget)
     }
 
     /// The selected card's triggers without module triggers.
     pub fn from_card_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
-        Self::from_selected(root, character, conversation, &[], budget)
+        Self::from_selected(root, character, conversation, &[], None, budget)
     }
 
     /// [`TriggerInput::from_records`] over the module records the owner's other preparation stages use, selected with
@@ -79,10 +82,18 @@ impl TriggerInput {
     pub fn from_records_with_modules(root: &Value, character: &Value, conversation: &Value, modules: &SelectedModules, budget: &Budget)
         -> Result<Self, StageError> {
         let modules: Vec<&Value> = modules.records().iter().collect();
-        Self::from_selected(root, character, conversation, &modules, budget)
+        Self::from_selected(root, character, conversation, &modules, None, budget)
     }
 
-    fn from_selected(root: &Value, character: &Value, conversation: &Value, modules: &[&Value], budget: &Budget) -> Result<Self, StageError> {
+    /// The supplied view includes the resident rows and any edits earlier stages have made.
+    pub fn from_records_on_history(root: &Value, character: &Value, conversation: &Value, modules: Option<&SelectedModules>,
+        source: HistoryRef, budget: &Budget) -> Result<Self, StageError> {
+        let modules: Vec<&Value> = modules.into_iter().flat_map(|modules| modules.records()).collect();
+        Self::from_selected(root, character, conversation, &modules, Some(source), budget)
+    }
+
+    fn from_selected(root: &Value, character: &Value, conversation: &Value, modules: &[&Value], source: Option<HistoryRef>,
+        budget: &Budget) -> Result<Self, StageError> {
         let field = |value: &Value, key: &str| -> Result<Value, StageError> {
             Ok(match value.get(key.as_bytes(), budget)? { Some(value) => copy_value(value, budget)?, None => Value::Undefined })
         };
@@ -106,8 +117,9 @@ impl TriggerInput {
         }
         Ok(Self {
             lists,
-            messages: field(conversation, "message")?,
-            history_start: 0,
+            messages: if source.is_some() { Value::Undefined } else { field(conversation, "message")? },
+            history_start: source.as_ref().map_or(0, |source| source.floor()),
+            history: source.map(History::new),
             scriptstate: field(conversation, "scriptstate")?,
             note: field(conversation, "note")?,
             author_note_binding: risunest_records::author_note::Binding::from_records(root, conversation, budget)?,
@@ -145,9 +157,14 @@ impl TriggerInput {
         if full_history && self.history_start != 0 { return Err(unsupported("trigger-detached-history")); }
         let mut messages = OwnedVec::new(budget)?;
         if full_history {
-            for row in self.messages.stored_list() { messages.push(copy_value(row, budget)?)?; }
+            if let Some(history) = &self.history {
+                for index in 0..history.len() { messages.push(history.row(index, Projection::Full, budget)?)?; }
+            } else {
+                for row in self.messages.stored_list() { messages.push(copy_value(row, budget)?)?; }
+            }
         }
         messages.push(reply)?;
+        self.history = None;
         self.messages = Value::Array(messages);
         self.history_start = 0;
         self.transient_display = true;
@@ -180,9 +197,11 @@ impl TriggerInput {
                 }
             }
             Effect::Message(edit) => {
+                if let Some(history) = &mut self.history { return history.apply(edit, budget); }
                 if !matches!(self.messages, Value::Array(_)) { self.messages = Value::Array(OwnedVec::new(budget)?); }
                 edit_window_messages(&mut self.messages, self.history_start, edit, budget)?;
             }
+            Effect::ObservedHistory { source } => self.set_history(source.clone()),
             Effect::CharacterField { field, value } => {
                 if field.equals_ascii(b"firstMessage") { self.first_message = Value::Text(value.copy(budget)?); }
                 if field.equals_ascii(b"desc") { self.desc = Value::Text(value.copy(budget)?); }
@@ -206,6 +225,18 @@ impl TriggerInput {
             _ => return Err(unsupported("trigger-applied-effect")),
         }
         Ok(())
+    }
+
+    pub fn set_history(&mut self, source: HistoryRef) {
+        self.history_start = source.floor();
+        self.messages = Value::Undefined;
+        self.history = Some(History::new(source));
+    }
+
+    pub(crate) fn take_history(&mut self) -> History {
+        self.history.take().unwrap_or_else(|| {
+            History::new(history::stored(std::mem::replace(&mut self.messages, Value::Undefined), self.history_start))
+        })
     }
 }
 

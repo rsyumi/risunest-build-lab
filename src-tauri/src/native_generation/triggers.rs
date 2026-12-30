@@ -96,12 +96,7 @@ fn trigger_root(input: &PromptInput, budget: &Budget) -> Result<Value, StageErro
 }
 
 pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<TriggerInput, StageError> {
-    let root = trigger_root(input, budget)?;
-    let mut triggers = TriggerInput::from_records_with_modules(&root, &input.character, &input.conversation, modules, budget)?;
-    triggers.history_start = input.history_start.unwrap_or_default();
-    triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
-    read_personas(&mut triggers, input, &input.conversation, budget)?;
-    Ok(triggers)
+    conversation_input(input, &input.character, &input.conversation, Some(modules), budget)
 }
 
 /// The persona fields the persona effects read: the stored personas and the root `personaPrompt` as the load resolves
@@ -206,6 +201,8 @@ impl BufferedOutput {
         tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, limits: Option<Arc<OutputLimits>>, budget: &Budget)
         -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
+            assets: input.assets.clone(),
+            history: None,
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
             character: output_character(&input.character, lua_seed.is_some(), calls, budget)?,
@@ -238,7 +235,7 @@ impl BufferedOutput {
         let input = &evaluation.input;
         let modules = evaluation.output_modules().then_some(&evaluation.modules);
         let character = output_character(&input.character, lua, evaluation.output_calls, budget)?;
-        let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
+        let trigger = conversation_input(input, &character, &input.conversation, modules, budget)?;
         let page = admit_output(&trigger, lua, snapshot.host.as_ref().is_some_and(|host| host.page_calls), budget)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
@@ -269,14 +266,19 @@ fn admit_output(trigger: &TriggerInput, lua: bool, page_calls: bool, budget: &Bu
         .map_err(route_error)
 }
 
-fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules: Option<&SelectedModules>, budget: &Budget)
+fn conversation_input(input: &PromptInput, card: &Value, conversation: &Value, modules: Option<&SelectedModules>, budget: &Budget)
     -> Result<TriggerInput, StageError> {
     let root = trigger_root(input, budget)?;
-    let mut triggers = match modules {
-        Some(modules) => TriggerInput::from_records_with_modules(&root, card, conversation, modules, budget)?,
-        None => TriggerInput::from_card_records(&root, card, conversation, budget)?,
+    let mut triggers = if let Some(source) = &input.history {
+        TriggerInput::from_records_on_history(&root, card, conversation, modules, source.clone(), budget)?
+    } else {
+        let mut triggers = match modules {
+            Some(modules) => TriggerInput::from_records_with_modules(&root, card, conversation, modules, budget)?,
+            None => TriggerInput::from_card_records(&root, card, conversation, budget)?,
+        };
+        triggers.history_start = input.history_start.unwrap_or_default();
+        triggers
     };
-    triggers.history_start = input.history_start.unwrap_or_default();
     triggers.author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget)?;
     read_personas(&mut triggers, input, conversation, budget)?;
     Ok(triggers)
@@ -286,7 +288,7 @@ impl OutputTriggers for BufferedOutput {
     fn admit(&mut self, _: &Value, conversation: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError> {
         let modules = self.trigger_modules();
         if modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Invalid(Cow::Borrowed("module-triggers"))); }
-        let trigger = output_input(&self.input, &self.input.character, conversation, modules, budget)?;
+        let trigger = conversation_input(&self.input, &self.input.character, conversation, modules, budget)?;
         admit_output(&trigger, self.lua_seed.is_some(), self.host.as_ref().is_some_and(|host| host.page_calls), budget).map(|_| ())
     }
 
@@ -294,6 +296,8 @@ impl OutputTriggers for BufferedOutput {
         if matches!(effect, Effect::PersonaPrompt { .. }) { self.persona = Some(effect.copy(budget)?); }
         risunest_prompt::machine::apply_character_effect(&mut self.input.character, effect, budget)
     }
+
+    fn set_history(&mut self, source: risunest_ir::history::HistoryRef) { self.input.history = Some(source); }
 
     fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
         if let Some(gate) = &mut self.gate { gate(conversation, budget)?; }
@@ -304,9 +308,10 @@ impl OutputTriggers for BufferedOutput {
                 self.host.as_ref(), budget)?;
             lua_seed.set(seed).map_err(|_| StageError::Invalid(Cow::Borrowed("lua-output-records")))?;
         }
-        let mut trigger = output_input(&self.input, &self.input.character, conversation, self.trigger_modules(), budget)?;
+        let mut trigger = conversation_input(&self.input, &self.input.character, conversation, self.trigger_modules(), budget)?;
         let mut text = super::cbs::scoped_processor(&self.input, budget, self.runtime.rng.clone(),
             self.runtime.clock.clone(), self.host.as_ref())?;
+        self.input.history = None;
         if let Some(persona) = &self.persona {
             trigger.apply(persona, budget)?;
             if !trigger.persona_bound_elsewhere { text.apply(persona, budget)?; }
@@ -429,4 +434,47 @@ pub(super) fn route_error(error: StageError) -> StageError {
             StageError::Invalid(name),
         error => error,
     }
+}
+
+#[test]
+fn output_trigger_reads_the_post_parse_history_and_releases_the_pre_request_source() {
+    use risunest_records::history::stored;
+    use risunest_records::modules::ModuleSources;
+    use std::sync::atomic::AtomicBool;
+
+    let budget = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
+    let parse = |s| risunest_ir::parse_json(s, &budget).unwrap();
+    let mut records = PromptInput {
+        assets: Default::default(),
+        root: parse("{}"),
+        preset: None,
+        character: parse(r#"{"chaId":"synthetic","name":"Card","triggerscript":[
+            {"type":"output","comment":"read","conditions":[],"effect":[
+                {"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"first","indent":0},
+                {"type":"v2GetLastMessage","outputVar":"last","indent":0}]}]}"#),
+        conversation: parse(r#"{"id":"chat","message":[{"role":"user","data":"question"}]}"#),
+        history: Some(stored(parse(r#"[{"role":"char","data":"before"},{"role":"user","data":"question"}]"#), 0)),
+        history_start: Some(1),
+        history_ended_at_all_before: false,
+        continue_instruction: false,
+    };
+    let old = Arc::downgrade(records.history.as_ref().unwrap());
+    let sources = ModuleSources::for_conversation(&records.root, &records.character, &records.conversation, &budget).unwrap();
+    let modules = SelectedModules::capture(&sources, None, &budget).unwrap();
+    let runtime = RunEntropy::new(&super::cbs::Draws::Fresh);
+    let mut buffered = BufferedOutput::capture(&records, modules, false, false, true, None, None, runtime,
+        None, None, None, &budget).unwrap();
+    buffered.admit(&records.character, &records.conversation, &[], &budget).unwrap();
+    drop(records.history.take());
+    assert!(old.upgrade().is_none());
+    let rows = parse(r#"[{"role":"char","data":"parsed"},{"role":"user","data":"question"},{"role":"char","data":"reply"}]"#);
+    buffered.set_history(stored(rows, 0));
+    let conversation = parse(r#"{"id":"chat","message":[{"role":"user","data":"question"},{"role":"char","data":"reply"}]}"#);
+    let mut run = buffered.runner(&conversation, &budget).unwrap();
+    let Step::Done(result) = run.run(output(), &budget).unwrap() else { panic!("unexpected host request") };
+    assert!(matches!(result.effects.as_slice(), [
+        Effect::ChatVariable { name: first, value: Value::Text(original) },
+        Effect::ChatVariable { name: last, value: Value::Text(reply) },
+    ] if first.equals_ascii(b"first") && original.equals_ascii(b"parsed") && last.equals_ascii(b"last") && reply.equals_ascii(b"reply")),
+        "{:?}", result.effects);
 }

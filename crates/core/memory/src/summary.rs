@@ -299,16 +299,6 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
         Ok(Step::NeedsHost(HostRequest::LlmBatch(requests)))
     }
 
-    fn summarize_staged(&mut self, inputs: &mut dyn Iterator<Item = Result<Text, StageError>>,
-        mut writer: Box<dyn risunest_ir::history::PreparedBatchWriter>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
-        if self.pending.is_some() { return Err(invalid("summary-pending")); }
-        for input in inputs { writer.push(self.sub_request(&input?, budget)?, budget)?; }
-        let batch = writer.finish(budget)?;
-        budget.check()?;
-        self.pending = Some(Pending::Llm);
-        Ok(Step::NeedsHost(HostRequest::LlmStagedBatch(batch)))
-    }
-
     fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> {
         if self.pending.is_some() { return Err(invalid("summary-pending")); }
         self.pending = Some(Pending::Llm);
