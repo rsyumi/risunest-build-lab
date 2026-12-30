@@ -982,4 +982,331 @@ mod tests {
             assert_eq!(run().as_deref(), Some("1.5|2.25|nil|[0.5]"));
         }).join().unwrap();
     }
+
+    struct R2Rng(u64);
+    impl R2Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 { (self.next() >> 11) % n }
+    }
+
+    fn r2_class(reply: &LuaResponse) -> String {
+        match reply {
+            Ok(HostReply::Lua(LuaReply { value, .. })) => match value {
+                Value::Undefined => "lua:undefined".into(), Value::Number(_) => "lua:number".into(), Value::Text(_) => "lua:text".into(),
+                Value::Bool(_) => "lua:bool".into(), _ => "lua:other".into(),
+            },
+            Ok(HostReply::Cancelled) => "cancelled".into(),
+            Ok(HostReply::Failed { message }) => format!("init-failed:{}", message.as_unicode().unwrap_or("?").chars().take(60).collect::<String>()),
+            Ok(HostReply::Unsupported(name)) => format!("unsupported:{name}"),
+            Ok(_) => "other".into(),
+            Err(failure) => format!("FAILURE:{}", failure.reason.chars().take(60).collect::<String>()),
+        }
+    }
+
+    fn r2_code(kind: u64, owner: u64) -> String {
+        use super::super::lua_edit::TEST_PANIC;
+        match kind {
+            0 | 1 => format!("n = 0 function onStart(id) n = n + 1 keep = string.rep('x', {}) return n end", 100_000 * (owner + 1)),
+            2 => "function onStart(id) local ok = pcall(function() local t = {} for i = 1, 60 do t[i] = string.rep('y', 100000) .. i end return #t end)
+                setChatVar(id, 'after', '1') return ok end".into(),
+            3 => "function onStart(id) setChatVar(id, 'before', '1') error('synthetic') end".into(),
+            4 => format!("function onStart(id) local k = string.rep('p', 300000) {TEST_PANIC}() end"),
+            5 | 6 => "onStart = async(function(id) local k = string.rep('w', 500000) sleep(id, 5):await() local z = string.rep('v', 700000) return #k + #z end)".into(),
+            7 => "function onStart(id) for i = 1, 60 do setmetatable({}, {__gc = function() junk = string.rep('z', 200000) .. i end}) end return 1 end".into(),
+            8 => "local t = {} for i = 1, 80 do t[i] = string.rep('i', 100000) .. i end held = t function onStart(id) return 1 end".into(),
+            9 => "function onStart(id) local c = {} for i = 1, 300 do c[i] = coroutine.wrap(function() local s = string.rep('c', 3000) coroutine.yield(#s) end) c[i]() end return #c end".into(),
+            10 => "function onStart(id) local t = {} for i = 1, 3000 do t[i] = {a = i, b = 's' .. i} end return #json.decode(json.encode(t)) end".into(),
+            _ => "function onStart(id) while true do local s = string.rep('l', 1000) end end".into(),
+        }
+    }
+
+    #[test]
+    fn r2mem_random_turns_under_pressure() {
+        use std::{collections::BTreeMap, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, RwLock}};
+        let seconds = std::env::var("R2_SECONDS").ok().and_then(|value| value.parse().ok()).unwrap_or(40);
+        let memory = memory::Memory::new(8 << 20);
+        let settings = LuaThreadConfig { limits: Limits { memory_bytes: 6 << 20, ..Limits::default() },
+            deadlines: Deadlines { listener: Duration::from_millis(400), user_started: Duration::from_millis(800) }, capacity: 3 };
+        let make = || LuaThread::spawn_in(settings, locale::pin, memory.clone()).unwrap();
+        let pools = [RwLock::new(make()), RwLock::new(make())];
+        let end = Instant::now() + Duration::from_secs(seconds);
+        let tally = Mutex::new(BTreeMap::<String, usize>::new());
+        let (slow_turn, slow_resize, slow_drop, over) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let mut drivers = Vec::new();
+            for driver in 0..10u64 {
+                let (pools, tally, slow_turn) = (&pools, &tally, &slow_turn);
+                drivers.push(scope.spawn(move || {
+                    let mut rng = R2Rng(0x9E37_79B9_7F4A_7C15 ^ ((driver + 1) * 0x1234_5677));
+                    while Instant::now() < end {
+                        let kind = match rng.below(40) { 39 => 11, value => value % 11 };
+                        let owner = rng.below(6);
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let budget = Budget::new(ir_limits(), stop.clone()).unwrap();
+                        let batch = rng.below(6) == 0;
+                        let mut job = job(&r2_code(kind, owner), LuaDeadline::Listener, &budget);
+                        job.owner = format!("owner-{owner}");
+                        if batch {
+                            job.request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest,
+                                payload: Value::Text(Text::from_str("in", &budget).unwrap()), view: LuaView::default() };
+                            job.triggers = (0..3).map(|at| format!("n = 0 listenEdit('editRequest', function(id, value)
+                                n = n + 1 local k = string.rep('b', {}) if {at} == 1 and n % 5 == 0 then error('b') end return value .. {at} end)",
+                                200_000 * (at + 1 + owner))).collect();
+                        }
+                        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
+                        job.calls = Some(calls);
+                        if rng.below(30) == 0 { stop.store(true, Ordering::Release); }
+                        let started = Instant::now();
+                        let response = match pools[(driver % 2) as usize].read().unwrap().submit(job) { Ok(response) => response, Err(_) => panic!("submit refused") };
+                        let mut held = Vec::new();
+                        let reply = loop {
+                            while let Ok(call) = nested.try_recv() {
+                                match rng.below(6) {
+                                    0 => drop(call),
+                                    1 => { stop.store(true, Ordering::Release); held.push(call); }
+                                    _ => { thread::sleep(Duration::from_millis(rng.below(12))); let _ = call.answer.send(HostAnswer::Elapsed); }
+                                }
+                            }
+                            match response.recv_timeout(Duration::from_millis(1)) {
+                                Ok(reply) => break reply,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("no response for kind {kind} batch {batch}"),
+                            }
+                        };
+                        slow_turn.fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        assert!(matches!(response.recv_timeout(Duration::from_secs(20)), Err(mpsc::RecvTimeoutError::Disconnected)), "a second response");
+                        *tally.lock().unwrap().entry(format!("{}{kind:02} {}", if batch { "batch " } else { "" }, r2_class(&reply))).or_default() += 1;
+                    }
+                }));
+            }
+            let (memory_ref, slow_resize_ref, over_ref) = (&memory, &slow_resize, &over);
+            drivers.push(scope.spawn(move || {
+                let mut rng = R2Rng(77);
+                while Instant::now() < end {
+                    let started = Instant::now();
+                    match rng.below(5) {
+                        0 => memory_ref.clear_idle(),
+                        1 => memory_ref.resize(1 << 20),
+                        _ => memory_ref.resize((2 + rng.below(12)) << 20),
+                    }
+                    slow_resize_ref.fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    let usage = memory_ref.usage();
+                    if usage.active > 2 * MAX_ACTIVE { over_ref.fetch_add(1, Ordering::Relaxed); }
+                    thread::sleep(Duration::from_millis(rng.below(15)));
+                }
+            }));
+            let (pools_ref, slow_drop_ref) = (&pools, &slow_drop);
+            let make_ref = &make;
+            drivers.push(scope.spawn(move || {
+                let mut rng = R2Rng(4242);
+                while Instant::now() < end {
+                    thread::sleep(Duration::from_millis(300 + rng.below(900)));
+                    let fresh = make_ref();
+                    let old = std::mem::replace(&mut *pools_ref[rng.below(2) as usize].write().unwrap(), fresh);
+                    let started = Instant::now();
+                    drop(old);
+                    slow_drop_ref.fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
+            }));
+            let (done_ref, memory_ref) = (&done, &memory);
+            scope.spawn(move || {
+                while !done_ref.load(Ordering::Acquire) {
+                    if Instant::now() > end + Duration::from_secs(60) {
+                        println!("R2 HANG {:?} state {:?}", memory_ref.usage(), memory_ref.review_state());
+                        std::process::exit(101);
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let mut failed = false;
+            for driver in drivers { failed |= driver.join().is_err(); }
+            done.store(true, Ordering::Release);
+            assert!(!failed, "a driver failed");
+        });
+        let tally = tally.into_inner().unwrap();
+        let turns: usize = tally.values().sum();
+        println!("R2 turns {turns} slowest turn {} ms resize {} ms drop {} ms active-over {}", slow_turn.load(Ordering::Relaxed) / 1000,
+            slow_resize.load(Ordering::Relaxed) / 1000, slow_drop.load(Ordering::Relaxed) / 1000, over.load(Ordering::Relaxed));
+        for (name, count) in &tally { println!("R2 {count:6} {name}"); }
+        println!("R2 before clearing {:?} {:?}", memory.usage(), memory.review_state());
+        assert_eq!(memory.usage().active, 0);
+        memory.resize(64 << 20);
+        memory.clear_idle();
+        println!("R2 after clearing {:?}", memory.review_state());
+        assert_eq!(memory.review_state(), (0, 0, 0, 0));
+        drop(pools);
+        assert_eq!(memory.review_state(), (0, 0, 0, 0));
+    }
+
+    const R2_SCRIPT: &str = "saved = {}
+        onStart = async(function(id)
+            setChatVar(id, 'a', '1')
+            local chat = getFullChat(id)
+            local parts = {}
+            for i, m in ipairs(chat) do parts[i] = m.role .. ':' .. string.gsub(m.data, 'o', '0') end
+            setChatVar(id, 'b', tostring(#parts))
+            local back = json.decode(json.encode(chat))
+            setChatVar(id, 'c', tostring(#back))
+            for i = 1, 5 do local co = coroutine.wrap(function(x) local y = coroutine.yield(x .. 'k') return y end) co(tostring(i)) end
+            local last = getChat(id, -1)
+            setChat(id, 0, last.data .. '!')
+            setState(id, 'st', {x = parts})
+            local ok = pcall(function() error({code = 1}) end)
+            saved[1] = table.concat(parts, '|')
+            setChatVar(id, 'd', string.format('%s|%d|%.3f', tostring(ok), #saved, 1.5))
+            sleep(id, 0):await()
+            setChatVar(id, 'e', 'end')
+            return 'done'
+        end)";
+
+    fn r2_snapshot() -> Arc<ConversationSnapshot> {
+        let messages = (0..40).map(|at| serde_json::json!({ "role": if at % 2 == 0 { "user" } else { "char" }, "data": format!("synthetic row {at} {}", "lorem ".repeat(20)),
+            "chatId": format!("row-{at}") })).collect();
+        Arc::new(ConversationSnapshot { character: serde_json::json!({ "chaId": "char-b" }), conversation: serde_json::json!({ "scriptstate": {} }), messages,
+            root: serde_json::json!({}), ..ConversationSnapshot::default() })
+    }
+
+    /// Refuses the allocation with this number and the retry after Lua's collection.
+    struct R2FailAt { at: u64, span: u64, seen: std::sync::atomic::AtomicU64, used: std::sync::atomic::AtomicI64 }
+    impl risunest_native_lua_experimental::MemoryBudget for R2FailAt {
+        fn try_reserve(&self, bytes: usize) -> bool {
+            use std::sync::atomic::Ordering::Relaxed;
+            let seen = self.seen.fetch_add(1, Relaxed);
+            if seen >= self.at && seen < self.at + self.span { return false; }
+            self.used.fetch_add(bytes as i64, Relaxed);
+            true
+        }
+        fn release(&self, bytes: usize) { self.used.fetch_sub(bytes as i64, std::sync::atomic::Ordering::Relaxed); }
+    }
+
+    fn r2_effects(reply: &LuaResponse) -> Vec<String> {
+        let effects = match reply { Ok(HostReply::Lua(LuaReply { effects, .. })) => effects, Err(failure) => &failure.effects, _ => return Vec::new() };
+        effects.iter().map(|effect| format!("{effect:?}").chars().take(200).collect()).collect()
+    }
+
+    // The n-th allocation and its retry are refused, everything else fits. The second turn on the same host has room.
+    #[test]
+    fn r2mem_every_refused_allocation() {
+        use std::{collections::BTreeMap, sync::atomic::{AtomicI64, AtomicU64, Ordering}};
+        let snapshot = r2_snapshot();
+        let turn = |host: &mut LuaHost| {
+            let budget = budget();
+            let (calls, nested) = mpsc::sync_channel::<NestedCall>(CALL_QUEUE);
+            let answers = thread::spawn(move || while let Ok(call) = nested.recv() { let _ = call.answer.send(HostAnswer::Elapsed); });
+            host.calls = Some(OwnerCalls { calls, interactions: true, reread: false });
+            let cancellation = Cancellation::default();
+            let context = Context { owner: "char-b", triggers: &[], records: Records::Snapshot(&snapshot), cancellation: &cancellation, budget: &budget };
+            let response = catch_unwind(AssertUnwindSafe(|| answer(host, request(R2_SCRIPT, LuaDeadline::Listener, &budget), context).map_err(LuaFailure::from_edit)));
+            host.calls = None;
+            answers.join().unwrap();
+            response.unwrap_or_else(|_| Err(LuaFailure::plain("ESCAPED PANIC")))
+        };
+        let run = |at: u64, span: u64| {
+            let fail = Arc::new(R2FailAt { at, span, seen: AtomicU64::new(0), used: AtomicI64::new(0) });
+            let mut host = LuaHost::new(LIMITS, Deadlines::default(), 1).unwrap();
+            host.memory_budget = Some(fail.clone());
+            let first = turn(&mut host);
+            let allocations = fail.seen.load(Ordering::Relaxed);
+            let kept = host.cached();
+            // Everything fits from here on.
+            fail.seen.store(1 << 40, Ordering::Relaxed);
+            let second = turn(&mut host);
+            drop(host);
+            (first, second, kept, allocations, fail.used.load(Ordering::Relaxed))
+        };
+        let (whole, again, kept, allocations, left) = run(1 << 50, 0);
+        println!("R2 whole {} again {} kept {kept} allocations {allocations} left {left}", r2_class(&whole), r2_class(&again));
+        assert_eq!((text(&whole), text(&again), left), (Some("done"), Some("done"), 0), "{whole:?}");
+        let expected = r2_effects(&whole);
+        println!("R2 effects {}", expected.len());
+        let step = std::env::var("R2_STEP").ok().and_then(|value| value.parse().ok()).unwrap_or(1u64);
+        let tally = Mutex::new(BTreeMap::<String, (usize, u64)>::new());
+        let next = AtomicU64::new(0);
+        let hook = std::panic::take_hook();
+        let seen = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
+        let noted = seen.clone();
+        std::panic::set_hook(Box::new(move |info| { *noted.lock().unwrap().entry(info.to_string().chars().take(200).collect()).or_default() += 1; }));
+        thread::scope(|scope| for _ in 0..4 {
+            scope.spawn(|| {
+                locale::pin().unwrap();
+                loop {
+                    let at = next.fetch_add(step, Ordering::Relaxed);
+                    if at >= allocations { break; }
+                    for span in [2, 40] {
+                        let (first, second, kept, _, left) = run(at, span);
+                        let effects = r2_effects(&first);
+                        let prefix = expected.iter().zip(&effects).all(|(a, b)| a == b) && effects.len() <= expected.len();
+                        let healthy = text(&second) == Some("done") && r2_effects(&second) == expected;
+                        let class = format!("span {span:2} {} | writes {} | kept {kept} | next turn {} | left {}", r2_class(&first),
+                            if prefix { "prefix" } else { "DIFFERENT" }, if healthy { "whole".to_owned() } else { format!("BROKEN {}", r2_class(&second)) }, if left == 0 { "0" } else { "NOT ZERO" });
+                        let mut tally = tally.lock().unwrap();
+                        let entry = tally.entry(class).or_insert((0, at));
+                        entry.0 += 1;
+                    }
+                }
+            });
+        });
+        std::panic::set_hook(hook);
+        for (name, (count, first)) in tally.lock().unwrap().iter() { println!("R2 {count:6} first at {first:6} {name}"); }
+        for (name, count) in seen.lock().unwrap().iter() { println!("R2 PANIC {count:6} {name}"); }
+    }
+
+    // A pool whose engines are closing counts neither as idle nor as retiring.
+    #[test]
+    fn r2mem_sizes_and_closing_pool() {
+        let memory = memory::Memory::new(1 << 30);
+        let settings = LuaThreadConfig { limits: LIMITS, capacity: 16, ..config() };
+        let pool = LuaThread::spawn_in(settings, locale::pin, memory.clone()).unwrap();
+        let run = |code: &str, snapshot: Arc<ConversationSnapshot>| {
+            let mut job = job(code, LuaDeadline::Listener, &budget());
+            job.snapshot = snapshot;
+            r2_class(&response_once(pool.submit(job).ok().unwrap()))
+        };
+        run("function onStart(id) return 1 end", Arc::default());
+        println!("R2 a fresh engine holds {} bytes", memory.usage().used_bytes);
+        memory.clear_idle();
+        for rows in [100usize, 1000, 4000] {
+            let messages = (0..rows).map(|at| serde_json::json!({ "role": "char", "data": format!("{at} {}", "lorem ipsum ".repeat(100)), "chatId": format!("row-{at}") })).collect();
+            let snapshot = Arc::new(ConversationSnapshot { character: serde_json::json!({ "chaId": "char-b" }), conversation: serde_json::json!({}), messages, root: serde_json::json!({}),
+                ..ConversationSnapshot::default() });
+            for (name, code) in [("reads", "function onStart(id) local n = 0 for _, m in ipairs(getFullChat(id)) do n = n + #m.data end return n end"),
+                ("keeps", "function onStart(id) all = getFullChat(id) return #all end"),
+                ("edits", "function onStart(id) local n = 0 for _, m in ipairs(getFullChat(id)) do local t = string.gsub(m.data, 'lorem', '<b>lorem</b>') n = n + #t end return n end")] {
+                let class = run(code, snapshot.clone());
+                println!("R2 {rows} rows of 1.2 KB, {name}: {class}, idle engine holds {:.1} MiB", memory.usage().used_bytes as f64 / 1048576.0);
+                memory.clear_idle();
+            }
+        }
+        assert_eq!(memory.review_state(), (0, 0, 0, 0));
+    }
+
+    // An idle engine is taken although the running one holds mostly garbage.
+    #[test]
+    fn r2mem_garbage_before_collection_takes_idle_engines() {
+        let memory = memory::Memory::new(64 << 20);
+        let settings = LuaThreadConfig { limits: LIMITS, capacity: 16, ..config() };
+        let pool = LuaThread::spawn_in(settings, locale::pin, memory.clone()).unwrap();
+        let run = |owner: &str, code: &str| {
+            let mut job = job(code, LuaDeadline::UserStarted, &budget());
+            job.owner = owner.into();
+            response_once(pool.submit(job).ok().unwrap())
+        };
+        let small = "n = 0 function onStart(id) n = n + 1 return n end";
+        for owner in ["a", "b", "c"] { assert_eq!(count(run(owner, small)), 1.0); }
+        for live in [8, 16, 24, 28, 32, 40, 48] {
+            let code = format!("function onStart(id) local live = {{}} for i = 1, {live} do live[i] = string.rep('x', 1048576) .. i end
+                for i = 1, 300000 do local s = 'garbage ' .. i end local m = 0 for i = 1, 200 do local s = string.rep('g', 262144) .. i m = m + #s end return #live end");
+            let before = memory.usage().idle;
+            let class = r2_class(&run("heavy", &code));
+            println!("R2 live {live} MiB of 64: {class}, idle before {before} after {}", memory.usage().idle);
+            let counts = ["a", "b", "c"].map(|owner| count(run(owner, small)));
+            println!("R2   the small engines continue at {counts:?}");
+        }
+    }
 }

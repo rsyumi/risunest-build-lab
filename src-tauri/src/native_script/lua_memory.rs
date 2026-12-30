@@ -100,6 +100,11 @@ impl Memory {
     }
 
     pub(super) fn limit(&self) -> u64 { self.limit.load(Relaxed) }
+    #[cfg(test)]
+    pub(crate) fn review_state(&self) -> (u64, usize, usize, usize) {
+        let engines = self.engines();
+        (self.used.load(Relaxed), engines.active, engines.idle.len(), engines.retiring.len())
+    }
 
     pub(super) fn usage(&self) -> Usage {
         let engines = self.engines();
@@ -190,6 +195,22 @@ fn configure(memory: &Memory, limit_mi_b: Option<u32>, clear_idle: bool) -> Resu
     if clear_idle { memory.clear_idle(); }
     Ok(memory.usage())
 }
+
+/// Other running engines that hold all but `left` bytes of the process's allowance.
+#[cfg(test)]
+pub(crate) struct ReviewHeld(u64);
+#[cfg(test)]
+impl ReviewHeld {
+    pub(crate) fn all_but(left: u64) -> Self {
+        let memory = shared();
+        memory.clear_idle();
+        let bytes = memory.limit() - memory.used.load(Relaxed) - left;
+        memory.used.fetch_add(bytes, Relaxed);
+        Self(bytes)
+    }
+}
+#[cfg(test)]
+impl Drop for ReviewHeld { fn drop(&mut self) { shared().used.fetch_sub(self.0, Relaxed); } }
 
 #[cfg(test)]
 #[test]
