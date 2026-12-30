@@ -208,6 +208,24 @@ async fn lua_request_closes_unawaited_http_when_the_handler_returns() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_reply_is_saved_when_the_output_listener_cannot_allocate_its_engine() {
+    use crate::native_script::lua_thread::TEST_NO_OUTPUT_MEMORY;
+    for (prefix, expected) in [("", "Answer. Edited"), (TEST_NO_OUTPUT_MEMORY, "Answer.")] {
+        let provider = serve("200 OK", &(reply(json!("Answer.")) + "\n"), false).await;
+        let script = format!(r#"{prefix}listenEdit("editOutput", function(id, text) return text .. " Edited" end)"#);
+        let harness = setup_requests(&provider, true, false, &script, |_| unreachable!());
+        let rows = harness.messages().len();
+        let ticket = harness.reserve().await;
+        bounded(spawn_execute(&harness, &ticket)).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+        let messages = harness.messages();
+        assert_eq!(messages.len(), rows + 1);
+        assert_eq!(messages.last().unwrap()["data"], expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_request_adopts_output_scripts_added_after_dispatch_without_a_page() {
     use crate::persistent_store::{lww::UnitMutation, WorkingSetCommit};
     let provider = serve("200 OK", &reply(json!("Answer.")), true).await;

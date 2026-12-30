@@ -245,7 +245,9 @@ describe('device settings', () => {
             androidKeepAliveDuringGeneration: true,
             nativeFileLogEnabled: false,
         })
-        expect(JSON.parse(localStorage.getItem('risuNestDeviceSettings') ?? '')).toEqual(getDeviceSettings())
+        const { luaMemoryLimitMiB, ...releasedSettings } = getDeviceSettings()
+        expect(luaMemoryLimitMiB).toBe(0)
+        expect(JSON.parse(localStorage.getItem('risuNestDeviceSettings') ?? '')).toEqual(releasedSettings)
     })
 
     it.each([
@@ -376,13 +378,14 @@ describe('device settings', () => {
 
     it('returns an isolated normalized snapshot after persistence and notification', async () => {
         const { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } = await loadDeviceSettings()
+        const { luaMemoryLimitMiB: _limit, ...releasedDefaults } = defaults
         const listener = vi.fn(() => {
             expect(
                 JSON.parse(
                     localStorage.getItem('risuNestDeviceSettings') ?? '',
                 ),
             ).toEqual({
-                ...defaults,
+                ...releasedDefaults,
                 androidKeepAliveDuringGeneration: false,
             })
         })
@@ -446,6 +449,20 @@ describe('device settings', () => {
         expect(runtime.getRuntimePerformanceProfile()).toBe('low-spec')
         device.updateDeviceSettings({ nativeFileLogEnabled: false })
         expect(JSON.parse(localStorage.getItem('risuNestDeviceSettings')!).performanceProfile).toBe('low-spec')
+    })
+
+    it('keeps automatic Lua memory compatible with released device settings after a custom limit', async () => {
+        const device = await loadDeviceSettings()
+        const stored = () => JSON.parse(localStorage.getItem('risuNestDeviceSettings') ?? '')
+        device.updateDeviceSettings({ messageSendKey: 'button' })
+        const original = stored()
+        expect(original).not.toHaveProperty('luaMemoryLimitMiB')
+        await device.commitLuaMemoryLimit(768)
+        device.updateDeviceSettings({ nativeFileLogEnabled: false })
+        expect(device.reloadDeviceSettings().luaMemoryLimitMiB).toBe(768)
+        await device.commitLuaMemoryLimit(0)
+        expect(stored()).toEqual({ ...original, nativeFileLogEnabled: false })
+        expect(device.reloadDeviceSettings()).toMatchObject({ luaMemoryLimitMiB: 0, messageSendKey: 'button' })
     })
 
     it('uses automatic Lua memory for an invalid saved limit while retaining other device choices', async () => {

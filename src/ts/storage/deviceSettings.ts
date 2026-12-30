@@ -77,6 +77,12 @@ function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
 }
 
+// Released versions reject the entire record if it contains an unknown field.
+function serializeSettings(settings: RisuNestDeviceSettings): string {
+    const { luaMemoryLimitMiB, ...rest } = settings
+    return JSON.stringify(luaMemoryLimitMiB === 0 ? rest : settings)
+}
+
 function isExclusionList(value: unknown): value is RecoveryExclusion[] {
     return (
         Array.isArray(value) &&
@@ -206,7 +212,7 @@ export function updateDeviceSettings(
         setRuntimePerformanceProfile(settings.performanceProfile)
     }
     try {
-        storage?.setItem(storageKey, JSON.stringify(settings))
+        storage?.setItem(storageKey, serializeSettings(settings))
         // The change is durable only once its transaction commits, so a commit
         // that fails is reported rather than left in memory unnoticed.
         void flushDeviceSettings().catch(reportStoreFailure)
@@ -237,7 +243,7 @@ async function commitSetting<K extends 'iosPreventFocusZoom' | 'iosAllowPinchZoo
     if (!markers?.commitItem) throw new Error('This setting requires durable device markers')
     while (current[key] !== value) {
         const next = { ...current, [key]: value }
-        await markers.commitItem(storageKey, JSON.stringify(next))
+        await markers.commitItem(storageKey, serializeSettings(next))
         if (storage !== markers) return
         if (settings === current) {
             settings = next

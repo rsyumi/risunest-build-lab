@@ -79,43 +79,51 @@ test('replacing tall rows with gaps preserves range, retained controls and their
 })
 
 test('a pending message lays out its content and loads lazy images without exposing its controls', async ({ page }) => {
-    await page.route('**/synthetic-lazy', route => route.fulfill({
+    await page.route('**/synthetic-lazy-*', route => route.fulfill({
         contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"/>',
     }))
     await page.goto('/chatRendering.html')
     await page.evaluate(() => {
+        const list = document.querySelector<HTMLElement>('#fixture')!
+        list.style.cssText = 'display:flex;flex-direction:column'
         const row = document.createElement('div')
         row.className = 'chat-message-container'
-        row.style.minHeight = '100px'
+        // The second image is below the height reserved while scrolling.
+        row.style.cssText = 'min-height:100px;flex-basis:100px'
         row.dataset.chatHeightPending = 'true'
         row.dataset.chatMeasuringContent = 'true'
-        const button = document.createElement('button')
-        button.style.cssText = 'display:block;visibility:visible;width:100px;height:300px'
-        const image = new Image()
-        image.loading = 'lazy'
-        image.src = '/synthetic-lazy'
-        image.style.display = 'block'
-        row.append(image, button)
-        document.querySelector('#fixture')!.append(row)
+        row.innerHTML = `
+            <img loading="lazy" src="/synthetic-lazy-top" style="display:block">
+            <p style="height:330px;margin:0">Text before the next image</p>
+            <img loading="lazy" src="/synthetic-lazy-bottom" style="display:block">
+            <button style="display:block;visibility:visible;width:100px;height:300px">Test</button>
+        `
+        list.append(row)
     })
-    await expect.poll(() => page.locator('#fixture img').evaluate(img => (img as HTMLImageElement).naturalHeight)).toBe(80)
+    await expect.poll(() => page.locator('#fixture img').evaluateAll(images =>
+        images.map(img => (img as HTMLImageElement).naturalHeight))).toEqual([80, 80])
     const result = await page.evaluate(() => {
         const row = document.querySelector<HTMLElement>('#fixture .chat-message-container')!
         const button = row.querySelector('button')!
         function inspect() {
-            const { left, top, height } = row.getBoundingClientRect()
-            button.focus()
+            const { height } = row.getBoundingClientRect()
+            button.focus({ preventScroll: true })
             const focused = document.activeElement === button
             button.blur()
-            const hit = (y: number) => row.contains(document.elementFromPoint(left + 10, top + y))
-            return { height, focused, imageHit: hit(10), buttonHit: hit(100) }
+            const hits = Array.from(row.children, child => {
+                const { left, top } = child.getBoundingClientRect()
+                return row.contains(document.elementFromPoint(left + 10, top + 10))
+            })
+            return { height, focused, hits }
         }
         const pending = inspect()
         delete row.dataset.chatHeightPending
+        row.style.removeProperty('flex-basis')
+        row.style.removeProperty('min-height')
         return { pending, ready: inspect() }
     })
-    expect(result.pending).toEqual({ height: 380, focused: false, imageHit: false, buttonHit: false })
-    expect(result.ready).toEqual({ height: 380, focused: true, imageHit: true, buttonHit: true })
+    expect(result.pending).toEqual({ height: 100, focused: false, hits: [false, false, false, false] })
+    expect(result.ready).toEqual({ height: 790, focused: true, hits: [true, true, true, true] })
 })
 
 test('rows measuring their content lay out content-visibility: auto content and keep its size when it is skipped', async ({ page }) => {

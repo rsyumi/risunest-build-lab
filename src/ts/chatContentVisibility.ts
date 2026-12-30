@@ -1,9 +1,12 @@
+import { isDesktopWebKit, isIOS } from './platform'
+
 // checkVisibility only reports skipping by an ancestor. A text-only auto box has no child to ask.
 const skippedBoxes = new WeakMap<Element, boolean>()
 
 function noteAutoVisibility(this: Element, event: Event): void {
     // WebKit can report the forced layout as visible, then silently skip the box on release.
-    if (this.hasAttribute('data-chat-measure-auto')) return
+    // Chromium may send its only visible event during this same measurement.
+    if (this.hasAttribute('data-chat-measure-auto') && (isDesktopWebKit || isIOS())) return
     skippedBoxes.set(this, (event as ContentVisibilityAutoStateChangeEvent).skipped)
 }
 

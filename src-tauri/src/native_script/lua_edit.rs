@@ -1695,11 +1695,10 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> Result<Self, String> {
-        let failure = |error: LuaError| diagnostic(&error);
-        let mut runtime = Runtime::with_memory_budget(limits, budget).map_err(failure)?;
-        runtime.install_wasmoon_profile(&MODULES).map_err(failure)?;
-        runtime.disable_host_await().map_err(failure)?;
+    fn new(limits: Limits, budget: Option<Arc<dyn MemoryBudget>>) -> LuaResult<Self> {
+        let mut runtime = Runtime::with_memory_budget(limits, budget)?;
+        runtime.install_wasmoon_profile(&MODULES)?;
+        runtime.disable_host_await()?;
         let binding = Rc::new(RefCell::new(None));
         let edits = Rc::new(RefCell::new(Vec::new()));
         let journal: ActiveJournal = Rc::new(RefCell::new(None));
@@ -1715,7 +1714,7 @@ impl Engine {
             let charge=current.borrow().budget.reserve_owned(bytes.saturating_add(std::mem::size_of::<Charge>())).map_err(|_|"lua-host-limit".to_owned())?;
             Ok(Box::new(charge) as Box<dyn std::any::Any>)
         });
-        register_budgeted_values_api(&mut runtime, &binding, limits, api.clone(),quota.clone()).map_err(failure)?;
+        register_budgeted_values_api(&mut runtime, &binding, limits, api.clone(),quota.clone())?;
         for name in ["getChatVar","setChatVar","setChatVarChanged"].into_iter().chain(RECORD_API) {
             let (fence_binding,variable_binding,variable_edits,variable_journal,variable_dropped)=
                 (binding.clone(),binding.clone(),edits.clone(),journal.clone(),dropped.clone());
@@ -1728,9 +1727,9 @@ impl Engine {
                 else{serve_variable(&variable_binding,&variable_edits,&variable_journal,&variable_dropped,name,args,limits.values)}
             },move |bytes| {
                 quota(bytes)
-            }).map_err(failure)?;
+            })?;
         }
-        for name in EDIT_API { runtime.register_values_scalar_owned(name, api.clone()).map_err(failure)?; }
+        for name in EDIT_API { runtime.register_values_scalar_owned(name, api.clone())?; }
         for (name, _) in RECORD_WRITE_API {
             let (fence_binding, write_binding, write_edits, write_journal) = (binding.clone(), binding.clone(), edits.clone(), journal.clone());
             let quota = quota.clone();
@@ -1738,16 +1737,16 @@ impl Engine {
                 let current = fence_binding.try_borrow().map_err(|_| "Lua host binding is busy")?;
                 Ok(current.as_ref().ok_or("Lua invocation ended")?.key.clone())
             }, move |name, args| write_record(&write_binding, &write_edits, &write_journal, name, &args, limits.values),
-            move |bytes| quota(bytes)).map_err(failure)?;
+            move |bytes| quota(bytes))?;
         }
         let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
         for name in REDRAW_API {
             let (key, redraw_bridge) = (binding.clone(), bridge.clone());
             runtime.register_gated(name, false, move |arguments| {
                 if holds_key(&key, arguments, false) { redraw(&redraw_bridge, name, arguments) } else { Gated::Refused }
-            }).map_err(failure)?;
+            })?;
         }
-        runtime.register_gated("logMain", false, log_gate).map_err(failure)?;
+        runtime.register_gated("logMain", false, log_gate)?;
         let listened = Rc::new(Cell::new([false; LISTENER_MODES.len()]));
         let registered = listened.clone();
         runtime.register_gated("__registerEditListener", false, move |arguments| {
@@ -1758,12 +1757,12 @@ impl Engine {
                 registered.set(modes);
             }
             Gated::Refused
-        }).map_err(failure)?;
+        })?;
         let (stop_binding, stopped) = (binding.clone(), stop.clone());
         runtime.register_gated("stopChat", false, move |arguments| {
             if holds_key(&stop_binding, arguments, false) { stopped.set(true); }
             Gated::Refused
-        }).map_err(failure)?;
+        })?;
         // `sleep(id, time)`: with a `ScriptingSafeIds` key, a promise of `true` once the owner's timer is due.
         let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
         runtime.register_timer("sleep", move |arguments| {
@@ -1779,7 +1778,7 @@ impl Engine {
         }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
             Some(HostAnswer::Elapsed) if reread(&wait_bridge) => Waited::Elapsed,
             _ => Waited::Cancelled,
-        }).map_err(failure)?;
+        })?;
         let sequence = Rc::new(Cell::new(0u32));
         for (name, asynchronous, gate) in HOST_API {
             if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage" | "loadLoreBooksMain") { continue; }
@@ -1790,7 +1789,7 @@ impl Engine {
                         IrError::Cancelled => Interaction::Cancelled,
                         _ => Interaction::Limit,
                     })
-                }).map_err(failure)?;
+                })?;
                 continue;
             }
             let list = matches!(name, "alertSelect" | "similarity");
@@ -1804,12 +1803,12 @@ impl Engine {
                         IrError::Cancelled => Interaction::Cancelled,
                         _ => Interaction::Limit,
                     })
-                }).map_err(failure)?;
+                })?;
         }
         let pending = bridge.clone();
         runtime.register_interaction_wait(move |due| {
             pending.borrow_mut().as_mut().map_or(InteractionReply::Cancelled, |current| current.wait(due))
-        }).map_err(failure)?;
+        })?;
         let hash_journal = journal.clone();
         runtime.register_interaction("hash", true, 2, false, |_| true, move |args, _| {
             let active = hash_journal.borrow();
@@ -1824,7 +1823,7 @@ impl Engine {
                 None => Cow::Owned(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
             };
             Interaction::Resolved(utf16(&hex::encode(Sha256::digest(value.as_bytes()))))
-        }).map_err(failure)?;
+        })?;
         let (lore_binding, lore_bridge, lore_journal, lore_edits) = (binding.clone(), bridge.clone(), journal.clone(), edits.clone());
         let reserve = quota.clone();
         runtime.register_async_text("loadLoreBooksMain", 2, move |arguments, _| {
@@ -1846,7 +1845,7 @@ impl Engine {
                     None => AsyncText::Rejected(utf16(&format!("loadLoreBooks: the lorebook cannot be read ({error})"))),
                 },
             }
-        }, move |bytes| reserve(bytes)).map_err(failure)?;
+        }, move |bytes| reserve(bytes))?;
         let (image_binding, image_bridge, reserve) = (binding.clone(), bridge.clone(), quota.clone());
         runtime.register_async_text("generateImage", 3, move |arguments, options| {
             if !holds_key(&image_binding, arguments, true) { return AsyncText::Refused; }
@@ -1854,10 +1853,9 @@ impl Engine {
                 IrError::Cancelled => AsyncText::Cancelled,
                 _ => AsyncText::Rejected(utf16("generateImage: the text is too large")),
             })
-        }, move |bytes| reserve(bytes)).map_err(failure)?;
+        }, move |bytes| reserve(bytes))?;
         #[cfg(test)]
-        runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })
-            .map_err(failure)?;
+        runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })?;
         #[cfg(test)]
         let unwind = Rc::new(Cell::new(false));
         #[cfg(test)]
@@ -1866,7 +1864,7 @@ impl Engine {
             runtime.register_values_scalar(TEST_UNWIND, move |_, _| {
                 armed.set(true);
                 Ok(ScalarReturn::NoValues)
-            }).map_err(failure)?;
+            })?;
         }
         #[cfg(test)]
         let held_budget=Rc::new(RefCell::new(None));
@@ -1881,7 +1879,7 @@ impl Engine {
                 let available=budget.limits().max_owned_bytes.saturating_sub(budget.owned_bytes());
                 *held.borrow_mut()=Some(budget.reserve_owned(available.saturating_sub(*remaining as usize)).map_err(|error|format!("ir: {error:?}"))?);
                 Ok(ScalarReturn::NoValues)
-            }).map_err(failure)?;
+            })?;
         }
         #[cfg(test)]
         runtime.register_values_scalar(TEST_HOLD, |_, arguments| {
@@ -1895,7 +1893,7 @@ impl Engine {
                 let _ = release.recv_timeout(Duration::from_secs(120));
             }
             Ok(ScalarReturn::NoValues)
-        }).map_err(failure)?;
+        })?;
         Ok(Self { runtime, binding, edits, journal, stop, listened, dropped, bridge, #[cfg(test)] unwind, #[cfg(test)] held_budget })
     }
 
@@ -2161,7 +2159,18 @@ impl LuaHost {
         let code = &key.2;
         let text = format!("{}{code}{}", self.wrapper.0, self.wrapper.1);
         let limits = Limits { source_bytes: self.limits.source_bytes.saturating_add(text.len() - code.len()), ..self.limits };
-        let mut engine = Engine::new(limits, self.memory_budget.clone())?;
+        let budget = self.memory_budget.clone();
+        #[cfg(test)]
+        let budget = if key.1 == EditMode::Output.listener() && code.starts_with(super::lua_thread::TEST_NO_OUTPUT_MEMORY) {
+            Some(super::lua_thread::exhausted_budget())
+        } else { budget };
+        let mut engine = match Engine::new(limits, budget) {
+            Ok(engine) => engine,
+            // Lua can report a refused stack expansion as a stack error during API registration.
+            Err(error) if error.chain().any(|cause| matches!(cause.downcast_ref::<LuaError>(),
+                Some(LuaError::MemoryError(_) | LuaError::StackError))) => return Ok(Init::Failed(stopped_message("lua-memory"))),
+            Err(error) => return Err(diagnostic(&error)),
+        };
         let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
         let (duration, cancellation) = (self.deadlines.of(key.3), cancellation.clone());
         // Top-level code receives no key, so its writes are refused.

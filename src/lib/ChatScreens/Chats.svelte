@@ -1847,6 +1847,7 @@
     ): void {
         const currentRenderKeys = new Set<string>()
         const orderedElements: HTMLElement[] = []
+        const rowsToMeasure: HTMLElement[] = []
         const existingGaps = new Map(
             rowContainers().flatMap((container) => Array.from(container.children))
                 .filter((element): element is HTMLElement => element instanceof HTMLElement && !!element.dataset.chatGap)
@@ -2271,7 +2272,7 @@
                 pendingRowMounts.delete(key)
                 // A held row keeps its reservation until the hold releases it.
                 if (!activeRowPreparations.has(key) && !(rowReleaseHold && heldRowReleases.has(key)))
-                    clearQueuedRowHeight(element)
+                    clearQueuedRowHeight(element, rowsToMeasure)
                 const instance = mountInstances.get(key)
                 let refreshedDisplay = false
                 if ((sourceHandoff || preserveMountedRuntime) && viewportRow && activeViewportSource && sourceSnapshot) {
@@ -2349,6 +2350,7 @@
         const tailRows = orderedElements.filter((element) => Number(element.dataset.chatGapStart ?? element.dataset.chatViewportIndex) >= tailStart)
         reconcileChatViewportChildren(chatTail, tailRows)
         reconcileChatViewportChildren(chatBody, orderedElements.slice(tailRows.length))
+        if (rowsToMeasure.length) measureAutoContent(rowsToMeasure)
         for (const key of renderKeys) {
             if (!currentRenderKeys.has(key)) removeMountedRow(key)
         }
@@ -2397,7 +2399,10 @@
         }
     }
 
-    function clearQueuedRowHeight(element: HTMLElement, place?: ChatViewportAnchor | null): void {
+    function clearQueuedRowHeight(element: HTMLElement, rowsToMeasure: HTMLElement[], place?: ChatViewportAnchor | null): void {
+        // A source handoff can release a mount during reconciliation. Only scan newly drawn rows,
+        // including redraws that replaced the boxes marked during a width change.
+        if (element.dataset.chatMountPending && element.dataset.chatMeasuringContent) rowsToMeasure.push(element)
         element.style.removeProperty('min-height')
         element.style.removeProperty('flex-basis')
         delete element.dataset.chatMountPending
@@ -2471,9 +2476,9 @@
             return { height: rect.height, outside: !!containerRect && isOutsideViewport(rect, containerRect) }
         })
         beginViewportLayoutChange()
-        for (const element of elements) clearQueuedRowHeight(element, anchor)
-        // A redraw during a width change can replace the boxes marked for measurement.
-        measureAutoContent(elements.filter(row => row.dataset.chatMeasuringContent === 'true'))
+        const rowsToMeasure: HTMLElement[] = []
+        for (const element of elements) clearQueuedRowHeight(element, rowsToMeasure, anchor)
+        if (rowsToMeasure.length) measureAutoContent(rowsToMeasure)
         if (staysAtEnd) stayAtReplyEnd()
         else {
             correctDomAnchor(anchor)

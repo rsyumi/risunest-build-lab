@@ -14,8 +14,9 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  /* Keep layout and lazy loading active without inheriting a style through the message. */
-  clip-path: inset(100%);
+  /* A line hides the row. Chromium uses its bounds to load lazy images,
+     including those that overflow the reserved height. */
+  clip-path: polygon(0 0, 100% 100000px, 0 0);
   overflow-anchor: none;
 }
 

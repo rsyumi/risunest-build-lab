@@ -30,6 +30,18 @@ describe('restored device runtime state', () => {
         expect(invoke).toHaveBeenCalledWith('native_lua_memory', { limitMiB: 768 })
         expect(state.reload.mock.invocationCallOrder[0]).toBeLessThan(state.settings.mock.invocationCallOrder[0])
     })
+    it('restores native logging even if applying the Lua limit fails', async () => {
+        const failure = new Error('synthetic Lua limit failure')
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            vi.mocked(invoke).mockRejectedValueOnce(failure)
+            await refreshDeviceStateAfterRestore()
+            expect(report).toHaveBeenCalledWith(expect.any(String), failure)
+            expect(invoke).toHaveBeenCalledWith('native_log_set_file_enabled', { enabled: false })
+        } finally {
+            report.mockRestore()
+        }
+    })
     it('keeps a failed marker reload from applying stale runtime values', async () => {
         state.reload.mockRejectedValueOnce(new Error('synthetic device read failure'))
         await expect(refreshDeviceStateAfterRestore()).rejects.toThrow('synthetic device read failure')

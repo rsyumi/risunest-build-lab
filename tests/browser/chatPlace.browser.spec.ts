@@ -61,7 +61,9 @@ test('a message held during a scrollbar drag cannot take focus until released', 
         list.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
         list.scrollTop = -1500
     })
-    const message = page.locator('[data-chat-height-pending] [data-message]').first()
+    const held = page.locator('[data-chat-height-pending]').filter({ has: page.locator('[data-message]') }).first()
+    await expect(held).toHaveAttribute('aria-hidden', 'true')
+    const message = held.locator('[data-message]')
     const focused = await message.evaluate(async element => {
         await new Promise(requestAnimationFrame)
         element.style.overflow = 'auto'
@@ -216,7 +218,7 @@ for (const { name, change } of [
     expect(errors).toEqual([])
 })
 
-for (const action of ['mount', 'a width change', 'a redraw during a width change']) test(`a gap preserves the laid-out height of an offscreen auto box after ${action}`, async ({ page }) => {
+for (const action of ['mount', 'a source change during mount', 'a width change', 'a redraw during a width change']) test(`a gap preserves the laid-out height of an offscreen auto box after ${action}`, async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 700 })
     const redraw = action === 'a redraw during a width change'
     await page.goto(redraw ? '/chatPlace.html?whole' : '/chatPlace.html')
@@ -240,7 +242,20 @@ for (const action of ['mount', 'a width change', 'a redraw during a width change
         })
         await expect(page.locator('[data-message="24"]')).toHaveText('400')
         await expect(page.locator('.default-chat-screen')).toHaveCSS('width', '650px')
-    } else await page.evaluate(() => window.chatPlace.reopen())
+    } else await page.evaluate(async changeSource => {
+        await window.chatPlace.reopen()
+        if (!changeSource) return
+        // Reuse the drawn row with a new source before its display settles.
+        await new Promise<void>(resolve => {
+            const reopen = (event: Event) => {
+                if ((event as CustomEvent<number>).detail !== 24) return
+                window.removeEventListener('message-drawn', reopen)
+                window.chatPlace.comeBack()
+                resolve()
+            }
+            window.addEventListener('message-drawn', reopen)
+        })
+    }, action === 'a source change during mount')
     const message = page.locator('[data-message="24"]')
     await expect(message).toHaveCSS('height', '500px')
     await expect(page.locator('[data-chat-height-pending], [data-chat-measuring-content]')).toHaveCount(0)

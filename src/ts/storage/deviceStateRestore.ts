@@ -16,7 +16,11 @@ export async function refreshDeviceStateAfterRestore(): Promise<void> {
     const { applyHubSelection } = await import('../characterCards')
     applyHubSelection(getDeviceMarkers())
     if (isTauri) {
-        await applyLuaMemoryLimit(settings.luaMemoryLimitMiB)
+        try {
+            await applyLuaMemoryLimit(settings.luaMemoryLimitMiB)
+        } catch (error) {
+            console.error('Could not apply the Lua memory limit', error)
+        }
         const { setNativeLogFileEnabled } = await import('../nativeLog')
         await setNativeLogFileEnabled(settings.nativeFileLogEnabled)
     }

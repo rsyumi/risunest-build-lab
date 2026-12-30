@@ -2,9 +2,10 @@
 //! list under pressure. Each Lua state is dropped on its own pinned worker.
 use super::{Command, EngineKey, Worker};
 use risunest_native_lua_experimental::MemoryBudget;
-use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc,
+use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak, mpsc,
     atomic::{AtomicU64, Ordering::Relaxed}}, thread::ThreadId};
 
+const CHUNK: u64 = 64 << 10;
 const MIB: u64 = 1 << 20;
 const DEFAULT_MIB: u32 = if cfg!(any(target_os = "android", target_os = "ios")) { 512 } else { 1024 };
 
@@ -29,6 +30,7 @@ pub(super) struct Engines {
     active: usize,
     idle: VecDeque<Idle>,
     retiring: Vec<ThreadId>,
+    accounts: Vec<Weak<Account>>,
 }
 
 impl Engines {
@@ -66,6 +68,14 @@ impl Engines {
         }
     }
 
+    fn evict_oldest(&mut self) {
+        while self.retiring.is_empty() && !self.idle.is_empty() { self.evict(0); }
+    }
+
+    fn reclaim(&self) {
+        for account in self.accounts.iter().filter_map(Weak::upgrade) { account.refund(); }
+    }
+
     pub(super) fn trim_pool(&mut self, workers: &[Worker], capacity: usize) {
         if self.idle.len() <= capacity { return; }
         let mut local = self.idle.iter().enumerate().filter(|(_, idle)|
@@ -85,14 +95,14 @@ impl Engines {
 
 pub(super) struct Memory {
     limit: AtomicU64,
-    used: AtomicU64,
+    reserved: AtomicU64,
     engines: Mutex<Engines>,
     released: Condvar,
 }
 
 impl Memory {
     pub(super) fn new(bytes: u64) -> Arc<Self> {
-        Arc::new(Self { limit: AtomicU64::new(bytes), used: AtomicU64::new(0), engines: Mutex::default(), released: Condvar::new() })
+        Arc::new(Self { limit: AtomicU64::new(bytes), reserved: AtomicU64::new(0), engines: Mutex::default(), released: Condvar::new() })
     }
 
     pub(super) fn engines(&self) -> MutexGuard<'_, Engines> {
@@ -101,18 +111,29 @@ impl Memory {
 
     pub(super) fn limit(&self) -> u64 { self.limit.load(Relaxed) }
 
+    pub(super) fn account(self: &Arc<Self>) -> Arc<Account> {
+        let account = Arc::new(Account { memory: self.clone(), admitted: AtomicU64::new(0),
+            live: AtomicU64::new(0), spare: AtomicU64::new(0) });
+        let mut engines = self.engines();
+        engines.accounts.retain(|old| old.strong_count() != 0);
+        engines.accounts.push(Arc::downgrade(&account));
+        account
+    }
+
     pub(super) fn usage(&self) -> Usage {
         let engines = self.engines();
         Usage { limit_mi_b: (self.limit() / MIB) as u32, default_mi_b: DEFAULT_MIB,
-            used_bytes: self.used.load(Relaxed), active: engines.active, idle: engines.idle.len() }
+            used_bytes: engines.accounts.iter().filter_map(Weak::upgrade).map(|account| account.live.load(Relaxed)).sum(),
+            active: engines.active, idle: engines.idle.len() }
     }
 
     // Several allocators can need the same space. Wait for an eviction already
     // in flight before discarding another engine or refusing an allocation.
     fn make_room(&self, bytes: u64, limit: u64) -> bool {
         let mut engines = self.engines();
-        if self.used.load(Relaxed).saturating_add(bytes) <= limit { return true; }
-        if engines.retiring.is_empty() { engines.evict(0); }
+        engines.reclaim();
+        if self.reserved.load(Relaxed).saturating_add(bytes) <= limit { return true; }
+        engines.evict_oldest();
         // A finalizer running during lua_close must never wait for its own worker.
         if engines.retiring.is_empty() || engines.retiring.contains(&std::thread::current().id()) { return false; }
         drop(self.released.wait(engines).unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -122,10 +143,22 @@ impl Memory {
     // Check under the same lock as publishing a newly idle engine. An owner
     // that was still active during a resize may finish above the new limit.
     pub(super) fn trim(&self, engines: &mut Engines) {
-        if self.used.load(Relaxed) > self.limit() && engines.retiring.is_empty() { engines.evict(0); }
+        if self.reserved.load(Relaxed) <= self.limit() { return; }
+        engines.reclaim();
+        if self.reserved.load(Relaxed) > self.limit() { engines.evict_oldest(); }
     }
 
-    pub(super) fn retired(&self) {
+    pub(super) fn retire(&self, close: impl FnOnce()) {
+        struct Retirement<'a>(&'a Memory);
+        impl Drop for Retirement<'_> {
+            fn drop(&mut self) { self.0.retired(); }
+        }
+
+        let _retirement = Retirement(self);
+        close();
+    }
+
+    fn retired(&self) {
         let mut engines = self.engines();
         let id = std::thread::current().id();
         engines.retiring.retain(|worker| *worker != id);
@@ -137,7 +170,7 @@ impl Memory {
         let mut engines = self.engines();
         self.limit.store(bytes, Relaxed);
         self.trim(&mut engines);
-        drop(self.released.wait_while(engines, |cache| self.used.load(Relaxed) > self.limit() && !cache.retiring.is_empty())
+        drop(self.released.wait_while(engines, |cache| self.reserved.load(Relaxed) > self.limit() && !cache.retiring.is_empty())
             .unwrap_or_else(std::sync::PoisonError::into_inner));
     }
 
@@ -154,28 +187,61 @@ pub(super) fn shared() -> &'static Arc<Memory> {
     MEMORY.get_or_init(|| Memory::new(u64::from(DEFAULT_MIB) * MIB))
 }
 
-/// A lower setting applies to the next turn. An owner waiting on a dialog
-/// keeps its original allowance until it returns, even if its cache is cleared.
+/// One pinned worker owns the heap and updates its live byte count. Only
+/// unused credit can be reclaimed by another worker, before evicting any VM.
+#[repr(align(64))]
 pub(super) struct Account {
     pub(super) memory: Arc<Memory>,
+    // A waiting owner keeps the allowance it had at the start of the turn.
     pub(super) admitted: AtomicU64,
+    live: AtomicU64,
+    spare: AtomicU64,
+}
+
+impl Account {
+    fn refund(&self) {
+        let unused = self.spare.swap(0, Relaxed);
+        if unused != 0 { self.memory.reserved.fetch_sub(unused, Relaxed); }
+    }
+
+    fn refill(&self, bytes: u64) -> bool {
+        self.refund();
+        loop {
+            let limit = self.memory.limit().max(self.admitted.load(Relaxed));
+            let reserved = self.memory.reserved.load(Relaxed);
+            let available = limit.saturating_sub(reserved);
+            if bytes > available {
+                if !self.memory.make_room(bytes, limit) { return false; }
+                continue;
+            }
+            // Never evict a VM or refuse an allocation just to round up.
+            let charge = if available >= CHUNK { bytes.max(CHUNK) } else { bytes };
+            if self.memory.reserved.compare_exchange_weak(reserved, reserved + charge, Relaxed, Relaxed).is_ok() {
+                self.spare.store(charge - bytes, Relaxed);
+                return true;
+            }
+        }
+    }
 }
 
 impl MemoryBudget for Account {
     fn try_reserve(&self, bytes: usize) -> bool {
         let bytes = bytes as u64;
-        loop {
-            let limit = self.memory.limit().max(self.admitted.load(Relaxed));
-            let used = self.memory.used.load(Relaxed);
-            if used.saturating_add(bytes) > limit {
-                if !self.memory.make_room(bytes, limit) { return false; }
-            } else if self.memory.used.compare_exchange_weak(used, used + bytes, Relaxed, Relaxed).is_ok() {
-                return true;
-            }
+        if self.spare.fetch_update(Relaxed, Relaxed, |left| left.checked_sub(bytes)).is_err() && !self.refill(bytes) {
+            return false;
         }
+        self.live.store(self.live.load(Relaxed) + bytes, Relaxed);
+        true
     }
 
-    fn release(&self, bytes: usize) { self.memory.used.fetch_sub(bytes as u64, Relaxed); }
+    fn release(&self, bytes: usize) {
+        let bytes = bytes as u64;
+        let live = self.live.load(Relaxed) - bytes;
+        self.live.store(live, Relaxed);
+        let spare = self.spare.fetch_add(bytes, Relaxed) + bytes;
+        // The account outlives the VM. Return even a partial block on lua_close.
+        if live == 0 || spare >= 2 * CHUNK { self.refund(); }
+    }
 }
 
 fn configure(memory: &Memory, limit_mi_b: Option<u32>, clear_idle: bool) -> Result<Usage, String> {
@@ -189,6 +255,35 @@ fn configure(memory: &Memory, limit_mi_b: Option<u32>, clear_idle: bool) -> Resu
     }
     if clear_idle { memory.clear_idle(); }
     Ok(memory.usage())
+}
+
+#[cfg(test)]
+#[test]
+fn spare_credit_is_available_to_other_engines_and_returned_in_full_on_close() {
+    let memory = Memory::new(CHUNK);
+    let (first, second) = (memory.account(), memory.account());
+    assert!(first.try_reserve(21));
+    first.release(8);
+    assert_eq!(memory.usage().used_bytes, 13);
+    let rest = CHUNK as usize - 13;
+    assert!(second.try_reserve(rest));
+    assert!(!first.try_reserve(1));
+    assert_eq!(memory.usage().used_bytes, CHUNK);
+    second.release(rest);
+    first.release(13);
+    assert_eq!(memory.reserved.load(Relaxed), 0);
+    assert!(first.try_reserve(CHUNK as usize));
+    first.release(CHUNK as usize);
+}
+
+#[cfg(test)]
+#[test]
+fn retirement_finishes_even_when_closing_the_engine_panics() {
+    let memory = Memory::new(CHUNK);
+    memory.engines().retiring.push(std::thread::current().id());
+    let result = std::panic::catch_unwind(|| memory.retire(|| panic!("synthetic close failure")));
+    assert!(result.is_err());
+    assert!(memory.engines().retiring.is_empty());
 }
 
 #[cfg(test)]

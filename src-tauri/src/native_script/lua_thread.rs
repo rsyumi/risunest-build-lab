@@ -21,6 +21,14 @@ pub(crate) mod display;
 #[path = "lua_memory.rs"]
 pub(crate) mod memory;
 
+// Restrict just the marked listener. Other sends in the same test process share the normal pool.
+#[cfg(test)]
+pub(crate) const TEST_NO_OUTPUT_MEMORY: &str = "-- risunestTestNoOutputMemory\n";
+#[cfg(test)]
+pub(super) fn exhausted_budget() -> Arc<dyn risunest_native_lua_experimental::MemoryBudget> {
+    memory::Memory::new(0).account()
+}
+
 /// The Lua thread's stack. A Lua call nests C frames up to `LUAI_MAXCCALLS`, which the default 2 MiB of a spawned thread
 /// does not cover on every target.
 pub(crate) const STACK_BYTES: usize = 8 << 20;
@@ -139,7 +147,7 @@ impl Queue {
         let (sender, jobs) = mpsc::channel();
         let (pinned, ready) = mpsc::sync_channel(1);
         let (config, pin, cancellation, shared) = (self.config, self.pin, self.shutdown.clone(), shared.clone());
-        let account = Arc::new(memory::Account { memory: self.memory.clone(), admitted: Default::default() });
+        let account = self.memory.account();
         let handle = thread::Builder::new().name("risunest-lua".into()).stack_size(STACK_BYTES).spawn(move || {
             let result = pin();
             let running = result.is_ok();
@@ -251,14 +259,18 @@ impl Drop for LuaThread {
     fn drop(&mut self) { self.shutdown(); }
 }
 
+fn close_host(host: &mut Option<LuaHost>) {
+    let closing = host.take();
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(closing)));
+}
+
 fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cancellation, shared: Shared, account: Arc<memory::Account>) {
     let mut host = None;
     while let Ok(command) = jobs.recv() {
         let (Envelope { turn, reply }, limit) = match command {
             Command::Run(envelope, limit) => (envelope, limit),
             Command::Evict => {
-                host = None;
-                account.memory.retired();
+                account.memory.retire(|| close_host(&mut host));
                 continue;
             }
         };
@@ -268,7 +280,7 @@ fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cance
             ControlFlow::Break(Ok(HostReply::Cancelled))
         } else {
             catch_unwind(AssertUnwindSafe(|| handle(&config, &mut host, turn, &shutdown, &account))).unwrap_or_else(|_| {
-                host = None;
+                close_host(&mut host);
                 ControlFlow::Break(Err(LuaFailure::plain(PANICKED)))
             })
         };
@@ -284,6 +296,7 @@ fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cance
         }
         queue.dispatch(&shared);
     }
+    close_host(&mut host);
 }
 
 fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>, shutdown: &Cancellation, account: &Arc<memory::Account>)
@@ -622,6 +635,7 @@ mod tests {
 
     #[test]
     fn shared_lua_memory_evicts_the_oldest_idle_engine_across_pools() {
+        use risunest_native_lua_experimental::MemoryBudget;
         let memory = memory::Memory::new(32 << 20);
         let pool = || LuaThread::spawn_in(config(), locale::pin, memory.clone()).unwrap();
         let (send, display) = (pool(), pool());
@@ -634,6 +648,8 @@ mod tests {
         let both = memory.usage();
         assert_eq!((both.active, both.idle), (0, 2));
         assert!(both.used_bytes >= 2_000_000);
+        memory.resize(both.used_bytes);
+        assert_eq!(memory.usage().idle, 2);
         memory.resize(both.used_bytes - 1);
         assert_eq!(memory.usage().idle, 1);
         assert!(memory.usage().used_bytes < both.used_bytes);
@@ -649,6 +665,20 @@ mod tests {
         assert_eq!(memory.usage().idle, 1);
         drop((display, send));
         assert_eq!(memory.usage().used_bytes, 0);
+        let next = memory.account();
+        let limit = memory.limit() as usize;
+        assert!(next.try_reserve(limit));
+        next.release(limit);
+    }
+
+    #[test]
+    fn invalid_engine_configuration_is_still_a_host_failure() {
+        let mut config = config();
+        config.limits.instructions_per_slice = 0;
+        let thread = LuaThread::spawn(config).unwrap();
+        let job = job("function onStart(id) end", LuaDeadline::Listener, &budget());
+        let error = response_once(thread.submit(job).ok().unwrap()).expect_err("invalid host limits");
+        assert!(error.reason.contains("limits must be positive"), "{error:?}");
     }
 
     #[test]
@@ -670,8 +700,9 @@ mod tests {
         memory.clear_idle();
         assert_eq!(memory.usage().used_bytes, pinned.used_bytes);
         memory.resize(1);
-        let denied = run().expect_err("the new engine cannot even fit its initial state");
-        assert!(denied.reason.contains("memory"), "{denied:?}");
+        let denied = run();
+        assert!(matches!(&denied, Ok(HostReply::Failed { message })
+            if message.as_unicode() == Some("not enough memory")), "{denied:?}");
         held.answer.send(HostAnswer::Elapsed).unwrap();
         assert_eq!(count(response_once(response)), 2_000_000.0);
         assert_eq!(memory.usage().idle, 0);
