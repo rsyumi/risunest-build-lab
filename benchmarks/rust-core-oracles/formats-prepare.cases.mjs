@@ -279,6 +279,7 @@ newFormat('new-format-persona-number', { ...v5, characters: [], personas: [5] },
 newFormat('new-format-persona-array', { ...v5, characters: [], personas: [[]] }, { decline: 'personas' })
 newFormat('new-format-old-paths', {
     formatversion: 0, loreBookToken: 100,
+    moduleFolders: [{ id: 'g', name: 'Group', imgFile: 'old\\assets\\group.png' }, { id: 'empty', name: 'Empty' }],
     customBackground: 'C:\\Users\\x\\assets\\bg.png', userIcon: 'assets/u.png',
     characters: [
         {
