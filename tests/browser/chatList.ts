@@ -1,7 +1,8 @@
 import '../../src/styles.css'
 import { mount } from 'svelte'
 import SideChatList from '../../src/lib/SideBars/SideChatList.svelte'
-import { DBState, dialogAnswers } from './chatListAdapters.svelte'
+import { DBState, dialogAnswers, shown } from './chatListAdapters.svelte'
+import { doingChat } from '../../src/ts/process/generationState'
 import type { character } from '../../src/ts/storage/database.svelte'
 
 document.body.style.cssText = 'margin:0;padding:24px 16px;width:300px'
@@ -10,5 +11,5 @@ document.addEventListener('dragover', (event) => {
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
 })
-mount(SideChatList, { target: document.body, props: { chara: DBState.db.characters[0] as character } })
-Object.assign(window, { chatListState: DBState, chatListDialogAnswers: dialogAnswers })
+mount(SideChatList, { target: document.body, props: { get chara() { return DBState.db.characters[shown.character] as character } } })
+Object.assign(window, { chatListState: DBState, chatListDialogAnswers: dialogAnswers, chatListReply: doingChat, chatListShown: shown })

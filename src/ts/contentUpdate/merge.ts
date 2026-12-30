@@ -70,7 +70,6 @@ export function findCharacterUpdateCandidates(
 export function markModuleImport(module: RisuModule): void {
     if (!module.updateLineage && typeof module.id === 'string' && module.id) module.updateLineage = module.id
     delete module.updateBase
-    delete module.folderId
 }
 
 /** Modules a user installed, as opposed to persona-embedded modules and MCP connections. */
@@ -139,7 +138,7 @@ export const CHARACTER_UPDATE: UpdateSpec = {
 
 export const MODULE_UPDATE: UpdateSpec = {
     // The id is what characters, chats and the enabled list point to.
-    preserved: new Set(['id', 'updateBase', 'folderId']),
+    preserved: new Set(['id', 'updateBase']),
     silent: new Set(['updateLineage']),
     lists: { lorebook: loreKey, regex: regexKey, trigger: triggerKey, assets: assetKey },
     maps: {},

@@ -9,10 +9,6 @@ export type FolderIconType = 'text' | 'image' | 'glyph'
 export const folderGlyphs = [
     'folder', 'star', 'heart', 'sparkles', 'flame', 'moon', 'sun', 'crown',
     'gem', 'book', 'music', 'gamepad', 'sword', 'ghost', 'cat', 'paw',
-    'wand', 'orbit', 'telescope', 'weather', 'snow', 'tree', 'flower', 'leaf',
-    'castle', 'mountain', 'compass', 'pin', 'tent', 'ship', 'rocket', 'key',
-    'coffee', 'cake', 'cherry', 'fish', 'rabbit', 'bird', 'feather', 'dice',
-    'puzzle', 'headphones', 'camera', 'code', 'languages', 'bot', 'notes', 'chat',
 ] as const
 export type FolderGlyph = typeof folderGlyphs[number]
 export type FolderColorMode = 'preset' | 'solid' | 'gradient'
@@ -20,12 +16,11 @@ export type FolderColorMode = 'preset' | 'solid' | 'gradient'
 export const folderColorAngles = [90, 135, 180, 45] as const
 const defaultAngle = 135
 
-/** Shared sRGB tints for the badge, expanded frame and colour editor. */
+/** sRGB values of the Tailwind 700 shades behind the preset classes. */
 const presetHex: Record<Exclude<FolderPresetColor, 'default'>, string> = {
-    red: '#fb2c36', yellow: '#fe9a00', green: '#00bc7d', blue: '#2b7fff',
-    indigo: '#615fff', purple: '#ad46ff', pink: '#f6339a',
+    red: '#c10007', yellow: '#a65f00', green: '#008236', blue: '#1447e6',
+    indigo: '#432dd7', purple: '#8200db', pink: '#c6005c',
 }
-export type FolderTheme = { bgcolor?: string, darkbg: string, textcolor?: string }
 const lightText = '#ffffff'
 const darkText = '#111827'
 /** Below this contrast the automatic colour gets a shadow and a chosen colour gets a warning. */
@@ -72,17 +67,17 @@ export function folderPresetName(color: unknown): FolderPresetColor {
     return folderPresetColors.includes(color as FolderPresetColor) ? color as FolderPresetColor : 'default'
 }
 
-export function folderPalette(preset: FolderPresetColor) {
-    return preset === 'default'
-        ? { tint: null, start: 13, end: 5 }
-        : { tint: presetHex[preset], start: 68, end: 34 }
+/** Opaque base colour of a preset, used as the first custom colour when switching away from it. */
+export function folderPresetBaseHex(preset: FolderPresetColor, theme: { darkbg: string }): string {
+    return preset === 'default' ? normalizeHexColor(theme.darkbg) ?? '#21222c' : presetHex[preset]
 }
 
-export function folderPresetStops(preset: FolderPresetColor, theme: FolderTheme): [string, string] {
-    const { tint, start, end } = folderPalette(preset)
-    const background = normalizeHexColor(theme.bgcolor) ?? normalizeHexColor(theme.darkbg) ?? '#282a36'
-    const top = tint ?? normalizeHexColor(theme.textcolor) ?? '#ffffff'
-    return [compositeOver(top, start / 100, background), compositeOver(top, end / 100, background)]
+/** The preset fill as painted: the 700 shade (or the theme's dark background) at 50% over the sidebar. */
+export function folderPresetFillHex(preset: FolderPresetColor, theme: { bgcolor: string, darkbg: string }): string | null {
+    const background = normalizeHexColor(theme.bgcolor)
+    if (!background) return null
+    const top = preset === 'default' ? normalizeHexColor(theme.darkbg) : presetHex[preset]
+    return top ? compositeOver(top, 0.5, background) : null
 }
 
 /** White or near-black, whichever reads better against every stop; a shadow when neither reaches the minimum. */
@@ -141,7 +136,7 @@ export interface FolderAppearance {
     textColor: string | null
 }
 
-export type FolderFields = Pick<folder, 'name' | 'color' | 'imgFile' | 'icon' | 'iconText' | 'iconType' | 'colorStops' | 'colorAngle' | 'textColor'>
+type FolderFields = Pick<folder, 'name' | 'color' | 'imgFile' | 'icon' | 'iconText' | 'iconType' | 'colorStops' | 'colorAngle' | 'textColor'>
 
 function storedStops(value: unknown): string[] | null {
     if (!Array.isArray(value) || value.length < 1 || value.length > 2) return null
@@ -185,6 +180,13 @@ export function folderFillImage(appearance: Pick<FolderAppearance, 'stops' | 'an
     return stops.length === 1 ? `linear-gradient(${stops[0]}, ${stops[0]})` : `linear-gradient(${appearance.angle}deg, ${stops[0]}, ${stops[1]})`
 }
 
+/** The open folder's frame: the folder colour at 20%. */
+export function folderFrameImage(appearance: Pick<FolderAppearance, 'stops' | 'angle'>): string | undefined {
+    const stops = appearance.stops?.map((stop) => `${stop}33`)
+    if (!stops) return undefined
+    return stops.length === 1 ? `linear-gradient(${stops[0]}, ${stops[0]})` : `linear-gradient(${appearance.angle}deg, ${stops[0]}, ${stops[1]})`
+}
+
 /** Text colour and shadow on the tile; a null colour inherits the theme text colour (presets, automatic). */
 export function folderTextStyle(appearance: Pick<FolderAppearance, 'stops' | 'textColor'>): { color: string | null, shadow: string | null } {
     if (appearance.textColor) return { color: appearance.textColor, shadow: null }
@@ -194,10 +196,11 @@ export function folderTextStyle(appearance: Pick<FolderAppearance, 'stops' | 'te
 }
 
 /** Contrast of a chosen text colour against what it sits on, or null when it cannot be known. */
-export function chosenTextContrast(appearance: Pick<FolderAppearance, 'stops' | 'preset' | 'textColor'>, theme: FolderTheme): number | null {
+export function chosenTextContrast(appearance: Pick<FolderAppearance, 'stops' | 'preset' | 'textColor'>, theme: { bgcolor: string, darkbg: string }): number | null {
     if (!appearance.textColor) return null
-    const stops = appearance.stops ?? folderPresetStops(appearance.preset, theme)
-    return Math.min(...stops.map(stop => contrastRatio(appearance.textColor!, stop)))
+    if (appearance.stops) return Math.min(...appearance.stops.map((stop) => contrastRatio(appearance.textColor!, stop)))
+    const fill = folderPresetFillHex(appearance.preset, theme)
+    return fill ? contrastRatio(appearance.textColor, fill) : null
 }
 
 /** The manager's editable copy of a folder. Every mode keeps its values so switching back restores them. */
@@ -217,9 +220,9 @@ export interface FolderDraft {
     textColor: string
 }
 
-export function folderDraftFrom(folder: FolderFields, theme: FolderTheme): FolderDraft {
+export function folderDraftFrom(folder: FolderFields, theme: { darkbg: string }): FolderDraft {
     const appearance = resolveFolderAppearance(folder)
-    const [base, end] = folderPresetStops(appearance.preset, theme)
+    const base = folderPresetBaseHex(appearance.preset, theme)
     const stops = appearance.stops
     return {
         name: typeof folder.name === 'string' ? folder.name : '',
@@ -230,7 +233,7 @@ export function folderDraftFrom(folder: FolderFields, theme: FolderTheme): Folde
         colorMode: !stops ? 'preset' : stops.length === 1 ? 'solid' : 'gradient',
         preset: appearance.preset,
         solid: stops?.[0] ?? base,
-        gradient: stops?.length === 2 ? [stops[0], stops[1]] : [stops?.[0] ?? base, stops ? '#111827' : end],
+        gradient: stops?.length === 2 ? [stops[0], stops[1]] : [stops?.[0] ?? base, '#111827'],
         angle: appearance.angle,
         textMode: appearance.textColor ? 'manual' : 'auto',
         textColor: appearance.textColor ?? (stops ? autoFolderTextColor(stops).color : '#ffffff'),
@@ -241,11 +244,11 @@ export function folderDraftFrom(folder: FolderFields, theme: FolderTheme): Folde
  * The folder as the draft would store it. Unrelated keys are kept, appearance keys are written only when they
  * differ from what an absent key means, and `color` always stays a preset name for older readers.
  */
-export function applyFolderDraft<T extends FolderFields & { img?: string }>(folder: T, draft: FolderDraft): T {
+export function applyFolderDraft<T extends folder>(folder: T, draft: FolderDraft): T {
     const next: T = { ...folder, name: draft.name }
-    const set = <K extends keyof FolderFields>(key: K, value: FolderFields[K] | undefined) => {
+    const set = <K extends keyof folder>(key: K, value: folder[K] | undefined) => {
         if (value === undefined) delete next[key]
-        else (next as FolderFields)[key] = value
+        else next[key] = value as T[K]
     }
     set('iconText', draft.iconText.trim() ? draft.iconText : undefined)
     if (draft.imgFile) next.imgFile = draft.imgFile

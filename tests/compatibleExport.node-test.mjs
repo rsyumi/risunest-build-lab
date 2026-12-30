@@ -936,17 +936,7 @@ for (const target of ["risuai", "pocket"]) {
                 icon: "",
               },
             ],
-            ...(target === "pocket"
-              ? {
-                  moduleFolders: [
-                    { id: "group", name: "Synthetic group" },
-                    { id: "empty", name: "Empty" },
-                  ],
-                  modules: [
-                    { id: "m", name: "Synthetic module", description: "", folderId: "group" },
-                  ],
-                }
-              : { modules: [] }),
+            modules: [],
             botPresets: [],
             adaptiveThinkingEffort: "high",
             formatversion: 5,
@@ -976,8 +966,6 @@ for (const target of ["risuai", "pocket"]) {
             "actual bootstrap normalization applied",
           );
           if (target === "pocket") {
-            assert.deepEqual(plain(result.resaved.moduleFolders), fixture.moduleFolders);
-            assert.equal(result.resaved.modules[0].folderId, "group");
             const message = result.resaved.characters[0].chats[0].message[1];
             assert.equal(message.swipes[message.swipeId], message.data);
             message.data = "edited synthetic response";

@@ -29,7 +29,7 @@
     let font = $state('')
 
     $effect(() => {
-        if (!element || appearance.iconType === 'glyph') return
+        if (!element) return
         watchFonts()
         void fontsLoaded
         font = getComputedStyle(element).fontFamily
@@ -51,10 +51,10 @@
 >
     {#if appearance.iconType === 'glyph'}
         {#if open && appearance.glyph === 'folder'}
-            <FolderOpenIcon size={28} />
+            <FolderOpenIcon />
         {:else}
             {@const Glyph = folderGlyphIcons[appearance.glyph]}
-            <Glyph size={28} />
+            <Glyph />
         {/if}
     {:else}
         <!-- An image tile shows its text only while the image cannot be read. -->

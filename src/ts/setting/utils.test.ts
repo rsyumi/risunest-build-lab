@@ -60,4 +60,10 @@ describe('setting values', () => {
         expect(edited).toMatchObject({ aiModel: 'changed', ooba: { top_p: 0.5 }, mainPrompt: 'main' })
         expect(DBState.db).toEqual({ characters: [] })
     })
+
+    it('shows the default of a key that the library does not hold', () => {
+        const item = { id: 'tools', type: 'check', bindKey: 'risunestMcpChat', defaultValue: true } as const
+        const shown = (db: Partial<Database>) => getSettingValue(item, { db } as SettingContext)
+        expect([shown({}), shown({ risunestMcpChat: false }), shown({ risunestMcpChat: true })]).toEqual([true, false, true])
+    })
 })

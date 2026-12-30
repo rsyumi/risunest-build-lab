@@ -662,7 +662,7 @@ impl AttachmentImpactIndex {
                                 }
                             }
                         }
-                        "modules" | "moduleFolders" | "personas" | "embeddedModule" | "characterOrder" => {
+                        "modules" | "personas" | "embeddedModule" | "characterOrder" => {
                             self.assets(item, found)
                         }
                         _ => {}
