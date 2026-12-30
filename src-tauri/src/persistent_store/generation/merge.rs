@@ -17,6 +17,7 @@ pub(super) struct PlannedRange<'a> {
     pub(super) start: i64,
     pub(super) count: i64,
     pub(super) before: Option<&'a str>,
+    pub(super) anchors: &'a [String],
     pub(super) base: Vec<Option<&'a str>>,
     pub(super) rows: Vec<PlannedRow<'a>>,
     /// The row to write even when the edits leave it as it is.
@@ -47,7 +48,7 @@ pub(super) struct Positions {
 /// Each replacement is relative to the same original revision. Write from the end so none shifts a later write.
 pub(super) fn positions(ranges: &mut [WriteRange], total: i64, tracked: i64) -> StoreResult<Positions> {
     let refused = || invalid("output-edits");
-    ranges.sort_by_key(|range| range.start);
+    ranges.sort_by_key(|range| (range.start, range.delete_count != 0));
     let mut end = 0;
     let mut count = total;
     let mut moved = Some(tracked);
@@ -102,7 +103,11 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
     let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
     for id in planned.base.iter().flatten() { *ids.entry(*id).or_default() += 1; }
     let base = planned.base.iter().map(|id| find(id.filter(|id| ids[id] == 1))).collect::<StoreResult<Vec<_>>>()?;
-    let before = find(planned.before)?;
+    let mut before = find(planned.before)?;
+    for id in planned.anchors {
+        if before.is_some() { break; }
+        before = find(Some(id))?;
+    }
     let at_end = planned.start + planned.base.len() as i64 == planned.count;
     let first = before.map(|index| index + 1).into_iter().chain(base.iter().flatten().copied()).min()
         .unwrap_or(if at_end { total } else { planned.start.min(total) });
@@ -119,6 +124,7 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
         for &index in base.iter().flatten() {
             changes.entry(index).or_insert_with(|| point(index)).delete_count = 1;
         }
+        let mut kept_values = Vec::new();
         let mut next = first;
         for (at, row) in planned.rows.iter().enumerate() {
             let (index, mut value) = match row {
@@ -150,18 +156,22 @@ pub(super) fn place(db: &Connection, target: &Target, total: i64, planned: &Plan
                 }
             };
             complete_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, std::slice::from_mut(&mut value))?;
-            let write = changes.entry(index).or_insert_with(|| point(index));
-            if planned.written == Some(at) { write.written = Some(write.rows.len()); }
+            // A foreign move can put a retained message at the same current index as an insertion.
+            // Stage insertions first, including when their predecessor was visited later.
+            if matches!(row, PlannedRow::Kept { .. }) {
+                kept_values.push((index, value, planned.written == Some(at)));
+            } else {
+                let write = changes.entry(index).or_insert_with(|| point(index));
+                if planned.written == Some(at) { write.written = Some(write.rows.len()); }
+                write.rows.push(value);
+            }
+        }
+        for (index, value, written) in kept_values {
+            let write = changes.get_mut(&index).unwrap();
+            if written { write.written = Some(write.rows.len()); }
             write.rows.push(value);
         }
-        let mut ranges: Vec<WriteRange> = Vec::new();
-        for write in changes.into_values().filter(|range| range.delete_count != 0 || !range.rows.is_empty()) {
-            if let Some(last) = ranges.last_mut().filter(|last| last.start + last.delete_count == write.start) {
-                if let Some(at) = write.written { last.written = Some(last.rows.len() + at); }
-                last.delete_count += write.delete_count;
-                last.rows.extend(write.rows);
-            } else { ranges.push(write); }
-        }
+        let ranges = changes.into_values().filter(|range| range.delete_count != 0 || !range.rows.is_empty()).collect();
         return Ok((ranges, before));
     }
     // Full-list replacement that deliberately reorders stored rows.
@@ -286,7 +296,7 @@ pub(super) fn message_edits(db: &Connection, record: &Record, plan: &PreparedVar
             ranges.push(WriteRange { start, delete_count, rows: messages, written: None });
         } else {
             let (placed, before) = place(db, target, record.fence.count, &PlannedRange { start, count: base_count,
-                before: change.before.as_deref(), base: change.base.iter().map(message_id).collect(), rows: planned(change),
+                before: change.before.as_deref(), anchors: &change.anchors, base: change.base.iter().map(message_id).collect(), rows: planned(change),
                 written: change.rows.len().checked_sub(1).filter(|_| at_end) })?;
             if at_end { before_tail = before; }
             ranges.extend(placed);

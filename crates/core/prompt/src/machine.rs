@@ -12,17 +12,15 @@
 use crate::breakdown::{self, Parts, PromptSource};
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
-use risunest_ir::history::{HistoryRef, PreparedHistory, PreparedWriter};
 use risunest_ir::stage::{
     ConversationRead, Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
     MemoryStage, MessageEdit, ScriptRequest, ScriptRunner, SimilaritySearch, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::writes::same_name;
-use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
-use risunest_records::history::History;
 use risunest_records::preset::Preset;
 use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, Fields, Root};
@@ -55,7 +53,7 @@ pub fn pinned_assets<'a>(assets: &'a PromptAssets, value: Option<&Value>, budget
 pub struct PromptInput {
     pub assets: PromptAssets,
     /// An immutable source for the complete visible history, including fields omitted from prompt rows.
-    pub history: Option<HistoryRef>,
+    pub history: Option<risunest_ir::history::HistoryRef>,
     /// The stored root record.
     pub root: Value,
     /// The preset the send uses, as stored; `None` when the root selects none.
@@ -171,12 +169,7 @@ pub enum PromptPolicy {
 
 /// One send's preparation: `start`, then `resume` with the reply to each host request. Every call should pass the
 /// budget of the send; stage calls use the budget of the call that reaches them.
-pub struct PromptMachine { state: State, stored: Vec<Effect>, policy: PromptPolicy, paging: Option<Paging> }
-
-struct Paging {
-    writer: Box<dyn PreparedWriter>,
-    reuse_counts: bool,
-}
+pub struct PromptMachine { state: State, stored: Vec<Effect>, policy: PromptPolicy }
 
 impl PromptMachine {
     pub fn new(input: PromptInput, stages: PromptStages) -> Self {
@@ -185,18 +178,12 @@ impl PromptMachine {
 
     /// Selects whether a late unsupported input can fall back or must retain its completed effects.
     pub fn with_policy(input: PromptInput, stages: PromptStages, policy: PromptPolicy) -> Self {
-        Self { state: State::Idle(Box::new((input, stages, None))), stored: Vec::new(), policy, paging: None }
+        Self { state: State::Idle(Box::new((input, stages, None))), stored: Vec::new(), policy }
     }
 
     /// Installs the canonical capture used by module-capable lore and script stages.
     pub fn with_captured_modules(input: PromptInput, stages: PromptStages, policy: PromptPolicy, modules: SelectedModules) -> Self {
-        Self { state: State::Idle(Box::new((input, stages, Some(modules)))), stored: Vec::new(), policy, paging: None }
-    }
-
-    /// Keep a lazy writer available in case a Start wait adopts a larger conversation.
-    pub fn with_prepared_history(mut self, writer: Box<dyn PreparedWriter>, reuse_counts: bool) -> Self {
-        self.paging = Some(Paging { writer, reuse_counts });
-        self
+        Self { state: State::Idle(Box::new((input, stages, Some(modules)))), stored: Vec::new(), policy }
     }
 
     /// After `start` or `resume` returned an error, the changes TS has stored when the send throws there, as
@@ -237,8 +224,7 @@ impl PromptMachine {
         let State::Idle(parts) = std::mem::replace(&mut self.state, State::Finished) else { unreachable!() };
         let (input, stages, modules) = *parts;
         let shared = Arc::new(Mutex::new(Exchange::default()));
-        let run = prepare(input, stages, shared.clone(), self.policy, modules, self.paging.take());
-        self.state = State::Running { run: Box::pin(run), shared, waiting: false };
+        self.state = State::Running { run: Box::pin(prepare(input, stages, shared.clone(), self.policy, modules)), shared, waiting: false };
         self.poll(budget)
     }
 
@@ -361,7 +347,6 @@ pub(crate) struct Ctx {
     trigger_started: bool,
     /// The message list as others left it while the start trigger waited.
     messages: Option<Value>,
-    pub(crate) history: Option<History>,
     /// The records as others left them meanwhile.
     records: Vec<Effect>,
 }
@@ -381,7 +366,7 @@ impl Ctx {
             effects.append(&mut view.effects);
             view.effects = effects;
         }
-        if matches!(&request, HostRequest::Llm(_) | HostRequest::LlmBatch(_) | HostRequest::LlmStagedBatch(_)) {
+        if matches!(&request, HostRequest::Llm(_) | HostRequest::LlmBatch(_)) {
             let budget = self.budget();
             let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
             lock(&self.shared).changes = changes;
@@ -402,15 +387,6 @@ impl Ctx {
         for effect in effects {
             if !from_text { self.stages.text.apply(&effect, &budget)?; }
             if !self.trigger_started { self.stages.triggers.apply(&effect, &budget)?; }
-            if let Some(history) = &mut self.history {
-                match &effect {
-                    Effect::Message(edit) => history.apply(edit, &budget)?,
-                    Effect::ChatField { field, value } if field.equals_ascii(b"message") => {
-                        history.apply(&MessageEdit::Replace { messages: copy(value, &budget)? }, &budget)?;
-                    }
-                    _ => {}
-                }
-            }
             self.effects.push(effect);
         }
         Ok(())
@@ -472,10 +448,6 @@ impl Ctx {
     pub(crate) async fn lore(&mut self) -> Result<LoreOutput, StageError> {
         let budget = self.budget();
         for effect in &self.effects { self.stages.lore.apply_preparation_effect(effect, &budget)?; }
-        if let Some(history) = &self.history {
-            let view = Effect::ObservedHistory { source: history.as_source(&budget)? };
-            self.stages.lore.apply_preparation_effect(&view, &budget)?;
-        }
         let mut step = self.stages.lore.select(&budget);
         loop {
             match step {
@@ -566,14 +538,7 @@ impl Ctx {
                 _ => self.stages.text.apply(&effect, &budget)?,
             }
             match effect {
-                Effect::ObservedHistory { source } => {
-                    self.history = Some(History::new(source));
-                    self.messages = None;
-                }
-                Effect::Message(MessageEdit::Replace { messages }) => match &mut self.history {
-                    Some(history) => *history = History::new(risunest_records::history::stored(messages, history.floor())),
-                    None => self.messages = Some(messages),
-                },
+                Effect::Message(MessageEdit::Replace { messages }) => self.messages = Some(messages),
                 Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => {
                     // TypeScript stores a record at once, so this value is the later one.
                     self.effects.retain(|own| !same_name(own, &effect));
@@ -597,10 +562,6 @@ impl Ctx {
         -> Result<MemoryOutput, StageError> {
         let budget = self.budget();
         let first = self.stages.memory.run_with_history(input, raw_memos, history_start_index, &budget)?;
-        self.finish_memory(first).await
-    }
-
-    async fn finish_memory(&mut self, first: Step<MemoryOutput>) -> Result<MemoryOutput, StageError> {
         let mut output: MemoryOutput = drive!(self, memory, first);
         let effects = std::mem::take(&mut output.effects);
         self.absorb(effects, false)?;
@@ -738,11 +699,9 @@ impl Model {
     }
 }
 
-async fn prepare(mut input: PromptInput, stages: PromptStages, shared: Shared, policy: PromptPolicy, modules: Option<SelectedModules>,
-    paging: Option<Paging>) -> Result<PromptOutcome, StageError> {
-    let history = input.history.take().map(History::new);
-    let mut ctx = Ctx { shared, stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, history, records: Vec::new() };
-    match run(&mut ctx, &input, modules.as_ref(), paging).await {
+async fn prepare(input: PromptInput, stages: PromptStages, shared: Shared, policy: PromptPolicy, modules: Option<SelectedModules>) -> Result<PromptOutcome, StageError> {
+    let mut ctx = Ctx { shared, stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, records: Vec::new() };
+    match run(&mut ctx, &input, modules.as_ref()).await {
         // TS sends from the start and makes every change again, so the collected ones are dropped.
         Err(StageError::Unsupported(name)) if !ctx.committed && policy == PromptPolicy::FallbackAllowed => Err(StageError::Unsupported(name)),
         // TS would repeat a host call that has run.
@@ -791,7 +750,6 @@ fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: us
 
 /// Whether the stages before the history removed every message of the window.
 fn loaded_messages_removed(ctx: &Ctx, conversation: Conversation<'_>, history_start: usize) -> Result<bool, StageError> {
-    if let Some(history) = &ctx.history { return Ok(history.is_empty()); }
     let budget = ctx.budget();
     let Some(adopted) = adopted_messages(ctx, conversation, history_start, &budget)? else { return Ok(false) };
     let removed = Conversation::new(&adopted)?.messages(&budget)?.is_empty();
@@ -827,16 +785,13 @@ fn start_trigger() -> TriggerRequest {
         trigger_id: None, cbs_variables: risunest_ir::stage::TriggerCbsVariables::TriggerScope }
 }
 
-async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModules>, mut paging: Option<Paging>) -> Result<PromptOutcome, StageError> {
+async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModules>) -> Result<PromptOutcome, StageError> {
     let budget = ctx.budget();
     let db = settings(input, &budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
-    let rows = if ctx.history.is_some() { Vec::new() } else { conversation.messages(&budget)? };
-    let selection = match &ctx.history {
-        Some(source) => history::select_history(source, &budget)?,
-        None => history::select(&rows, &budget)?,
-    };
+    let rows = conversation.messages(&budget)?;
+    let selection = history::select(&rows, &budget)?;
     // Every decline up to the description comes before the first host request; one found after a host request TS
     // would make again ends the send (see `prepare`).
     let module_lua = notes::admit_records(&db, character, conversation, modules, &budget)?;
@@ -880,8 +835,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     tokens += items::count_items(ctx, &prompt, &lore, &template, description, &db, character, prompt_settings, &mut state).await?;
     let budget = ctx.budget();
     let mut chats: Vec<usize> = Vec::new();
-    let mut counts = OwnedVec::new(&budget)?;
-    let reuse_counts = paging.as_ref().is_some_and(|page| page.reuse_counts);
     for example in examples::read(character, &budget)? {
         let content = ctx.parse_plain(&example.content)?;
         let mut entry = message(example.role, &content, &budget)?;
@@ -889,23 +842,16 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         entry.memo = example.memo.map(|memo| Text::from_str(memo, &budget)).transpose()?;
         chats.push(prompt.add(entry));
     }
-    for &index in &chats {
-        let count = ctx.count(&prompt.arena[index]).await?;
-        tokens += count;
-        if reuse_counts { counts.push(Some(count as u32))?; }
-    }
+    for index in chats.clone() { tokens += ctx.count(&prompt.arena[index]).await?; }
     let budget = ctx.budget();
     if !model.novelai && !prompt_settings.truthy("trimStartNewChat", &budget)? {
         let mut start = message(Role::System, &js::s("[Start a new chat]"), &budget)?;
         start.memo = Some(Text::from_str("NewChat", &budget)?);
         chats.push(prompt.add(start));
-        if reuse_counts { counts.push(None)?; }
     }
     if let Some(greeting) = greeting {
         let greeting = history::greeting(ctx, &greeting, character, &template, prompt_settings).await?;
-        let count = ctx.count(&greeting).await?;
-        tokens += count;
-        if reuse_counts { counts.push(Some(count as u32))?; }
+        tokens += ctx.count(&greeting).await?;
         chats.push(prompt.add(greeting));
     }
     let trigger = ctx.trigger(start_trigger()).await?;
@@ -919,9 +865,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         let character = match &written { Some(written) => Character::new(written)?, None => character };
         let source = history::greeting_source(character, conversation, &budget)?;
         let greeting = history::greeting(ctx, &source, character, &template, prompt_settings).await?;
-        let count = ctx.count(&greeting).await?;
-        tokens += count;
-        if reuse_counts { counts.push(Some(count as u32))?; }
+        tokens += ctx.count(&greeting).await?;
         chats.push(prompt.add(greeting));
     }
     // `currentChar` is the stored character, which the trigger's and its Lua's writes changed in place.
@@ -931,79 +875,27 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     // TS adopts the trigger's chat (`currentChat = triggerResult.chat`, `index.svelte.ts:1861-1882`) and selects the
     // history again over it (`beginPromptHistoryOperation` and `selectPromptHistory`, `:1910-1921`).
     let budget = ctx.budget();
-    let source = ctx.history.take();
-    let history_offset = source.as_ref().map_or(history_offset, History::floor);
-    let adopted = if source.is_some() { None } else { adopted_messages(ctx, conversation, history_offset, &budget)? };
-    let (rows, selection) = match (&source, &adopted) {
-        (Some(source), _) => (Vec::new(), history::select_history(source, &budget)?),
-        (_, Some(adopted)) => {
+    let adopted = adopted_messages(ctx, conversation, history_offset, &budget)?;
+    let (rows, selection) = match &adopted {
+        Some(adopted) => {
             let rows = Conversation::new(adopted)?.messages(&budget)?;
             let selection = history::select(&rows, &budget)?;
             (rows, selection)
         }
-        _ => (rows, selection),
+        None => (rows, selection),
     };
-    let mut adopted_memos = OwnedVec::new(&budget)?;
-    let mut selected_memos = OwnedVec::new(&budget)?;
     let mut raw_memos = OwnedVec::new(&budget)?;
-    let history = history::ScriptHistory { source: source.as_ref(), conversation, character, adopted: adopted.as_ref(),
+    let history = history::ScriptHistory { conversation, character, adopted: adopted.as_ref(),
         offset: history_offset, ordinal_start: (!explicit_window).then(|| covered.unwrap_or_default()),
         effects_start: ctx.effects.len() };
     let history_start_index = chats.len();
-    if source.is_none() { paging = None; }
-    if let Some(page) = &mut paging {
-        // Examples, marker and greeting are still the trailing entries. Move them into prompt order
-        // before the first history count. The marker has no first charge.
-        let start = prompt.arena.len() - chats.len();
-        for (position, entry) in prompt.arena.drain(start..).enumerate() {
-            debug_assert_eq!(chats[position], start + position);
-            let count = counts.as_slice().get(position).copied().flatten();
-            page.writer.append(entry, None, count, &budget)?;
-        }
-        chats.clear();
-    }
     tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, history, &db, &template,
-        prompt_settings, max_thought_depth, &input.assets, modules.map(SelectedModules::records).unwrap_or_default(),
-        paging.as_mut().map(|page| page.writer.as_mut() as &mut dyn PreparedWriter), reuse_counts, &mut adopted_memos).await?;
-    for (index, raw) in adopted_memos.as_slice() { raw_memos.push((*index, raw))?; }
-    drop(source);
+        prompt_settings, max_thought_depth, &input.assets, modules.map(SelectedModules::records).unwrap_or_default()).await?;
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();
     let edits_request = module_lua || character.has_lua_trigger(&budget)?;
-    let mut retained = OwnedVec::<Charge>::new(&budget)?;
-    let memory = notes::uses_memory(&db, character, &budget)?;
-    let prepared = paging.map(|page| page.writer.finish(&budget)).transpose()?;
-    if let Some(prepared) = &prepared {
-        if memory {
-            let first = ctx.stages.memory.run_paged(prepared.clone(), tokens, max_context, history_start_index, &budget)?;
-            let output = ctx.finish_memory(first).await?;
-            if let Some(error) = output.error { return Ok(failed(ctx, PromptFailure::Memory(error))); }
-            let budget = ctx.budget();
-            let _list = budget.reserve_owned(output.chats.capacity().saturating_mul(std::mem::size_of::<PromptMessage>()))?;
-            retain_rows(&mut retained, &mut prompt, &mut chats, output.chats.len(), &budget)?;
-            for row in &output.chats { retained.push(budget.reserve_owned(row.retained_vec_bytes())?)?; }
-            if edits_request {
-                keep_prepared_memos(prepared.as_ref(), &output.chats, prompt.arena.len(), &mut selected_memos, &budget)?;
-            }
-            for row in output.chats { chats.push(prompt.add(row)); }
-        } else {
-            let start = match accounting::trim_prepared(ctx, prepared.as_ref(), tokens, max_context).await? {
-                Ok(start) => start,
-                Err(required_tokens) => return Ok(failed(ctx, PromptFailure::ContextLimit { required_tokens, recheck: false })),
-            };
-            let budget = ctx.budget();
-            retain_rows(&mut retained, &mut prompt, &mut chats, prepared.len() - start, &budget)?;
-            for at in start..prepared.len() {
-                let row = prepared.row(at, &budget)?;
-                retained.push(budget.reserve_owned(row.retained_vec_bytes())?)?;
-                let index = prompt.add(row);
-                if let Some(raw) = prepared.meta(at, &budget)?.raw_memo { selected_memos.push((index, raw))?; }
-                chats.push(index);
-            }
-        }
-        for (index, raw) in selected_memos.as_slice() { raw_memos.push((*index, raw))?; }
-    } else if memory {
+    if notes::uses_memory(&db, character, &budget)? {
         let mut input_chats = Vec::with_capacity(chats.len());
         let mut input_memos = OwnedVec::new(&budget)?;
         for (position, &index) in chats.iter().enumerate() {
@@ -1023,9 +915,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         if let Err(required_tokens) = accounting::trim(ctx, &prompt, &mut chats, tokens, max_context).await? {
             return Ok(failed(ctx, PromptFailure::ContextLimit { required_tokens, recheck: false }));
         }
-    }
-    drop(prepared);
-    if !memory {
         // `chats[0].memo` with no chat left throws.
         let first = chats.first().ok_or_else(|| invalid("chats"))?;
         let budget = ctx.budget();
@@ -1116,56 +1005,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
 fn memo_origin_key(message: &PromptMessage) -> Option<(&str, Role, &str)> {
     let memo = message.memo.as_ref()?.as_unicode()?;
     Some((memo, message.role, message.content.as_unicode()?))
-}
-
-fn retain_rows(charges: &mut OwnedVec<Charge>, prompt: &mut Prompt, chats: &mut Vec<usize>, count: usize, b: &Budget)
-    -> Result<(), StageError> {
-    let bytes = std::mem::size_of::<PromptMessage>() + std::mem::size_of::<usize>();
-    charges.push(b.reserve_owned(count.saturating_mul(bytes))?)?;
-    prompt.arena.try_reserve_exact(count).map_err(|_| StageError::Limit("allocation".into()))?;
-    chats.try_reserve_exact(count).map_err(|_| StageError::Limit("allocation".into()))?;
-    Ok(())
-}
-
-// Retain only output keys. An identical input with a text ID can also make a numeric origin ambiguous.
-fn keep_prepared_memos(before: &dyn PreparedHistory, after: &[PromptMessage], start: usize,
-    raw: &mut OwnedVec<(usize, Value)>, b: &Budget) -> Result<(), StageError> {
-    let mut typed = false;
-    for i in 0..before.len() {
-        if matches!(before.meta(i, b)?.raw_memo, Some(Value::Number(_) | Value::Bool(_))) {
-            typed = true;
-            break;
-        }
-    }
-    if !typed { return Ok(()); }
-    type Candidate<'a> = ((&'a str, Role, &'a str), Option<Option<Value>>);
-    let _charge = b.reserve_owned(after.len().saturating_mul(4 * std::mem::size_of::<Candidate<'_>>()))?;
-    let mut origins = HashMap::new();
-    origins.try_reserve(after.len()).map_err(|_| StageError::Limit("allocation".into()))?;
-    for row in after {
-        if let Some(key) = memo_origin_key(row) {
-            b.work(key.0.len().saturating_add(key.2.len()))?;
-            origins.insert(key, None);
-        }
-    }
-    for i in 0..before.len() {
-        let row = before.row(i, b)?;
-        let Some(key) = memo_origin_key(&row) else { continue };
-        b.work(key.0.len().saturating_add(key.2.len()))?;
-        if let Some(origin) = origins.get_mut(&key) {
-            *origin = Some(if origin.is_none() {
-                before.meta(i, b)?.raw_memo.filter(|v| matches!(v, Value::Bool(_) | Value::Number(_)))
-            } else { None });
-        }
-    }
-    for (i, row) in after.iter().enumerate() {
-        let Some(key) = memo_origin_key(row) else { continue };
-        b.work(key.0.len().saturating_add(key.2.len()))?;
-        if let Some(Some(Some(value))) = origins.get(&key) {
-            raw.push((start + i, copy(value, b)?))?;
-        }
-    }
-    Ok(())
 }
 
 // Memory returns a new array. Only an unchanged message with a unique memo, role and content has a known origin.
@@ -2244,7 +2083,7 @@ pub(crate) mod tests {
     pub(crate) fn text_context() -> (Ctx, Budget) {
         let (replay, budget) = base_replay(|_, _, _| {});
         let shared = Arc::new(Mutex::new(Exchange { budget: Some(budget.clone()), ..Exchange::default() }));
-        (Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, history: None, records: Vec::new() }, budget)
+        (Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, records: Vec::new() }, budget)
     }
 
     fn set(object: &mut Value, key: &str, json: &str, budget: &Budget) {
@@ -2715,7 +2554,7 @@ pub(crate) mod tests {
     #[test]
     fn presend_history_uses_live_complete_rows_a_window_snapshot_and_updated_lore() {
         use risunest_lorebook::selector::{LoreInput, LoreSelection};
-        for (history_start, paged) in [(None, false), (Some(0), false), (Some(8), false), (None, true), (Some(8), true)] {
+        for history_start in [None, Some(0), Some(8)] {
             let (mut replay, budget) = base_replay(|character, conversation, budget| {
                 set(character, "loreSettings", r#"{"scanDepth":1,"recursiveScanning":false}"#, budget);
                 set(character, "globalLore", r#"[
@@ -2735,10 +2574,6 @@ pub(crate) mod tests {
             let stored = at(&replay.input.conversation, "message", &budget);
             replay.stages.text = history_processor(stored, history_start, &budget);
             let stored = copy(stored, &budget).unwrap();
-            if paged {
-                replay.input.history = Some(risunest_records::history::stored(copy(&stored, &budget).unwrap(), history_start.unwrap_or_default()));
-                set(&mut replay.input.conversation, "message", "[]", &budget);
-            }
             let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
             let sent = contents(&outcome).join("\n");
             assert!(sent.contains("user:Latest last."), "{sent}");
@@ -2896,7 +2731,7 @@ pub(crate) mod tests {
     fn depth_placement_uses_current_chat_length_and_js_splice_bounds() {
         let (replay, budget) = base_replay(|_, _, _| {});
         let shared = Arc::new(Mutex::new(Exchange { budget: Some(budget.clone()), ..Exchange::default() }));
-        let mut ctx = Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, history: None, records: Vec::new() };
+        let mut ctx = Ctx { shared, stages: replay.stages, effects: Vec::new(), committed: false, trigger_started: false, messages: None, records: Vec::new() };
         let fragment = |position, depth, role, content| risunest_ir::stage::LoreFragment {
             position: Text::from_str(position, &budget).unwrap(), prompt: Text::from_str(content, &budget).unwrap(),
             role, depth, order: 0.0, priority: 0.0, tokens: 0, source: Text::from_str("synthetic", &budget).unwrap(), inject: None,

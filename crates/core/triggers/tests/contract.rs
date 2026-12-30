@@ -161,6 +161,44 @@ fn buffered_output_waits_deliver_each_variable_once_and_hold_message_edits() {
 }
 
 #[test]
+fn buffered_output_follows_repeated_history_changes_without_replaying_held_edits() {
+    let budget = budget();
+    let wait = r#"{"type":"v2Wait","valueType":"value","value":"0","indent":0}"#;
+    let first = r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"observed","indent":0}"#;
+    let cbs = r#"{"type":"v2SetVar","operator":"=","var":"cbs","valueType":"value","value":"{{previous_chat_log::0}}","indent":0}"#;
+    let count = r#"{"type":"v2GetMessageCount","outputVar":"count","indent":0}"#;
+    let script = trigger("output", "t", &[IMPERSONATE, wait, first, wait, cbs, count].join(","));
+    let database = case_database(&character_triggers(&[script]), &budget);
+    let card = character(&database, &budget);
+    let mut input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+    input.history_start = 7;
+    let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(true);
+    let started = run.run(request(TriggerMode::Output, None, None, &budget), &budget).unwrap();
+    assert!(matches!(started, Step::NeedsHost(HostRequest::Wait { .. })));
+    assert!(run.take_effects().is_empty());
+    let held = run.held()[0].copy(&budget).unwrap();
+    let source = risunest_records::history::stored(parse_json(r#"[{"role":"char","data":"fresh"}]"#, &budget).unwrap(), 0);
+    let previous = std::sync::Arc::downgrade(&source);
+    run.observe(&Effect::ObservedHistory { source }, &budget).unwrap();
+    run.observe(&held, &budget).unwrap();
+    let next = run.resume(HostReply::Value(Value::Undefined), &budget).unwrap();
+    assert!(matches!(next, Step::NeedsHost(HostRequest::Wait { .. })));
+    assert!(matches!(run.take_effects().as_slice(), [Effect::ChatVariable { name, value: Value::Text(text) }]
+        if name.equals_ascii(b"observed") && text.equals_ascii(b"fresh")));
+    let source = risunest_records::history::stored(parse_json("[]", &budget).unwrap(), 0);
+    run.observe(&Effect::ObservedHistory { source }, &budget).unwrap();
+    assert!(previous.upgrade().is_none());
+    run.observe(&held, &budget).unwrap();
+    let Step::Done(output) = run.resume(HostReply::Value(Value::Undefined), &budget).unwrap() else { panic!("unexpected host request") };
+    assert!(matches!(output.effects.as_slice(), [
+        Effect::Message(MessageEdit::Append { data: Value::Text(held), .. }),
+        Effect::ChatVariable { name: first, value: Value::Text(cbs) },
+        Effect::ChatVariable { name: second, value: Value::Text(count) },
+    ] if held.equals_ascii(b"hi") && first.equals_ascii(b"cbs") && cbs.equals_ascii(b"hi")
+        && second.equals_ascii(b"count") && count.equals_ascii(b"1")), "{:?}", output.effects);
+}
+
+#[test]
 fn buffered_output_needs_a_page_only_for_enabled_dialogs_and_images() {
     let budget = budget();
     let check = |effects: &str, low_level: bool, decline: Option<&'static str>| {

@@ -48,6 +48,25 @@ impl<'a> HistoryRead<'a> {
             Self::Metadata | Self::Complete => None,
         }
     }
+
+    pub(super) fn paged_count(&self, fence: &Fence) -> StoreResult<usize> {
+        let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
+        match *self {
+            Self::BeforeReply(record) => {
+                let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
+                index.checked_add(usize::from(continues(record))).filter(|end| *end <= total).ok_or_else(|| invalid("stale-output"))
+            }
+            Self::AfterReply(record) => {
+                let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
+                if index >= total || record.reply_place.is_none() && record.joined.is_none() && index + 1 != total {
+                    return Err(invalid("stale-output"));
+                }
+                Ok(total)
+            }
+            Self::Metadata => Ok(0),
+            _ => Ok(total),
+        }
+    }
 }
 
 /// TypeScript has no such limit, so the user sees the error.
@@ -114,13 +133,10 @@ impl PersistentStore {
         if (explicit || history.window.is_none()) && !history.messages.iter().any(is_partial) { return Ok(()); }
         if self.read_view(lease)?.1.revision != history.revision { return Err(invalid("stale-target")); }
         let start = history.offset();
-        let source = if explicit {
-            let reader = self.revision_leases.remove(lease).ok_or(StoreError::SnapshotReleased)?;
-            LuaHistorySource::capture(reader, character_id, conversation_id, start, true)
-        } else {
-            self.take_lua_history_source(character_id, conversation_id, lease, start)?
-        };
-        history.lua_history = Some(source);
+        #[cfg(test)]
+        BEFORE_LUA_HISTORY.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
+        let reader = self.revision_leases.remove(lease).ok_or(StoreError::SnapshotReleased)?;
+        history.lua_history = Some(LuaHistorySource::capture(reader, character_id, conversation_id, start, Some(explicit)));
         Ok(())
     }
 
@@ -287,31 +303,16 @@ impl PersistentStore {
         if !matches!(history, HistoryRead::Metadata)
             && !matches!(history, HistoryRead::Suffix(_, expected) if expected != fence)
             && !matches!(history, HistoryRead::BeforeReply(record) | HistoryRead::AfterReply(record) if record.fence != *fence) {
-            let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
+            let total = history.paged_count(fence)?;
             let start = history.window().map_or(0, |window| window.start);
             // The owned output has its own byte limit. Keep the original limit on every other row.
             let end = match history {
-                HistoryRead::BeforeReply(record) => {
-                    let end = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))? + usize::from(continues(record));
-                    if end > total { return Err(invalid("stale-output")); }
-                    end
-                }
-                HistoryRead::AfterReply(record) => {
-                    let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
-                    if index >= total || record.reply_place.is_none() && record.joined.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
-                    index
-                }
+                HistoryRead::AfterReply(record) => usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?,
                 _ => total,
             };
             messages = self.generation_read_rows(&target.character_id, &target.conversation_id, lease, start..end, whole, max_bytes)?;
             if let HistoryRead::AfterReply(record) = history {
-                let row = self.generation_output_row(target, output_index(record), lease)?;
-                if row["chatId"].as_str() != Some(output_message_id(record))
-                    || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
-                        || record.joined.is_none() && record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
-                    return Err(invalid("stale-output"));
-                }
-                messages.push(row);
+                messages.push(self.generation_verified_output_row(record, lease)?);
                 // An output trigger can leave messages after the reply.
                 if end + 1 < total {
                     messages.extend(self.generation_read_rows(&target.character_id, &target.conversation_id, lease, end + 1..total, whole, max_bytes)?);
@@ -319,6 +320,16 @@ impl PersistentStore {
             }
         }
         Ok(messages)
+    }
+
+    pub(super) fn generation_verified_output_row(&self, record: &Record, lease: &str) -> StoreResult<Value> {
+        let row = self.generation_output_row(&record.target, output_index(record), lease)?;
+        if row["chatId"].as_str() != Some(output_message_id(record))
+            || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
+                || record.joined.is_none() && record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
+            return Err(invalid("stale-output"));
+        }
+        Ok(row)
     }
 
     #[cfg(test)]

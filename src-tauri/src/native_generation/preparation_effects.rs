@@ -33,6 +33,8 @@ pub(crate) struct PreparedRange {
     pub origins: Vec<Option<usize>>,
     /// The ID of the row before them.
     pub before: Option<String>,
+    /// Fallback predecessors if another writer deleted the preceding row.
+    pub anchors: Vec<String>,
 }
 
 impl PreparedMessages {
@@ -59,6 +61,7 @@ pub(crate) struct ReplyRange {
     pub base: Vec<Option<String>>,
     /// The ID of the row before them.
     pub before: Option<String>,
+    pub anchors: Vec<String>,
     pub rows: Vec<EditedRow>,
 }
 
@@ -338,6 +341,183 @@ fn list_origins(before: &[RowKey<'_>], rows: &[RowKey<'_>]) -> Vec<Option<usize>
 /// The stored rows under a preparation's edits, and the stored row each one was.
 struct Edited { rows: Vec<Value>, origins: Vec<Option<usize>> }
 
+fn edit_origins(origins: &mut Vec<Option<usize>>, offset: usize, edit: &MessageEdit) {
+    match edit {
+        MessageEdit::Cut { start, end } => {
+            let range = window_slice(*start, *end, offset, origins.len());
+            origins.truncate(range.end);
+            origins.drain(..range.start);
+        }
+        MessageEdit::Remove { index } => {
+            if let Some(at) = window_splice_index(*index, offset, origins.len()).filter(|at| *at < origins.len()) { origins.remove(at); }
+        }
+        MessageEdit::Append { .. } => origins.push(None),
+        MessageEdit::Insert { index, .. } => {
+            if let Some(at) = window_splice_index(*index, offset, origins.len()) { origins.insert(at, None); }
+        }
+        _ => {}
+    }
+}
+
+fn invalid_message() -> PreparationError { PreparationError::Invalid("effect.message".into()) }
+
+fn history_error(error: risunest_ir::stage::StageError) -> PreparationError {
+    match error {
+        risunest_ir::stage::StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
+        risunest_ir::stage::StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
+        _ => invalid_message(),
+    }
+}
+
+// Only a whole-list replacement needs the correspondence of every row. Other edits
+// keep their untouched runs in History until the owned store plan is extracted.
+struct PagedEdits {
+    history: risunest_records::history::History,
+    replaced_origins: Option<Vec<Option<usize>>>,
+}
+
+impl PagedEdits {
+    fn apply(&mut self, edit: &MessageEdit, b: &Budget) -> Result<(), PreparationError> {
+        use risunest_ir::history::{HistorySource, Projection::Field};
+        let history = &mut self.history;
+        let floor = history.floor();
+        let len = history.len() - floor;
+        let text = |data: &Ir| matches!(data, Ir::Text(text) if string(text).is_some());
+        let mut replacement = None;
+        match edit {
+            MessageEdit::SetId { index, chat_id } => {
+                let at = window_at_index(*index, floor, len).ok_or_else(invalid_message)?;
+                let id = history.row(floor + at, Field("chatId"), b).map_err(history_error)?;
+                if !history.is_record(floor + at, b).map_err(history_error)?
+                    || !matches!(id, Ir::Undefined | Ir::Null) && !matches!(&id, Ir::Text(value) if value.equals_ascii(b""))
+                    || string(chat_id).is_none() { return Err(invalid_message()); }
+            }
+            MessageEdit::SetData { index, data } => {
+                if let Some(at) = window_at_index(*index, floor, len) {
+                    if !text(data) && history.is_record(floor + at, b).map_err(history_error)? { return Err(invalid_message()); }
+                }
+            }
+            MessageEdit::Insert { index, .. } if window_splice_index(*index, floor, len).is_none() => return Ok(()),
+            MessageEdit::Append { data, chat_id, .. } | MessageEdit::Insert { data, chat_id, .. }
+                if !text(data) || string(chat_id).is_none() => return Err(invalid_message()),
+            MessageEdit::Replace { messages } => {
+                let text = risunest_ir::json::stringify(messages, b).map_err(|_| invalid_message())?.ok_or_else(invalid_message)?;
+                let rows: Vec<Value> = serde_json::from_str(&string(&text).ok_or_else(invalid_message)?).map_err(|_| invalid_message())?;
+                if rows.iter().any(|row| !row["data"].is_string()) { return Err(invalid_message()); }
+                let mut original = Vec::with_capacity(len);
+                for index in floor..history.len() {
+                    let get = |key| history.row(index, Field(key), b).map(|value| stored(&value)).map_err(history_error);
+                    let id = get("chatId")?;
+                    original.push(if id.as_ref().and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
+                        json!({ "chatId": id })
+                    } else { json!({ "role": get("role")?, "data": get("data")? }) });
+                }
+                replacement = Some(list_origins(&row_keys(&original), &row_keys(&rows)).into_iter().map(|index| {
+                    let at = index?;
+                    match &self.replaced_origins {
+                        Some(origins) => origins[at],
+                        None => history.origin(floor + at).map(|origin| origin - floor),
+                    }
+                }).collect());
+            }
+            _ => {}
+        }
+        history.apply(edit, b).map_err(history_error)?;
+        if let Some(origins) = replacement { self.replaced_origins = Some(origins); }
+        else if let Some(origins) = &mut self.replaced_origins { edit_origins(origins, floor, edit); }
+        Ok(())
+    }
+
+    fn plan(&self, source: &super::operation::StoredHistory, b: &Budget) -> Result<Option<PreparedMessages>, PreparationError> {
+        use risunest_records::history::Piece;
+        let mut plan = PreparedMessages { base_count: self.history.base_count(), ranges: Vec::new() };
+        let mut next = self.history.floor();
+        let mut inserted = Vec::new();
+        let mut read = 0;
+        let mut written = 0;
+        let unique = |index| source.unique_id(index).map_err(|_| invalid_message());
+        let mut add = |start: usize, mut base: Vec<Value>, rows: Vec<Value>, origins: Vec<Option<usize>>| -> Result<(), PreparationError> {
+            if base == rows { return Ok(()); }
+            for row in &rows {
+                crate::persistent_store::generation::count_history_edit(&mut written, row).map_err(|_| invalid_message())?;
+            }
+            let before = if start > source.visibility_floor() { unique(start - 1)? } else { None };
+            let mut anchors = Vec::new();
+            if !plan.ranges.is_empty() && origins.first() == Some(&None) {
+                let mut end = start.saturating_sub(1);
+                for previous in plan.ranges.iter().rev() {
+                    let gap = previous.start + previous.base.len();
+                    for at in (gap..end).rev() {
+                        b.work(1).map_err(|_| invalid_message())?;
+                        if let Some(id) = unique(at)? { anchors.push(id); }
+                    }
+                    if let Some(index) = previous.origins.iter().rev().flatten().next() {
+                        let at = previous.start + index;
+                        if at < end {
+                            if let Some(id) = unique(at)? { anchors.push(id); }
+                        }
+                        break;
+                    }
+                    end = previous.start;
+                }
+            }
+            // A foreign deletion of one duplicate must never turn the other into the target.
+            for (index, row) in base.iter_mut().enumerate() {
+                if row["chatId"].as_str().is_some() && unique(start + index)?.is_none() { row["chatId"] = Value::Null; }
+            }
+            plan.ranges.push(PreparedRange { start, base, rows, origins, before, anchors });
+            Ok(())
+        };
+        let base_row = |index, read: &mut usize| {
+            let row = source.stored_row(index).map_err(|_| invalid_message())?;
+            crate::persistent_store::generation::count_history_edit(read, &row).map_err(|_| invalid_message())?;
+            Ok::<_, PreparationError>(row)
+        };
+        let gap = |start, end, inserted: &mut Vec<Value>| {
+            let base = (start..end).map(|index| {
+                b.work(1).map_err(|_| invalid_message())?;
+                source.id_at(index).map(|id| json!({ "chatId": id })).map_err(|_| invalid_message())
+            }).collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, PreparationError>((base, std::mem::take(inserted)))
+        };
+        for piece in self.history.changes() {
+            let start = match piece {
+                Piece::Inserted(row) => { inserted.push(stored(row).ok_or_else(invalid_message)?); continue; }
+                Piece::Original(ref span) => span.start,
+                Piece::Changed { origin, .. } => origin,
+            };
+            if next < start || !inserted.is_empty() {
+                let (base, rows) = gap(next, start, &mut inserted)?;
+                let origins = vec![None; rows.len()];
+                add(next, base, rows, origins)?;
+            }
+            if let Piece::Original(span) = piece { next = span.end; continue; }
+            let Piece::Changed { fields: Ir::Object(fields), .. } = piece else { return Err(invalid_message()); };
+            let base = base_row(start, &mut read)?;
+            let mut row = base.clone();
+            let out = row.as_object_mut().ok_or_else(invalid_message)?;
+            for (key, value) in fields.as_slice() {
+                let key = saved_text(key);
+                if let Some(value) = stored(value) { out.insert(key, value); }
+                else { out.remove(&key); }
+            }
+            add(start, vec![base], vec![row], vec![Some(0)])?;
+            next = start + 1;
+        }
+        if let Some(origins) = &self.replaced_origins {
+            let kept: BTreeSet<_> = origins.iter().flatten().copied().collect();
+            let (mut base, rows) = gap(next, self.history.base_count(), &mut inserted)?;
+            for index in kept { base[index] = base_row(next + index, &mut read)?; }
+            add(next, base, rows, origins.clone())?;
+        } else if next < self.history.base_count() || !inserted.is_empty() {
+            let (base, rows) = gap(next, self.history.base_count(), &mut inserted)?;
+            let origins = vec![None; rows.len()];
+            add(next, base, rows, origins)?;
+        }
+        Ok((!plan.ranges.is_empty()).then_some(plan))
+    }
+}
+
 impl Edited {
     fn new(rows: Vec<Value>) -> Self { Self { origins: (0..rows.len()).map(Some).collect(), rows } }
 
@@ -349,22 +529,7 @@ impl Edited {
             return Ok(());
         }
         edit_rows(&mut self.rows, offset, edit)?;
-        let origins = &mut self.origins;
-        match edit {
-            MessageEdit::Cut { start, end } => {
-                let range = window_slice(*start, *end, offset, origins.len());
-                origins.truncate(range.end);
-                origins.drain(..range.start);
-            }
-            MessageEdit::Remove { index } => {
-                if let Some(at) = window_splice_index(*index, offset, origins.len()).filter(|at| *at < origins.len()) { origins.remove(at); }
-            }
-            MessageEdit::Append { .. } => origins.push(None),
-            MessageEdit::Insert { index, .. } => {
-                if let Some(at) = window_splice_index(*index, offset, origins.len()) { origins.insert(at, None); }
-            }
-            _ => {}
-        }
+        edit_origins(&mut self.origins, offset, edit);
         Ok(())
     }
 
@@ -373,7 +538,7 @@ impl Edited {
         let origins = self.origins[rows.clone()].iter()
             .map(|origin| origin.and_then(|at| at.checked_sub(base.start)).filter(|at| *at < base.len())).collect();
         Some(PreparedMessages { base_count: offset + stored.len(), ranges: vec![PreparedRange {
-            start: offset + base.start, before: base.start.checked_sub(1).and_then(|index| row_id(&stored[index])),
+            start: offset + base.start, before: base.start.checked_sub(1).and_then(|index| row_id(&stored[index])), anchors: Vec::new(),
             base: stored[base].to_vec(), rows: self.rows[rows].to_vec(), origins }] })
     }
 }
@@ -393,6 +558,11 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
+pub(crate) fn preparation_variables_with_view(snapshot: &PreparationSnapshot, effects: &[Effect], b: &Budget,
+    view: Option<&mut Option<risunest_ir::history::HistoryRef>>) -> (PreparedVariablePlan, Result<(), PreparationError>) {
+    converted_inner(snapshot, effects, Some(b), view)
+}
+
 /// The value of `unit` in the records the stage read. The persona is the selected one.
 pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUnit) -> Option<&'a Value> {
     match unit {
@@ -406,6 +576,14 @@ pub(super) fn read_record<'a>(snapshot: &'a PreparationSnapshot, unit: &RecordUn
 pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
+    converted_inner(snapshot, effects, None, None)
+}
+
+fn converted_inner<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>,
+    budget: Option<&Budget>, view: Option<&mut Option<risunest_ir::history::HistoryRef>>)
+    -> (PreparedVariablePlan, Result<(), PreparationError>)
+{
+    let mut paged: Option<PagedEdits> = None;
     let mut plan = PreparedVariablePlan::default();
     let mut edited: Option<Edited> = None;
     let scriptstate = snapshot.history.conversation.get("scriptstate");
@@ -476,7 +654,15 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
                 }
                 Effect::Message(edit) => {
                     // An edit that declines leaves the rows as they were.
-                    edited.get_or_insert_with(|| Edited::new(snapshot.history.messages.clone())).apply(snapshot.history.offset(), edit)?;
+                    if let Some(b) = budget.filter(|_| snapshot.history.lua_history.is_some()) {
+                        if paged.is_none() {
+                            let source = snapshot.history.required_source(b).map_err(|error| history_error(error.into()))?;
+                            paged = Some(PagedEdits { history: risunest_records::history::History::new(source), replaced_origins: None });
+                        }
+                        paged.as_mut().unwrap().apply(edit, b)?;
+                    } else {
+                        edited.get_or_insert_with(|| Edited::new(snapshot.history.messages.clone())).apply(snapshot.history.offset(), edit)?;
+                    }
                     plan.selected_preset_id = snapshot.selected_preset_id.clone();
                 }
                 Effect::ChatField { field, value } => {
@@ -500,8 +686,22 @@ pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIt
         Ok(())
     };
     let mut result = convert(&mut plan, &mut edited);
-    // A history the store cannot read back whole declines, as one too large to reserve does.
-    if let Some(edited) = edited {
+    if let (Some(edits), Some(b)) = (paged, budget) {
+        match edits.plan(&snapshot.history, b) {
+            Ok(messages) => {
+                plan.messages = messages;
+                if let Some(view) = view {
+                    match edits.history.as_source(b) {
+                        Ok(source) => *view = Some(source),
+                        Err(error) if result.is_ok() => result = Err(history_error(error)),
+                        Err(_) => {}
+                    }
+                }
+            }
+            Err(error) if result.is_ok() => result = Err(error),
+            Err(_) => {}
+        }
+    } else if let Some(edited) = edited {
         if crate::persistent_store::generation::generation_history_fits(&edited.rows) {
             plan.messages = edited.replacement(&snapshot.history.messages, snapshot.history.offset());
         } else if result.is_ok() {
@@ -745,7 +945,7 @@ impl SavedResponse {
             let start = snapshot.history.offset() + start;
             plan.patched_rows.extend(self.patched_rows.range(start..start + rows.len()).copied());
             plan.messages = Some(PreparedMessages { base_count: snapshot.history.total(),
-                ranges: vec![PreparedRange { start, base, rows, origins, before }] });
+                ranges: vec![PreparedRange { start, base, rows, origins, before, anchors: Vec::new() }] });
         }
         Ok((plan, primary))
     }
@@ -866,7 +1066,7 @@ impl SavedResponse {
         let at = slots.iter().position(|slot| slot.origin == Origin::Reply);
         let reply_role = at.and_then(|at| slots[at].changes.remove("role"));
         let last = slots.len() - end;
-        Ok(Some(ReplyEdits { base_count: offset + base.len(), ranges: vec![ReplyRange { start: offset + start, base: replaced, before,
+        Ok(Some(ReplyEdits { base_count: offset + base.len(), ranges: vec![ReplyRange { start: offset + start, base: replaced, before, anchors: Vec::new(),
             rows: slots.drain(start..last).map(|Slot { origin, mut changes }| match origin {
                 Origin::New(from) => {
                     move_partial_row(&mut changes, |index| Some(offset + (*places.get(index.checked_sub(offset)?)?)?));

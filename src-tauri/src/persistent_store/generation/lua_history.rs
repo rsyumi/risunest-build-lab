@@ -4,7 +4,7 @@ use super::{invalid, partial_rows::{read_row, read_size}, query, PersistentStore
 use super::super::{checkpoint_after_detached_release, script_access::owned_value_bytes, snapshot::{ActiveReaderRegistry, RevisionReadLease}};
 use super::partial_rows::{is_partial, projected_fields, PARTIAL, READ_FIELDS};
 use crate::native_generation::{operation::history_value, prepared_history::{Handle, Scratch}};
-use risunest_ir::{Budget, Text, Value as Ir, budget::{Charge, OwnedVec}, history::{HistoryRef, HistorySource, Projection},
+use risunest_ir::{Budget, Text, Value as Ir, budget::{Charge, OwnedVec}, history::{HistoryMask, HistoryRef, HistorySource, Projection},
     json::parse_json, stage::StageError};
 use serde_json::Value;
 use std::{fmt, path::PathBuf, sync::{Arc, Mutex, MutexGuard, PoisonError}};
@@ -33,6 +33,7 @@ struct Origin {
     generation: String,
     revision: i64,
     explicit: bool,
+    paged_default: bool,
     store: Mutex<Storage>,
 }
 
@@ -50,11 +51,12 @@ struct Frozen {
     start: usize,
     scratch: Scratch,
     rows: OwnedVec<FrozenRow>,
-    fields: OwnedVec<(&'static str, Handle)>,
+    fields: OwnedVec<FrozenField>,
 }
 
 struct FrozenRow {
     handle: Handle,
+    length: usize,
     fields: Option<std::ops::Range<usize>>,
 }
 
@@ -109,13 +111,14 @@ impl PersistentStore {
 
 impl LuaHistorySource {
     pub(in crate::persistent_store) fn new(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize) -> Self {
-        Self::capture(lease, character_id, conversation_id, end, false)
+        Self::capture(lease, character_id, conversation_id, end, None)
     }
 
-    pub(super) fn capture(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize, explicit: bool) -> Self {
+    pub(super) fn capture(lease: RevisionReadLease, character_id: &str, conversation_id: &str, end: usize, explicit: Option<bool>) -> Self {
         let release = AfterLease { database: lease.connection.path().map(PathBuf::from), readers: lease.active_readers() };
         let origin = Arc::new(Origin {
-            character_id: character_id.to_owned(), conversation_id: conversation_id.to_owned(), explicit,
+            character_id: character_id.to_owned(), conversation_id: conversation_id.to_owned(),
+            explicit: explicit == Some(true), paged_default: explicit == Some(false),
             generation: lease.target.generation.clone(), revision: lease.target.revision,
             store: Mutex::new(Storage::Live { lease, _release: release, through: end }),
         });
@@ -130,6 +133,8 @@ impl LuaHistorySource {
 
     pub(crate) fn explicit(&self) -> bool { self.reader().origin.explicit }
 
+    pub(crate) fn paged_default(&self) -> bool { self.reader().origin.paged_default }
+
     pub(crate) fn source(&self, rows: &[Value], b: &Budget) -> Result<HistoryRef, risunest_ir::Error> {
         let reader = self.reader();
         let (origin, end) = (reader.origin.clone(), reader.end);
@@ -142,15 +147,58 @@ impl LuaHistorySource {
         Original::capture(None, start, start, rows, b)
     }
 
-    pub(crate) fn detach(&self, b: &Budget) -> Result<(), StageError> {
+    pub(crate) fn detach(&self, rows: &[Value], b: &Budget) -> Result<(), StageError> {
         let reader = self.reader();
         let (origin, end) = (reader.origin.clone(), reader.end);
         drop(reader);
-        origin.detach(if origin.explicit { end } else { 0 }, b)
+        let mut through = end;
+        for row in rows {
+            b.work(1)?;
+            if let Some(index) = partial_index(row) { through = through.max(index.checked_add(1).ok_or_else(gap)?); }
+        }
+        origin.detach(if origin.explicit { end } else { 0 }, through, b)
     }
 
-    pub(crate) fn stored_row(source: Option<&Self>, absolute: usize) -> StoreResult<Value> {
-        source.ok_or_else(|| invalid("history-gap"))?.row(absolute).map(|row| (*row).clone())
+    pub(crate) fn row_masked(&self, index: usize, omit: HistoryMask) -> StoreResult<Value> {
+        if omit == HistoryMask::default() { return self.row(index).map(|row| (*row).clone()); }
+        let reader = self.reader();
+        if index >= reader.end || reader.origin.explicit { return Err(invalid("history-gap")); }
+        let origin = &reader.origin;
+        let storage = origin.storage();
+        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
+        let mut row = None;
+        let at = i64::try_from(index).map_err(|_| invalid("history-gap"))?;
+        query::visit_messages::<super::StoreError>(&lease.connection, &origin.generation, &origin.character_id, &origin.conversation_id,
+            at..at.checked_add(1).ok_or_else(|| invalid("history-gap"))?, false, |position, text| {
+                if position == at {
+                    row = Some(super::partial_rows::read_masked_row(text, position, |key| masked(key, omit))?);
+                }
+                Ok(false)
+            })?;
+        row.ok_or_else(|| invalid("history-gap"))
+    }
+
+    pub(crate) fn id_at(&self, absolute: usize) -> StoreResult<Option<String>> {
+        let reader = self.reader();
+        let origin = &reader.origin;
+        if origin.explicit || absolute >= reader.end { return Err(invalid("history-gap")); }
+        let storage = origin.storage();
+        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
+        Ok(lease.connection.query_row(
+            "SELECT message_id FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3 AND message_index = ?4",
+            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, absolute as i64], |row| row.get(0))?)
+    }
+
+    pub(crate) fn occurrences(&self, id: &str) -> StoreResult<usize> {
+        let reader = self.reader();
+        let origin = &reader.origin;
+        if origin.explicit { return Ok(0); }
+        let storage = origin.storage();
+        let Storage::Live { lease, .. } = &*storage else { return Err(super::StoreError::SnapshotReleased) };
+        Ok(lease.connection.query_row(
+            "SELECT COUNT(*) FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+             AND message_id = ?4 AND message_index < ?5",
+            rusqlite::params![origin.generation, origin.character_id, origin.conversation_id, id, reader.end as i64], |row| row.get(0))?)
     }
 
     /// Publish a fresh prefix and invalidate its old page together, before resuming any waiting Lua script.
@@ -174,9 +222,9 @@ impl LuaHistorySource {
 impl Reader {
     fn row(&mut self, index: usize, max_bytes: usize) -> StoreResult<Arc<Value>> {
         if index >= self.end || self.origin.explicit { return Err(invalid("history-gap")); }
-        if let Some(row) = index.checked_sub(self.page_start).and_then(|at| self.page.get(at)) { return Ok(row.clone()); }
         let store = self.origin.storage();
-        let Storage::Live { lease, .. } = &*store else { return Err(invalid("history-gap")); };
+        let Storage::Live { lease, .. } = &*store else { return Err(super::StoreError::SnapshotReleased) };
+        if let Some(row) = index.checked_sub(self.page_start).and_then(|at| self.page.get(at)) { return Ok(row.clone()); }
         let db = &lease.connection;
         let generation = &self.origin.generation;
         let start = index - index % PAGE_ROWS;
@@ -268,12 +316,12 @@ impl Original {
         Ok(index.checked_sub(self.start).map(|i| &self.rows[i]))
     }
 
-    fn stored(&self, index: usize, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
+    fn stored(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
         let origin = self.origin.as_ref().ok_or_else(gap)?;
         let mut store = origin.storage();
         match &mut *store {
-            Storage::Live { lease, .. } => origin.row(lease, index, |text| project(text, projection, b)),
-            Storage::Saved(frozen) => frozen.read(index, projection, b),
+            Storage::Live { lease, .. } => origin.row(lease, index, |text| project(text, projection, omit, b)),
+            Storage::Saved(frozen) => frozen.read(index, projection, omit, b),
         }
     }
 }
@@ -294,44 +342,102 @@ impl HistorySource for Original {
     }
 
     fn read(&self, index: usize, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
-        let Some(row) = self.resident(index, b)? else { return self.stored(index, projection, b) };
+        self.read_masked(index, projection, HistoryMask::default(), b)
+    }
+
+    fn read_masked(&self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
+        let Some(row) = self.resident(index, b)? else { return self.stored(index, projection, omit, b) };
         if let Projection::Field(field) = projection {
             if field == PARTIAL { return Ok(Ir::Undefined); }
             if let Some(value) = row.get(field) { return Ok(history_value(value, b)?); }
             if !READ_FIELDS.contains(&field) {
-                if let Some(position) = partial_index(row) { return self.stored(position, projection, b); }
+                if let Some(position) = partial_index(row) { return self.stored(position, projection, omit, b); }
             }
             return Ok(Ir::Undefined);
         }
         let Some(fields) = row.as_object() else { return Ok(history_value(row, b)?) };
-        if projection == Projection::Prompt {
-            let mut result = Ir::Object(OwnedVec::new(b)?);
-            for (key, value) in fields {
-                if READ_FIELDS.contains(&key.as_str()) { result.define(Text::from_str(key, b)?, history_value(value, b)?, b)?; }
+        let mut result = if projection == Projection::Full && is_partial(row) {
+            // The resident copy owns these fields even when deleted. Keep the original key order.
+            let stored = HistoryMask { role: true, data: true, chat_id: true };
+            let mut result = self.stored(partial_index(row).ok_or_else(gap)?, projection, stored, b)?;
+            if result.object().is_none() { return Err(gap()); }
+            for key in READ_FIELDS {
+                if !fields.contains_key(key) { result.take(key.as_bytes(), b)?; }
             }
-            return Ok(result);
-        }
-        let Some(position) = partial_index(row) else { return Ok(history_value(row, b)?) };
-        let mut result = self.stored(position, Projection::Full, b)?;
-        if result.object().is_none() { return Err(gap()); }
-        for key in READ_FIELDS {
-            if !fields.contains_key(key) { result.take(key.as_bytes(), b)?; }
-        }
+            result
+        } else if projection == Projection::Full && omit == HistoryMask::default() {
+            return Ok(history_value(row, b)?);
+        } else {
+            Ir::Object(OwnedVec::new(b)?)
+        };
         for (key, value) in fields {
-            if key != PARTIAL { result.define(Text::from_str(key, b)?, history_value(value, b)?, b)?; }
+            if key == PARTIAL || projection == Projection::Prompt && !READ_FIELDS.contains(&key.as_str()) { continue; }
+            let field = if masked(key, omit) { Ir::Null } else { history_value(value, b)? };
+            result.define(Text::from_str(key, b)?, field, b)?;
         }
         Ok(result)
     }
 }
 
-fn decode(text: &str, b: &Budget) -> Result<Ir, StageError> {
-    if text.len() > MAX_HISTORY_BYTES { return Err(StageError::Limit("history".into())); }
-    Ok(parse_json(text, b)?)
+fn masked(key: &str, omit: HistoryMask) -> bool {
+    match key {
+        "role" => omit.role,
+        "data" => omit.data,
+        "chatId" => omit.chat_id,
+        _ => false,
+    }
 }
 
-fn project(text: &str, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
+fn field_offset(text: &str, raw: &str) -> Result<usize, StageError> {
+    (raw.as_ptr() as usize).checked_sub(text.as_ptr() as usize).ok_or_else(gap)
+}
+
+// Skip overwritten values before allocating or decoding them. Null preserves key presence and order.
+fn masked_object(length: usize, ranges: impl Iterator<Item = (usize, usize)>, b: &Budget,
+    mut copy: impl FnMut(usize, usize, &mut OwnedVec<u8>) -> Result<(), StageError>) -> Result<Ir, StageError> {
+    let mut bytes = OwnedVec::new(b)?;
+    let mut position = 0usize;
+    for (offset, size) in ranges {
+        copy(position, offset.checked_sub(position).ok_or_else(gap)?, &mut bytes)?;
+        bytes.extend(b"null")?;
+        position = offset.checked_add(size).ok_or_else(gap)?;
+    }
+    copy(position, length.checked_sub(position).ok_or_else(gap)?, &mut bytes)?;
+    decode(std::str::from_utf8(bytes.as_slice()).map_err(|_| gap())?, b)
+}
+
+fn projected_size<'a>(fields: impl Iterator<Item = (&'a str, usize)>, omit: HistoryMask) -> Result<(), StageError> {
+    let mut bytes = 1usize;
+    for (key, size) in fields {
+        if !READ_FIELDS.contains(&key) || masked(key, omit) { continue; }
+        bytes = bytes.saturating_add(key.len() + 4).saturating_add(size);
+        if bytes > MAX_HISTORY_BYTES { return Err(StageError::Limit("history".into())); }
+    }
+    Ok(())
+}
+
+fn decode(text: &str, b: &Budget) -> Result<Ir, StageError> {
+    if text.len() > MAX_HISTORY_BYTES { return Err(StageError::Limit("history".into())); }
+    parse_json(text, b).map_err(|error| match StageError::from(error) {
+        StageError::Invalid(_) => gap(),
+        error => error,
+    })
+}
+
+fn project(text: &str, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
     let object = text.trim_start().starts_with('{');
     match projection {
+        Projection::Full if object && omit != HistoryMask::default() => {
+            let mut ranges = Vec::new();
+            for (key, raw) in projected_fields(text, None).map_err(|_| gap())? {
+                if masked(key, omit) { ranges.push((field_offset(text, raw.get())?, raw.get().len())); }
+            }
+            if ranges.is_empty() { return decode(text, b); }
+            masked_object(text.len(), ranges.into_iter(), b, |offset, size, bytes| {
+                bytes.extend(&text.as_bytes()[offset..offset + size])?;
+                Ok(())
+            })
+        }
         Projection::Full => decode(text, b),
         Projection::Field(field) if !object || field == PARTIAL => Ok(Ir::Undefined),
         Projection::Field(field) => {
@@ -340,9 +446,12 @@ fn project(text: &str, projection: Projection, b: &Budget) -> Result<Ir, StageEr
         }
         Projection::Prompt if !object => decode(text, b),
         Projection::Prompt => {
+            let fields = projected_fields(text, None).map_err(|_| gap())?;
+            projected_size(fields.iter().map(|(key, raw)| (*key, raw.get().len())), omit)?;
             let mut value = Ir::Object(OwnedVec::new(b)?);
-            for (key, raw) in projected_fields(text, None).map_err(|_| gap())? {
-                value.define(Text::from_str(key, b)?, decode(raw.get(), b)?, b)?;
+            for (key, raw) in fields {
+                let field = if masked(key, omit) { Ir::Null } else { decode(raw.get(), b)? };
+                value.define(Text::from_str(key, b)?, field, b)?;
             }
             Ok(value)
         }
@@ -363,13 +472,13 @@ impl Origin {
         result.ok_or_else(gap)?
     }
 
-    fn detach(&self, start: usize, b: &Budget) -> Result<(), StageError> {
+    fn detach(&self, start: usize, required: usize, b: &Budget) -> Result<(), StageError> {
         b.check()?;
         let mut storage = self.storage();
         let Storage::Live { lease, through, _release } = &*storage else { return Ok(()) };
         let root = _release.database.as_deref().and_then(|path| path.parent()?.parent()).ok_or_else(gap)?;
         let mut frozen = Frozen { start, scratch: Scratch::new(root.to_path_buf()), rows: OwnedVec::new(b)?, fields: OwnedVec::new(b)? };
-        let end = i64::try_from(*through).map_err(|_| gap())?;
+        let end = i64::try_from((*through).max(required)).map_err(|_| gap())?;
         let mut failure = None;
         query::visit_messages::<super::StoreError>(&lease.connection, &self.generation, &self.character_id, &self.conversation_id,
             start as i64..end, false, |position, text| {
@@ -378,7 +487,7 @@ impl Origin {
                 Ok(failure.is_none())
             }).map_err(|_| gap())?;
         if let Some(error) = failure { return Err(error); }
-        if frozen.rows.as_slice().len() != *through - start { return Err(gap()); }
+        if frozen.rows.as_slice().len() != end as usize - start { return Err(gap()); }
         frozen.scratch.finish(b)?;
         let previous = std::mem::replace(&mut *storage, Storage::Saved(frozen));
         drop(storage);
@@ -387,19 +496,26 @@ impl Origin {
     }
 }
 
+struct FrozenField {
+    key: String,
+    offset: usize,
+    size: usize,
+    _hold: Charge,
+}
+
 impl Frozen {
     fn push(&mut self, text: &str, b: &Budget) -> Result<(), StageError> {
         let handle = self.scratch.append(text.as_bytes(), b)?;
         let fields = if text.trim_start().starts_with('{') {
             let start = self.fields.as_slice().len();
-            for (key, raw) in projected_fields(text, None).map_err(|_| gap())? {
-                let raw = raw.get();
-                let offset = (raw.as_ptr() as usize).checked_sub(text.as_ptr() as usize).ok_or_else(gap)?;
-                self.fields.push((key, handle.slice(offset, raw.len()).ok_or_else(gap)?))?;
-            }
+            super::partial_rows::visit_fields(text, |key, raw| {
+                let hold = b.reserve_owned(key.capacity())?;
+                self.fields.push(FrozenField { key, offset: field_offset(text, raw)?, size: raw.len(), _hold: hold })?;
+                Ok(())
+            })?;
             Some(start..self.fields.as_slice().len())
         } else { None };
-        self.rows.push(FrozenRow { handle, fields })?;
+        self.rows.push(FrozenRow { handle, length: text.len(), fields })?;
         Ok(())
     }
 
@@ -407,36 +523,48 @@ impl Frozen {
         self.rows.as_slice().get(index.checked_sub(self.start).ok_or_else(gap)?).ok_or_else(gap)
     }
 
-    fn read(&mut self, index: usize, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
+    fn read(&mut self, index: usize, projection: Projection, omit: HistoryMask, b: &Budget) -> Result<Ir, StageError> {
         let row = self.row(index)?;
-        let handle = row.handle;
-        let fields = row.fields.clone();
+        let (handle, length, fields) = (row.handle, row.length, row.fields.clone());
         if let Projection::Field(field) = projection {
             if field == PARTIAL || fields.is_none() { return Ok(Ir::Undefined); }
         }
         if let Some(range) = fields {
             let fields = &self.fields.as_slice()[range];
+            let field_handle = |field: &FrozenField| handle.slice(field.offset, field.size).ok_or_else(gap);
             match projection {
-                Projection::Field(field) if READ_FIELDS.contains(&field) => {
-                    let Some((_, handle)) = fields.iter().rev().find(|(key, _)| *key == field) else { return Ok(Ir::Undefined) };
-                    return Self::decode(&mut self.scratch, *handle, Projection::Full, b);
+                Projection::Field(key) => {
+                    let Some(field) = fields.iter().rev().find(|field| field.key == key) else { return Ok(Ir::Undefined) };
+                    return Self::decode(&mut self.scratch, field_handle(field)?, b);
                 }
                 Projection::Prompt => {
+                    projected_size(fields.iter().map(|field| (field.key.as_str(), field.size)), omit)?;
                     let mut row = Ir::Object(OwnedVec::new(b)?);
-                    for (key, handle) in fields {
-                        row.define(Text::from_str(key, b)?, Self::decode(&mut self.scratch, *handle, Projection::Full, b)?, b)?;
+                    for field in fields {
+                        let key = field.key.as_str();
+                        if !READ_FIELDS.contains(&key) { continue; }
+                        let value = if masked(key, omit) { Ir::Null } else { Self::decode(&mut self.scratch, field_handle(field)?, b)? };
+                        row.define(Text::from_str(key, b)?, value, b)?;
                     }
                     return Ok(row);
                 }
-                _ => {}
+                Projection::Full if fields.iter().any(|field| masked(&field.key, omit)) => {
+                    let skips = fields.iter().filter(|field| masked(&field.key, omit)).map(|field| (field.offset, field.size));
+                    return masked_object(length, skips, b, |offset, size, bytes| {
+                        let (part, _hold) = self.scratch.read(handle.slice(offset, size).ok_or_else(gap)?, b)?;
+                        bytes.extend(&part)?;
+                        Ok(())
+                    });
+                }
+                Projection::Full => {}
             }
         }
-        Self::decode(&mut self.scratch, handle, projection, b)
+        Self::decode(&mut self.scratch, handle, b)
     }
 
-    fn decode(scratch: &mut Scratch, handle: Handle, projection: Projection, b: &Budget) -> Result<Ir, StageError> {
+    fn decode(scratch: &mut Scratch, handle: Handle, b: &Budget) -> Result<Ir, StageError> {
         let (bytes, _hold) = scratch.read(handle, b)?;
-        project(std::str::from_utf8(&bytes).map_err(|_| gap())?, projection, b)
+        decode(std::str::from_utf8(&bytes).map_err(|_| gap())?, b)
     }
 }
 
@@ -468,7 +596,7 @@ mod tests {
 
     #[test]
     fn a_field_read_does_not_materialize_the_body_before_or_after_detaching() {
-        let rows = json!([{"role":"user","chatId":"first","data":"x".repeat(8192),"saying":null}]);
+        let rows = json!([{"role":"user","chatId":"first","data":"x".repeat(8192),"saying":null,"custom":true}]);
         let (_dir, mut store, intent) = stored(&database(&json!({ "messages": rows })));
         let target = intent.target;
         let lease = store.acquire_revision(target.expected_revision).unwrap().lease;
@@ -480,48 +608,67 @@ mod tests {
         let original = source.source(&tail, &b).unwrap();
         let small = Budget::new(risunest_ir::Limits { max_owned_bytes: 2048, max_json_bytes: 512,
             ..crate::native_generation::prepare::PREPARATION_LIMITS }, Arc::default()).unwrap();
+        let omit = HistoryMask { data: true, ..HistoryMask::default() };
+        let patched = source.row_masked(0, omit).unwrap();
+        assert!(is_partial(&patched));
+        assert_eq!(patched.get("data"), Some(&Value::Null));
+        let edited = Budget::new(risunest_ir::Limits { max_owned_bytes: 8192, max_json_bytes: 512,
+            ..crate::native_generation::prepare::PREPARATION_LIMITS }, Arc::default()).unwrap();
         let check = || {
             assert!(original.is_record(0, &small).unwrap());
             assert!(matches!(original.read(0, Projection::Field("role"), &small).unwrap(), Ir::Text(value) if value.equals_ascii(b"user")));
             assert!(matches!(original.read(0, Projection::Field("saying"), &small).unwrap(), Ir::Null));
             assert!(matches!(original.read(0, Projection::Field("name"), &small).unwrap(), Ir::Undefined));
+            assert!(matches!(original.read(0, Projection::Field("custom"), &small).unwrap(), Ir::Bool(true)));
             assert!(matches!(original.read(0, Projection::Full, &small), Err(StageError::Limit(_))));
+            assert_eq!(json(&original.read_masked(0, Projection::Full, omit, &edited).unwrap(), &b),
+                json!({"role":"user","chatId":"first","data":null,"saying":null,"custom":true}));
+            assert_eq!(json(&original.read_masked(0, Projection::Prompt, omit, &edited).unwrap(), &b),
+                json!({"role":"user","chatId":"first","data":null,"saying":null}));
             assert_eq!(json(&original.read(0, Projection::Full, &b).unwrap(), &b), rows[0]);
             assert_eq!(original.span(0..1, &b).unwrap().enabled, 1);
         };
         check();
+        assert_eq!(source.row(0).unwrap()["chatId"], "first");
         assert_eq!(store.active_revision_readers(), 1);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let cancelled = Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, cancel).unwrap();
-        assert!(matches!(source.detach(&cancelled), Err(StageError::Cancelled)));
-        source.detach(&b).unwrap();
+        assert!(matches!(source.detach(&tail, &cancelled), Err(StageError::Cancelled)));
+        source.detach(&tail, &b).unwrap();
         assert_eq!(store.active_revision_readers(), 0);
+        assert_eq!(source.row(0).unwrap_err(), super::super::StoreError::SnapshotReleased);
         check();
     }
 
     #[test]
     fn a_visible_projected_message_keeps_its_other_fields_and_the_overridden_values() {
         let rows = json!([{"role":"char","data":"hidden","chatId":"a"},
-            {"role":"user","data":"previous","chatId":"b","meta":{"keep":true},"name":"removed"},
+            {"role":"user","data":"previous".repeat(1024),"chatId":"b","meta":{"keep":true},"name":"removed"},
             {"role":"char","data":"last","chatId":"c"}]);
         let (_dir, mut store, intent) = stored(&database(&json!({ "messages": rows })));
         let target = intent.target;
         let b = budget();
-        for explicit in [false, true] {
-            let start = usize::from(explicit);
+        for (start, explicit) in [(0, false), (1, false), (1, true)] {
             let lease = store.acquire_revision(target.expected_revision).unwrap().lease;
             let (mut history, _) = store.generation_fields_at_lease(&target, &[], &[], &lease).unwrap();
-            if explicit { history.window = Some(super::super::StoredWindow { start, ended_at_all_before: false }); }
+            if start > 0 { history.window = Some(super::super::StoredWindow { start, ended_at_all_before: false }); }
             history.messages = store.generation_read_rows(&target.character_id, &target.conversation_id,
                 &lease, start..3, false, MAX_HISTORY_BYTES).unwrap();
             store.generation_attach_history(&mut history, &target.character_id, &target.conversation_id, &lease, explicit).unwrap();
+            assert_eq!(history.paged_default(), !explicit);
+            assert_eq!(history.unique_id(1).unwrap().as_deref(), Some("b"));
+            if !explicit { assert_eq!(history.id_at(0).unwrap().as_deref(), Some("a")); }
+            history.messages[1 - start]["chatId"] = "a".into();
+            assert_eq!(history.unique_id(1).unwrap().is_some(), explicit);
             let row = &mut history.messages[1 - start];
+            row["chatId"] = "b".into();
             assert!(is_partial(row));
             row["data"] = "edited".into();
             row.as_object_mut().unwrap().shift_remove("name");
+            if explicit { history.detach(&b).unwrap(); }
             let source = history.required_source(&b).unwrap();
             history.messages[1 - start]["data"] = "later".into();
-            assert_eq!(source.floor(), start);
+            assert_eq!(source.floor(), if explicit { start } else { 0 });
             assert_eq!(source.len(), 3);
             assert_eq!(source.read(0, Projection::Full, &b).is_err(), explicit);
             assert_eq!(json(&source.read(1, Projection::Prompt, &b).unwrap(), &b),
@@ -529,8 +676,11 @@ mod tests {
             assert_eq!(json(&source.read(1, Projection::Field("meta"), &b).unwrap(), &b), json!({"keep":true}));
             history.detach(&b).unwrap();
             assert_eq!(store.active_revision_readers(), 0);
-            assert_eq!(json(&source.read(1, Projection::Full, &b).unwrap(), &b),
-                json!({"role":"user","data":"edited","chatId":"b","meta":{"keep":true}}));
+            let small = Budget::new(risunest_ir::Limits { max_json_bytes: 512,
+                ..crate::native_generation::prepare::PREPARATION_LIMITS }, Arc::default()).unwrap();
+            let full = source.read(1, Projection::Full, &small).unwrap();
+            assert_eq!(risunest_ir::json::stringify_bytes(&full, &b).unwrap().unwrap(),
+                br#"{"role":"user","data":"edited","chatId":"b","meta":{"keep":true}}"#);
             assert_eq!(source.read(0, Projection::Full, &b).is_err(), explicit);
         }
     }
