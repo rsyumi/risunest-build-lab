@@ -338,14 +338,17 @@ impl Response {
         keep(&mut current.root, &issued.root, &["modules", "enabledModules", "moduleIntergration"]);
         keep(&mut current.history.character, &issued.history.character, &["modules"]);
         keep(&mut current.history.conversation, &issued.history.conversation, &["modules"]);
-        let embedded = |snapshot: &PreparationSnapshot| {
+        fn embedded(snapshot: &PreparationSnapshot) -> [Option<&serde_json::Value>; 2] {
             let (selected, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
-            [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")).cloned())
-        };
-        if embedded(issued) != embedded(current) {
+            [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")))
+        }
+        if !embedded(current).into_iter().zip(embedded(issued)).all(|(module, previous)| {
+            current.assets.same_module(module, &issued.assets, previous)
+        }) {
             keep(&mut current.root, &issued.root, &["personas", "selectedPersona"]);
             keep(&mut current.history.conversation, &issued.history.conversation, &["bindedPersona"]);
         }
+        current.assets.keep_referenced(&issued.assets, &current.root, &current.history.character);
     }
 
     /// The card may have changed while waiting for the reply. Never let a new writer
@@ -368,7 +371,7 @@ impl Response {
         cancel: Option<&Cancellation>) -> Result<Option<DynamicAssets>, StageError> {
         use tokio::sync::Semaphore;
         static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-        let Some(names) = dynamic_assets::names(evaluation, budget)? else { return Ok(None); };
+        let Some(sources) = dynamic_assets::sources(evaluation, budget)? else { return Ok(None); };
         let cancel = cancel.ok_or(StageError::Cancelled)?;
         // The HTTP decoder reserves more than the response budget. Use the embedding limits with this reply's Stop.
         let search_budget = Budget::new(prepare::PREPARATION_LIMITS, cancel.flag())?;
@@ -377,7 +380,7 @@ impl Response {
         let search = super::trigger_similarity::asset_search(snapshot, &operation, self.lua_cache.clone(), self.lua_transport,
             self.lua_embedding.clone())?;
         let matches = self.asset_matches.get_or_init(AssetMatches::default).clone();
-        Ok(Some(DynamicAssets::new(names, search, matches)))
+        Ok(Some(DynamicAssets::new(sources, search, matches)))
     }
 
     fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool) {

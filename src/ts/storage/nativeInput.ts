@@ -19,7 +19,7 @@ import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
 import { stalledRecoveryMessage, type NativeGenerationHost, type NativeLuaNotice, type NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
-import { runNativeScriptCommand, type NativeScriptCall, type NativeScriptCommitted, type NativeScriptTarget } from './nativeScriptCommit'
+import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 import { isStoreBusy, onceStoreFree } from './storeBusy'
 
@@ -38,13 +38,11 @@ export type NativeInputReply = {
     readonly luaInputNotice?: NativeLuaNotice
     readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
-    | NativeScriptCommitted & { readonly text?: string;
+    | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[]
         /** A limit stopped an `editinput` rule, and the row went on without it. */
         readonly regexTimeoutNotice?: boolean }
     | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
-    /** The exact final request committed, but the detailed receipt has since expired. */
-    | { readonly kind: 'recovered'; readonly revision: number }
     /** Nothing ran: the scripts need the page, a model or token counts, as `name` says. */
     | { readonly kind: 'interactive'; readonly name: string }
     | { readonly kind: 'stale'; readonly reason: string }
@@ -58,8 +56,6 @@ export type NativeInputReply = {
 
 export interface NativeInputSubmit {
     readonly target: NativeScriptTarget
-    /** The same object on a retry until this composer is edited or cleared. */
-    readonly draft?: object
     /** The character the input is for, whose emotions a matched `@@emo` rule sets. */
     readonly character: { readonly chaId: string; readonly type?: string }
     /** The composer text with its `{{inlayed::<file>}}` suffixes. */
@@ -68,10 +64,6 @@ export interface NativeInputSubmit {
     /** The send's history window; null reads the whole conversation. */
     readonly historyWindow: { readonly multiplier: number } | null
     readonly host: NativeInputHost
-    /** Rechecks a plain composer's window and rules immediately before issuing its first request. */
-    readonly canAppend?: (revision: number) => boolean
-    /** Continue reads only the last row when a history limit is enabled. */
-    readonly blankContinue?: boolean
     /** The send this input belongs to. Its Stop withdraws a plugin handler call no handler has received yet. */
     readonly generation?: CommandGeneration
     /** Whether the send stopped or left the conversation during the input stage. */
@@ -126,20 +118,6 @@ function recordEmotions(character: NativeInputSubmit['character'], emotions: rea
     }
 }
 
-type InputPhase = 'trigger' | 'chained' | 'stopped'
-type PendingInput = {
-    original: string
-    phase?: InputPhase
-    request: Omit<NativeScriptCall, 'authorityEpoch'> & Pick<NativeInputSubmit, 'host' | 'effectivePresetId' | 'historyWindow' | 'text'> & {
-        requestId: string
-        phase?: InputPhase | 'append' | 'tail'
-    }
-}
-
-// A double loss of the acknowledgement leaves the composer intact. Resolve the original
-// reservation on retry, even when the final stage ran after plugin handlers.
-const pendingInputs = new WeakMap<object, PendingInput>()
-
 /**
  * Runs the input stage of a submit natively and adopts its commit before the send reserves. A lost
  * reply is asked for again under the same request ID, which returns the first call's reply.
@@ -148,12 +126,6 @@ export async function runNativeInput(runtime: PersistentDataRuntime, submit: Nat
     const blocked = await untilWritable(runtime, submit)
     if (blocked) return blocked
     try {
-        const pending = submit.draft && pendingInputs.get(submit.draft)
-        if (pending && pending.original === submit.text && pending.request.characterId === submit.target.characterId &&
-            pending.request.conversationId === submit.target.conversationId) {
-            const { host, effectivePresetId, historyWindow, text } = pending.request
-            return await runStage(runtime, { ...submit, host, effectivePresetId, historyWindow }, text, pending.phase, pending)
-        }
         // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
         if (submit.host.plugins.editInput > 0 && submit.text !== '') return await runStage(runtime, submit, submit.text, 'trigger')
         return await runStage(runtime, submit, submit.text)
@@ -193,41 +165,26 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
  * the page or the network run as an interaction in place of the first call.
  */
 async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmit, text: string,
-    phase?: InputPhase, pending?: PendingInput): Promise<NativeInputOutcome> {
+    phase?: 'trigger' | 'chained' | 'stopped'): Promise<NativeInputOutcome> {
     const { characterId, conversationId } = submit.target
     for (let attempt = 1; ; attempt++) {
         // The revision of a request whose end is open, or null while nothing can have been stored.
         let expectedRevision: number | null = null
-        let dispatched: PendingInput | undefined
         let authorityEpoch: number | undefined
         let result
         try {
             result = await onceStoreFree(() => runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
-                if ((!phase || phase === 'trigger' || pending) && stopped(submit)) return { kind: 'cancelled', emotions: [] }
-                if (pending && (pending.request.libraryIdentity !== call.libraryIdentity || pending.request.bindingAuthority !== call.bindingAuthority)) {
-                    return { kind: 'stale', reason: 'stale-authority' }
-                }
-                let append = false
-                if (!pending && !phase && submit.canAppend) {
-                    const editInput = pluginV2.editinput.size
-                    if (editInput) {
-                        submit = { ...submit, host: { ...submit.host, plugins: { ...submit.host.plugins, editInput } } }
-                        phase = 'trigger'
-                    } else append = submit.canAppend(call.expectedRevision) && getEffectivePresetId(DBState.db) === submit.effectivePresetId &&
-                        runtime.peekDisplayRecordRevision(characterId, conversationId) === call.expectedRevision
-                }
+                if (phase === 'trigger' && stopped(submit)) return { kind: 'cancelled', emotions: [] }
                 if (phase === 'chained' && stopped(submit)) phase = 'stopped'
                 expectedRevision = call.expectedRevision
                 authorityEpoch = call.authorityEpoch
-                const inputPhase = append ? 'append' : submit.blankContinue ? 'tail' : phase
-                const request: PendingInput['request'] = pending?.request ?? {
+                const request = {
                     requestId: crypto.randomUUID(), characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
                     effectivePresetId: submit.effectivePresetId, text, historyWindow: submit.historyWindow,
-                    host: submit.host, ...(inputPhase && { phase: inputPhase }),
+                    host: submit.host, ...(phase && { phase }),
                 }
-                dispatched = { original: submit.text, phase, request }
-                const ask = () => invoke<NativeInputReply>(COMMAND, { request: pending ? { ...request, resolveOnly: true } : request })
+                const ask = () => invoke<NativeInputReply>(COMMAND, { request })
                 try {
                     return await ask()
                 } catch (error) {
@@ -243,16 +200,11 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
         } catch (error) {
             if (expectedRevision === null) throw error
             // Whether the request committed is unknown, so a refresh loads what the store holds.
-            if (phase !== 'stopped') {
-                if (submit.draft && dispatched) pendingInputs.set(submit.draft, dispatched)
-                runtime.markCommittedWorkingSetRefreshRequired(expectedRevision, error)
-            }
+            if (phase !== 'stopped') runtime.markCommittedWorkingSetRefreshRequired(expectedRevision, error)
             if (isStoreBusy(error)) throw error
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (pending && submit.draft && (dispatched || reply.kind === 'stale')) pendingInputs.delete(submit.draft)
-        pending = undefined
         if (!submit.generation?.signal.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
             if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
             reportInputNotices(reply)
@@ -267,11 +219,6 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                 recordEmotions(submit.character, reply.emotions)
                 // A refresh loads the commit; the send waits for the user.
                 return adoption.kind === 'adopted' ? { kind: 'stored' } : { kind: 'ended', stored: true, message: null }
-            case 'recovered':
-                if (runtime.getStorageAuthorityEpoch() !== authorityEpoch) return ended(null)
-                if (runtime.revision >= reply.revision) return { kind: 'stored' }
-                runtime.markCommittedWorkingSetRefreshRequired(reply.revision, new Error('Input receipt expired'))
-                return { kind: 'ended', stored: true, message: null }
             case 'unchanged':
                 return phase === 'trigger' ? runWithHandlers(runtime, submit, reply.text ?? text) : { kind: 'stored' }
             case 'interactive':
@@ -397,7 +344,7 @@ export function nativeInputAvailable(): boolean {
  * and the TypeScript stage runs. Text that starts with `/` comes here once no command has taken it.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
-    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'generation' | 'stopped' | 'canAppend' | 'blankContinue' | 'draft'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
+    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'generation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
     await waitForPluginStart(submit.generation?.signal)
     if (submit.generation?.signal.aborted || submit.stopped?.()) return ended(null)
