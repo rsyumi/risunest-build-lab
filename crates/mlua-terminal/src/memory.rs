@@ -1,16 +1,6 @@
 use std::alloc::{self, Layout};
 use std::os::raw::c_void;
 use std::ptr;
-use std::sync::Arc;
-
-/// Accounts for the Lua heap across states. Called inside the allocator, including
-/// during lua_close. Implementations must not panic or re-enter this Lua state.
-pub trait MemoryBudget: Send + Sync {
-    /// Charge a positive byte delta, or decline it without changing the balance.
-    fn try_reserve(&self, bytes: usize) -> bool;
-    /// Return bytes on free and on shrinking reallocations.
-    fn release(&self, bytes: usize);
-}
 
 pub(crate) static ALLOCATOR: ffi::lua_Alloc = allocator;
 
@@ -19,7 +9,6 @@ pub(crate) static ALLOCATOR: ffi::lua_Alloc = allocator;
 pub(crate) struct MemoryState {
     used_memory: isize,
     memory_limit: isize,
-    pub(crate) budget: Option<Arc<dyn MemoryBudget>>,
     // Can be set to temporary ignore the memory limit.
     // This is used when calling `lua_pushcfunction` for lua5.1/jit/luau.
     ignore_limit: bool,
@@ -114,9 +103,6 @@ unsafe extern "C" fn allocator(
             let layout = Layout::from_size_align_unchecked(osize, ffi::SYS_MIN_ALIGN);
             alloc::dealloc(ptr as *mut u8, layout);
             mem_state.used_memory -= osize as isize;
-            if let Some(budget) = &mem_state.budget {
-                budget.release(osize);
-            }
         }
         return ptr::null_mut();
     }
@@ -132,14 +118,8 @@ unsafe extern "C" fn allocator(
         mem_diff -= osize as isize;
     }
     let mem_limit = mem_state.memory_limit;
-    let Some(new_used_memory) = mem_state.used_memory.checked_add(mem_diff) else {
-        return ptr::null_mut();
-    };
-    let Ok(new_layout) = Layout::from_size_align(nsize, ffi::SYS_MIN_ALIGN) else {
-        return ptr::null_mut();
-    };
-    if mem_diff > 0 && ((mem_limit > 0 && new_used_memory > mem_limit && !mem_state.ignore_limit)
-        || mem_state.budget.as_ref().is_some_and(|budget| !budget.try_reserve(mem_diff as usize))) {
+    let new_used_memory = mem_state.used_memory + mem_diff;
+    if mem_diff > 0 && mem_limit > 0 && new_used_memory > mem_limit && !mem_state.ignore_limit {
         #[cfg(feature = "luau")]
         {
             mem_state.limit_reached = true;
@@ -150,6 +130,10 @@ unsafe extern "C" fn allocator(
 
     if ptr.is_null() {
         // Allocate new memory
+        let new_layout = match Layout::from_size_align(nsize, ffi::SYS_MIN_ALIGN) {
+            Ok(layout) => layout,
+            Err(_) => return ptr::null_mut(),
+        };
         let new_ptr = alloc::alloc(new_layout) as *mut c_void;
         if new_ptr.is_null() {
             alloc::handle_alloc_error(new_layout);
@@ -162,11 +146,6 @@ unsafe extern "C" fn allocator(
     let new_ptr = alloc::realloc(ptr as *mut u8, old_layout, nsize) as *mut c_void;
     if new_ptr.is_null() {
         alloc::handle_alloc_error(old_layout);
-    }
-    if mem_diff < 0 {
-        if let Some(budget) = &mem_state.budget {
-            budget.release((-mem_diff) as usize);
-        }
     }
     new_ptr
 }

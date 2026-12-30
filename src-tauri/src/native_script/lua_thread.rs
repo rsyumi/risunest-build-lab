@@ -18,8 +18,6 @@ use std::{cell::RefCell, collections::VecDeque, ops::ControlFlow, panic::{catch_
 
 #[path = "lua_display.rs"]
 pub(crate) mod display;
-#[path = "lua_memory.rs"]
-pub(crate) mod memory;
 
 /// The Lua thread's stack. A Lua call nests C frames up to `LUAI_MAXCCALLS`, which the default 2 MiB of a spawned thread
 /// does not cover on every target.
@@ -120,14 +118,13 @@ struct Worker {
     handle: JoinHandle<()>,
 }
 
-enum Command { Run(Envelope, u64), Evict }
+enum Command { Run(Envelope), Evict }
 
 struct Queue {
     config: LuaThreadConfig,
-    memory: Arc<memory::Memory>,
     pin: fn() -> Result<(), String>,
     shutdown: Cancellation,
-    // The shared idle list holds the keys of cached VMs between turns.
+    // On completion a worker moves to the back. A worker with no key holds no cached VM.
     workers: Vec<Worker>,
     pending: VecDeque<(Option<EngineKey>, Envelope)>,
 }
@@ -139,12 +136,11 @@ impl Queue {
         let (sender, jobs) = mpsc::channel();
         let (pinned, ready) = mpsc::sync_channel(1);
         let (config, pin, cancellation, shared) = (self.config, self.pin, self.shutdown.clone(), shared.clone());
-        let account = Arc::new(memory::Account { memory: self.memory.clone(), admitted: Default::default() });
         let handle = thread::Builder::new().name("risunest-lua".into()).stack_size(STACK_BYTES).spawn(move || {
             let result = pin();
             let running = result.is_ok();
             let _ = pinned.send(result);
-            if running { serve(config, jobs, cancellation, shared, account); }
+            if running { serve(config, jobs, cancellation, shared); }
         })?;
         match ready.recv() {
             Ok(Ok(())) => {
@@ -165,7 +161,8 @@ impl Queue {
             let Some(next) = self.pending.iter().position(|(key, _)| key.is_none()
                 || !self.workers.iter().any(|worker| worker.running && worker.key == *key)) else { break };
             let (key, envelope) = self.pending.remove(next).unwrap();
-            let slot = self.memory.engines().checkout(&self.workers, key.as_ref());
+            let slot = self.workers.iter().position(|worker| !worker.running && worker.key == key)
+                .or_else(|| self.workers.iter().position(|worker| !worker.running && worker.key.is_none()));
             let index = match slot {
                 Some(index) => index,
                 None => {
@@ -179,23 +176,26 @@ impl Queue {
             let worker = &mut self.workers[index];
             worker.key = key;
             worker.running = true;
-            let mut engines = self.memory.engines();
-            if let Err(mpsc::SendError(Command::Run(envelope, _))) = worker.sender.send(Command::Run(envelope, self.memory.limit())) {
-                drop(engines);
+            if let Err(mpsc::SendError(Command::Run(envelope))) = worker.sender.send(Command::Run(envelope)) {
                 let _ = envelope.reply.send(Err(LuaFailure::plain(PANICKED)));
                 let _ = self.workers.remove(index).handle.join();
-            } else {
-                engines.start();
             }
         }
     }
 
     fn release(&mut self, cached: bool) {
         let index = self.workers.iter().position(|worker| worker.handle.thread().id() == thread::current().id()).unwrap();
-        let mut engines = self.memory.engines();
-        engines.finish(&mut self.workers[index], cached);
-        engines.trim_pool(&self.workers, self.config.capacity);
-        self.memory.trim(&mut engines);
+        let mut worker = self.workers.remove(index);
+        worker.running = false;
+        if !cached { worker.key = None; }
+        self.workers.push(worker);
+        let mut idle = self.workers.iter_mut().filter(|worker| !worker.running && worker.key.is_some());
+        if let Some(oldest) = idle.next() {
+            if idle.count() >= self.config.capacity {
+                oldest.key = None;
+                let _ = oldest.sender.send(Command::Evict);
+            }
+        }
     }
 }
 
@@ -208,11 +208,7 @@ impl LuaThread {
     pub(crate) fn spawn(config: LuaThreadConfig) -> std::io::Result<Self> { Self::spawn_pinned(config, locale::pin) }
 
     fn spawn_pinned(config: LuaThreadConfig, pin: fn() -> Result<(), String>) -> std::io::Result<Self> {
-        Self::spawn_in(config, pin, memory::shared().clone())
-    }
-
-    fn spawn_in(config: LuaThreadConfig, pin: fn() -> Result<(), String>, memory: Arc<memory::Memory>) -> std::io::Result<Self> {
-        let shared = Arc::new(Mutex::new(Queue { config, memory, pin, shutdown: Cancellation::default(),
+        let shared = Arc::new(Mutex::new(Queue { config, pin, shutdown: Cancellation::default(),
             workers: Vec::new(), pending: VecDeque::new() }));
         shared.lock().unwrap().add_worker(&shared)?;
         Ok(Self { shared })
@@ -236,10 +232,6 @@ impl LuaThread {
         let mut queue = self.shared.lock().unwrap();
         queue.shutdown.cancel();
         let pending = std::mem::take(&mut queue.pending);
-        {
-            let mut engines = queue.memory.engines();
-            for worker in &queue.workers { engines.remove(worker); }
-        }
         let handles = queue.workers.drain(..).map(|worker| worker.handle).collect::<Vec<_>>();
         drop(queue);
         for (_, envelope) in pending { let _ = envelope.reply.send(Ok(HostReply::Cancelled)); }
@@ -251,23 +243,15 @@ impl Drop for LuaThread {
     fn drop(&mut self) { self.shutdown(); }
 }
 
-fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cancellation, shared: Shared, account: Arc<memory::Account>) {
+fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cancellation, shared: Shared) {
     let mut host = None;
     while let Ok(command) = jobs.recv() {
-        let (Envelope { turn, reply }, limit) = match command {
-            Command::Run(envelope, limit) => (envelope, limit),
-            Command::Evict => {
-                host = None;
-                account.memory.retired();
-                continue;
-            }
-        };
-        account.admitted.store(limit, std::sync::atomic::Ordering::Relaxed);
+        let Command::Run(Envelope { turn, reply }) = command else { host = None; continue };
         let result = if shutdown.is_cancelled() || turn.job.budget.check().is_err() {
             drop(turn);
             ControlFlow::Break(Ok(HostReply::Cancelled))
         } else {
-            catch_unwind(AssertUnwindSafe(|| handle(&config, &mut host, turn, &shutdown, &account))).unwrap_or_else(|_| {
+            catch_unwind(AssertUnwindSafe(|| handle(&config, &mut host, turn, &shutdown))).unwrap_or_else(|_| {
                 host = None;
                 ControlFlow::Break(Err(LuaFailure::plain(PANICKED)))
             })
@@ -286,15 +270,12 @@ fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cance
     }
 }
 
-fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>, shutdown: &Cancellation, account: &Arc<memory::Account>)
+fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>, shutdown: &Cancellation)
     -> ControlFlow<LuaResponse, Box<Turn>> {
     let host = match host {
         Some(host) => host,
         None => match LuaHost::new(config.limits, config.deadlines, 1) {
-            Ok(mut new) => {
-                new.memory_budget = Some(account.clone());
-                host.insert(new)
-            }
+            Ok(new) => host.insert(new),
             Err(reason) => return ControlFlow::Break(Err(LuaFailure::plain(reason))),
         }
     };
@@ -618,67 +599,6 @@ mod tests {
         let response = thread.submit(job).ok().unwrap();
         let call = nested.recv_timeout(Duration::from_secs(10)).expect("the engine did not reach its owner");
         (call, response)
-    }
-
-    #[test]
-    fn shared_lua_memory_evicts_the_oldest_idle_engine_across_pools() {
-        let memory = memory::Memory::new(32 << 20);
-        let pool = || LuaThread::spawn_in(config(), locale::pin, memory.clone()).unwrap();
-        let (send, display) = (pool(), pool());
-        let run = |thread: &LuaThread| {
-            let code = "n = 0 function onStart(id) n = n + 1
-                keep = keep or string.rep('x', 1000000) collectgarbage() return n end";
-            count(response_once(thread.submit(job(code, LuaDeadline::Listener, &budget())).ok().unwrap()))
-        };
-        assert_eq!([run(&send), run(&display), run(&send)], [1.0, 1.0, 2.0]);
-        let both = memory.usage();
-        assert_eq!((both.active, both.idle), (0, 2));
-        assert!(both.used_bytes >= 2_000_000);
-        memory.resize(both.used_bytes - 1);
-        assert_eq!(memory.usage().idle, 1);
-        assert!(memory.usage().used_bytes < both.used_bytes);
-        memory.resize(32 << 20);
-        assert_eq!([run(&send), run(&display)], [3.0, 1.0]);
-
-        memory.clear_idle();
-        assert_eq!((memory.usage().used_bytes, memory.usage().idle), (0, 0));
-        assert_eq!(run(&display), 1.0);
-        // Enough room for the next call only after reclaiming the other pool's idle heap.
-        memory.resize(memory.usage().used_bytes + (1 << 20));
-        assert_eq!(run(&send), 1.0);
-        assert_eq!(memory.usage().idle, 1);
-        drop((display, send));
-        assert_eq!(memory.usage().used_bytes, 0);
-    }
-
-    #[test]
-    fn shared_lua_memory_limits_new_work_without_interrupting_a_waiting_owner() {
-        let memory = memory::Memory::new(16 << 20);
-        let pool = || LuaThread::spawn_in(config(), locale::pin, memory.clone()).unwrap();
-        let (send, display) = (pool(), pool());
-        let owner = "onStart = async(function(id) sleep(id, 600000):await()
-            local text = string.rep('y', 2000000) return #text end)";
-        let (held, response) = waiting(&send, job(owner, LuaDeadline::UserStarted, &budget()));
-        let pinned = memory.usage();
-        assert_eq!((pinned.active, pinned.idle), (1, 0));
-        memory.resize(pinned.used_bytes + (1 << 20));
-        let run = || response_once(display.submit(job("function onStart(id)
-            local text = string.rep('x', 2000000) return #text end", LuaDeadline::Listener, &budget())).ok().unwrap());
-        let refused = run();
-        assert!(matches!(&refused, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, .. }))), "{refused:?}");
-        assert!(memory.usage().used_bytes <= memory.limit());
-        memory.clear_idle();
-        assert_eq!(memory.usage().used_bytes, pinned.used_bytes);
-        memory.resize(1);
-        let denied = run().expect_err("the new engine cannot even fit its initial state");
-        assert!(denied.reason.contains("memory"), "{denied:?}");
-        held.answer.send(HostAnswer::Elapsed).unwrap();
-        assert_eq!(count(response_once(response)), 2_000_000.0);
-        assert_eq!(memory.usage().idle, 0);
-        memory.resize(1);
-        assert_eq!(memory.usage().used_bytes, 0);
-        memory.resize(16 << 20);
-        assert_eq!(count(run()), 2_000_000.0);
     }
 
     const WAIT: &str = "onStart = async(function(id) sleep(id, 600000):await() end)";

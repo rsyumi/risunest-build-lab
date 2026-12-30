@@ -90,8 +90,6 @@ pub(crate) struct StoredHistory {
     pub conversation: Value,
     pub messages: Vec<Value>,
     pub window: Option<StoredWindow>,
-    /// A pinned, read-only prefix for Lua when the prompt keeps just the suffix.
-    pub lua_history: Option<crate::persistent_store::LuaHistorySource>,
 }
 
 /// The start of the physical suffix, including its reset marker when present.
