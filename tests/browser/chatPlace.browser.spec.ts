@@ -32,12 +32,9 @@ async function open(page: Page, query = '', last = 29) {
     await wheelRest(page)
     return errors
 }
-async function scrollToEnd(page: Page, delta = 400) {
-    await page.mouse.wheel(0, delta)
-    // WebKit can expose the new scrollTop before delivering the scroll to the list.
-    await expect.poll(() => page.evaluate(() => new Promise<number>(resolve =>
-        requestAnimationFrame(() => resolve(window.chatPlace.list.scrollTop))
-    ))).toBe(0)
+async function scrollToEnd(page: Page) {
+    await page.mouse.wheel(0, 400)
+    await expect.poll(() => position(page)).toBe(0)
 }
 
 for (const removedFirst of [false, true]) test(`a longer last message keeps the reading place at the end of the chat (removed first: ${removedFirst})`, async ({ page }) => {
@@ -288,7 +285,8 @@ for (const to of ['another chat', 'another screen']) for (const comes of [false,
     await page.mouse.wheel(0, -200)
     await expect.poll(() => position(page)).toBeLessThan(-100)
     await wheelRest(page)
-    await scrollToEnd(page, 2000)
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => position(page)).toBe(0)
     await awayAndBack(page, to)
     await expect(page.locator('[data-message="28"]')).toHaveText('300')
     if (comes) await page.evaluate(() => window.chatPlace.append('reply', 200))

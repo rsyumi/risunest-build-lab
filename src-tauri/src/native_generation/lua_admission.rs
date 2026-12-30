@@ -298,15 +298,38 @@ fn called_sources<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a
     lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text))
 }
 
-/// Whether a script of the card or of `modules` can call a host function that reads or edits messages by index or as a
-/// list.
-pub(super) fn reads_rows<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> bool {
-    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    if !has_lua(character) && modules.is_empty() { return false; }
-    let names = NAMES.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
-        "setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
-    called_sources(character, modules, targets)
-        .any(|code| is_dynamic(&code) || identifiers(&code).any(|(_, word)| names.iter().any(|name| *name == word)))
+/// Only the read APIs can address rows outside the prompt window. Keep scripts that can mutate
+/// indexes or evaluate arbitrary code on the complete history path.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryAccess { None, Read, Indirect, Complete }
+
+pub(super) fn history_access<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> HistoryAccess {
+    static READ: OnceLock<Vec<&'static str>> = OnceLock::new();
+    static COMPLETE: OnceLock<Vec<&'static str>> = OnceLock::new();
+    if !has_lua(character) && modules.is_empty() { return HistoryAccess::None; }
+    let reads = READ.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
+        "getCharacterLastMessage", "getUserLastMessage"]));
+    let complete = COMPLETE.get_or_init(|| reaching(&["setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
+    // These calls do not request the prefix on their own, but can use the full conversation
+    // indirectly when combined with a reader.
+    static INDIRECT: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let indirect = INDIRECT.get_or_init(|| reaching(&["addChat", "cbs", "loadLoreBooksMain", "getPersonaDescription",
+        "LLMMain", "axLLMMain", "simpleLLM"]));
+    let (mut reader, mut other) = (false, false);
+    for code in called_sources(character, modules, targets) {
+        if is_dynamic(&code) { return HistoryAccess::Complete; }
+        for (_, name) in code_identifiers(&code) {
+            if complete.contains(&name) { return HistoryAccess::Complete; }
+            reader |= reads.contains(&name);
+            other |= indirect.contains(&name);
+        }
+    }
+    match (reader, other) {
+        (true, true) => HistoryAccess::Complete,
+        (true, false) => HistoryAccess::Read,
+        (false, true) => HistoryAccess::Indirect,
+        _ => HistoryAccess::None,
+    }
 }
 
 /// The record fields the scripts that run after the reply can write.
@@ -508,7 +531,7 @@ impl LuaRecords {
                 .saturating_add(seed.username.len()).saturating_add(seed.persona_prompt.len());
         }
         let charge = budget.reserve_owned(bytes)?;
-        let mut records = ConversationSnapshot { history_start: history.offset(),
+        let mut records = ConversationSnapshot { history_start: history.offset(), lua_history: history.lua_history.clone(),
             root: snapshot.root.clone(), ..ConversationSnapshot::default() };
         if let Some(seed) = &self.seed {
             // Only the Lua copy gets the effective mirrors. Commit guards still use the stored root.

@@ -658,6 +658,36 @@ fn rows_of_one_revision_share_its_lease() {
 }
 
 #[test]
+fn ordered_rows_reuse_only_a_current_display_lease() {
+    on_stack(|| {
+        let mut page = Page::open(&json!({"index":1, "text":"Hi.", "lua":[listen("return value")]}));
+        Arc::get_mut(&mut page.sessions.0).unwrap().conversations = Conversations::with_row_gap(Duration::from_secs(60));
+        let row = |index| {
+            let start = page.start(index, &json!("Hi."));
+            let session = start["session"].as_u64().unwrap() as u32;
+            let lease = page.lease().unwrap();
+            page.sessions.cancel(session);
+            lease
+        };
+        let first = row(1);
+        assert_eq!(row(3), first, "the previous row already ended");
+        page.store.lock().unwrap().release_all_revision_leases().unwrap();
+        let second = row(1);
+        assert_ne!(second, first);
+        page.sessions.release_kept_records();
+        wait_until("suspending releases the idle snapshot", || !page.store.lock().unwrap().has_revision_lease(&second));
+        let third = row(3);
+        page.sessions.reset_renderer_session();
+        wait_until("reloading releases the idle snapshot", || !page.store.lock().unwrap().has_revision_lease(&third));
+
+        row(1);
+        page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
+            root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!("changed") }]), ..Default::default() }).unwrap();
+        assert_eq!(page.start(3, &json!("Hi.")), json!({"declined":"display-stale"}));
+    });
+}
+
+#[test]
 fn a_row_of_an_older_revision_or_another_message_is_captured_again() {
     on_stack(|| {
         let stale = json!({"declined":"display-stale"});
@@ -955,5 +985,194 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
+    });
+}
+
+// Throwaway probe of the review: ordered rows with a display listener, on the base and on the change.
+#[test]
+fn review_probe_display() {
+    on_stack(|| {
+        let mut out = String::new();
+        let text = json!("Hi.");
+        for (name, count, bytes, code) in [
+            ("small chat", 5usize, 10usize, "return value .. '!'"),
+            ("400 x 2 KB", 400, 2000, "return value .. '!'"),
+            ("400 x 2 KB, reads getChat", 400, 2000, "local r = getChat(id, -1) return value .. '!'"),
+            ("400 x 2 KB, reads getFullChat", 400, 2000, "local r = getFullChat(id) return value .. '!'"),
+        ] {
+            let messages: Vec<Value> = (0..count).map(|i| json!({"role":if i % 2 == 0 {"user"} else {"char"}, "data":format!("{i} {}", "word ".repeat(bytes / 5)), "chatId":format!("m{i}"), "time":i})).collect();
+            let mut page = Page::open(&json!({"index":1, "text":"Hi.", "messages":messages, "lua":[listen(code)]}));
+            for gap in [0u64, 60] {
+                let (mut shows, mut lists) = (Vec::new(), Vec::new());
+                for round in 0..14 {
+                    let list = Instant::now();
+                    for index in [1, 3, 1, 3, 1, 3, 1, 3, 1, 3] {
+                        let start = Instant::now();
+                        let shown = page.show(index, &text);
+                        assert_eq!(shown.value["text"], "Hi.!");
+                        if round >= 2 { shows.push(start.elapsed().as_secs_f64() * 1e3); }
+                        if gap > 0 { std::thread::sleep(Duration::from_millis(gap)); }
+                    }
+                    if round >= 2 { lists.push(list.elapsed().as_secs_f64() * 1e3); }
+                }
+                shows.sort_by(f64::total_cmp); lists.sort_by(f64::total_cmp);
+                out += &format!("{name}\tgap {gap}\trow {:.3} p95 {:.3} min {:.3}\tten rows {:.3}\n", shows[shows.len() / 2], shows[shows.len() * 95 / 100], shows[0], lists[lists.len() / 2]);
+            }
+            let revision = page.revision;
+            let mut store = page.store.lock().unwrap();
+            let (mut opened, mut closed) = (Vec::new(), Vec::new());
+            for _ in 0..60 {
+                let start = Instant::now();
+                let lease = store.acquire_revision(revision).unwrap().lease;
+                opened.push(start.elapsed().as_secs_f64() * 1e3);
+                let start = Instant::now();
+                store.release_revision(&lease).unwrap();
+                closed.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            opened.sort_by(f64::total_cmp); closed.sort_by(f64::total_cmp);
+            out += &format!("{name}\tacquire {:.3} release {:.3}\n", opened[30], closed[30]);
+        }
+        let dir = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap_or_else(|_| ".".into()));
+        std::fs::write(dir.join(format!("{}-display.tsv", std::env::var("PROBE_NAME").unwrap_or_else(|_| "x".into()))), out).unwrap();
+    });
+}
+
+// Throwaway: the same build with and without the lease between two rows, by turns, and whether a lease was really used again.
+#[test]
+fn review_lease_pair() {
+    on_stack(|| {
+        let text = json!("Hi.");
+        println!("REVIEW-LEASE");
+        for (name, count, code) in [("5 rows", 5usize, "return value .. '!'"), ("400 rows, getChat", 400, "local r = getChat(id, -1) return value .. '!'")] {
+            let messages: Vec<Value> = (0..count).map(|i| json!({"role":if i % 2 == 0 {"user"} else {"char"}, "data":format!("{i} {}", "word ".repeat(400)), "chatId":format!("m{i}")})).collect();
+            let mut pages: Vec<Page> = [0u64, 32].into_iter().map(|gap| {
+                let mut page = Page::open(&json!({"index":1, "text":"Hi.", "messages":messages, "lua":[listen(code)]}));
+                Arc::get_mut(&mut page.sessions.0).unwrap().conversations = Conversations::with_row_gap(Duration::from_millis(gap));
+                page
+            }).collect();
+            // Each row ends before the next one starts, or two rows overlap. A row that is not ended keeps the conversation open for all later ones.
+            for (overlap, pause) in [(false, 0u64), (false, 4), (false, 16), (false, 45), (true, 0)] {
+                let mut times = [Vec::new(), Vec::new()];
+                let mut lists = [Vec::new(), Vec::new()];
+                let mut leases = [std::collections::BTreeSet::new(), std::collections::BTreeSet::new()];
+                let mut rows = [0usize; 2];
+                for round in 0..32 {
+                    for turn in 0..2 {
+                        let arm = (turn + round) % 2;
+                        let page = &mut pages[arm];
+                        let mut open = std::collections::VecDeque::new();
+                        let mut list = 0.0;
+                        for index in [1, 3, 1, 3, 1, 3, 1, 3, 1, 3] {
+                            let start = Instant::now();
+                            let shown = page.show(index, &text);
+                            let mut took = start.elapsed().as_secs_f64() * 1e3;
+                            assert_eq!(shown.value["text"], "Hi.!");
+                            leases[arm].insert(page.lease().unwrap());
+                            rows[arm] += 1;
+                            open.push_back(shown.session);
+                            let start = Instant::now();
+                            while open.len() > usize::from(overlap) { page.sessions.cancel(open.pop_front().unwrap()); }
+                            took += start.elapsed().as_secs_f64() * 1e3;
+                            list += took;
+                            if round >= 2 { times[arm].push(took); }
+                            if pause > 0 { std::thread::sleep(Duration::from_millis(pause)); }
+                        }
+                        for session in open { page.sessions.cancel(session); }
+                        if round >= 2 { lists[arm].push(list); }
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                }
+                for arm in 0..2 {
+                    times[arm].sort_by(f64::total_cmp); lists[arm].sort_by(f64::total_cmp);
+                    let t = &times[arm];
+                    println!("{name}\toverlap {overlap} pause {pause}\t{}\trow {:.3} p95 {:.3} min {:.3}\tten rows {:.2}\trows {} leases {}", ["no reuse", "reuse"][arm], t[t.len() / 2], t[t.len() * 95 / 100], t[0], lists[arm][lists[arm].len() / 2], rows[arm], leases[arm].len());
+                }
+            }
+            let revision = pages[0].revision;
+            let mut store = pages[0].store.lock().unwrap();
+            for held in [false, true] {
+                let other = held.then(|| store.acquire_revision(revision).unwrap().lease);
+                let (mut opened, mut closed) = (Vec::new(), Vec::new());
+                for _ in 0..80 {
+                    let start = Instant::now();
+                    let lease = store.acquire_revision(revision).unwrap().lease;
+                    opened.push(start.elapsed().as_secs_f64() * 1e3);
+                    let start = Instant::now();
+                    store.release_revision(&lease).unwrap();
+                    closed.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+                opened.sort_by(f64::total_cmp); closed.sort_by(f64::total_cmp);
+                println!("{name}\tother lease held {held}\tacquire {:.3} release {:.3}", opened[40], closed[40]);
+                if let Some(other) = other { store.release_revision(&other).unwrap(); }
+            }
+        }
+        println!("REVIEW-LEASE-END");
+    });
+}
+
+// Throwaway: what a row says it read, for every way its text can depend on a variable. `changes` shows that it does.
+#[test]
+fn review_reads() {
+    on_stack(|| {
+        let regex = |output: &str, flag: &str| json!([{"comment":"", "in":"Hi", "out":output, "type":"editdisplay", "ableFlag":!flag.is_empty(), "flag":flag}]);
+        let cases: Vec<(&str, Value)> = vec![
+            ("text getvar", json!({"text":"Hi {{getvar::mood}}"})),
+            ("text nested name", json!({"text":"Hi {{getvar::{{getvar::which}}}}", "vars":{"$which":"mood"}})),
+            ("text built name", json!({"text":"Hi {{getvar::mo{{lower::OD}}}}"})),
+            ("text when", json!({"text":"Hi {{#when::mood::vis::dim}}yes{{/}}"})),
+            ("text when tis", json!({"text":"Hi {{#when::mood::tis::1}}yes{{/}}"})),
+            ("text if", json!({"text":"Hi {{#if {{equal::{{getvar::mood}}::dim}}}}yes{{/if}}"})),
+            ("text calc", json!({"text":"Hi {{calc::$mood + 1}}", "vars":{"$mood":"4"}, "next":"5"})),
+            ("text personality", json!({"text":"Hi {{personality}}", "character":{"personality":"p {{getvar::mood}}"}})),
+            ("text description", json!({"text":"Hi {{description}}", "character":{"desc":"p {{getvar::mood}}"}})),
+            ("text persona", json!({"text":"Hi {{persona}}", "root":{"personas":[{"id":"persona-a","name":"Rin","personaPrompt":"p {{getvar::mood}}","note":"","icon":""}]}})),
+            ("text greeting", json!({"text":"Hi {{firstmsg}}", "character":{"firstMessage":"p {{getvar::mood}}"}})),
+            ("text function", json!({"text":"{{#func f}}{{getvar::mood}}{{/func}}Hi {{call::f}}"})),
+            ("text each", json!({"text":"Hi {{#each {{getvar::list}} as x}}{{slot::x}}{{/each}}", "vars":{"$list":"[\"a\"]"}, "key":"$list", "next":"[\"b\"]"})),
+            ("text dict", json!({"text":"Hi {{dictelement::{{getvar::list}}::a}}", "vars":{"$list":"{\"a\":\"1\"}"}, "key":"$list", "next":"{\"a\":\"2\"}"})),
+            ("text default", json!({"text":"Hi {{getvar::color}}", "key":"$color", "next":"red"})),
+            ("text button", json!({"text":"Hi {{button::{{getvar::mood}}::go}}"})),
+            ("text previous row", json!({"text":"Hi {{previouschatlog::0}}"})),
+            ("regex out", json!({"text":"Hi", "character":{"customscript":regex("Hey {{getvar::mood}}", "")}})),
+            ("regex out nested", json!({"text":"Hi", "vars":{"$which":"mood"}, "character":{"customscript":regex("Hey {{getvar::{{getvar::which}}}}", "")}})),
+            ("regex cbs in", json!({"text":"Hi dim", "next":"none", "character":{"customscript":[{"comment":"","in":"{{getvar::mood}}","out":"X","type":"editdisplay","ableFlag":true,"flag":"g<cbs>"}]}})),
+            ("regex capture", json!({"text":"Hi mood", "character":{"customscript":[{"comment":"","in":"Hi (\\w+)","out":"{{getvar::$1}}","type":"editdisplay","ableFlag":false,"flag":""}]}})),
+            ("lua direct", json!({"text":"Hi", "lua":[listen("return value .. getChatVar(id, 'mood')")]})),
+            ("lua other function", json!({"text":"Hi", "lua":[format!("local function f(i) local g = getChatVar return g(i, 'mo' .. 'od') end {}", listen("return value .. f(id)"))]})),
+            ("lua state", json!({"text":"Hi", "vars":{"$__s":"{\"a\":1}"}, "key":"$__s", "next":"{\"a\":2}", "lua":[listen("return value .. getState(id, 's').a")]})),
+            ("lua returns cbs", json!({"text":"Hi", "lua":[listen("return value .. '{{getvar::mood}}'")]})),
+            ("lua pcall error", json!({"text":"Hi", "lua":[listen("local ok = pcall(function() local v = getChatVar(id, 'mood') if v == 'dim' then error('x') end end) return value .. tostring(ok)")]})),
+            ("lua persona", json!({"text":"Hi", "root":{"personas":[{"id":"persona-a","name":"Rin","personaPrompt":"p {{getvar::mood}}","note":"","icon":""}]}, "lua":[listen("return value .. getPersonaDescription(id)")]})),
+            ("lua lore", json!({"text":"Hi", "character":{"globalLore":[{"key":"","comment":"book","content":"p {{getvar::mood}}","mode":"normal","insertorder":1,"alwaysActive":true,"secondkey":"","selective":false}]}, "lua":[listen("local l = getLoreBooks(id, 'book') return value .. (l[1] and l[1].content or 'none')")]})),
+            ("lua note", json!({"text":"Hi", "conversation":{"note":"n {{getvar::mood}}"}, "lua":[listen("return value .. getAuthorsNote(id)")]})),
+            ("lua global var", json!({"text":"Hi", "lua":[listen("return value .. getGlobalVar(id, 'shared')")]})),
+            ("display trigger", json!({"text":"Hi", "character":{"triggerscript":[{"comment":"","type":"display","conditions":[{"type":"var","var":"mood","value":"dim","operator":"="}],"effect":[{"type":"v2SetDisplayState","value":"seen","valueType":"value","indent":0}]}]}})),
+        ];
+        let mut out = String::new();
+        for (name, case) in cases {
+            let mut state = json!({"$mood":"dim", "$which":"mood"});
+            for (key, value) in case["vars"].as_object().into_iter().flatten() { state[key] = value.clone(); }
+            let conversation = merge(&json!({"scriptstate":state}), &case["conversation"]);
+            let full = json!({"index":1, "text":case["text"], "lua":case.get("lua").cloned().unwrap_or(json!([])), "conversation":conversation,
+                "character":case.get("character").cloned().unwrap_or(json!({})), "root":case.get("root").cloned().unwrap_or(json!({}))});
+            let mut page = Page::open(&full);
+            page.state = state.as_object().unwrap().clone();
+            let text = case["text"].clone();
+            let mut show = |page: &mut Page| {
+                let start = page.start(1, &text);
+                if start["step"]["kind"] != "scripts" { return start; }
+                page.show(1, &text).value
+            };
+            let first = show(&mut page);
+            let key = case["key"].as_str().unwrap_or("$mood").to_owned();
+            page.state.insert(key.clone(), case.get("next").cloned().unwrap_or(json!("glad")));
+            let second = show(&mut page);
+            let reads = first["reads"].to_string();
+            let named = first["untracked"] == true || first["reads"].as_array().is_some_and(|reads| reads.iter().any(|read| read.as_str() == Some(&key[1..])));
+            let changes = first["text"] != second["text"];
+            out += &format!("{}\t{name}\tchanges {changes}\treads {reads}\tuntracked {}\t{} -> {}\n", if changes && !named { "MISSED" } else { "ok" }, first["untracked"],
+                first["text"].to_string().chars().take(70).collect::<String>(), second["text"].to_string().chars().take(70).collect::<String>());
+        }
+        println!("REVIEW-READS\n{out}REVIEW-READS-END");
     });
 }
