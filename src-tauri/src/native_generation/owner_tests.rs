@@ -96,6 +96,8 @@ mod send_previews;
 mod aux_forms;
 #[path = "history_modes_tests.rs"]
 mod history_modes;
+#[path = "waits_tests.rs"]
+mod waits;
 #[path = "paged_sends_tests.rs"]
 mod paged_sends;
 #[path = "send_errors_tests.rs"]
@@ -6184,17 +6186,19 @@ async fn a_step_keeps_its_turn_behind_a_writer_that_ends_soon() {
     for holder in ["device", "library", "admission"] {
         let harness = setup("http://127.0.0.1:9", json!({}), None);
         let (release, held) = hold_store(harness.directory.path(), holder);
+        let gave_up_its_turn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let again = gave_up_its_turn.clone();
         harness.faults(vec![Some(Fault::Before(Box::new(move |_: &mut PersistentStore| {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 release.send(()).unwrap();
             });
-        })))]);
+        }))), Some(Fault::Before(Box::new(move |_| again.store(true, std::sync::atomic::Ordering::Release))))]);
         let mut wait = owner::ReceiveWait::new(Vec::new(), owner::RECEIVE_WAIT);
         Arc::get_mut(&mut wait).unwrap().look = std::time::Duration::from_secs(10);
         let access: Arc<dyn OwnerStore> = harness.access.clone();
-        let gave_up_its_turn = owner::joined(wait.segment(&access, |store, waited| store.revision().map(|_| waited))).await.unwrap();
-        assert!(!gave_up_its_turn, "{holder}");
+        owner::joined(wait.segment(&access, |store, _| store.revision())).await.unwrap();
+        assert!(!gave_up_its_turn.load(std::sync::atomic::Ordering::Acquire), "{holder}");
         held.join().unwrap();
     }
 }

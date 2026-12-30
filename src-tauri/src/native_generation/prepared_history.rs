@@ -1,15 +1,15 @@
 use super::prepare::PREPARATION_LIMITS;
-use crate::trust_boundary::is_link_like;
+use crate::external_storage::leftovers::scratch_directory;
 use risunest_ir::budget::Charge;
 use risunest_ir::chat::{copy_value, Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::history::{PreparedBatch, PreparedBatchWriter, PreparedHistory, PreparedMeta, PreparedWriter};
 use risunest_ir::stage::{StageError, SubRequest};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex};
 
 const RESIDENT_BYTES: usize = 4 << 20;
@@ -20,41 +20,17 @@ fn unavailable() -> StageError { StageError::Invalid("prepared-history-storage".
 fn too_large() -> StageError { StageError::Limit("prepared-history-bytes".into()) }
 fn io_failure(_: io::Error) -> StageError { unavailable() }
 
-fn private_file(root: &Path) -> Result<(File, tempfile::TempDir), StageError> {
-    if !root.is_absolute() || root.components().any(|p| p == Component::ParentDir) {
-        return Err(unavailable());
-    }
-    for path in root.ancestors() {
-        let metadata = fs::symlink_metadata(path).map_err(io_failure)?;
-        if !metadata.is_dir() || is_link_like(&metadata) { return Err(unavailable()); }
-    }
-    let builder = &mut tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o700));
-    }
-    let directory = builder.tempdir_in(root).map_err(io_failure)?;
-    let meta = fs::symlink_metadata(directory.path()).map_err(io_failure)?;
-    if !meta.is_dir() || is_link_like(&meta)
-        || directory.path().canonicalize().map_err(io_failure)?.parent() != Some(root.canonicalize().map_err(io_failure)?.as_path())
-    {
-        return Err(unavailable());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 { return Err(unavailable()); }
-    }
+/// The next start of the app removes what a power loss left of the file.
+fn private_file(root: &Path) -> Result<File, StageError> {
     // tempfile opens exclusively with delete-on-close on Windows. Its Unix fallback
     // can return a handle even if unlink failed, so verify before writing anything.
-    let file = tempfile::tempfile_in(directory.path()).map_err(io_failure)?;
+    let file = tempfile::tempfile_in(scratch_directory(root).map_err(io_failure)?).map_err(io_failure)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if file.metadata().map_err(io_failure)?.nlink() != 0 { return Err(unavailable()); }
     }
-    Ok((file, directory))
+    Ok(file)
 }
 
 // The prepared input and its waiting batches share one operation allowance.
@@ -111,7 +87,7 @@ pub(crate) struct Scratch {
     root: PathBuf,
     resident_limit: usize,
     resident: Option<OwnedVec<u8>>,
-    spill: Option<(BufWriter<File>, Charge, tempfile::TempDir)>,
+    spill: Option<(BufWriter<File>, Charge)>,
     length: usize,
     sealed: bool,
     failed: bool,
@@ -148,8 +124,7 @@ impl Scratch {
             if self.spill.is_none() {
                 self.quota.claim(CHUNK, b)?;
                 let charge = b.reserve_owned(CHUNK)?;
-                let (file, directory) = private_file(&self.root)?;
-                self.spill = Some((BufWriter::with_capacity(CHUNK, file), charge, directory));
+                self.spill = Some((BufWriter::with_capacity(CHUNK, private_file(&self.root)?), charge));
             }
             let (writer, ..) = self.spill.as_mut().ok_or_else(unavailable)?;
             for chunk in bytes.chunks(CHUNK) {
@@ -211,7 +186,7 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         // Only finish publishes the buffer. Don't retry a failed flush on drop.
-        if let Some((writer, _charge, _directory)) = self.spill.take() { drop(writer.into_parts()); }
+        if let Some((writer, _charge)) = self.spill.take() { drop(writer.into_parts()); }
     }
 }
 
@@ -539,14 +514,19 @@ impl PreparedBatch for Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use crate::{app_paths::tests::link_directory, external_storage::leftovers::remove_at_startup};
+    use std::{fs, sync::atomic::AtomicBool};
 
     fn budget() -> Budget { Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap() }
 
     #[test]
     fn resident_and_spilled_ranges_are_exact_private_and_scoped() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        // The profile of the user may lie behind a link.
+        let (profile, link) = (temp.path().join("profile"), temp.path().join("link"));
+        fs::create_dir_all(profile.join("data")).unwrap();
+        link_directory(&profile, &link);
+        let root = link.join("data");
         let b = budget();
         let mut store = Scratch::new(root.clone());
         store.resident_limit = 3;
@@ -556,8 +536,7 @@ mod tests {
         let body = store.append(&tail, &b).unwrap();
         let last = store.append(b"three", &b).unwrap();
         store.finish(&b).unwrap();
-        let directory = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
-        assert!(crate::app_paths::is_data_root_entry(directory.file_name().unwrap()));
+        let directory = root.join("external-storage").join("scratch");
         #[cfg(unix)]
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         #[cfg(windows)]
@@ -572,7 +551,15 @@ mod tests {
         assert!(last.slice(2, 4).is_none() && last.slice(usize::MAX, 2).is_none());
         drop(store);
         assert_eq!(b.owned_bytes(), Budget::context_bytes());
-        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        // A power loss leaves the file on Windows.
+        fs::write(directory.join(".tmpleft"), b"left").unwrap();
+        remove_at_startup(&root);
+        assert!(!directory.exists());
+        link_directory(&profile, &directory);
+        let mut store = Scratch::new(root);
+        store.resident_limit = 0;
+        assert!(matches!(store.append(b"redirected", &b), Err(StageError::Invalid(_))));
     }
 
     #[test]
@@ -613,7 +600,8 @@ mod tests {
         let b = Budget::new(PREPARATION_LIMITS, cancel.clone()).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let mut store = Scratch::new(root.join("private-missing"));
+        File::create(root.join("not-a-directory")).unwrap();
+        let mut store = Scratch::new(root.join("not-a-directory"));
         store.resident_limit = 3;
         store.append(b"one", &b).unwrap();
         let error = store.append(b"secret", &b).err().unwrap();

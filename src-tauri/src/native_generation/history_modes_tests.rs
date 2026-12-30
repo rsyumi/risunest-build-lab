@@ -364,32 +364,43 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
     };
     let summaries = json!([{ "text": "First summary.", "chatMemos": (0..12).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false },
         { "text": "Second summary.", "chatMemos": (12..30).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false }]);
+    // Messages of an old import. The first summary names the ones without a text, and none names the one without an ID that is text.
+    let mut unusual = chat(40);
+    for index in [1, 33] { unusual[index].as_object_mut().unwrap().remove("data"); }
+    unusual[3]["data"] = json!(7);
+    unusual[5]["data"] = json!("Row\u{0}5.");
+    unusual[7]["chatId"] = json!(7);
+    for index in [9, 35] { unusual[index]["role"] = json!(7); }
+    let mut known = summaries.clone();
+    known[0]["chatMemos"].as_array_mut().unwrap().remove(7);
+    let remembers = |summaries: &Value| json!({
+        "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
+            "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
+        "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true },
+        "conversation": { "hypaV3Data": { "summaries": summaries } } });
     let script = r#"function onStart(id)
         setChatVar(id, "read", getChatData(id, 0) .. getChatData(id, -1) .. math.floor(getChatLength(id)) .. getFullChat(id)[9].data)
         setChat(id, 2, "Edited by a script.")
     end"#;
-    // The messages, the settings, what the request or the stored chat then holds, and how many of the oldest messages the send never reads.
+    // The messages, the settings, what the request or the stored chat then holds, and the messages that the send never reads.
     let cases = [
         ("script", with(40, &[]), json!({ "character": { "triggerscript": [
             { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }] } }),
-            &["Row 0.Row 39.40Row 8.", "Edited by a script."][..], 0),
+            &["Row 0.Row 39.40Row 8.", "Edited by a script."][..], 0..0),
         ("old macro", with(40, &[(1, "{{setvar::mood::calm}}Row 1."), (31, "The mood is {{getvar::mood}}.")]),
-            json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 0),
+            json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 0..0),
         ("deep lore", with(170, &[(3, "An amber key.")]), json!({ "character": {
             "globalLore": [{ "key": "amber", "secondkey": "", "insertorder": 100, "comment": "amber", "content": "@@scan_depth 169\nAmber lore.",
                 "mode": "normal", "alwaysActive": false, "selective": false }],
-            "loreSettings": { "tokenBudget": 500, "scanDepth": 2, "recursiveScanning": false } } }), &["Amber lore."], 0),
-        ("summary", with(40, &[]), json!({
-            "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
-                "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
-            "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true },
-            "conversation": { "hypaV3Data": { "summaries": summaries } } }), &["First summary.", "Second summary.", "Row 30."], 30),
+            "loreSettings": { "tokenBudget": 500, "scanDepth": 2, "recursiveScanning": false } } }), &["Amber lore."], 0..0),
+        ("summary", with(40, &[]), remembers(&summaries), &["First summary.", "Second summary.", "Row 30."], 0..30),
+        ("unusual messages", unusual, remembers(&known), &["First summary.", "Second summary.", "Row 30."], 10..30),
         ("second request", with(40, &[]), json!({
             "root": { "igpPrompt": "<|im_start|>user\nDescribe.<|im_end|>", "subModel": "ollama-hosted" },
             "character": { "triggerscript": [{ "comment": "", "type": "request", "conditions": [], "effect": [
                 { "type": "v2SetRequestState", "index": "0", "indexType": "value", "valueType": "value", "indent": 0,
                     "value": "{{dictelement::{{arrayelement::{{charhistory}}::1}}::data}}" }] }] } }),
-            &["Row 3."], 0),
+            &["Row 3."], 0..0),
     ];
     for (name, messages, case, holds, unread) in cases {
         let (mut sends, mut read) = (Vec::new(), Default::default());
@@ -421,7 +432,7 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             sends.push((requests, settled(&harness, messages.len())));
             if paged { read = ROW_READS.lock().unwrap().remove(&database(&harness)).unwrap().read; }
         }
-        assert!(!read.is_empty() && read.iter().all(|index| *index >= unread), "{name}: {read:?}");
+        assert!(!read.is_empty() && read.iter().all(|index| !unread.contains(index)), "{name}: {read:?}");
         assert_eq!(sends[0], sends[1], "{name}");
         for request in &sends[1].0 {
             let seen = format!("{request}{}", sends[1].1["scriptstate"]);

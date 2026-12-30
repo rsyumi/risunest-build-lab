@@ -1,7 +1,7 @@
 //! Decoded properties of the message pages in one conversation. No message bodies or read leases are retained.
 
-use super::{Connection, StoreError, StoreResult, Value, invalid, partial_rows::read_row, query, MAX_HISTORY_BYTES};
-use crate::{native_generation::prepare::has_message_cbs, persistent_store::message_pages::load_pages};
+use super::{Connection, StoreError, StoreResult, Value, invalid, partial_rows::{read_row, read_size}, query, MAX_HISTORY_BYTES};
+use crate::{native_generation::{operation::history_id_vacant, prepare::has_message_cbs}, persistent_store::message_pages::load_pages};
 use risunest_external_storage_format::message_pages::{MessageManifest, PageBoundary};
 use risunest_memory::hypa_v3::{EffectiveMemos, HistoryWindowMemos};
 use rusqlite::{params, OptionalExtension};
@@ -84,9 +84,8 @@ fn state(row: &Value) -> State {
 pub(crate) fn row_span(row: &Value, index: usize) -> Span {
     let state = state(row);
     let text = row["data"].as_str();
-    let id = row["chatId"].as_str().is_some_and(|s| !s.is_empty());
-    let parse_identity = id && text.is_some_and(|s| !has_message_cbs(s));
-    let plain = parse_identity && matches!(row["role"].as_str(), Some("char" | "user"))
+    let parse_identity = !history_id_vacant(row, true) && text.is_some_and(|s| !has_message_cbs(s));
+    let plain = parse_identity && row["chatId"].is_string() && matches!(row["role"].as_str(), Some("char" | "user"))
         && text.is_some_and(|s| s.len() < MAX_HISTORY_BYTES && !s.contains('<') && !s.contains("}}"));
     Span { end: index + 1, enabled: usize::from(matches!(state, State::Enabled)),
         last_reset: matches!(state, State::Reset).then_some(index), parse_identity,
@@ -101,21 +100,18 @@ fn read_page(db: &Connection, generation: &str, character: &str, conversation: &
     query::visit_messages::<StoreError>(db, generation, character, conversation, start as i64..(start + count) as i64,
         false, |index, text| {
             if index as usize != page.span.end { return Err(invalid("history-gap")); }
-            // Preserve the old metadata reader for irregular projections and very large single rows.
-            if text.len() > MAX_HISTORY_BYTES { return Ok(false); }
+            // Do not decode a row that no send can hold.
+            if text.len() > MAX_HISTORY_BYTES && read_size(text) > MAX_HISTORY_BYTES { return Ok(false); }
             let Ok(mut message) = read_row(text, index) else { return Ok(false) };
-            let Some(data) = message["data"].as_str() else { return Ok(false) };
-            if !matches!(message["role"], Value::String(_) | Value::Null)
-                || data.len() > (MAX_HISTORY_BYTES - 2) / 6 || data.contains('\0') { return Ok(false); }
             let span = row_span(&message, index as usize);
+            let data = message["data"].as_str().unwrap_or_default();
             let parser_inert = span.parse_identity && !data.contains("}}")
                 && !data.contains("<Thoughts>") && !data.contains("</Thoughts>");
             let state = state(&message);
             page.data_bytes += data.len();
-            let id = match message["chatId"].take() {
-                Value::String(id) => Some(id),
-                Value::Null => None,
-                _ => return Ok(false),
+            let id = match message.get_mut("chatId").map(Value::take) {
+                Some(Value::String(id)) => Some(id),
+                _ => None,
             };
             page.id_bytes += id.as_ref().map_or(0, String::capacity);
             if page.id_bytes > id_budget { return Ok(false); }
@@ -222,7 +218,7 @@ impl EffectiveMemos for MemoIndex {
 }
 
 impl Snapshot {
-    /// A missing or null ID still requires the source row if the caller distinguishes the two.
+    /// Only text is an ID here. A caller that needs to know what else the message holds reads it.
     pub(crate) fn id(&self, index: usize) -> Option<&str> {
         let i = self.0.pages.partition_point(|page| page.span.end <= index);
         let page = self.0.pages.get(i)?;

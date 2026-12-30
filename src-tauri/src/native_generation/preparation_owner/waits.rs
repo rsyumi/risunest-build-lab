@@ -2,8 +2,8 @@
 //! conversation of the page after each wait.
 
 use super::PreparationSnapshot;
-use crate::native_generation::{lua_admission::Served, preparation_effects::{read_record, saved_text, selected_persona_id, stored, PreparedRecord, RecordUnit}, prepare,
-    wait_reads::{global_variables, globals, ir, put_note, put_record, read_wait, replace_observed, variable, FieldReads, FieldsRead, Globals, OwnEdits, OwnFields, StoreWaits,
+use crate::native_generation::{lua_admission::Served, preparation_effects::{read_record, saved_text, selected_persona_id, stored, PreparedRecord, RecordUnit},
+    wait_reads::{global_variables, globals, ir, leave, put_note, put_record, read_wait, replace_observed, variable, FieldReads, FieldsRead, Globals, OwnEdits, OwnFields, StoreWaits,
         StoredNote}};
 use crate::native_script::cloned_field;
 use crate::native_script::lua_thread::{HostAnswer, HostCall};
@@ -30,8 +30,6 @@ pub(super) struct StartWaits {
     globals: Globals,
     fields: FieldReads,
     messages: Option<MessagesRead>,
-    /// Whether the trigger reads the messages with every field.
-    whole: Option<bool>,
     /// The writes a script handed over for its next wait.
     handed: Vec<Effect>,
     /// The script is a listener of the request, which reads the stored character. A trigger has its own copy.
@@ -85,7 +83,7 @@ impl StartWaits {
         let conversation = &snapshot.history.conversation;
         Ok(Self { store, fields: FieldReads::new(snapshot, budget)?, revision: snapshot.history.revision, variables: conversation["scriptstate"].as_object().cloned().unwrap_or_default(),
             globals: globals(snapshot.root.get("globalChatVariables").cloned(), conversation.get("GLGlobalVariables").cloned()),
-            messages: None, whole: None, handed: Vec::new(), listener: false, published: HashMap::new(), stored: false, unread: Vec::new(), unread_globals: false,
+            messages: None, handed: Vec::new(), listener: false, published: HashMap::new(), stored: false, unread: Vec::new(), unread_globals: false,
             edits: None, own: OwnFields::default(), changed: Vec::new(), note: None, records: Vec::new(), rows: None, late: Vec::new(),
             persona: None, moved: false, outdated: false })
     }
@@ -134,25 +132,23 @@ impl StartWaits {
     pub(super) fn read(&mut self, script: &[Effect], lore: bool, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Vec<Effect>, StageError> {
         let started = self.rows.as_ref().unwrap_or(&snapshot.history);
         let edits = self.edits.as_ref().map(|held| OwnEdits { held: held.iter().collect(), script: script.iter().collect() });
-        let whole = &mut self.whole;
         let wanted = match &edits {
-            Some(edits) if edits.follow() => Some(WaitedMessages::follow(started,
-                *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
-                    &snapshot.history.conversation])), self.messages.clone(), None)),
+            Some(edits) if edits.follow() => Some(WaitedMessages::follow(started, self.messages.clone(), None)),
             // Another list would not have the places of every edit.
             Some(_) => None,
             // The trigger has ended, and a listener waits.
             None => Some(WaitedMessages::none()),
         };
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
-            read_wait(&self.store.read, self.revision, wanted.as_ref(), self.fields.fences(), budget)? else { return Ok(Vec::new()) };
+            read_wait(&self.store.read, self.revision, wanted.as_ref(), self.fields.fences())? else { return Ok(Vec::new()) };
         let followed = if let (Some((read, history, _)), Some(edits)) = (messages, edits) {
             let source = history.required_source(budget)?;
-            let before = if edits.is_empty() { source.clone() } else if let Some(started) = started.source(budget)? { started } else {
+            let before = if edits.is_empty() { source.clone() } else if let Some(before) = started.source(budget)? { before } else {
                 // A complete chat has no source, even when it was read without the fields that no stage reads.
                 risunest_records::history::stored(ir(&Value::Array(started.messages.clone()), budget)?, started.offset())
             };
             let edits = edits.over(&before, &source, budget)?;
+            leave(started, snapshot, budget)?;
             Some((read, history, source, edits))
         } else { None };
         let variables = match scriptstate { Some(Value::Object(variables)) => variables, _ => Map::new() };

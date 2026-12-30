@@ -155,11 +155,28 @@ fn generation_spans_follow_same_id_edits_and_keep_the_pinned_revision() {
     let span = load(&store, &appended, 5).unwrap().span(3..5).unwrap();
     assert_eq!(span.enabled, 2);
     assert!(span.parse_identity && !span.plain_body);
+    replace(5, 0, vec![
+        json!({"role":"char","chatId":"f"}),
+        json!({"role":"user","data":7,"chatId":"g"}),
+        json!({"role":"char","data":"One\u{0}two","chatId":"h"}),
+        json!({"role":"user","data":"Number","chatId":7}),
+        json!({"role":7,"data":"Role","chatId":"j"}),
+    ]);
+    // A send reads the unusual messages themselves and keeps what is known of the others.
+    let unusual = store.pin_revision(None).unwrap().lease;
+    let facts = load(&store, &unusual, 10).unwrap();
+    let known = (4..10).map(|index| {
+        let span = facts.span(index..index + 1).unwrap();
+        (span.enabled, span.parse_identity, span.plain_body, facts.id(index))
+    }).collect::<Vec<_>>();
+    assert_eq!(known, [(1, true, false, Some("e")), (1, false, false, Some("f")), (1, false, false, Some("g")), (1, true, true, Some("h")),
+        (1, true, false, None), (1, true, false, Some("j"))]);
+    assert!(facts.span(2..4).unwrap().plain_body);
     store.connection.execute("DELETE FROM message_page_indexes WHERE character_id='char-a' AND conversation_id='conv-short'", []).unwrap();
     let unindexed = store.pin_revision(None).unwrap().lease;
-    assert!(load(&store, &unindexed, 5).is_none());
-    assert_eq!(store.generation_read_rows("char-a", "conv-short", &unindexed, 0..5, false, 4096).unwrap()[4]["chatId"], "e");
-    for lease in [original, changed, appended, unindexed] { store.release_revision(&lease).unwrap(); }
+    assert!(load(&store, &unindexed, 10).is_none());
+    assert_eq!(store.generation_read_rows("char-a", "conv-short", &unindexed, 0..10, false, 4096).unwrap()[4]["chatId"], "e");
+    for lease in [original, changed, appended, unusual, unindexed] { store.release_revision(&lease).unwrap(); }
 }
 
 #[test]
