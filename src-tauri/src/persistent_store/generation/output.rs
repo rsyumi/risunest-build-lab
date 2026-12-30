@@ -223,9 +223,9 @@ impl PersistentStore {
                 EffectPlan::Stale => return Ok(None),
                 EffectPlan::Settled => (Vec::new(), None),
                 EffectPlan::Mutations(units) => (units, None),
-                EffectPlan::Edits { units, messages: MessageEdits { range: Some(messages), count, .. } } if count == before_count => {
+                EffectPlan::Edits { units, messages: MessageEdits { ranges, count, .. } } if count == before_count => {
                     written.insert(ListenerUnit::Messages);
-                    (units, Some(messages))
+                    (units, Some(ranges))
                 }
                 EffectPlan::Edits { .. } => return Err(invalid("output-edits")),
             };
@@ -235,8 +235,11 @@ impl PersistentStore {
             }
             if editing_tail {
                 let Some(tail) = tail else { return Ok(None) };
-                let Some(ConversationMutation::ReplaceRange { start, messages, .. }) = &mut messages else { return Err(invalid("output-edits")) };
-                let next = usize::try_from(output_index(record) - *start).ok().and_then(|at| messages.get_mut(at)).ok_or_else(|| invalid("output-edits"))?;
+                let next = messages.iter_mut().flatten().find_map(|range| match range {
+                    ConversationMutation::ReplaceRange { start, messages, .. } =>
+                        usize::try_from(output_index(record) - *start).ok().and_then(|at| messages.get_mut(at)),
+                    _ => None,
+                }).ok_or_else(|| invalid("output-edits"))?;
                 let id = tail["chatId"].as_str();
                 if tail["chatId"] != next["chatId"] || !record.keeps_text(&tail)
                     || record.preparation.as_ref().and_then(|value| value.continued_message_id.as_deref())
@@ -254,7 +257,7 @@ impl PersistentStore {
                 units.push(tool_calls_mutation(&keys, &snapshot, records));
                 written.insert(ListenerUnit::ToolCalls);
             }
-            store.validate_generation_inlays(inlays, messages.as_slice())?;
+            store.validate_generation_inlays(inlays, messages.as_deref().unwrap_or_default())?;
             Ok(Some((AttemptKind::Listener { units: written }, units, messages)))
         })?;
         Ok(if resolved.phase == Phase::Running { ListenerCommit::Applied(None) } else { ListenerCommit::Closed })
@@ -457,49 +460,29 @@ impl PersistentStore {
             let index = edits.as_ref().and_then(|edits| edits.place.index).unwrap_or(index);
             let reply_removed = edits.as_ref().is_some_and(|edits| edits.place.index.is_none());
             let before_count = history_count_before_output(&previous);
-            let mut start = index;
-            let mut delete_count = i64::from(replacing);
-            let mut rows = Vec::new();
             let mut ranges = Vec::new();
             let range = |start, delete_count, messages| ConversationMutation::ReplaceRange {
                 character_id: previous.target.character_id.clone(), conversation_id: previous.target.conversation_id.clone(),
                 start, delete_count, messages, conversation: None, configured_index: None, patch: None,
             };
             let mut units = None;
-            // Edits another writer's messages can follow, or that already hold the row of the reply.
-            let mut placed: Option<(i64, Vec<Value>)> = None;
             if let Some(effects) = effects {
                 match variable_mutation(&self.connection, &snapshot, root.as_ref(), effects, &keys, &previous, before_count)? {
                     EffectPlan::Settled => {}
                     EffectPlan::Stale => return self.checkpoint_stale(owner, &previous, closing),
                     EffectPlan::Mutations(mutations) => units = Some(mutations),
-                    EffectPlan::Edits { units: mutations, messages: MessageEdits { range: Some(ConversationMutation::ReplaceRange {
-                        start: first, messages, ..
-                    }), count, joined: Some(_), .. } } if (previous.checkpoint == 0 || replacing_choice) && count == before_count => {
-                        placed = Some((first, messages));
-                        units = (!mutations.is_empty()).then_some(mutations);
-                    }
-                    EffectPlan::Edits { units: mutations, messages: MessageEdits { range: Some(ConversationMutation::ReplaceRange {
-                        start: first, delete_count: replaced, messages, ..
-                    }), count, joined: None, .. } } if (previous.checkpoint == 0 || replacing_choice) && count == before_count
-                        && (first + replaced == before_count || refresh && first + replaced < before_count) => {
-                        if previous.preparation.as_ref().and_then(|value| value.window)
-                            .is_some_and(|window| usize::try_from(first).map_or(true, |first| first < window.start)) {
-                            return Err(invalid("window-edits"));
-                        }
-                        if refresh && first + replaced < before_count {
-                            // Equal-length edits leave the provisional choice at its original index.
-                            ranges.push(range(first, replaced, messages));
-                        } else {
-                            start = first;
-                            // A continued reply already occupies the original tail in this suffix.
-                            delete_count = replaced + i64::from(replacing_choice && !continuing);
-                            rows = messages;
-                            if continuing && !empty_choices {
-                                // The final response replaces the old tail, already included in the planned suffix.
-                                rows.pop().ok_or_else(|| invalid("output-edits"))?;
+                    EffectPlan::Edits { units: mutations, messages: MessageEdits { ranges: changes, count, joined, .. } }
+                        if (previous.checkpoint == 0 || replacing_choice) && count == before_count => {
+                        for change in &changes {
+                            let ConversationMutation::ReplaceRange { start, delete_count, messages, .. } = change
+                                else { return Err(invalid("output-edits")) };
+                            if *delete_count != messages.len() as i64 { return Err(invalid("output-edits")); }
+                            if joined.is_none() && previous.preparation.as_ref().and_then(|value| value.window)
+                                .is_some_and(|window| usize::try_from(*start).map_or(true, |first| first < window.start)) {
+                                return Err(invalid("window-edits"));
                             }
                         }
+                        ranges = changes;
                         units = (!mutations.is_empty()).then_some(mutations);
                     }
                     EffectPlan::Edits { .. } => return Err(invalid("output-edits")),
@@ -521,36 +504,30 @@ impl PersistentStore {
             if let Some(info) = tools {
                 units.get_or_insert_with(Vec::new).push(tool_calls_mutation(&keys, &snapshot, &info.tool_calls));
             }
-            let reply_place = if let Some(EditedRows { start: first, delete_count: replaced, rows: mut edited, reply_at, place, .. }) = edits {
-                match reply_at.map(|at| &mut edited[at]) {
-                    Some(row) if empty_choices => update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?),
-                    Some(row) => *row = message,
-                    None if !empty_choices && !reply_removed => rows.push(message),
-                    None => {}
+            let mut reply = (!empty_choices && !reply_removed).then_some(message);
+            let reply_place = if let Some(EditedRows { ranges: edited, place, .. }) = edits {
+                for mut change in edited {
+                    if let Some(at) = change.written {
+                        if empty_choices { update_output_timings(&mut change.rows[at], info.ok_or_else(|| invalid("output-info"))?); }
+                        else { change.rows[at] = reply.take().ok_or_else(|| invalid("output-edits"))?; }
+                    }
+                    if change.delete_count != 0 || !change.rows.is_empty() { ranges.push(change.mutation(&previous.target)); }
                 }
-                if replaced > 0 || !edited.is_empty() { ranges.push(range(first, replaced, edited)); }
                 Some(place)
             } else {
-                if let Some((first, mut edited)) = placed {
-                    let end = first + edited.len() as i64;
-                    if empty_choices {
-                        if let Some(row) = edited.last_mut().filter(|_| end == previous.fence.count) {
-                            update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
-                        }
-                    } else if replacing && (first..end).contains(&index) {
-                        edited[(index - first) as usize] = message;
-                    } else { rows.push(message); }
-                    ranges.push(range(first, end - first, edited));
-                } else if empty_choices {
-                    if let Some(row) = rows.last_mut() {
-                        update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?);
-                    }
-                } else {
-                    rows.push(message);
+                // A continued reply or the timed tail can be part of an equal-length listener patch.
+                let slot = if empty_choices { previous.fence.count - 1 } else { index };
+                if let Some(row) = ranges.iter_mut().find_map(|change| match change {
+                    ConversationMutation::ReplaceRange { start, messages, .. } =>
+                        usize::try_from(slot - *start).ok().and_then(|at| messages.get_mut(at)),
+                    _ => None,
+                }) {
+                    if empty_choices { update_output_timings(row, info.ok_or_else(|| invalid("output-info"))?); }
+                    else if replacing { *row = reply.take().ok_or_else(|| invalid("output-edits"))?; }
                 }
                 None
             };
-            if !rows.is_empty() { ranges.push(range(start, delete_count, rows)); }
+            if let Some(message) = reply { ranges.push(range(index, i64::from(replacing), vec![message])); }
             if let CheckpointWrite::Strict(inlays) | CheckpointWrite::Late(inlays) = write { self.validate_generation_inlays(inlays, &ranges)?; }
             // A receive refuses the commit, and an attempt it left behind could not resolve until the receive ends.
             if self.generation_blocking_receive()?.is_some() { return Err(StoreError::CommitBusy); }

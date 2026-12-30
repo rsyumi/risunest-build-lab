@@ -10,6 +10,7 @@ use crate::native_script::lua_thread::{ConversationSnapshot, Deadlines, Gate, Ho
     LuaResponse, LuaThread, LuaThreadConfig, ModelReplyForm, NestedCall, RequestListenerNotice, RequestListenerNoticeSink, StopSignal, CALL_QUEUE, HOST_API, LIMITS, OWNER_API, RECORD_WRITE_API, REDRAW_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
+use risunest_ir::history::HistoryRef;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
 use risunest_native_lua_experimental::Limits;
@@ -534,7 +535,7 @@ impl LuaRecords {
                 .saturating_add(seed.username.len()).saturating_add(seed.persona_prompt.len());
         }
         let charge = budget.reserve_owned(bytes)?;
-        let mut records = ConversationSnapshot { history_start: history.offset(), lua_history: history.lua_history.clone(),
+        let mut records = ConversationSnapshot { history_start: history.offset(),
             root: snapshot.root.clone(), ..ConversationSnapshot::default() };
         if let Some(seed) = &self.seed {
             // Only the Lua copy gets the effective mirrors. Commit guards still use the stored root.
@@ -550,23 +551,29 @@ impl LuaRecords {
     }
 
     /// Later choices read the first answer with its actual ID and time, including a continued tail.
-    pub(super) fn rebase_listener(&mut self, conversation: &Ir, fields: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+    pub(super) fn rebase_listener(&mut self, conversation: &Ir, fields: &[&Effect], history: Option<&HistoryRef>,
+        budget: &Budget) -> Result<(), StageError> {
         let invalid = || StageError::Invalid(Cow::Borrowed("lua-output-records"));
         self.cached = None;
+        let seed = self.seed.as_mut().ok_or_else(invalid)?;
+        if let Some(source) = history {
+            let observed = Effect::ObservedHistory { source: source.clone() };
+            return seed.apply(&[&[&observed][..], fields].concat(), budget);
+        }
         let messages = conversation.get(b"message", budget)?.ok_or_else(invalid)?;
-        self.seed.as_mut().ok_or_else(invalid)?.set_history(risunest_ir::chat::copy_value(messages, 0, budget)?, fields, budget)
+        seed.set_history(risunest_ir::chat::copy_value(messages, 0, budget)?, fields, budget)
     }
 
     /// A fixed history with the latest raw variables followed by the listener or trigger's draft.
     pub(super) fn prepare_output(&mut self, snapshot: &PreparationSnapshot, character: &Ir, conversation: &Ir, view: &mut LuaView,
-        budget: &Budget) -> Result<(), StageError> {
+        history: Option<&HistoryRef>, budget: &Budget) -> Result<(), StageError> {
         if let Some(state) = conversation.get(b"scriptstate", budget)? {
             let state = risunest_ir::chat::copy_value(state, 0, budget)?;
             let key = Text::from_str("scriptstate", budget)?;
             view.effects.insert(0, Effect::ChatField { field: key, value: state });
         }
         if self.cached.is_some() { return Ok(()); }
-        let bytes = output_record_bytes(conversation, budget)?.saturating_add(output_record_bytes(character, budget)?);
+        let bytes = ConversationSnapshot::record_bytes(conversation, budget)?.saturating_add(ConversationSnapshot::record_bytes(character, budget)?);
         let (mut records, charge) = self.base(snapshot, bytes, budget)?;
         let invalid = || StageError::Invalid(Cow::Borrowed("lua-output-records"));
         let Some(Value::Object(mut conversation)) = super::preparation_effects::stored(conversation) else { return Err(invalid()) };
@@ -575,6 +582,7 @@ impl LuaRecords {
         records.character = super::preparation_effects::stored(character).ok_or_else(invalid)?;
         records.conversation = Value::Object(conversation);
         records.messages = messages;
+        records.lua_history = history.cloned();
         self.cached = Some((Arc::new(records), charge));
         Ok(())
     }
@@ -608,33 +616,14 @@ impl LuaRecords {
             records.conversation["fmIndex"] = super::prepare::greeting_index(snapshot);
         }
         records.messages = history.messages.iter().cloned().chain(slot).collect();
+        records.lua_history = match &self.seed {
+            Some(seed) if self.stream => seed.history_source(budget)?,
+            _ => history.source(budget)?,
+        };
         let records = Arc::new(records);
         self.cached = Some((records.clone(), charge));
         Ok(records)
     }
-}
-
-fn output_record_bytes(value: &Ir, budget: &Budget) -> Result<usize, StageError> {
-    // saved_text clones UTF-8 directly. Only the lossy path also collects UTF-16 units.
-    fn saved_bytes(text: &Text) -> usize {
-        text.as_unicode().map_or_else(|| text.len_units().saturating_mul(5), str::len)
-    }
-
-    budget.work(1)?;
-    let mut bytes = size_of::<Value>();
-    match value {
-        Ir::Text(text) => bytes = bytes.saturating_add(saved_bytes(text)),
-        Ir::Array(items) => for item in items.as_slice() {
-            bytes = bytes.saturating_add(output_record_bytes(item, budget)?);
-        },
-        Ir::Object(entries) => for (key, item) in entries.as_slice() {
-            bytes = bytes.saturating_add(size_of::<String>() + 8 * size_of::<usize>())
-                .saturating_add(saved_bytes(key))
-                .saturating_add(output_record_bytes(item, budget)?);
-        },
-        _ => {}
-    }
-    Ok(bytes)
 }
 
 fn registry() -> &'static Mutex<Option<LuaThread>> {
@@ -1379,9 +1368,9 @@ mod tests {
         let mut read = |data: &str| {
             let chat = json!({"message": [{"role": "char", "data": data, "time": 123}]});
             let conversation = risunest_ir::parse_json(&chat.to_string(), &budget).unwrap();
-            records.rebase_listener(&conversation, &[], &budget).unwrap();
+            records.rebase_listener(&conversation, &[], None, &budget).unwrap();
             let _held = budget.reserve_owned(PREPARATION_LIMITS.max_owned_bytes - budget.owned_bytes() - room).unwrap();
-            records.prepare_output(&snapshot, &evaluation.input.character, &conversation, &mut LuaView::default(), &budget)?;
+            records.prepare_output(&snapshot, &evaluation.input.character, &conversation, &mut LuaView::default(), None, &budget)?;
             records.get(&snapshot, &budget)
         };
         let ascii = "a".repeat(8192);

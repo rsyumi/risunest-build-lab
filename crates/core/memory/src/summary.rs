@@ -130,7 +130,7 @@ impl<P: TextProcessor> Summary<P> {
     /// system message.
     fn messages(&mut self, input: &Text, budget: &Budget) -> Result<Vec<PromptMessage>, StageError> {
         let replaced = replace_slot(&self.prompt, input, budget)?;
-        let mut messages = match parse_chat_ml(&replaced, budget)? {
+        let mut messages = match parse_chat_ml(replaced.as_slice(), budget)? {
             Some(parts) => {
                 let mut messages = Vec::new();
                 for part in parts {
@@ -299,6 +299,16 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
         Ok(Step::NeedsHost(HostRequest::LlmBatch(requests)))
     }
 
+    fn summarize_staged(&mut self, inputs: &mut dyn Iterator<Item = Result<Text, StageError>>,
+        mut writer: Box<dyn risunest_ir::history::PreparedBatchWriter>, budget: &Budget) -> Result<Step<SummaryOutput>, StageError> {
+        if self.pending.is_some() { return Err(invalid("summary-pending")); }
+        for input in inputs { writer.push(self.sub_request(&input?, budget)?, budget)?; }
+        let batch = writer.finish(budget)?;
+        budget.check()?;
+        self.pending = Some(Pending::Llm);
+        Ok(Step::NeedsHost(HostRequest::LlmStagedBatch(batch)))
+    }
+
     fn following(&mut self) -> Result<Step<SummaryOutput>, StageError> {
         if self.pending.is_some() { return Err(invalid("summary-pending")); }
         self.pending = Some(Pending::Llm);
@@ -393,38 +403,41 @@ fn completion_text(data: &Value, budget: &Budget) -> Result<Completion, StageErr
 
 /// `prompt.replaceAll('{{slot}}', input)`, whose string replacement expands `$$`, `$&`, `` $` `` and `$'`
 /// (GetSubstitution with no captures; `$1` and `$<` stay as written).
-fn replace_slot(prompt: &Text, input: &Text, budget: &Budget) -> Result<Vec<u16>, StageError> {
-    let source: Vec<u16> = prompt.units().collect();
-    let replacement: Vec<u16> = input.units().collect();
+fn replace_slot(prompt: &Text, input: &Text, budget: &Budget) -> Result<OwnedVec<u16>, StageError> {
+    budget.work(prompt.len_units().saturating_add(input.len_units()))?;
+    let mut source = OwnedVec::new(budget)?;
+    for unit in prompt.units() { source.push(unit)?; }
+    let source = source.as_slice();
     let slot = units("{{slot}}");
-    budget.work(source.len().saturating_add(replacement.len()))?;
-    let mut positions = Vec::new();
+    let mut output = OwnedVec::new(budget)?;
     let mut from = 0;
+    let mut last = 0;
     while from + slot.len() <= source.len() {
         budget.work(1)?;
-        if source[from..].starts_with(&slot) { positions.push(from); from += slot.len(); } else { from += 1; }
-    }
-    let mut output = Vec::new();
-    let mut last = 0;
-    for &at in &positions {
-        output.extend_from_slice(&source[last..at]);
-        let mut index = 0;
-        while index < replacement.len() {
-            budget.work(1)?;
-            let unit = replacement[index];
-            let next = replacement.get(index + 1).copied();
-            match (unit, next) {
-                (0x24, Some(0x24)) => { output.push(0x24); index += 2; }
-                (0x24, Some(0x26)) => { output.extend_from_slice(&slot); index += 2; }
-                (0x24, Some(0x60)) => { output.extend_from_slice(&source[..at]); index += 2; }
-                (0x24, Some(0x27)) => { output.extend_from_slice(&source[at + slot.len()..]); index += 2; }
-                _ => { output.push(unit); index += 1; }
+        if !source[from..].starts_with(&slot) { from += 1; continue; }
+        output.extend(&source[last..from])?;
+        // JS replacements may repeat a long prefix or suffix. Charge each expansion before copying it.
+        let mut replacement = input.units().peekable();
+        while let Some(unit) = replacement.next() {
+            if unit != 0x24 {
+                budget.work(2)?;
+                output.push(unit)?;
+                continue;
             }
+            budget.work(1)?;
+            match replacement.peek().copied() {
+                Some(0x24) => output.extend(&[0x24])?,
+                Some(0x26) => output.extend(&slot)?,
+                Some(0x60) => output.extend(&source[..from])?,
+                Some(0x27) => output.extend(&source[from + slot.len()..])?,
+                _ => { output.extend(&[unit])?; continue; }
+            }
+            replacement.next();
         }
-        last = at + slot.len();
+        from += slot.len();
+        last = from;
     }
-    output.extend_from_slice(&source[last..]);
-    budget.work(output.len())?;
+    output.extend(&source[last..])?;
     Ok(output)
 }
 
@@ -617,11 +630,19 @@ mod tests {
         assert_eq!(messages(&sent, &b), "{\"role\":\"system\",\"content\":\"cbs:S \",\"memo\":\"supaPrompt\",\"thoughts\":[\"t\"]}|{\"role\":\"user\",\"content\":\"cbs:[$ a]\",\"memo\":\"supaPrompt\",\"thoughts\":[]}");
         // A string `replaceAll` expands `$$`, `$&`, `` $` `` and `$'` at each match, and keeps `$1`, `$<` and a lone `$`.
         let replaced = replace_slot(&t("A{{slot}}B{{slot}}C", &b), &t("$$|$&|$`|$'|$1|$<|$", &b), &b).unwrap();
-        assert_eq!(String::from_utf16(&replaced).unwrap(), "A$|{{slot}}|A|B{{slot}}C|$1|$<|$B$|{{slot}}|A{{slot}}B|C|$1|$<|$C");
-        assert_eq!(String::from_utf16(&replace_slot(&t("{{slot}", &b), &t("x", &b), &b).unwrap()).unwrap(), "{{slot}");
+        assert_eq!(String::from_utf16(replaced.as_slice()).unwrap(), "A$|{{slot}}|A|B{{slot}}C|$1|$<|$B$|{{slot}}|A{{slot}}B|C|$1|$<|$C");
+        assert_eq!(String::from_utf16(replace_slot(&t("{{slot}", &b), &t("x", &b), &b).unwrap().as_slice()).unwrap(), "{{slot}");
+        let lone = Text::from_units(&[0xd800, 0x24, 0x24, 0xdc00], &b).unwrap();
+        assert_eq!(replace_slot(&t("{{slot}}", &b), &lone, &b).unwrap().as_slice(), &[0xd800, 0x24, 0xdc00]);
         let mut writes = supa("subModel", "<|im_start|>user\n{{slot}}", None, &b);
         writes.processor.effect = true;
         assert!(matches!(writes.summarize(t("a", &b), &b), Err(StageError::Invalid(name)) if name == "summary-chat-ml-effects"));
+
+        // A suffix repeated by JS replacement can exceed the budget even when ChatML trims it all.
+        let small = Budget::new(Limits { max_owned_bytes: 96 << 10, max_json_bytes: 1 << 16, max_text_units: 1 << 16,
+            max_values: 1024, max_depth: 32, max_work: 1_000_000 }, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut service = hypa_v3(&("<|im_start|>user\nX{{slot}}".to_owned() + &" ".repeat(256)), &small);
+        assert!(matches!(service.summarize(t(&"$'".repeat(128), &small), &small), Err(StageError::Limit(name)) if name == "owned-bytes"));
     }
 
     #[test]

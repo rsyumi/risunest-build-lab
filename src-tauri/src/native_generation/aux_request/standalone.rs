@@ -247,6 +247,7 @@ impl Request {
         root_defaults::load_lorebooks(&mut character, &mut conversation);
         let history = StoredHistory { lua_history: None, revision: self.expected_revision, character, conversation, messages: Vec::new(), window: None };
         Ok(Some(PreparationSnapshot { assets, root, preset: preset.value, history, host: Some(self.host.clone()), selected_preset_id: selected,
+            scratch_root: Some(crate::native_generation::prepared_history::ScratchRoot::new(store.repository_root())),
             hypa_v3_window: None, mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }))
     }
 
