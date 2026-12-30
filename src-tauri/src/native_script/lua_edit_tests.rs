@@ -890,7 +890,7 @@ fn a_number_where_a_text_belongs_is_stored_as_its_text() {
 
 // The oracle's character and database hold empty default variables.
 fn snapshot(rows: &Json, scriptstate: &Json) -> Arc<ConversationSnapshot> {
-    Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
+    Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({ "defaultVariables": "" }), conversation: json!({ "scriptstate": scriptstate }),
         messages: rows.as_array().unwrap().clone(), root: json!({ "templateDefaultVariables": "" }) })
 }
 
@@ -1291,7 +1291,7 @@ fn author_note_reads_resolve_links_without_materializing_snapshot_or_store_recor
     ];
     for (index, (note, expected)) in cases.into_iter().enumerate() {
         let budget = budget();
-        let mut records = ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
+        let mut records = ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({}), conversation: json!({}), messages: vec![], root: json!({}) };
         for (field, input) in [("note", "note"), ("authorNotePreset", "link")] {
             if let Some(value) = note.get(input) { records.conversation[field] = value.clone(); }
         }
@@ -1328,7 +1328,7 @@ fn detached_author_notes_skip_oversized_presets_and_charged_reads_release_their_
         ("😀", json!({"id":"p","fingerprint":"2:cb31c4b8"}), None)] {
         let budget = Budget::new(risunest_ir::Limits {max_owned_bytes:16<<10,..ir_limits()},Default::default()).unwrap();
         let note = json!({"note":raw,"link":link,"presets":[{"id":"p","name":"Synthetic preset","text":"x".repeat(64<<10)}]});
-        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({"name":"charged name"}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({"name":"charged name"}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":link}), root:json!({"authorNotePresets":note["presets"]}) });
         let overlay = Overlay::new(records,&LuaView::default(),true,&budget).unwrap();
         let (_directory,store) = fixture_records(&json!([]),&json!({}),None,Some(&note));
@@ -1363,11 +1363,12 @@ fn detached_author_notes_skip_oversized_presets_and_charged_reads_release_their_
 fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_releases_them() {
     use super::lua_scalar_adapter::{host as scalar_host, Binding, Permissions};
     use super::lua_view::Overlay;
-    let budget = budget();
-    let records = snapshot(&json!([{"role":"user","data":"x".repeat(1024),"chatId":"m"}]),&json!({}));
+    let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: 6 << 10, ..ir_limits() }, Default::default()).unwrap();
+    let data = "한\"\\\n🙂".repeat(120);
+    let records = snapshot(&json!([{"role":"user","data":data,"chatId":"m"}]),&json!({}));
     let source:Rc<dyn Conversation> = Rc::new(Overlay::new(records,&LuaView::default(),true,&budget).unwrap());
     let binding = Rc::new(RefCell::new(Some(Binding {source:source.clone(),key:"key".into(),permissions:Permissions::Safe,budget:budget.clone()})));
-    for (name,field,expected) in [("getChatData","data","x".repeat(1024)),("getChatRole","role","user".into())] {
+    for (name,field,expected) in [("getChatData","data",data),("getChatRole","role","user".into())] {
         let before = budget.owned_bytes();
         let value = source.message_value(0.0,field,&budget).unwrap().unwrap();
         let ir_bytes = budget.owned_bytes()-before;
@@ -1385,7 +1386,7 @@ fn scalar_history_outputs_retain_both_the_ir_value_and_utf8_until_the_caller_rel
 fn malformed_author_note_lists_read_as_empty_and_preserve_writes_before_and_after_the_read() {
     let budget = budget();
     let note = json!({"note":"😀","link":{"id":"p","fingerprint":"2:cb31c4b8"},"presets":{}});
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({}), messages:vec![],
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({}), messages:vec![],
         conversation:json!({"note":note["note"],"authorNotePreset":note["link"]}), root:json!({"authorNotePresets":{}}) });
     let code = "function onStart(id) setChatVar(id,'before','kept'); local ok,note=pcall(getAuthorsNote,id); setChatVar(id,'after','kept'); return tostring(ok)..'|'..note..'|'..getChatVar(id,'before')..'|'..getChatVar(id,'after') end";
     let request = || trigger_request(code,"start",false,LuaDeadline::Listener,LuaView::default(),&budget);
@@ -1417,7 +1418,7 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
     // A written note is the chat's own, even with the text the link was made for.
     for (raw, view_note) in [("😀", "manual note"), ("manual note", "😀"), ("😀", "😀")] {
         let budget = budget();
-        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({}), messages:vec![],
+        let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character:json!({}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}}),
             root:json!({"authorNotePresets":[{"id":"p","name":"Synthetic preset","text":"current note"}], "personaPrompt":"{{authornote}}"}) });
         let text = |value| Text::from_str(value, &budget).unwrap();
@@ -1440,7 +1441,7 @@ fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
 #[test]
 fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
     let budget = budget();
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,
         character: json!({"name":"stored"}),
         conversation: json!({}), messages: vec![], root: json!({}) });
     let code = r#"function onStart(id)
@@ -1454,7 +1455,7 @@ fn character_texts_a_record_lacks_read_as_the_empty_ones_opening_it_shows() {
 #[test]
 fn d5_record_reads_follow_the_view_and_the_typescript_key_checks() {
     let budget = budget();
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,
         character: json!({"name":"stored", "desc":"old description", "backgroundHTML":"stored background", "firstMessage":"old greeting", "defaultVariables":"fallback=old"}),
         conversation: json!({"note":"old note", "scriptstate":{"$discarded":"old"}, "GLGlobalVariables":{"g":"local"}}),
         messages: vec![json!({"role":"user","data":"user tail","chatId":"u"}), json!({"role":"char","data":"char tail","chatId":"c"})],
@@ -1535,7 +1536,7 @@ fn cut_and_add_chat_preserve_metadata_and_report_the_actual_message_edits() {
         addChat(id,'user','last user')
         return getFullChatMain(id)
     end"#;
-    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character: json!({"firstMessage":"greeting"}),
+    let records = Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None, character: json!({"firstMessage":"greeting"}),
         conversation: json!({}), messages: rows.as_array().unwrap().clone(), root: json!({}) });
     let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
     let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
@@ -1597,6 +1598,34 @@ fn windowed_lua_trigger_reads_absolute_positions_and_replaces_only_loaded_rows()
     assert_eq!(result.as_array().unwrap().len(), 1);
     assert_eq!(result[0]["data"], "changed");
     assert!(matches!(reply.effects.last(), Some(Effect::Message(MessageEdit::Replace { .. }))));
+}
+
+#[test]
+fn automatic_lua_window_reads_the_stored_prefix_and_live_suffix_as_one_history() {
+    let budget = budget();
+    let (_dir, source) = crate::persistent_store::LuaHistorySource::fixture(&[
+        json!({"role":"user","data":"first","chatId":"a"}),
+        json!({"role":"char","data":"second","chatId":"b","time":42}),
+    ]);
+    let mut records = snapshot(&json!([{"role":"user","data":"draft","chatId":"c"}]), &json!({}));
+    let history = Arc::get_mut(&mut records).unwrap();
+    history.history_start = source.len();
+    history.lua_history = Some(source);
+    let code = r#"function onStart(id)
+        assert(getChatLength(id)==3 and getChatData(id,0)=='first' and getChatData(id,-4)=='')
+        assert(getChatRole(id,-2)=='char' and getCharacterLastMessage(id)=='second')
+        assert(getUserLastMessage(id)=='draft' and getChat(id,-3).chatId=='a')
+        local rows=getFullChat(id)
+        assert(#rows==3 and rows[2].time==42 and rows[3].data=='draft')
+        rows[2].data='local'
+        local recent=getRecentChats(id,2)
+        assert(#recent==2 and recent[1].data=='second' and recent[2].chatId=='c')
+        return getFullChatMain(id)
+    end"#;
+    let request = trigger_request(code, "start", false, LuaDeadline::Listener, LuaView::default(), &budget);
+    let HostReply::Lua(reply) = run_trigger(&mut host(), &records, request, &budget).unwrap() else { panic!("Lua reply") };
+    let rows: Json = serde_json::from_str(text_of(&reply.value).unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().iter().map(|row| row["data"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "second", "draft"]);
 }
 
 #[test]
@@ -1726,7 +1755,7 @@ fn persona_description_uses_the_real_scoped_parser_with_current_variables() {
     use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
     let budget=budget();
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({}),conversation:json!({"scriptstate":{"$stored":3}}),messages:vec![],
         root:json!({"username":"User","personaPrompt":"{{getvar::scope}}/{{getvar::pending}}/{{getvar::stored}}"})});
     let processor:PersonaProcessor=Rc::new(RefCell::new(Box::new(Processor::new(Snapshot::default(),Tape::new(Vec::new())))));
     let text=|value| Text::from_str(value,&budget).unwrap();
@@ -1772,7 +1801,7 @@ fn the_persona_processor_starts_after_the_view_and_reads_current_call_message_ed
     let text=|value| Text::from_str(value,&budget).unwrap();
     let row=json!({"role":"char","data":"view row","chatId":"v"});
     let module = json!({"comment":"note","content":"M {{previouschatlog::0}}","key":"{{char}}","alwaysActive":false});
-    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0,
+    let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: vec![json::parse_json(&json!([module]).to_string(),&budget).unwrap()].into(), history_start: 0, lua_history: None,
         character:json!({"name":"old","globalLore":[{"comment":"note","content":"G {{char}}"},{"comment":"Note","content":"other"}]}),
         conversation:json!({"localLore":[{"comment":"note","content":"L {{getvar::pending}}"},{"comment":"note","content":"again"}]}),
         messages:vec![json!({"role":"user","data":"old row","chatId":"old"})],
@@ -2052,6 +2081,72 @@ fn a_huge_generic_join_key_hits_the_work_bound_before_publication() {
 }
 
 #[test]
+fn built_in_history_readers_fit_the_decoded_rows_without_an_escaped_copy() {
+    use super::lua_edit::{Call, CallStatus, LIMITS};
+    use super::lua_view::Overlay;
+    let budget = budget();
+    // The data fits a small Lua heap, but its JSON text alone needs over 2 MiB.
+    let records = snapshot(&json!([{"role":"user","data":"\u{1}".repeat(400_000),"time":0}]), &json!({}));
+    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+    let mut host = LuaHost::new(Limits { memory_bytes: 2 << 20, ..LIMITS }, Deadlines::default(), 1).unwrap();
+    let code = r#"function onStart(id)
+        local function check(row)
+            assert(#row.data == 400000 and row.data:byte(400000) == 1)
+            row.data = 'local'
+        end
+        check(getChat(id, 0))
+        collectgarbage()
+        check(getRecentChats(id, 1)[1])
+        collectgarbage()
+        check(getFullChat(id)[1])
+        return getChat(id, 1) == nil and 'ok' or 'bad'
+    end"#;
+    let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,
+        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+    assert_eq!(outcome.status, CallStatus::Returned);
+    assert_eq!(text_of(&outcome.value), Some("ok"));
+}
+
+#[test]
+fn history_readers_observe_overrides_and_return_independent_nested_values() {
+    use super::lua_edit::{Call, CallStatus};
+    use super::lua_view::Overlay;
+    let budget = budget();
+    let records = snapshot(&json!([{"role":"user","data":{"items":[false,null,{"x":"\n앱"}]},"time":1.5}]), &json!({}));
+    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+    let code = r#"function onStart(id)
+        local row = getChat(id, 0)
+        assert(math.type(row.time) == 'float' and row.time == 1.5)
+        assert(row.data.items[1] == false and row.data.items[2] == nil)
+        row.data.items[3].x = 'local'
+        assert(getRecentChats(id, 1)[1].data.items[3].x == '\n앱')
+        local old, decode = getChatMain, json.decode
+        getChatMain = function() return '{"data":"hooked"}' end
+        assert(getChat(id, 0).data == 'hooked')
+        getChatMain = old
+        json.decode = function(raw) return raw end
+        assert(getFullChat(id) == getFullChatMain(id))
+        json.decode = decode
+        local num = tonumber
+        tonumber = function(_) return 44 end
+        assert(getChat(id, 0).time == 44)
+        tonumber = num
+        local key = setmetatable({}, {__tostring = function()
+            json.decode = function(raw) return 'changed:' .. raw end
+            return 'key'
+        end})
+        local all = getRecentChats(id, {[key] = 1})
+        json.decode = decode
+        assert(all == 'changed:' .. getRecentChatsMain(id, 1))
+        return getFullChat(id)[1].data.items[3].x
+    end"#;
+    let outcome = host().call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,
+        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+    assert_eq!(outcome.status, CallStatus::Returned);
+    assert_eq!(text_of(&outcome.value), Some("\n앱"));
+}
+
+#[test]
 fn history_output_and_sort_quota_failures_keep_prefix_and_allow_a_fresh_job() {
     use super::lua_edit::{Call, CallStatus, TEST_BUDGET_REMAINING};
     use super::lua_view::Overlay;
@@ -2124,7 +2219,7 @@ fn overlay_raw_keys_and_direct_operations_do_not_materialize_unused_defaults() {
     use super::lua_view::Overlay;
     for policy in [BindingPolicy::AccessScope,BindingPolicy::DirectOperation]{
         let job=Budget::new(risunest_ir::Limits {max_owned_bytes:64<<10,..ir_limits()},Default::default()).unwrap();
-        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
+        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({"defaultVariables":format!("7={}","x".repeat(128<<10))}),
             conversation:json!({"scriptstate":{"$7":"B"}}),messages:vec![],root:json!({"templateDefaultVariables":""})});
         let live:Rc<dyn Conversation>=Rc::new(Overlay::new(records,&LuaView::default(),true,&job).unwrap().with_binding_policy(policy).unwrap());
         let expected=if policy==BindingPolicy::AccessScope{"A"}else{"B"};
@@ -2190,7 +2285,7 @@ fn a_retained_persona_source_starts_each_call_at_its_current_message_journal() {
         let first_budget=budget();
         let rows=json!([{"role":"user","data":"original","chatId":"m1"}]);
         let prompt="{{previouschatlog::0}}|{{getvar::state}}";
-        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0,character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
+        let records=Arc::new(ConversationSnapshot { model_texts: Vec::new(), lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, lua_history: None,character:json!({"name":"Beta"}),conversation:json!({"scriptstate":{}}),
             messages:rows.as_array().unwrap().clone(),root:json!({"personaPrompt":prompt})});
         let parser=Snapshot {source:Source::Database(Box::new(Database {character:Some(Character {name:units("Beta"),
             chat:Chat {messages:vec![json::parse_json(&rows[0].to_string(),&first_budget).unwrap()],..Chat::default()},
@@ -2391,4 +2486,263 @@ fn an_overlay_append_opens_message_edits_for_the_variable_projection() {
         assert_eq!(next.status, CallStatus::Returned, "{finish:?}");
         assert_eq!(text_of(&next.value), Some(expected), "{finish:?}");
     }
+}
+
+// Throwaway probe of the review: the same scripts on the base and on the change, one line of JSON each.
+fn probe_out(name: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(std::env::var("PROBE_OUT").unwrap_or_else(|_| ".".into()));
+    dir.join(format!("{}-{name}", std::env::var("PROBE_NAME").unwrap_or_else(|_| "x".into())))
+}
+
+fn probe_rows() -> Json {
+    let mut rows = vec![
+        json!({"role":"user","data":"plain","chatId":"a","time":1700000000000i64}),
+        json!({"role":"char","data":"","chatId":"b"}),
+        json!({"role":"char","data":null,"time":null}),
+        json!({"data":"no role"}),
+        json!({"role":"user","data":"nul\u{0}mid","time":0,"chatId":""}),
+        json!({"role":"user","data":"tab\t\"q\"\\/ \u{8}\u{c}\r\n\u{1}\u{1f}\u{7f} 한글 🙂 \u{2028}\u{feff}","time":1e3}),
+        json!({"role":"user","data":true}), json!({"role":"user","data":false}), json!({"role":null,"data":12.0}), json!({"role":7,"data":-3}),
+        json!({"role":"user","data":{"a":[1,null,3,{"x":null,"y":[]}],"10":"ten","2":"two","z":{},"":"empty key","nul\u{0}key":1,"01":"leading"}}),
+        json!({"role":"user","data":[]}), json!({"role":"user","data":[null,null,1]}),
+        json!({"role":"user","data":"x","saying":"s","generationInfo":{"model":"m"},"disabled":true,"name":"n","chatId":"extra"}),
+        json!("text row"), json!(5), json!([1,2]), json!(true), json!({}),
+        json!({"role":"user","data":"é".repeat(1<<19),"chatId":"big"}),
+        json!({"role":"user","data":"\u{1}\\\"".repeat(1<<16),"chatId":"escaped"}),
+        json!({"role":"user","data":"k","k".repeat(60):"long key","chatId":["c",1]}),
+    ];
+    for time in ["1.5","-0.0","-0","1e21","1e20","123456789012345680000","1e300","5e-324","0.1","1e-7","9007199254740991","9007199254740993","9223372036854775807",
+        "-9223372036854775808","18446744073709551615","4611686018427387904","-1","1e3","100000000000000000000000"] {
+        rows.push(serde_json::from_str(&format!(r#"{{"role":"user","data":"n","time":{time}}}"#)).unwrap());
+    }
+    rows.push(json!({"role":"user","data":"time is text","time":"yesterday"}));
+    rows.push(json!({"role":"user","data":"time is false","time":false}));
+    let mut deep = json!("deep");
+    for _ in 0..100 { deep = json!([deep]); }
+    rows.push(json!({"role":"user","data":deep}));
+    Json::Array(rows)
+}
+
+const PROBE_SER: &str = r#"
+local mtype, rnext, kind, str, fmt, sort, cat = math.type, next, type, tostring, string.format, table.sort, table.concat
+local function ser(v, d)
+    local t = kind(v)
+    if t == 'string' then
+        if #v > 200 then
+            local h = 7
+            for i = 1, #v, 97 do h = (h * 31 + v:byte(i)) % 1000000007 end
+            return 's' .. #v .. '#' .. h
+        end
+        return fmt('%q', v)
+    end
+    if t == 'number' then return mtype(v) .. ':' .. fmt(mtype(v) == 'integer' and '%d' or '%.17g', v) end
+    if t ~= 'table' then return t .. ':' .. str(v) end
+    local keys = {}
+    for k in rnext, v do keys[#keys + 1] = k end
+    sort(keys, function(a, b) return kind(a) .. str(a) < kind(b) .. str(b) end)
+    local out = {}
+    for i, k in ipairs(keys) do out[i] = '[' .. ser(k) .. ']=' .. ser(v[k]) end
+    return '#' .. #v .. (getmetatable(v) and 'META' or '') .. '{' .. cat(out, ',') .. '}'
+end
+local function try(f, ...) local r = table.pack(pcall(f, ...)) for i = 1, r.n do r[i] = ser(r[i]) end return cat(r, ' ; ') end
+"#;
+
+fn probe_scripts() -> Vec<(&'static str, String)> {
+    let mut list: Vec<(&'static str, String)> = Vec::new();
+    let mut add = |name, body: &str| list.push((name, format!("{PROBE_SER}\n{body}")));
+    add("one", "function onStart(id) local o = {} for i = -4, getChatLength(id) + 2 do o[#o+1] = i .. '=' .. try(getChat, id, i) end return cat(o, '\\n') end");
+    add("one-args", r#"function onStart(id) local o = {} for i, a in ipairs({'1', 1.7, -1, -1.5, true, false, 'x', 0/0, 1/0, -1/0, 2^53, 2^40, {}, {1}, '', ' 3 ', '0x2', function() end, coroutine.create(function() end), 1e-9}) do
+        o[#o+1] = i .. '=' .. try(getChat, id, a) end o[#o+1] = try(getChat, id) o[#o+1] = try(getChat) o[#o+1] = try(getChat, 'wrong', 0) o[#o+1] = try(getChat, nil, 0) o[#o+1] = try(getChat, {}, 0) return cat(o, '\n') end"#);
+    add("recent", r#"function onStart(id) local o = {} for i, a in ipairs({0, -1, 1, 2, 2.9, '3', true, false, {}, {2}, 'x', 0/0, 1/0, 1000, function() end}) do
+        o[#o+1] = i .. '=' .. try(getRecentChats, id, a) end o[#o+1] = try(getRecentChats, id) o[#o+1] = try(getRecentChats, 'wrong', 1) return cat(o, '\n') end"#);
+    add("full", "function onStart(id) return try(getFullChat, id) .. '\\n' .. try(getFullChat) .. '\\n' .. try(getFullChat, 'wrong', 3) end");
+    add("same-as-main", r#"function onStart(id) local o = {}
+        for i = 0, getChatLength(id) - 1 do local a, b = try(getChat, id, i), try(function() return json.decode(getChatMain(id, i)) end) if a ~= b then o[#o+1] = i .. ': ' .. a .. ' | ' .. b end end
+        if try(getFullChat, id) ~= try(function() return json.decode(getFullChatMain(id)) end) then o[#o+1] = 'full' end
+        if try(getRecentChats, id, 9) ~= try(function() return json.decode(getRecentChatsMain(id, 9)) end) then o[#o+1] = 'recent' end
+        return #o == 0 and 'equal' or cat(o, '\n') end"#);
+    add("main-text", "function onStart(id) return try(getFullChatMain, id) .. '\\n' .. try(getRecentChatsMain, id, 5) .. '\\n' .. try(getChatMain, id, 10) end");
+    add("independent", r#"function onStart(id) local a, b = getFullChat(id), getFullChat(id) assert(a ~= b and a[1] ~= b[1] and a[11].data ~= b[11].data)
+        a[11].data.a[1] = 'changed' a[1].data = 'changed' table.remove(a, 2) a[1].extra = a
+        return ser(getFullChat(id)) == ser(b) and ser(getChat(id, 10)) or 'shared' end"#);
+    add("written", r#"function onStart(id) local before = getChat(id, 0) setChat(id, 0, 'new\0text') setChatRole(id, 0, 'char') local now = getChat(id, 0)
+        addChat(id, 'user', 'added') local last = getChat(id, -1) removeChat(id, 1) insertChat(id, 0, 'char', 'first')
+        return cat({ser(before), ser(now.data), ser(now.role), ser(last.data), ser(getChat(id, 0).data), ser(getRecentChats(id, 1)[1].data), str(#getFullChat(id)), str(getChatLength(id))}, '\n') end"#);
+    add("trace", r#"local function read(id, a) return getChat(id, a) end
+        function onStart(id) local bad = setmetatable({}, {__tostring = function() error('in tostring') end})
+        return try(read, id, bad) .. '\n' .. try(read, id, {[bad] = 1}) .. '\n' .. try(function() local r = getChat(id, 500) return r.data end) .. '\n' .. try(function() return getChat(id, 0).data.x.y end) end"#);
+    add("error-line", "function onStart(id)\n local r = getChat(id, 0)\n local ok, e = pcall(function()\n  local x = getFullChat(id)\n  error('here')\n end)\n local ok2, e2 = pcall(error, 'plain', 1)\n return str(e) .. str(e2) end");
+    add("top-level-error", "local a = 1\nlocal b = getChat\nerror('at the top')");
+    add("top-level-read", "TOP = getFullChat and getChat('k', 0)\nfunction onStart(id) return ser(TOP) end");
+    add("syntax-error", "local a = = 1");
+    add("nil-call", "function onStart(id) return try(function() return nosuch(id) end) end");
+    add("coroutine", r#"function onStart(id) local co = coroutine.wrap(function() for i = 0, 2 do coroutine.yield(getChat(id, i)) end return getRecentChats(id, 1) end)
+        local o = {} for i = 1, 4 do o[i] = ser(co()) end
+        local c2 = coroutine.create(function() local r = getFullChat(id) coroutine.yield(#r) error('later') end)
+        o[5] = ser({coroutine.resume(c2)}) o[6] = ser({coroutine.resume(c2)}) return cat(o, '\n') end"#);
+    add("in-callbacks", r#"function onStart(id) local s = ('0 1 3'):gsub('%d', function(d) return getChat(id, d).data end)
+        local l = {5, 3, 0, 1} table.sort(l, function(a, b) return #tostring(getChat(id, a).data) < #tostring(getChat(id, b).data) end)
+        local t = setmetatable({}, {__index = function(_, k) return getChat(id, k) end}) return s .. ser(l) .. ser(t[3]) end"#);
+    add("finalizer", r#"function onStart(id) local seen = 0 for i = 1, 3000 do setmetatable({}, {__gc = function() local r = getChat(id, 0) if r.data == 'plain' then seen = seen + 1 end end}) getChat(id, i % 20) end
+        collectgarbage() collectgarbage() return seen >= 2999 and 'ran' or 'lost ' .. seen end"#);
+    let read = " return try(getChat, id, 3) .. ' / ' .. try(getRecentChats, id, 1) .. ' / ' .. #try(getFullChat, id) .. ' / ' .. try(getChat, id, 999)";
+    for (name, change) in [
+        ("o-own-json", "json = {decode = function(s) return 'own:' .. #s end, encode = json.encode}"),
+        ("o-decode", "local old = json.decode json.decode = function(s) local r = old(s) if kind(r) == 'table' then r.hook = 1 end return r end"),
+        ("o-decode-nil", "json.decode = nil"), ("o-json-nil", "json = nil"),
+        ("o-main", "local old = getChatMain getChatMain = function(id, i) return old(id, 0) end getFullChatMain = function() return '[1,2]' end getRecentChatsMain = function(id, n) return '[' .. n .. ']' end"),
+        ("o-main-nil", "getChatMain = nil getFullChatMain = nil getRecentChatsMain = nil"),
+        ("o-main-table", "local old = getChatMain getChatMain = setmetatable({}, {__call = function(_, id, i) return old(id, 0) end})"),
+        ("o-readers", "local a, b, c = getChat, getFullChat, getRecentChats getChat = function(id, i) local r = a(id, i) if r then r.w = true end return r end getFullChat = function(id) local r = b(id) r.w = 1 return r end getRecentChats = function(id, n) return c(id, n + 1) end"),
+        ("o-tostring", "local old = tostring tostring = function(v) return 'T' .. old(v) end"),
+        ("o-tonumber", "local old = tonumber tonumber = function(v, b) local n = old(v, b) return n and n + 1 end"),
+        ("o-type", "local old = type type = function(v) return old(v) end"),
+        ("o-pairs", "local old = pairs pairs = function(t) return old(t) end"),
+        ("o-find", "local old = string.find string.find = function(...) return old(...) end"),
+        ("o-sub-trim", "string.trim = function(s) return s end string.split = function(s) return {s} end table.map = function(t) return t end"),
+        ("o-sub", "local old = string.sub string.sub = function(s, i, j) return old(s, i, j) end"),
+        ("o-concat", "table.concat = function() return 'C' end"), ("o-floor", "math.floor = function(n) return 65 end"),
+        ("o-string-nil", "string = nil"), ("o-table-new", "table = {unpack = table.unpack, insert = table.insert}"), ("o-math-nil", "math = nil"),
+        ("o-string-index", "getmetatable('').__index = function(s, k) if kind(k) == 'number' then return string.sub(s, k, k) end return string[k] end"),
+        ("o-string-call", "getmetatable('').__call = function(s, i) return s end getmetatable('').__add = function(a, b) return a .. b end"),
+        ("o-string-meta", "local m = getmetatable('') m.__index = setmetatable({}, {__index = string})"),
+        ("o-g-meta", "setmetatable(_G, {__index = function(_, k) error('undefined ' .. k, 2) end})"),
+        ("o-g-newindex", "setmetatable(_G, {__newindex = function(t, k, v) rawset(t, k, v) end})"),
+        ("o-g-hidden-main", "local old = getChatMain getChatMain = nil setmetatable(_G, {__index = function(_, k) if k == 'getChatMain' then return old end end})"),
+        ("o-json-meta", "setmetatable(json, {__index = function() return 1 end})"),
+        ("o-print", "print = function(...) return ... end"), ("o-error", "local old = error error = function(m, l) old('E' .. str(m), l) end"),
+        ("o-next", "next = nil rawget = nil rawequal = nil getmetatable = nil select = nil"),
+        ("o-env", "local _ENV = setmetatable({}, {__index = _G}) string = nil json = nil"),
+        ("o-require", "json = require 'json'"), ("o-second-json", "local lib = load(\"local J = {} function J.decode(s) return 'second' end return J\")() json = lib"),
+        ("o-late", "function hook() json.decode = function() return 'late' end end"),
+        ("o-host-names", "ser0 = str(__installHistory) .. str(__chatValue) .. str(__recentValues) .. str(__fullValues)"),
+    ] {
+        let call = match name { "o-late" => format!("function onStart(id) local a = try(getChat, id, 0) hook() return a {} end", read.replacen(" return", "..", 1)),
+            "o-host-names" => "function onStart(id) return ser0 end".to_owned(), _ => format!("function onStart(id) {read} end") };
+        list.push((name, format!("{PROBE_SER}\n{change}\n{call}")));
+    }
+    list
+}
+
+#[test]
+fn review_probe_same_values() {
+    use super::lua_edit::Call;
+    use super::lua_view::Overlay;
+    let mut out = String::new();
+    for (name, code) in probe_scripts() {
+        let budget = budget();
+        let records = snapshot(&probe_rows(), &json!({}));
+        let source: Rc<dyn Conversation> = Rc::new(Overlay::new(records, &LuaView::default(), true, &budget).unwrap());
+        let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines::default(), 4).unwrap();
+        let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+            source: &source, cancellation: &Cancellation::default(), budget: &budget });
+        let line = match &outcome {
+            Ok(outcome) => json!({"name": name, "status": format!("{:?}", outcome.status), "value": text_of(&outcome.value).map(str::to_owned).unwrap_or_else(|| format!("{:?}", outcome.value).chars().take(300).collect())}),
+            Err(error) => json!({"name": name, "error": format!("{error:?}")}),
+        };
+        out += &(line.to_string() + "\n");
+    }
+    std::fs::write(probe_out("values.jsonl"), out).unwrap();
+}
+
+// The order `pairs` gives the fields of a row, over new engines.
+#[test]
+fn review_probe_pairs_order() {
+    use super::lua_edit::Call;
+    use super::lua_view::Overlay;
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    let code = "function onStart(id) local o = {} for k in pairs(getChat(id, 0)) do o[#o+1] = k end return table.concat(o, ' ') end";
+    for _ in 0..60 {
+        let budget = budget();
+        let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&probe_rows(), &json!({})), &LuaView::default(), true, &budget).unwrap());
+        let mut host = LuaHost::new(super::lua_edit::LIMITS, Deadlines::default(), 1).unwrap();
+        let outcome = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+            source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+        *seen.entry(text_of(&outcome.value).unwrap().to_owned()).or_default() += 1;
+    }
+    std::fs::write(probe_out("pairs.txt"), format!("{seen:#?}")).unwrap();
+}
+
+#[test]
+fn review_probe_limits() {
+    use super::lua_edit::{Call, LIMITS};
+    use super::lua_view::Overlay;
+    let rows = |count: usize, bytes: usize| Json::Array((0..count).map(|i| json!({"role":"user","data":format!("{i} {}", "x".repeat(bytes)),"chatId":format!("m{i}"),"time":i})).collect());
+    let mut out = String::new();
+    for (name, body, rows) in [
+        ("loop-one", "while true do getChat(id, 1) end", rows(50, 200)),
+        ("loop-full", "while true do getFullChat(id) end", rows(4000, 2000)),
+        ("loop-recent-pcall", "while true do pcall(getRecentChats, id, 30) end", rows(500, 2000)),
+        ("loop-coroutine", "local f = coroutine.wrap(function() while true do getFullChat(id) end end) while true do pcall(f) end", rows(500, 2000)),
+        ("keep-all", "local k = {} while true do k[#k+1] = getFullChat(id) end", rows(4000, 2000)),
+        ("keep-all-pcall", "local k = {} local ok, e = pcall(function() while true do k[#k+1] = getFullChat(id) end end) k = nil return tostring(e)", rows(4000, 2000)),
+    ] {
+        for ending in ["deadline", "cancel"] {
+            let budget = budget();
+            let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&rows, &json!({"$before":"kept"})), &LuaView::default(), true, &budget).unwrap());
+            let limit = if ending == "deadline" { Duration::from_millis(1500) } else { Duration::from_secs(20) };
+            let mut host = LuaHost::new(LIMITS, Deadlines { listener: limit, user_started: limit }, 4).unwrap();
+            let cancellation = Cancellation::default();
+            let stop = cancellation.clone();
+            let code = format!("function onStart(id) setChatVar(id, 'w', 'yes') {body} end");
+            let started = std::time::Instant::now();
+            let waiter = (ending == "cancel").then(|| std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(700)); stop.cancel(); std::time::Instant::now() }));
+            let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                source: &source, cancellation: &cancellation, budget: &budget });
+            let ended = started.elapsed();
+            let after = waiter.map(|waiter| waiter.join().unwrap()).map(|at| (started + ended).saturating_duration_since(at));
+            let owned = budget.owned_bytes();
+            let status = outcome.as_ref().map(|outcome| format!("{:?} {:?} edits {}", outcome.status, text_of(&outcome.value), outcome.edits.len())).map_err(|error| format!("{error:?}"));
+            drop(outcome);
+            let next = host.call(Call { owner: "char-b", code: "function onStart(id) return getChat(id, 0).chatId .. #getFullChat(id) end", entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                source: &source, cancellation: &Cancellation::default(), budget: &budget }).map(|outcome| format!("{:?} {:?}", outcome.status, text_of(&outcome.value))).map_err(|error| format!("{error:?}"));
+            out += &format!("{name} {ending}: {status:?} next {next:?} | took {ended:?} after-cancel {after:?} owned {owned}\n");
+        }
+    }
+    std::fs::write(probe_out("limits.txt"), out).unwrap();
+}
+
+#[test]
+fn review_probe_speed() {
+    use super::lua_edit::{Call, CallStatus, LIMITS};
+    use super::lua_view::Overlay;
+    let rows = |count: usize, bytes: usize, mark: usize| Json::Array((0..count).map(|i| json!({"role":if i % 2 == 0 {"user"} else {"char"},
+        "data":format!("{}{} \"quoted\"\n", if i == 0 { mark } else { i }, "word 한글 ".repeat(bytes / 13)),"chatId":format!("0f8fad5b-d9cb-469f-a165-{i:012}"),"time":1700000000000i64 + i as i64})).collect());
+    let mut out = String::new();
+    for (ballast_name, ballast) in [("small", 0usize), ("2MB", 17_000), ("16MB", 140_000)] {
+        for (name, body, count, bytes) in [
+            ("getChat x1000 (300 B)", "for i = 0, 999 do n = n + #getChat(id, i).data end", 1000usize, 300usize),
+            ("getChat x1000 (2 KB)", "for i = 0, 999 do n = n + #getChat(id, i).data end", 1000, 2000),
+            ("getChat x10 (2 KB)", "for i = 0, 9 do n = n + #getChat(id, -1 - i).data end", 1000, 2000),
+            ("getChatData x1000 (300 B)", "for i = 0, 999 do n = n + #getChatData(id, i) end", 1000, 300),
+            ("getChat x1000 same row", "for i = 0, 999 do n = n + #getChat(id, 1).data end", 1000, 300),
+            ("getRecentChats 8 (2 KB)", "n = #getRecentChats(id, 8)", 1000, 2000),
+            ("getRecentChats 1 x100", "for i = 1, 100 do n = n + #getRecentChats(id, 1)[1].data end", 1000, 300),
+            ("getFullChat 20 x 1 KB", "n = #getFullChat(id)", 20, 1000),
+            ("getFullChat 100 x 1 KB", "n = #getFullChat(id)", 100, 1000),
+            ("getFullChat 250 x 2 KB", "n = #getFullChat(id)", 250, 2000),
+            ("getFullChat 1000 x 2 KB", "n = #getFullChat(id)", 1000, 2000),
+            ("getFullChat 100 x 1 KB x10", "for i = 1, 10 do n = n + #getFullChat(id) end", 100, 1000),
+        ] {
+            for changing in [false, true] {
+                if ballast > 0 && changing && !name.contains("getChat x1000 (300 B)") && !name.contains("250") { continue; }
+                let code = format!("local ballast = {{}} for i = 1, {ballast} do ballast[i] = {{i, 'item ' .. i}} end\nfunction onStart(id) local n = 0 {body} return tostring(n) end");
+                let mut host = LuaHost::new(LIMITS, Deadlines::default(), 4).unwrap();
+                let mut samples = Vec::new();
+                for round in 0..18 {
+                    let budget = budget();
+                    let source: Rc<dyn Conversation> = Rc::new(Overlay::new(snapshot(&rows(count, bytes, if changing { round } else { 0 }), &json!({})), &LuaView::default(), true, &budget).unwrap());
+                    let started = std::time::Instant::now();
+                    let outcome = host.call(Call { owner: "char-b", code: &code, entry: "start", low_level: false, deadline: LuaDeadline::UserStarted,
+                        source: &source, cancellation: &Cancellation::default(), budget: &budget }).unwrap();
+                    let took = started.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(outcome.status, CallStatus::Returned);
+                    if round >= 3 { samples.push(took); }
+                }
+                samples.sort_by(f64::total_cmp);
+                out += &format!("{ballast_name}\t{name}\t{}\t{:.3}\t{:.3}\n", if changing { "changed" } else { "same" }, samples[samples.len() / 2], samples[0]);
+            }
+        }
+    }
+    std::fs::write(probe_out("speed.tsv"), out).unwrap();
 }

@@ -256,6 +256,7 @@ impl Response {
     pub(super) fn new(mut snapshot: PreparationSnapshot, message_id: String) -> Self {
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
+        snapshot.history.lua_history = None;
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
             lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, waits: None, lua_transport: super::owner::OwnerLimits::production().transport,
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""),
@@ -347,8 +348,13 @@ impl Response {
         }
     }
 
-    /// A send that read only the messages after the summary cannot run a script added since then that may read the rest.
+    /// The card may have changed while waiting for the reply. Never let a new writer
+    /// treat a read-only prefix as missing or apply its edits at a suffix-relative index.
     pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
+        if current.history.lua_history.is_some() {
+            return !super::prepare::older_rows(current, current.history.total(), false)
+                .is_ok_and(|rows| rows.start >= current.history.offset());
+        }
         self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
             && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
     }
@@ -702,9 +708,11 @@ impl Response {
             snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
         } else { self.message_id.as_str() };
         let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
+        // A read-only Lua prefix keeps the complete chat's failure semantics even with a physical suffix.
+        let keep_failed_variables = snapshot.history.window.is_none() || snapshot.history.lua_history.is_some();
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
-                evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
+                evaluation.output_calls, keep_failed_variables, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
                 self.redraw.clone().map(super::redraw::from_triggers), Some(self.output_limits.clone()), budget).map_err(stage_error)?;
             let trigger = if trigger_hosts.is_some() { trigger.with_calls(trigger_search) } else { trigger };
             let trigger = match (&stream, hosts) {
@@ -1214,9 +1222,9 @@ impl Response {
                             return Ok(output);
                         }
                     }
-                    // Windowed trigger chat edits remain a draft until success. Character edits are immediate.
+                    // A restricted history window keeps chat edits as a draft until success. Character edits are immediate.
                     effects.extend(output_records.failed_records().into_iter()
-                        .filter(|effect| snapshot.history.window.is_none() || matches!(effect, Effect::CharacterField { .. }))
+                        .filter(|effect| keep_failed_variables || matches!(effect, Effect::CharacterField { .. }))
                         .map(ResponseEffect::Conversation));
                     if empty_choices && (!effects.is_empty() || trigger_checkpointed) {
                         return Ok(StorageText { text: None, effects: writes.finish(snapshot, &effects)?, failure: Some(failure),

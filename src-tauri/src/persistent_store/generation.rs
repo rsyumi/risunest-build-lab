@@ -22,9 +22,11 @@ use super::{active_generation, lww, query, root_store, CONVERSATION_RANGE_MAX_LI
 mod follow;
 mod merge;
 mod history;
+mod lua_history;
 mod output;
 
 pub(crate) use history::*;
+pub(crate) use lua_history::LuaHistorySource;
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
@@ -799,6 +801,9 @@ struct Preparation {
     reroll_document: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<StoredWindow>,
+    // Reopen the prefix on the same revision as each new suffix, never across the network wait.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lua_history: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hypa_v3_window: Option<HypaV3WindowRecord>,
     // Before dispatch, streaming covers all possible targets. Their individual choices use the original preference.
@@ -2713,7 +2718,7 @@ impl PersistentStore {
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, tail_id, reroll_rows: None, reroll_attempt, untracked_reroll,
             continues_added: continues_added == Some(true),
-            window: snapshot.history.window,
+            window: snapshot.history.window, lua_history: snapshot.history.lua_history.is_some(),
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -3068,6 +3073,14 @@ impl PersistentStore {
                 snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence, whole,
                     RECORDED_HISTORY_BYTES, &lease)?;
                 snapshot.history.window = history.window();
+            }
+            if preparation.lua_history && snapshot.history.offset() > 0 && fence == record.fence {
+                if !preparation.ready && !crate::native_generation::prepare::older_rows(&snapshot, snapshot.history.total(), true)
+                    .is_ok_and(|rows| rows.start >= snapshot.history.offset()) {
+                    return Err(invalid("stale-target"));
+                }
+                snapshot.history.lua_history = Some(self.lua_history_source(&intent.target.character_id,
+                    &intent.target.conversation_id, &lease, snapshot.history.offset())?);
             }
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
             snapshot.streaming = Some(preparation.stream_preference.unwrap_or(preparation.streaming));

@@ -14,16 +14,8 @@ body > iframe[data-app-lock-covered] {
 }
 
 .chat-message-container[data-chat-height-pending="true"] {
-  /* Keep the reservation, but defer styling and laying out the message until release. */
-  content-visibility: hidden !important;
   visibility: hidden;
   overflow-anchor: none;
-}
-
-@supports not (content-visibility: hidden) {
-  .chat-message-container[data-chat-height-pending="true"] > * {
-    display: none !important;
-  }
 }
 
 /* The chat corrects its own position while a scrollbar press holds rows. */
@@ -31,8 +23,9 @@ body > iframe[data-app-lock-covered] {
   overflow-anchor: none !important;
 }
 
-.chat-message-container[data-chat-measuring-content="true"]:not([data-chat-height-pending]),
-.chat-message-container [data-chat-measure-auto]:not([hidden], img) {
+/* Images keep authored values: image size reservations defer to authored containment. */
+.chat-message-container[data-chat-measuring-content="true"],
+.chat-message-container[data-chat-measuring-content="true"] *:not([hidden], img) {
   content-visibility: visible !important;
 }
 

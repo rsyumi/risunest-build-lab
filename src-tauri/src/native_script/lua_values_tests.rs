@@ -201,21 +201,16 @@ fn json_shape_budgets_include_array_root_keys_default_time_and_field_depth() {
 
 #[test]
 fn history_projection_admits_row_count_before_traversal_and_retains_output_until_drop() {
-    use super::lua_values::{project_rows, Rows};
+    use super::lua_values::HistoryOutput;
     use risunest_ir::Budget;
-    struct Unread;
-    impl Iterator for Unread {
-        type Item = &'static Value;
-        fn next(&mut self) -> Option<Self::Item> { panic!("row traversal preceded count admission") }
-        fn size_hint(&self) -> (usize, Option<usize>) { (usize::MAX, Some(usize::MAX)) }
-    }
-    impl ExactSizeIterator for Unread {}
+    let output = || HistoryOutput { full: false, limits: limits().values, sink: None };
     let budget = Budget::new(super::lua_edit::ir_limits(), Default::default()).unwrap();
     let before = budget.owned_bytes();
-    assert!(matches!(project_rows(Rows::Many(&mut Unread), true, limits().values, &budget), Err(Error::Limit("json-nodes"))));
+    let error = output().many(usize::MAX, &budget, |_| panic!("row traversal preceded count admission")).err().unwrap();
+    assert_eq!(error, "lua-host-limit");
     assert_eq!(budget.owned_bytes(), before);
     let row = json!({"role":"user","data":{"2":"two","1":"one","tail":true}});
-    let text = project_rows(Rows::One(Some(&row)), false, limits().values, &budget).unwrap();
+    let text = output().project_one(Some(&row), &budget).unwrap().unwrap();
     assert_eq!(text.as_ref(), r#"{"role":"user","data":{"1":"one","2":"two","tail":true},"time":0}"#);
     assert!(budget.owned_bytes() >= before + text.as_ref().len());
     assert!(budget.reserve_owned(budget.limits().max_owned_bytes - before).is_err(), "returned output must retain its charge");
@@ -225,13 +220,14 @@ fn history_projection_admits_row_count_before_traversal_and_retains_output_until
 
 #[test]
 fn history_projection_reserves_sort_scratch_before_allocating_keys() {
-    use super::lua_values::{project_rows, Rows};
+    use super::lua_values::HistoryOutput;
     use risunest_ir::Budget;
     let mut fields = serde_json::Map::new();
     for n in 0..32 { fields.insert(n.to_string(), json!(0)); }
     let row = json!({"data":fields});
     let budget = Budget::new(risunest_ir::Limits { max_owned_bytes: Budget::context_bytes() + 900,
         ..super::lua_edit::ir_limits() }, Default::default()).unwrap();
-    assert!(matches!(project_rows(Rows::One(Some(&row)), false, limits().values, &budget), Err(Error::Limit("encoded-history-quota"))));
+    let output = HistoryOutput { full: false, limits: limits().values, sink: None };
+    assert!(matches!(output.project_one(Some(&row), &budget), Err(Error::Limit("encoded-history-quota"))));
     assert_eq!(budget.owned_bytes(), Budget::context_bytes());
 }

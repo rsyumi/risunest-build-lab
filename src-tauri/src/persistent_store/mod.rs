@@ -9,6 +9,7 @@ mod asset_alias_orphans;
 pub(crate) mod asset_lists;
 pub(crate) mod gallery;
 pub(crate) mod generation;
+pub(crate) use generation::LuaHistorySource;
 mod reroll;
 pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
@@ -3006,6 +3007,10 @@ impl PersistentStore {
     /// sweep retired. Returns whether retired libraries remain.
     pub(crate) fn purge_retired_batch(&mut self, limit_rows: usize) -> StoreResult<bool> {
         commit::purge_retired_batch(&mut self.connection, limit_rows)
+    }
+
+    pub(crate) fn has_revision_lease(&self, lease: &str) -> bool {
+        self.revision_leases.contains_key(lease)
     }
 
     pub(crate) fn acquire_revision(&mut self, revision: i64) -> StoreResult<LeaseResult> {

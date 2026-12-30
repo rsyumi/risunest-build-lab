@@ -989,6 +989,8 @@ describe('native generation guard in the save path', () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
             const changes = indexChanges(store)
             runtime.installNativeGenerationGuard(ticket(), TARGET)
+            await selectedRows(runtime)
+            const steady = runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)!
             const rows = watchDisplayRows(['waiting', 'steady'])
             try {
                 const revision = await nativeCommit(store, native, changes,
@@ -996,6 +998,8 @@ describe('native generation guard in the save path', () => {
                 native.proofs.set('1', proofAt(revision, 'preparing', []))
                 runtime.followNativeGenerationCommit(ticket(), revision)
                 await vi.waitFor(() => expect(rows.rendered()).toEqual([true, false]))
+                // A proof without named units cannot rule out a message edit in a window.
+                if (!windowed) expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)).toBe(steady)
             } finally {
                 rows.dispose()
             }
@@ -1196,6 +1200,23 @@ describe('native generation guard in the save path', () => {
             expect(liveConversation().scriptstate).toEqual({ $listener: 'native' })
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
+        })
+
+        it('shows a same-size edit from another window when a send proof names only its earlier variable change', async () => {
+            const { store, runtime, native } = await nativeRuntime({ windowed: true })
+            const changes = indexChanges(store)
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const first = await nativeCommit(store, native, changes,
+                { unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { $waiting: 'yes' } }] }, [VARIABLES_KEY])
+            await runtime.adoptNativeGenerationCommit(proofAt(first, 'preparing', [VARIABLES_KEY]))
+            expect(await selectedRows(runtime)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
+            const { revision } = await store.commit({ expectedRevision: first,
+                conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 1, messages: [row('m1', 'other text')] }] })
+            changes.push(conversationChange(revision))
+            // A send proof names its effects but reports the current head, including the other write.
+            await runtime.adoptNativeGenerationCommit(proofAt(revision, 'issued', [VARIABLES_KEY]))
+            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).not.toBe('m1 row')
+            expect(await selectedRows(runtime)).toEqual([['m1', 'other text'], ['m2', 'm2 row']])
         })
 
         it('shows the row that another window changed below a commit of the send that names no message', async () => {
@@ -4819,15 +4840,91 @@ describe('native script commit adoption', () => {
         liveConversation().scriptstate = { $mood: 'dim', $steady: 'same' }
         runtime.markPersistentDataDirty(1)
         await runtime.flushPendingDataLocally('initial-variables')
+        await selectedRows(runtime)
+        const steady = runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)!
         const rows = watchDisplayRows(['mood', 'steady', 'added'])
         try {
             const { adoption } = await runScript(runtime, store, { variables: { $mood: 'bright', $steady: 'same', $added: 1 }, rows: [] })
             expect(adoption).toMatchObject({ kind: 'adopted' })
             await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
             expect(rows.rendered()).toEqual([true, false, true])
+            expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)).toBe(steady)
         } finally {
             rows.dispose()
         }
         expect(backgroundErrors).toEqual([])
+    })
+    describe.each([false, true])('review scenarios (windowed=%s)', (windowed) => {
+        const VARIABLES = { $mood: 'bright', $steady: 'same' }
+        async function opened() {
+            const harness = await scriptRuntime({ windowed })
+            liveConversation().scriptstate = { $mood: 'dim', $steady: 'same' }
+            harness.runtime.markPersistentDataDirty(1)
+            await harness.runtime.flushPendingDataLocally('initial-variables')
+            await selectedRows(harness.runtime)
+            const rows = watchDisplayRows(['mood', 'steady'])
+            const steady = harness.runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1)!
+            return { ...harness, rows, steady, kept: () => harness.runtime.getActiveConversationViewportSource()!.snapshot().rowAt(1) === steady }
+        }
+        const shownText = (runtime: PersistentDataRuntime, index: number) => runtime.getActiveConversationViewportSource()!.snapshot().rowAt(index)?.message.data
+
+        it('RS1 another writer edits a message right after the variables', async () => {
+            const { store, runtime, rows } = await opened()
+            await runScript(runtime, store, { variables: VARIABLES, rows: [], after: () => {} })
+            const { adoption } = await runScript(runtime, store, { variables: { $mood: 'dark', $steady: 'same' }, rows: [] })
+            expect(adoption).toMatchObject({ kind: 'adopted' })
+            const call = await scriptCall(runtime, store)
+            const committed = await commitScript(store, call, { $mood: 'late', $steady: 'same' }, [])
+            const other = await store.commit({ expectedRevision: committed.revision,
+                conversations: [{ type: 'replace-range', ...TARGET, start: 0, deleteCount: 1, messages: [row('m1', 'other text')] }] })
+            const result = await runNativeScriptCommand(runtime, TARGET, async () => committed)
+            console.log('RS1', windowed, JSON.stringify(result.adoption), rows.rendered(), await selectedRows(runtime), shownText(runtime, 0), readVariable(runtime, 'mood'))
+            rows.dispose()
+        })
+        it('RS2 a commit with a message and a variable', async () => {
+            const { store, runtime, rows, kept } = await opened()
+            const { adoption } = await runScript(runtime, store, { variables: VARIABLES })
+            await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
+            console.log('RS2', windowed, JSON.stringify(adoption), rows.rendered(), kept(), await selectedRows(runtime), readVariable(runtime, 'mood'))
+            rows.dispose()
+        })
+        it('RS3 a held edit of a row beside a commit of variables', async () => {
+            const { store, runtime, rows, kept } = await opened()
+            if (!windowed) { rows.dispose(); return }
+            const edit = await openWindowedEdit(runtime)
+            const { adoption } = await runScript(runtime, store, { variables: VARIABLES, rows: [], after: edit })
+            await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
+            console.log('RS3', windowed, JSON.stringify(adoption), rows.rendered(), kept(), await selectedRows(runtime), shownText(runtime, 0), readVariable(runtime, 'mood'))
+            await runtime.flushPendingDataLocally('after')
+            console.log('RS3 stored', await storedRows(store), (await store.readConversation('char-b', 'b-chat-1'))!.value.scriptstate)
+            rows.dispose()
+        })
+        it('RS4 three commits in a row', async () => {
+            const { store, runtime, rows, kept } = await opened()
+            for (const mood of ['one', 'two', 'three']) await runScript(runtime, store, { variables: { $mood: mood, $steady: 'same' }, rows: [] })
+            await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
+            console.log('RS4', windowed, rows.rendered(), kept(), await selectedRows(runtime), readVariable(runtime, 'mood'))
+            rows.dispose()
+        })
+        it('RS5 a commit of a variable and of the character', async () => {
+            const { store, runtime, rows, kept } = await opened()
+            const { adoption } = await runNativeScriptCommand(runtime, TARGET, async (call) => {
+                const variablesKey = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'scriptstate'])
+                const nameKey = JSON.stringify(['character', TARGET.characterId, 'desc'])
+                const { revision } = await store.commit({ expectedRevision: call.expectedRevision, unitMutations: [
+                    { type: 'set', key: variablesKey, value: VARIABLES }, { type: 'set', key: nameKey, value: 'new description' }] })
+                return { kind: 'committed', revision, affectedUnitKeys: [variablesKey, nameKey] } as NativeScriptCommitted
+            })
+            await vi.waitFor(() => expect(rows.rendered()[0]).toBe(true))
+            console.log('RS5', windowed, JSON.stringify(adoption), rows.rendered(), kept(), readVariable(runtime, 'mood'))
+            rows.dispose()
+        })
+        it('RS6 a commit that names the variables but changes none', async () => {
+            const { store, runtime, rows, kept } = await opened()
+            await runScript(runtime, store, { variables: { $mood: 'dim', $steady: 'same' }, rows: [] })
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            console.log('RS6', windowed, rows.rendered(), kept())
+            rows.dispose()
+        })
     })
 })

@@ -55,7 +55,7 @@ impl<'a> OutputReads<'a> {
             // Another list would not have the places of every edit.
             .filter(OwnEdits::follow);
         let whole = &mut self.whole;
-        let wanted = edits.is_some().then(|| WaitedMessages { start: offset, known: self.messages.clone(),
+        let wanted = edits.is_some().then(|| WaitedMessages { start: offset, known: self.messages.clone(), lua_history: snapshot.history.lua_history.clone(),
             whole: *whole.get_or_insert_with(|| prepare::names_stored_rows([&snapshot.root, &snapshot.preset, &snapshot.history.character,
                 &snapshot.history.conversation])) });
         let Some(Waited { conversation_id, revision, scriptstate, globals: [shared, own], note, note_presets, records, messages }) =
@@ -81,13 +81,13 @@ impl<'a> OutputReads<'a> {
         effects.extend(self.take(stage, snapshot, writes, lore, &conversation_id, FieldsRead { note, presets: note_presets, records }, budget)?);
         for effect in &effects { self.changed.push(effect.copy(budget)?); }
         let mut followed = None;
-        if let (Some((rows, read)), Some(edits)) = (messages, &edits) {
-            self.messages = Some(read);
+        if let (Some((rows, update)), Some(edits)) = (messages, &edits) {
             if let Some((list, rows, reply)) = self.with_reply(stage, rows, budget)? {
                 let started = if moved.is_some() { Cow::Borrowed(writes.saved.messages(snapshot)) } else if edits.is_empty() { Cow::Owned(Vec::new()) } else {
                     match stage.conversation().get(b"message", budget)?.and_then(stored) { Some(Value::Array(rows)) => Cow::Owned(rows), _ => Cow::Owned(Vec::new()) }
                 };
                 let edits = edits.over(&started, &rows, list, offset, budget)?;
+                self.messages = Some(update.adopt().map_err(|_| StageError::Invalid("lua-history".into()))?);
                 self.changed.extend(edits.trigger);
                 effects.extend(edits.script);
                 followed = Some(edits.held);
