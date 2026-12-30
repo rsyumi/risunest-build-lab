@@ -76,4 +76,15 @@ elif v=='held': # rows that a key or the scrollbar holds are laid out as before
 """))
 elif v=='supportsnot': # what iOS below 18 sees, in any engine
     change(S,("  content-visibility: hidden !important;\n",""),("@supports not (content-visibility: hidden) {","@supports (display: block) {"))
+elif v in ('clip','clip2'): # the corrections, and a waiting row is hidden by something that its elements do not inherit
+    import subprocess; subprocess.run([sys.executable,__file__,'fixed'],check=True)
+    change(S,("""  /* Keep the reservation, but defer styling and laying out the message until release. */
+  content-visibility: hidden !important;
+  visibility: hidden;
+  overflow-anchor: none;
+""","""  /* Not inherited, so the release does not style every element again. */
+  clip-path: inset(100%);
+  overflow-anchor: none;
+"""))
+    if v=='clip2': change(C,(" || element.dataset.chatHeightPending === 'true') continue\n            const key",") continue\n            const key"))
 else: raise SystemExit('no version '+v)
