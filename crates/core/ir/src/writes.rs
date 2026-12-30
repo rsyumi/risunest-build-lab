@@ -16,7 +16,7 @@ impl Name {
             Effect::ChatField { field, .. } => Self::Chat(field.units().collect()),
             Effect::CharacterField { field, .. } | Effect::CharacterValue { field, .. } => Self::Character(field.units().collect()),
             Effect::PersonaPrompt { .. } => Self::Persona,
-            Effect::GlobalVariables { .. } | Effect::ObservedHistory { .. } | Effect::Message(_) => return None,
+            Effect::GlobalVariables { .. } | Effect::Message(_) => return None,
         })
     }
 }
@@ -161,7 +161,6 @@ mod tests {
             Effect::CharacterField { field, value } => format!("{}:{}", field.as_unicode().unwrap(), value.as_unicode().unwrap()),
             Effect::PersonaPrompt { value } => format!("persona:{}", text(value)),
             Effect::GlobalVariables { .. } => "globals".into(),
-            Effect::ObservedHistory { .. } => "history".into(),
             Effect::Message(MessageEdit::SetData { index, data }) => format!("{index}<{}", text(data)),
             Effect::Message(MessageEdit::SetRole { index, .. }) => format!("{index}<role"),
             Effect::Message(MessageEdit::Append { data, .. }) => format!("+{}", text(data)),

@@ -360,7 +360,7 @@ fn send_input(store: &mut PersistentStore, text: &str) -> InputReply {
     let target = target(store);
     let request = InputRequest { request_id: uuid::Uuid::new_v4().to_string(), character_id: target.character_id, conversation_id: target.conversation_id,
         expected_revision: store.revision().unwrap(), library_identity: target.library_identity, binding_authority: target.binding_authority,
-        effective_preset_id: "preset-a".into(), text: text.into(), history_window: None, phase: InputPhase::Chained,
+        effective_preset_id: "preset-a".into(), text: text.into(), history_window: None, phase: InputPhase::Chained, resolve_only: false,
         host: InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 8_640_000_000_000_000 }, cbs: None, regex_excluded: false,
             plugins: InputPlugins { settled: true, edit_input: 0, provider: None } } };
     input_in(store, &request, OsEntropy, Arc::new(risunest_ir::clock::Fixed(1_765_000_000_123.0)), &mut || uuid::Uuid::new_v4().to_string(),

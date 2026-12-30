@@ -617,48 +617,6 @@ fn a_failed_run_keeps_its_variable_and_note_writes_without_its_message_edits() {
 }
 
 #[test]
-fn manual_history_reads_only_needed_fields_and_reports_an_oversized_requested_body() {
-    let records = budget();
-    let rows = parse_json(&format!(r#"[
-        {{"role":"user","data":"first"}},{{"role":"char","data":"{}","chatId":"drop"}},
-        {{"role":"char","data":"also removed","chatId":"drop"}},{{"role":"char","data":"tail"}}
-    ]"#, "x".repeat(8192)), &records).unwrap();
-    let source = risunest_records::history::stored(rows, 0);
-    let manual = |effects: &str| {
-        let mut limits = *records.limits();
-        limits.max_text_units = 4096;
-        let budget = Budget::new(limits, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap();
-        let database = case_database(&character_triggers(&[trigger("manual", "read", effects)]), &budget);
-        let card = character(&database, &budget);
-        let input = TriggerInput::from_records_on_history(&database, card, conversation(card, &budget), None, source.clone(), &budget).unwrap();
-        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
-        run.apply(&Effect::Message(MessageEdit::SetData { index: -1.0, data: Value::Text(Text::from_str("edited", &budget).unwrap()) }), &budget).unwrap();
-        drive(&mut run, request(TriggerMode::Manual, Some("read"), None, &budget), &budget)
-    };
-    let read = r#"{"type":"v2GetMessageAtIndex","index":"1","indexType":"value","outputVar":"at","indent":0}"#;
-    let driven = manual(&format!(r#"{{"type":"v2GetLastUserMessage","outputVar":"user","indent":0}},
-        {{"type":"v2Command","valueType":"value","value":"/cut drop","indent":0}},{read},
-        {{"type":"v2GetMessageAtIndex","index":"-1","indexType":"value","outputVar":"negative","indent":0}}"#));
-    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
-    assert_eq!(writes(&driven), pairs(&[("user", "first"), ("at", "edited"), ("negative", "null")]));
-    assert_eq!(manual(read).result.unwrap_err(), StageError::Limit("text-units".into()));
-}
-
-#[test]
-fn object_data_keeps_its_identity_after_a_trigger_assignment_and_cut() {
-    let effects = r#"{"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"source","indent":0},
-        {"type":"v2ModifyChat","index":"1","indexType":"value","value":"source","valueType":"var","indent":0},
-        {"type":"v2CutChat","start":"1","startType":"value","end":"2","endType":"value","indent":0},
-        {"type":"v2GetLastMessage","outputVar":"after","indent":0},
-        {"type":"v2IfAdvanced","condition":"=","sourceType":"var","source":"source","targetType":"var","target":"after","indent":0},
-        {"type":"v2SetVar","operator":"=","var":"same","valueType":"value","value":"yes","indent":1},
-        {"type":"v2EndIndent","indent":1,"endOfLoop":false}"#;
-    let driven = start_case(effects, r#"},"chat":{"message":[{"data":{"key":1}},{"data":"last"}]"#);
-    assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
-    assert_eq!(written(&driven, "same"), r#""yes""#);
-}
-
-#[test]
 fn changes_applied_before_the_run_are_the_conversation_it_reads() {
     // TS's trigger reads the conversation as earlier stages left it (`getVar` through the session,
     // `src/ts/process/triggers.ts:1339-1345`; the messages and note of the chat it is given). The oracle's `earlier`

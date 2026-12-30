@@ -52,7 +52,6 @@ use crate::script::{self, bracketed, Alert, Body, Command, CommandKind, Conditio
 use crate::vars::{identical, Locals, Var, Variables};
 use risunest_cbs_experimental::cbs::processor::Calculator;
 use risunest_ir::budget::{Budget, Error, OwnedVec};
-use risunest_ir::history::{HistorySource, Projection};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
 use risunest_ir::json::reparsed;
@@ -68,7 +67,6 @@ use risunest_ir::stage::{
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_records::edits::{window_at_index, window_index, window_slice, window_splice_index};
-use risunest_records::history::History;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -397,7 +395,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     fn start(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
         let admitted = admission(&self.input, &request, self.dependencies(), self.buffered_output, budget)?;
         let empty = || literal("", budget);
-        let Some(Admitted { mode, display, program, top, vars }) = admitted else {
+        let Some(Admitted { mode, display, program, top, vars, chat }) = admitted else {
             // `runTrigger` returns null before it sets the trigger ID.
             let previous = copy_text(self.input.previous_trigger_id.as_ref(), budget)?;
             return Ok(Step::Done(TriggerOutput { system_prompt_start: empty()?, system_prompt_history_end: empty()?,
@@ -412,7 +410,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             (true, true) => None,
         };
         let shown = display.then(|| Var { value: request.display.unwrap_or(Value::Undefined), id: 0 });
-        let chat = Chat::new(&mut self.input, budget)?;
         let commands = reachable(&program, |op| matches!(op, Op::Command { .. }));
         let own = Records::new(&self.input, reachable(&program, records), commands || reachable(&program, |op| matches!(op, Op::Lua { .. })), budget)?;
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
@@ -517,7 +514,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 }
 
 /// What admission hands the run: the event, the compiled program with its top selection, and the conversation state.
-struct Admitted { mode: &'static str, display: bool, program: Program, top: Selector, vars: Variables }
+struct Admitted { mode: &'static str, display: bool, program: Program, top: Selector, vars: Variables, chat: Chat }
 
 /// The event, the compiled program and its top selection of one request, before any dependency is consulted.
 struct Compiled { mode: &'static str, display: bool, program: Program, top: Selector }
@@ -616,7 +613,8 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     if input.transient_display {
         vars.snapshot(&input.scriptstate, &input.default_variables, &input.template_default_variables, budget)?;
     }
-    Ok(Some(Admitted { mode, display, program, top, vars }))
+    let chat = Chat::new(input, &mut vars, budget)?;
+    Ok(Some(Admitted { mode, display, program, top, vars, chat }))
 }
 
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
@@ -840,15 +838,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 }
                 state.vars.observe(&units(name), copy_value(value, budget)?);
             }
-            Effect::ObservedHistory { source } => {
-                self.effects.writes.set_messages(Vec::new());
-                state.chat.history = History::new(source.clone());
-                state.chat.identities.truncate(0);
-            }
             Effect::Message(edit) => {
                 if matches!(edit, MessageEdit::Replace { .. }) { self.effects.writes.set_messages(Vec::new()); }
                 else { self.effects.writes.push(effect.copy(budget)?); }
-                state.chat.edit(edit, 0, budget)?;
+                edit_chat(&mut state.chat, &mut state.vars, edit, budget)?;
             }
             Effect::GlobalVariables { .. } => {}
             Effect::ChatField { field, value } if field.equals_ascii(b"note") => {
@@ -988,111 +981,44 @@ fn thrown<T>(reply: HostReply) -> Result<T, StageError> {
 
 // Conversation state.
 
-struct Chat {
-    history: History,
-    // Only object-valued data has JS reference identity. Entries are ordered by visible position.
-    identities: OwnedVec<(usize, u64)>,
-    note: Value,
-    author_note_binding: Option<risunest_records::author_note::Binding>,
+/// `role` read as text, empty for a nullish one, and `data` as written: a trigger can store any variable value there.
+struct Message { role: Text, data: Var, id: Option<Text>, writable: bool }
+
+/// A stored message row: one that is not an object reads as one without fields, `role` reads as text and `data` keeps
+/// its stored form, undefined when it is missing.
+fn message(row: &Value, vars: &mut Variables, budget: &Budget) -> Result<Message, StageError> {
+    budget.work(1)?;
+    let role = match row.get(b"role", budget)? {
+        Some(role) => role.stored_text(budget)?,
+        None => None,
+    };
+    let role = match role { Some(role) => role, None => literal("", budget)? };
+    let data = match row.get(b"data", budget)? { Some(data) => copy_value(data, budget)?, None => Value::Undefined };
+    let id = match row.get(b"chatId", budget)? { Some(Value::Text(id)) => Some(id.copy(budget)?), _ => None };
+    Ok(Message { role, data: vars.fresh(data), id, writable: row.object().is_some() })
 }
 
+struct Chat { messages: Vec<Message>, history_start: usize, note: Value, author_note_binding: Option<risunest_records::author_note::Binding> }
+
 impl Chat {
-    fn new(input: &mut TriggerInput, budget: &Budget) -> Result<Self, StageError> {
-        Ok(Self { history: input.take_history(), identities: OwnedVec::new(budget)?, note: copy_value(&input.note, budget)?,
+    fn total(&self) -> usize { self.history_start + self.messages.len() }
+
+    fn index(&self, absolute: f64) -> Option<usize> {
+        window_index(absolute, self.history_start, self.messages.len())
+    }
+
+    fn keep(&mut self, range: std::ops::Range<usize>) {
+        self.messages.truncate(range.end);
+        self.messages.drain(..range.start);
+    }
+
+    // A stored array or object is the same reference on every read.
+    fn new(input: &TriggerInput, vars: &mut Variables, budget: &Budget) -> Result<Self, StageError> {
+        // A `message` that is not an array reads as an empty list.
+        let mut messages = Vec::new();
+        for row in input.messages.stored_list() { messages.push(message(row, vars, budget)?); }
+        Ok(Self { messages, history_start: input.history_start, note: copy_value(&input.note, budget)?,
             author_note_binding: input.author_note_binding.as_ref().map(|binding| binding.copy(budget)).transpose()? })
-    }
-
-    fn total(&self) -> usize { self.history.len() }
-
-    fn floor(&self) -> usize { self.history.floor() }
-
-    fn visible(&self) -> usize { self.total() - self.floor() }
-
-    fn index(&self, position: f64) -> Option<usize> {
-        window_index(position, self.floor(), self.visible()).map(|local| self.floor() + local)
-    }
-
-    fn last(&self) -> Option<usize> { (self.floor()..self.total()).next_back() }
-
-    fn last_by_role(&self, role: &str, budget: &Budget) -> Result<Option<usize>, StageError> {
-        for index in (self.floor()..self.total()).rev() {
-            let value = self.history.row(index, Projection::Field("role"), budget)?;
-            if value.stored_text(budget)?.is_some_and(|text| equals(&text, role)) { return Ok(Some(index)); }
-        }
-        Ok(None)
-    }
-
-    /// `message?.data ?? 'null'`, as written.
-    fn stored_data(&mut self, at: Option<usize>, vars: &mut Variables, budget: &Budget) -> Result<Var, StageError> {
-        if let Some(index) = at {
-            let value = self.history.row(index, Projection::Field("data"), budget)?;
-            if value.is_object() {
-                let local = index - self.floor();
-                match self.identities.as_slice().binary_search_by_key(&local, |(at, _)| *at) {
-                    Ok(i) => return Ok(Var { value, id: self.identities.as_slice()[i].1 }),
-                    Err(i) => {
-                        let data = vars.fresh(value);
-                        self.identities.push((local, data.id))?;
-                        self.identities.as_mut_slice()[i..].rotate_right(1);
-                        return Ok(data);
-                    }
-                }
-            }
-            if !matches!(value, Value::Undefined | Value::Null) { return Ok(Var { value, id: 0 }); }
-        }
-        Ok(Var::text(literal("null", budget)?))
-    }
-
-    fn remap(&mut self, map: impl Fn(usize) -> Option<usize>, budget: &Budget) -> Result<(), StageError> {
-        let entries = self.identities.as_mut_slice();
-        budget.work(entries.len())?;
-        let mut kept = 0;
-        for i in 0..entries.len() {
-            let (at, id) = entries[i];
-            if let Some(next) = map(at) {
-                entries[kept] = (next, id);
-                kept += 1;
-            }
-        }
-        self.identities.truncate(kept);
-        Ok(())
-    }
-
-    /// Direct assignments keep a variable's identity. A Lua reply brings fresh values.
-    fn edit(&mut self, edit: &MessageEdit, id: u64, budget: &Budget) -> Result<(), StageError> {
-        let (floor, length) = (self.floor(), self.visible());
-        self.history.apply(edit, budget)?;
-        if id == 0 && self.identities.as_slice().is_empty() { return Ok(()); }
-        match edit {
-            MessageEdit::SetData { index, .. } => {
-                if let Some(at) = window_at_index(*index, floor, length) {
-                    self.remap(|i| (i != at).then_some(i), budget)?;
-                    if id != 0 {
-                        let pos = self.identities.as_slice().partition_point(|(index, _)| *index < at);
-                        self.identities.push((at, id))?;
-                        self.identities.as_mut_slice()[pos..].rotate_right(1);
-                    }
-                }
-            }
-            MessageEdit::Append { .. } if id != 0 => self.identities.push((length, id))?,
-            MessageEdit::Insert { index, .. } => {
-                if let Some(at) = window_splice_index(*index, floor, length) {
-                    self.remap(|i| Some(if i >= at { i + 1 } else { i }), budget)?;
-                }
-            }
-            MessageEdit::Remove { index } => {
-                if let Some(at) = window_splice_index(*index, floor, length) {
-                    self.remap(|i| (i != at).then(|| if i > at { i - 1 } else { i }), budget)?;
-                }
-            }
-            MessageEdit::Cut { start, end } => {
-                let keep = window_slice(*start, *end, floor, length);
-                self.remap(|i| keep.contains(&i).then(|| i - keep.start), budget)?;
-            }
-            MessageEdit::Replace { .. } => self.identities.truncate(0),
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -1324,6 +1250,53 @@ impl TextVariables for ConversationScope<'_> {
     fn set(&mut self, _key: Option<&Text>, _value: Option<&Text>, _budget: &Budget) -> Result<(), StageError> {
         Err(invalid("trigger-display-cbs-write"))
     }
+}
+
+/// A Lua chat edit on the messages the run reads, by the rule its [`MessageEdit`] variant names.
+fn edit_chat(chat: &mut Chat, vars: &mut Variables, edit: &MessageEdit, budget: &Budget) -> Result<(), StageError> {
+    let length = chat.messages.len();
+    let history_start = chat.history_start;
+    budget.work(length.saturating_add(1))?;
+    let role = |role: &MessageRole| literal(match role { MessageRole::User => "user", MessageRole::Char => "char" }, budget);
+    match edit {
+        MessageEdit::SetData { index, data } => {
+            let row = window_at_index(*index, history_start, length).and_then(|at| chat.messages.get_mut(at));
+            let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+            row.data = vars.fresh(copy_value(data, budget)?);
+        }
+        MessageEdit::SetRole { index, role: to } => {
+            let row = window_at_index(*index, history_start, length).and_then(|at| chat.messages.get_mut(at));
+            let Some(row) = row.filter(|row| row.writable) else { return Ok(()) };
+            row.role = role(to)?;
+        }
+        MessageEdit::Cut { start, end } => {
+            chat.keep(window_slice(*start, *end, history_start, length));
+        }
+        MessageEdit::Remove { index } => {
+            if let Some(at) = window_splice_index(*index, history_start, length).filter(|&at| at < length) {
+                chat.messages.remove(at);
+            }
+        }
+        MessageEdit::Append { role: by, data, chat_id } => {
+            let data = copy_value(data, budget)?;
+            let message = Message { role: role(by)?, data: vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
+            chat.messages.push(message);
+        }
+        MessageEdit::Insert { index, role: by, data, chat_id } => {
+            let Some(at) = window_splice_index(*index, history_start, length) else { return Ok(()) };
+            let data = copy_value(data, budget)?;
+            let message = Message { role: role(by)?, data: vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
+            chat.messages.insert(at, message);
+        }
+        MessageEdit::Replace { messages: rows } => {
+            // An assigned value that is not an array reads as an empty list, as a stored one does.
+            let mut messages = Vec::with_capacity(rows.stored_list().len());
+            for row in rows.stored_list() { messages.push(message(row, vars, budget)?); }
+            chat.messages = messages;
+        }
+        _ => return Err(unsupported("trigger-lua-effect")),
+    }
+    Ok(())
 }
 
 /// `JSON.parse` in a `try`: `Ok(None)` is the caught `SyntaxError` or `TypeError`.
@@ -1785,13 +1758,12 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 Ok(())
             }
             CommandKind::Comment => {
-                let Some(at) = self.chat.last() else { return Err(type_error("trigger-command-comment")) };
-                let data = self.chat.history.row(at, Projection::Field("data"), budget)?;
+                let Some(row) = self.chat.messages.last() else { return Err(type_error("trigger-command-comment")) };
                 let mut comment = literal("<Comment>\n", budget)?;
                 comment.append(&arg)?;
                 comment.append(&literal("\n</Comment>", budget)?)?;
-                let data = add(self.vars.fresh(data), Var::text(comment), budget)?.value;
-                self.edit_message(MessageEdit::SetData { index: at as f64, data })
+                let data = add(row.data.copy(budget)?, Var::text(comment), budget)?.value;
+                self.edit_message(MessageEdit::SetData { index: (self.chat.total() - 1) as f64, data })
             }
             CommandKind::Cut => {
                 let argument = units(&arg);
@@ -1802,12 +1774,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                         self.edit_message(MessageEdit::Cut { start: at, end: Some(at + 1.0) })
                     }
                     Cut::WithoutId => {
-                        let mut at = self.chat.floor();
-                        while at < self.chat.total() {
-                            let id = self.chat.history.row(at, Projection::Field("chatId"), budget)?;
-                            if matches!(id, Value::Text(id) if units(&id) == argument) {
-                                self.edit_message(MessageEdit::Remove { index: at as f64 })?;
-                            } else { at += 1; }
+                        while let Some(at) = self.chat.messages.iter().position(|row| row.id.as_ref().is_some_and(|id| units(id) == argument)) {
+                            budget.work(1)?;
+                            self.edit_message(MessageEdit::Remove { index: (self.chat.history_start + at) as f64 })?;
                         }
                         Ok(())
                     }
@@ -1828,7 +1797,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 
     fn edit_message(&mut self, edit: MessageEdit) -> Result<(), StageError> {
-        self.chat.edit(&edit, 0, self.budget)?;
+        edit_chat(&mut self.chat, &mut self.vars, &edit, self.budget)?;
         self.emit(Effect::Message(edit))
     }
 
@@ -1957,11 +1926,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     if let (true, MessageEdit::SetData { index, .. }) = (self.buffered_output, &mut edit) {
                         // Resolve from the chat with the reply appended. The receipt edits earlier
                         // rows against the pre-append history and saves the reply's final row separately.
-                        let start = self.chat.floor();
-                        let Some(local) = window_at_index(*index, start, self.chat.visible()) else { continue };
+                        let start = self.chat.history_start;
+                        let Some(local) = window_at_index(*index, start, self.chat.messages.len()) else { continue };
                         *index = (start + local) as f64;
                     }
-                    self.chat.edit(&edit, 0, self.budget)?;
+                    edit_chat(&mut self.chat, &mut self.vars, &edit, self.budget)?;
                     self.emit(Effect::Message(edit))?;
                 }
                 effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if (!self.buffered_output || self.record_writes) && lua_record(&effect) => {
@@ -2207,12 +2176,12 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     /// `chat.message.slice(start).map(v => v.data).join(' ')`, each `data` read as text: an array or object is empty.
     fn joined(&self, start: f64) -> Result<Text, StageError> {
-        let start = self.chat.floor() + relative(start, self.chat.visible());
+        let start = relative(start, self.chat.messages.len());
         let mut output = literal("", self.budget)?;
-        for index in start..self.chat.total() {
-            if index != start { output.append(&literal(" ", self.budget)?)?; }
-            let data = self.chat.history.row(index, Projection::Field("data"), self.budget)?;
-            if let Some(data) = data.stored_text(self.budget)? { output.append(&data)?; }
+        for (index, message) in self.chat.messages[start..].iter().enumerate() {
+            self.budget.work(1)?;
+            if index != 0 { output.append(&literal(" ", self.budget)?)?; }
+            if let Some(data) = message.data.value.stored_text(self.budget)? { output.append(&data)?; }
         }
         Ok(output)
     }
@@ -2625,18 +2594,19 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let mut end = self.number(frame, end)?;
                 if *defaults && start.is_nan() { start = 0.0; }
                 if *defaults && end.is_nan() { end = self.chat.total() as f64; }
-                self.edit_message(MessageEdit::Cut { start, end: Some(end) })?;
+                self.chat.keep(window_slice(start, Some(end), self.chat.history_start, self.chat.messages.len()));
+                self.emit(Effect::Message(MessageEdit::Cut { start, end: Some(end) }))?;
             }
             Op::ModifyChat { index, value } => {
                 let position = self.number(frame, index)?;
                 let value = self.src(frame, value)?;
                 if let Some(at) = self.chat.index(position) {
-                    if self.chat.history.is_record(at, budget)? {
+                    if let Some(row) = self.chat.messages.get_mut(at).filter(|row| row.writable) {
                         // The rows of a reply hold text.
                         let value = if self.buffered_output { Var::text(string_of(value, budget)?) } else { value };
-                        let edit = MessageEdit::SetData { index: at as f64, data: value.value };
-                        self.chat.edit(&edit, value.id, budget)?;
-                        self.emit(Effect::Message(edit))?;
+                        let data = copy_value(&value.value, budget)?;
+                        row.data = value;
+                        self.emit(Effect::Message(MessageEdit::SetData { index: (self.chat.history_start + at) as f64, data }))?;
                     }
                 }
             }
@@ -2656,9 +2626,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let value = self.src(frame, value)?;
                 if let Some(role) = role {
                     let chat_id = self.ids.next_id(budget)?;
-                    let edit = MessageEdit::Append { role: *role, data: value.value, chat_id };
-                    self.chat.edit(&edit, value.id, budget)?;
-                    self.emit(Effect::Message(edit))?;
+                    let name = match role { MessageRole::User => "user", MessageRole::Char => "char" };
+                    let data = copy_value(&value.value, budget)?;
+                    self.chat.messages.push(Message { role: literal(name, budget)?, data: value, id: Some(chat_id.copy(budget)?), writable: true });
+                    self.emit(Effect::Message(MessageEdit::Append { role: *role, data, chat_id }))?;
                 }
             }
             Op::StopSending => frame.stop = true,
@@ -2687,12 +2658,12 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 self.set_text(frame, output, extracted)?;
             }
             Op::LastMessage { output } => {
-                let value = self.chat.stored_data(self.chat.last(), &mut self.vars, budget)?;
+                let value = stored_data(self.chat.messages.last(), budget)?;
                 self.output(frame, output, value)?;
             }
             Op::MessageAt { index, output } => {
                 let position = self.number(frame, index)?;
-                let value = self.chat.stored_data(self.chat.index(position), &mut self.vars, budget)?;
+                let value = stored_data(self.chat.index(position).and_then(|at| self.chat.messages.get(at)), budget)?;
                 self.output(frame, output, value)?;
             }
             Op::MessageCount { output } => {
@@ -2898,8 +2869,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 self.output(frame, output, joined)?;
             }
             Op::LastByRole { role, output } => {
-                let index = self.chat.last_by_role(role, budget)?;
-                let value = self.chat.stored_data(index, &mut self.vars, budget)?;
+                let value = stored_data(self.chat.messages.iter().rev().find(|message| equals(&message.role, role)), budget)?;
                 self.output(frame, output, value)?;
             }
             Op::FirstMessage { output } => {
@@ -3423,6 +3393,14 @@ fn set_member(object: &mut Value, key: Text, value: Value, budget: &Budget) -> R
     let name = units(&key);
     if name.iter().copied().eq("__proto__".encode_utf16()) && has_own(object, &name, budget)? != Some(true) { return Ok(()); }
     Ok(object.define(key, value, budget)?)
+}
+
+/// `message?.data ?? 'null'`, as written.
+fn stored_data(message: Option<&Message>, budget: &Budget) -> Result<Var, StageError> {
+    Ok(match message {
+        Some(message) if !matches!(message.data.value, Value::Undefined | Value::Null) => message.data.copy(budget)?,
+        _ => Var::text(literal("null", budget)?),
+    })
 }
 
 /// The `v2ExtractRegex` result: `$n` from the groups, then `$&` with the match as a replacement pattern, then `$$`
