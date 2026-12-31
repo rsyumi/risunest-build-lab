@@ -4,7 +4,7 @@ import type {
     NativeGenerationStreamUpdate,
 } from './nativeGeneration'
 import type { MessageGenerationInfo } from './database.svelte'
-import type { DataRevision, HeldRevision, HeldRevisionRequest } from './persistentDataStore'
+import type { DataRevision } from './persistentDataStore'
 import type {
     NativeGenerationGuardPhase,
     NativeGenerationGuardStatus,
@@ -63,7 +63,6 @@ export interface NativeGenerationProof {
     readonly outputRecordKeys?: readonly string[]
     /** The row of the reply once it is stored. */
     readonly outputMessageId?: string | null
-    takeover?: HeldRevision
 }
 
 /** A persona write targets the selection captured at reservation. Hold changes to that selection too. */
@@ -133,7 +132,7 @@ export interface NativeGenerationPort {
     /** Reads the current reply text or a delta from the last delivered display sequence. */
     stream(ticket: NativeGenerationGuardTicket, have: NativeGenerationDecimal | undefined, waitMs: number, seenEmotions?: number): Promise<NativeGenerationStreamUpdate>
     /** `native_generation_proof`: the ticket's commits so far, before its request, after it or at its end. */
-    proof(ticket: NativeGenerationGuardTicket, takeover?: HeldRevisionRequest): Promise<NativeGenerationProof>
+    proof(ticket: NativeGenerationGuardTicket): Promise<NativeGenerationProof>
     /** Settle a tracked candidate or recover it after its renderer is gone. */
     finishReroll?(request: NativeGenerationFinishRerollRequest): Promise<NativeGenerationFinishRerollResult>
     /** `native_generation_cancel`. */

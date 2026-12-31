@@ -333,6 +333,24 @@ fn staging_database_lives_in_app_scratch_beside_a_crash_leftover_and_is_removed(
     assert_eq!(std::fs::read_dir(&scratch_root).unwrap().count(),1);
 }
 
+/// The log of a stage can hold a whole library, and every command of the page waits behind hide.
+#[test]
+fn hide_does_not_wait_for_the_checkpoint_of_a_stage() {
+    use crate::persistent_store::{later_checkpoint::Pace, CheckpointMode};
+    let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    store.run_checkpoints_later(Box::new(|| Some(Box::new(()))), Pace { pause: hour, longest: hour, again: hour });
+    let (header, inspection) = context(&store);
+    let mut job = store.open_native_job_store().unwrap();
+    let (hidden, answered) = std::sync::mpsc::channel();
+    DURING_STAGE_CHECKPOINT.with(|during| during.replace(Some(Box::new(move || {
+        std::thread::spawn(move || { let _ = hidden.send(store.checkpoint_or_passive(CheckpointMode::Truncate)); });
+        answered.recv_timeout(std::time::Duration::from_secs(30)).expect("hide waited for the stage").unwrap();
+    }))));
+    job.lww_stage_binding_units(&header, &inspection, &[change(&["root","language"], json!("remote"))], 7.into()).unwrap();
+    assert!(DURING_STAGE_CHECKPOINT.with(|during| during.take()).is_none());
+}
+
 #[test]
 fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();

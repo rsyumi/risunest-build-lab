@@ -46,7 +46,7 @@ fn root(database: &Value) -> Value {
     Value::Object(root.clone())
 }
 
-pub(super) fn open_fixture() -> (tempfile::TempDir, PersistentStore, Value) {
+fn open_fixture() -> (tempfile::TempDir, PersistentStore, Value) {
     let directory = tempfile::tempdir().expect("create temporary directory");
     let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
     let database = fixture();
