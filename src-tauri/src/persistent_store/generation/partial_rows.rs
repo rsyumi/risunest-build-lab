@@ -221,9 +221,6 @@ pub(crate) mod test_rows {
         }
     }
 
-    /// What the history limits count of messages that have their IDs.
-    pub(crate) fn read_bytes(messages: &[Value]) -> usize { messages.iter().map(|row| row_size(row, true).unwrap()).sum() }
-
     /// The messages from `offset` on as a send holds them.
     pub(crate) fn as_read(messages: &[Value], offset: usize) -> Vec<Value> {
         messages.iter().enumerate().skip(offset).map(|(index, row)| {

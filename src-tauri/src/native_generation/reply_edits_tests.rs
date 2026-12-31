@@ -95,10 +95,10 @@ async fn ready(harness: &mut Harness, server: &loopback::Server) -> ReadyOllama 
     ready
 }
 
-// The stored conversation after a restart, in the form the TypeScript recording keeps.
+// The conversation another connection reads, in the form the TypeScript recording keeps.
 fn stored(harness: &Harness, case: &Value) -> Value {
-    let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    let mut chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let other = harness.store.open_native_job_store().unwrap();
+    let mut chat = other.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     take_unread(&mut chat["message"], &case["messages"]);
     let former = case["conversation"]["rerollRecovery"]["original"].as_array();
     let known: Vec<_> = case["messages"].as_array().into_iter().chain(former).flatten().map(|row| row["chatId"].clone()).collect();
@@ -119,11 +119,11 @@ fn stored(harness: &Harness, case: &Value) -> Value {
     }).collect();
     let mut state = json!({"messages":messages,"note":chat.get("note"),"scriptstate":chat.get("scriptstate").cloned().unwrap_or(json!({}))});
     if case["records"] == true {
-        let character = reopened.read_character("character", None).unwrap().unwrap().value;
+        let character = other.read_character("character", None).unwrap().unwrap().value;
         let texts = ["name", "desc", "firstMessage", "replaceGlobalNote", "backgroundHTML", "globalLore"].into_iter()
             .filter_map(|field| Some((field.to_owned(), character.get(field)?.clone()))).collect::<serde_json::Map<_, _>>();
         state["records"] = json!({"localLore":chat.get("localLore"),"character":texts,
-            "persona":reopened.read_root(None).unwrap().value["personas"][0]["personaPrompt"]});
+            "persona":other.read_root(None).unwrap().value["personas"][0]["personaPrompt"]});
     }
     state
 }

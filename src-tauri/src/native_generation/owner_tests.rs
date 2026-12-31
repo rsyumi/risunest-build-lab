@@ -3515,23 +3515,35 @@ fn a_deferred_schema_releases_the_preparation_reader_only_when_it_needs_its_own_
 
 #[test]
 fn a_send_releases_its_history_before_it_waits_for_the_reply() {
-    use super::owner_response::Response;
+    use super::{ollama_decode::Cancellation, owner_response::{Previewed, Response}};
+    use risunest_ir::{Text, Value as Ir};
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let mut harness = output_harness("http://127.0.0.1:9", &json!({
-        "messages":[{"role":"char","data":"First.","chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
-        "character":{"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
-            {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
-    }));
-    harness.page_history();
-    let store = &mut harness.store;
-    let ticket = crate::native_generation::service::reserve_ollama(store, &harness.intent).unwrap();
-    let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
-        else { panic!("not started") };
-    store.generation_ensure_history_ids(&owner).unwrap();
-    let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-    assert_eq!(store.active_revision_readers(), 1);
-    let _response = Response::new(pinned, "synthetic-reply".into());
-    assert_eq!(store.active_revision_readers(), 0, "the network wait must not pin the database");
+    for (scripts, shown) in [(json!([]), "Reply."),
+        (json!([{"type":"editoutput","in":"Reply","out":"{{previous_chat_log::0}} Reply"}]), "First. Reply.")] {
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({
+            "messages":[{"role":"char","data":"First.","chatId":"first"}, {"role":"user","data":"Last.","chatId":"last"}],
+            "character":{"customscript":scripts,"triggerscript":[{"comment":"read","type":"start","conditions":[],"effect":[
+                {"type":"triggerlua","code":"function onStart(id) getChatData(id, 0) end"}]}]},
+        }));
+        harness.page_history();
+        let store = &mut harness.store;
+        let ticket = crate::native_generation::service::reserve_ollama(store, &harness.intent).unwrap();
+        let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap()
+            else { panic!("not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let pinned = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert_eq!(store.active_revision_readers(), 1);
+        let response = Arc::new(Response::new(pinned, "synthetic-reply".into()));
+        assert_eq!(store.active_revision_readers(), 0, "the network wait must not pin the database");
+        // The preview of a stream lives as long as its network does.
+        let current = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        let (cancel, limits) = (Cancellation::new(), OwnerLimits::production().response);
+        let Ok(Previewed::Ready(mut preview)) = response.preview(current, 0, limits, &cancel, None, false)
+            else { panic!("the preview must be ready") };
+        assert_eq!(store.active_revision_readers(), 0, "the stream must not pin the database");
+        let received = Ir::Text(Text::from_str("Reply.", &Budget::new(limits, cancel.flag()).unwrap()).unwrap());
+        assert_eq!(preview.process(&received, 4096, None, None).unwrap_or_else(|_| panic!("{shown}")).0, shown);
+    }
 }
 
 #[test]
@@ -5899,8 +5911,8 @@ async fn lost_memory_effect_reply_resolves_once_and_sends_nothing() {
 }
 
 // Holds device admission on another connection, as a renderer command's commit does, until `release` fires.
-fn hold_admission(directory: &std::path::Path) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    let renderer = PersistentStore::open(directory).unwrap();
+fn hold_admission(store: &PersistentStore) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let renderer = store.open_native_job_store().unwrap();
     let (held, holding) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let holder = std::thread::spawn(move || renderer.holding_admission(|| { held.send(()).unwrap(); let _ = released.recv(); }).unwrap());
@@ -5935,7 +5947,7 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
             if legacy_memory { faults.insert(1, None); }
             harness.faults(faults);
         }
-        let (release, holder) = hold_admission(harness.directory.path());
+        let (release, holder) = hold_admission(&harness.store);
         let task = harness.execute_with(ready, limits);
         let reached = if bounded {
             Some(tokio::time::timeout(std::time::Duration::from_secs(60), reached).await)
@@ -6090,15 +6102,15 @@ async fn no_receive_starts_between_the_look_of_a_send_and_its_commit() {
     finish_receive(&harness.store, &receive);
 }
 
-fn database(directory: &std::path::Path, holder: &str) -> std::path::PathBuf {
-    if holder == "library" { return directory.join("persistent").join(crate::persistent_store::DATABASE_FILE); }
-    PersistentStore::open(directory).unwrap().device_store().unwrap().connection().path().unwrap().into()
+fn database(store: &PersistentStore, holder: &str) -> std::path::PathBuf {
+    if holder == "library" { return store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE); }
+    store.device_store().unwrap().connection().path().unwrap().into()
 }
 
 // Another connection writes to one of the two databases, or commits, until `release` fires.
-fn hold_store(directory: &std::path::Path, holder: &str) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
-    if holder == "admission" { return hold_admission(directory); }
-    let writer = rusqlite::Connection::open(database(directory, holder)).unwrap();
+fn hold_store(store: &PersistentStore, holder: &str) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    if holder == "admission" { return hold_admission(store); }
+    let writer = rusqlite::Connection::open(database(store, holder)).unwrap();
     let (held, holding) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
@@ -6126,7 +6138,7 @@ async fn a_send_waits_for_another_writer_of_the_store_and_names_one_that_stays()
             store.set_admission_wait(admission_wait(std::time::Duration::from_millis(20)));
             store.device_store().unwrap().connection().busy_timeout(std::time::Duration::from_millis(20)).unwrap();
         }
-        let (release, held) = hold_store(harness.directory.path(), holder);
+        let (release, held) = hold_store(&harness.store, holder);
         let waiting = after_segment(&harness, if case == "outlives" { 0 } else { 3 });
         let Some(ready) = ready else {
             let preparing = harness.preparing(&ticket);
@@ -6181,7 +6193,7 @@ async fn a_send_waits_for_another_writer_of_the_store_and_names_one_that_stays()
 async fn a_step_keeps_its_turn_behind_a_writer_that_ends_soon() {
     for holder in ["device", "library", "admission"] {
         let harness = setup("http://127.0.0.1:9", json!({}), None);
-        let (release, held) = hold_store(harness.directory.path(), holder);
+        let (release, held) = hold_store(&harness.store, holder);
         let gave_up_its_turn = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let again = gave_up_its_turn.clone();
         harness.faults(vec![Some(Fault::Before(Box::new(move |_: &mut PersistentStore| {
@@ -6225,7 +6237,7 @@ async fn the_text_of_a_stream_that_ends_beside_another_writer_is_stored_once_the
         server.seen().await;
         let scope = owner::scope(&harness.store).unwrap();
         assert_eq!(&*live_text(&owner::stream_output(&scope, &ticket).unwrap()).await, "Paid reply.", "{name}");
-        let (free, held) = hold_store(harness.directory.path(), holder);
+        let (free, held) = hold_store(&harness.store, holder);
         match case {
             "stop" => assert_eq!(owner::signal(&scope, &ticket, CancelReason::User), owner::Presence::Live, "{name}"),
             // The device store takes the Stop only once it is free and no other commit runs.
@@ -6252,7 +6264,7 @@ async fn a_commit_of_a_send_waits_for_a_page_that_is_staged_after_its_look() {
     let since = now_millis();
     let ticket = harness.reserve();
     let staged = Arc::new(AtomicUsize::new(0));
-    let device = database(harness.directory.path(), "device");
+    let device = database(&harness.store, "device");
     let faults = || (0..32).map(|_| {
         let (staged, device) = (staged.clone(), device.clone());
         Some(Fault::Before(Box::new(move |_: &mut PersistentStore| {
@@ -9117,7 +9129,7 @@ async fn async_preparing_hard_denial_linearizes_at_real_effect_and_promotion_adm
         assert_eq!(evidence.is_some(), cut != "after", "an open commit has no evidence yet: {cut}");
         let receipts = stored_effect_receipts(&harness);
         let journal_receipts = journal_effect_receipts(&harness.store, &ticket);
-        let held = matches!(cut, "before" | "drop").then(|| hold_admission(harness.directory.path()));
+        let held = matches!(cut, "before" | "drop").then(|| hold_admission(&harness.store));
         if cut == "drop" {
             let task = task.take().unwrap(); task.abort(); assert!(task.await.unwrap_err().is_cancelled());
         } else {
@@ -9324,7 +9336,7 @@ async fn async_preparing_commits_wait_within_their_bound_for_device_admission_a_
         harness.faults(vec![None, Some(Fault::Before(Box::new(move |_| {
             lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_commit| { entered.send(()).ok(); })));
         })))]);
-        let (release, holder) = hold_admission(harness.directory.path());
+        let (release, holder) = hold_admission(&harness.store);
         let started = std::time::Instant::now();
         let task = harness.preparing(&ticket);
         tokio::time::timeout(std::time::Duration::from_secs(60), reached).await.expect("the commit did not reach admission").unwrap();

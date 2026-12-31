@@ -633,6 +633,15 @@ impl Response {
             let floor = evaluation.input.history.as_ref().map_or_else(|| snapshot.history.offset(), |history| history.floor());
             Some((row.map(|row| floor + row), source))
         } else { None };
+        // The rest of the stream arrives without a database reader open. Only scripts still read messages, from a copy.
+        if seed.is_some() || !scripts.is_empty() {
+            match snapshot.history.detach(&budget) {
+                Ok(()) => {}
+                Err(StageError::Cancelled) => return Err(Refusal::Cancelled),
+                // The last pass runs the scripts on the whole reply with messages of its own.
+                Err(_) => return Ok(Previewed::Withheld(prefix)),
+            }
+        } else if let Some(source) = &snapshot.history.lua_history { source.release(); }
         let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
         let listener = if let Some(seed) = seed {
             scripts.enable_lua_output();

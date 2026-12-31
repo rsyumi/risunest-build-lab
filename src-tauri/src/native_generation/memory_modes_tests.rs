@@ -510,7 +510,7 @@ async fn a_kept_summary_is_stored_once_after_a_receive_another_writer_a_lost_dri
             }
             "writer" => {
                 for store in [&run.harness.store, &*run.harness.access.store.lock().unwrap()] { store.set_writer_wait(Duration::from_millis(20)); }
-                let (free, held) = hold_store(run.harness.directory.path(), "library");
+                let (free, held) = hold_store(&run.harness.store, "library");
                 run.cancel();
                 run.ended().await.unwrap_err();
                 assert!(service::resolve_owner(&mut run.harness.store, &ticket).unwrap_err().is_busy());
@@ -575,6 +575,8 @@ async fn concurrent(limit: u32, failed: Option<usize>, stage: Option<owner::Stag
     });
     let server = serve((0..5).map(|_| Reply::Route(route.clone())).collect()).await;
     let mut harness = setup_database(database(&base, &entry, &server.origin));
+    // `stage` takes the place of the store, which keeps the requests of a chat with unread fields itself.
+    if stage.is_some() { harness.hold_history(); }
     harness.host.stage_summaries = stage;
     let updates = hypa_progress(&mut harness);
     let ticket = harness.reserve();

@@ -238,6 +238,10 @@ impl ResponseScripts {
         self.0.needs_repeat_back(chat_index, budget)
     }
 
+    pub(super) fn is_empty(&mut self) -> bool {
+        self.0.config_mut().expect("response script runner has not started").scripts.is_empty()
+    }
+
     pub(super) fn enable_lua_output(&mut self) {
         self.0.config_mut().expect("response script runner has not started").lua_listeners = true;
     }

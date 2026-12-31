@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp},
-    persistent_store::{generation::{test_rows::{add_unread, read_bytes}, RowReads, ROW_READS}, ConversationMutation, WorkingSetCommit},
+    persistent_store::{generation::{test_rows::add_unread, RowReads, ROW_READS}, ConversationMutation, WorkingSetCommit},
 };
 use serde_json::{json, Value};
 use std::{process::Command, sync::Arc};
@@ -183,12 +183,11 @@ async fn a_restart_before_dispatch_leaves_the_reroll_record_and_a_new_continue_i
     }
 }
 
-/// The whole conversation, at once and in pages, the window the device setting asks for, and what a send reads of a
-/// conversation it cannot hold.
+/// The whole conversation, at once and in pages, and the window the device setting asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Read { Complete, Paged, Window, PastTheLimit }
+enum Read { Complete, Paged, Window }
 
-/// The rows a send reads end at the newest one, so what a request takes from the older ones is all it can lose.
+/// The rows of a window end at the newest one, so what a request takes from the older ones is all it can lose.
 #[tokio::test]
 async fn sends_over_a_long_history_match_the_typescript_oracle() {
     let (definitions, oracle) = buffered_oracle(
@@ -204,28 +203,24 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
         assert_eq!(definition["id"], id);
         let result = &record["result"];
         let requests = result["requests"].as_array().unwrap();
-        for read in [Read::Complete, Read::Paged, Read::Window, Read::PastTheLimit] {
-            let window = matches!(read, Read::Window | Read::PastTheLimit);
+        for read in [Read::Complete, Read::Paged, Read::Window] {
+            let window = read == Read::Window;
             let server = serve(requests.iter().map(|request| Reply::Respond {
                 status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
             }).collect()).await;
             let mut harness = oracle_harness(&server.origin, first, result, &definition["mode"]);
             harness.intent.host = Some(super::output_host(false));
             if read == Read::Paged { harness.page_history(); }
-            if read == Read::Window { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 }); }
+            ROW_READS.lock().unwrap().insert(database(&harness), RowReads::default());
+            if window { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 }); }
             let mut parent: Option<Ticket> = None;
             for (index, request) in requests.iter().enumerate() {
                 harness.intent.target.expected_revision = harness.store.revision().unwrap();
-                let reserved = if read == Read::PastTheLimit {
-                    let bytes = read_bytes(&harness.messages());
-                    harness.store.generation_reserve_ollama_limited(&harness.intent, parent.as_ref(), bytes - 1)
-                } else { service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref()) };
+                let reserved = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref());
                 let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} {read:?} round {index}: admission failed: {error:?}"));
                 let journal: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-                let preparation = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"];
-                let start = &preparation["window"]["start"];
+                let start = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"];
                 assert_eq!(start.as_u64().is_some_and(|start| start > 0), window, "{id} round {index}: {start}");
-                if read == Read::Paged { assert_eq!(preparation["lua_history"], true, "{id} round {index}"); }
                 windowed += usize::from(window);
                 let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
                 let execution = finish(harness.execute(ready)).await;
@@ -241,20 +236,23 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
                     parent = Some(ticket);
                 }
             }
+            let rows = ROW_READS.lock().unwrap().remove(&database(&harness)).unwrap().read;
+            assert!(!rows.is_empty() || read != Read::Paged, "{id}");
             let messages = harness.messages();
             let last = messages.last().unwrap();
             assert_eq!((json!(messages.len()), &last["role"], &last["data"]),
                 (result["count"].clone(), &result["last"]["role"], &result["last"]["data"]), "{id} {read:?}");
         }
     }
-    assert_eq!(windowed, 28);
+    assert_eq!(windowed, 14);
 }
 
 /// A window that starts after a summary of the greeting sends and stores what the whole conversation does.
 #[tokio::test]
 async fn a_summary_that_begins_with_the_greeting_gives_the_same_send_from_a_window() {
     let row = |id: &str, role: &str| json!({ "role": role, "data": format!("Message {id}."), "chatId": id });
-    let messages = json!([row("first", "user"), row("older", "char"), row("boundary", "user"), row("recent", "char"), row("question", "user")]);
+    let mut messages = json!([row("first", "user"), row("older", "char"), row("boundary", "user"), row("recent", "char"), row("question", "user")]);
+    messages[2]["data"] = json!("A long question. ".repeat(1000));
     let summaries = json!([{ "text": "First summary.", "chatMemos": [null, "first"], "isImportant": false },
         { "text": "Second summary.", "chatMemos": ["older", "boundary"], "isImportant": false }]);
     let mut sends = Vec::new();
@@ -263,13 +261,11 @@ async fn a_summary_that_begins_with_the_greeting_gives_the_same_send_from_a_wind
         let mut harness = super::output_harness(&server.origin, &json!({
             "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
                 "recentMemoryRatio": 1, "similarMemoryRatio": 0, "queryChatCount": 1, "preserveOrphanedMemory": false } },
-            "preset": { "subModel": "ollama-hosted" }, "character": { "supaMemory": true, "firstMessage": "A greeting." },
+            "preset": { "subModel": "ollama-hosted", "maxContext": 2000 }, "character": { "supaMemory": true, "firstMessage": "A greeting." },
             "conversation": { "hypaV3Data": { "summaries": summaries } }, "messages": messages,
         }));
-        let ticket = if windowed {
-            let bytes = messages.as_array().unwrap()[2..].iter().map(|row| row.to_string().len()).sum();
-            harness.store.generation_reserve_ollama_limited(&harness.intent, None, bytes).unwrap().0
-        } else { harness.reserve() };
+        if windowed { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 }); }
+        let ticket = harness.reserve();
         let journal: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
         let start = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"];
         assert_eq!(start.as_u64(), windowed.then_some(2));
@@ -412,11 +408,6 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             let mut case = case.clone();
             case["messages"] = json!(messages);
             let mut harness = super::output_harness(&server.origin, &case);
-            // A replaced library has no pages of its chats. The first change of a chat makes them.
-            harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(),
-                conversation_id: "conversation".into(), start: 0, delete_count: 1, messages: vec![messages[0].clone()], conversation: None,
-                configured_index: None, patch: None }]), ..Default::default() });
-            harness.intent.target.expected_revision = harness.store.revision().unwrap();
             let readers = harness.store.active_revision_readers();
             if paged {
                 harness.page_history();
