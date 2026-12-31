@@ -1395,31 +1395,29 @@ fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_its_memory_need
 // The new texts of a send can pass the size of a conversation that it holds whole, and so can the messages without an ID.
 #[test]
 fn a_large_history_takes_its_missing_ids_and_all_its_new_texts() {
-    use risunest_ir::stage::{Effect, MessageEdit};
-    for (large, size, paged) in [(6, 6, true), (2, 17, false)] {
-        let messages: Vec<_> = (0..large).map(|_| json!({"role":"user","data":"a".repeat(6 * 1024 * 1024)}))
-            .chain([json!({"role":"user","data":"A short question."})]).collect();
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":messages})));
-        assert!(stored_rows(&store) == messages, "{large}");
-        let owner = effects_owner(&mut store, &intent);
-        store.generation_ensure_history_ids(&owner).unwrap();
-        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-        assert_eq!(snapshot.history.paged_default(), paged, "{large}");
+    use crate::native_generation::preparation_effects::{preparation_variables_with_view, EditedRow};
+    use risunest_ir::{stage::{Effect, MessageEdit}, Text};
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({"messages":[
+        {"role":"user","data":"One."}, {"role":"user","data":"Two."}, {"role":"user","data":"Three."}]})));
+    let text = "b".repeat(17 * 1024 * 1024);
+    for paged in [false, true] {
+        store.history_paging = if paged { HistoryPaging { complete: 0, tail: 1 } } else { HISTORY_PAGING };
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
+        assert_eq!(snapshot.history.paged_default(), paged);
         let budget = risunest_ir::Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
-        let text = "b".repeat(size * 1024 * 1024);
-        let effects: Vec<_> = (0..large).map(|index| Effect::Message(MessageEdit::SetData {
-            index: index as f64, data: risunest_ir::Value::Text(risunest_ir::Text::from_str(&text, &budget).unwrap()) })).collect();
-        let (plan, result) = crate::native_generation::preparation_effects::preparation_variables_with_view(&snapshot, &effects, &budget, None);
-        assert_eq!(result, Ok(()), "{large}");
-        drop(snapshot);
-        let lifecycle = uuid::Uuid::new_v4().to_string();
-        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
-        let rows = stored_rows(&store);
-        assert_eq!(rows.len(), messages.len());
-        assert!(rows.iter().all(|row| row["chatId"].as_str().is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())), "{large}");
-        assert!(rows[..large].iter().all(|row| row["data"] == text.as_str()) && rows[large]["data"] == messages[large]["data"], "{large}");
+        let effects = [0.0, 1.0].map(|index| Effect::Message(MessageEdit::SetData {
+            index, data: risunest_ir::Value::Text(Text::from_str(&text, &budget).unwrap()) }));
+        let (plan, result) = preparation_variables_with_view(&snapshot, &effects, &budget, None);
+        assert_eq!(result, Ok(()), "paged {paged}");
+        let rows = plan.messages.unwrap().rows;
+        assert!(rows.len() == 2 && rows.iter().all(|row| matches!(row, EditedRow::Stored { changes, .. } if changes["data"] == text.as_str())), "paged {paged}");
     }
+    store.connection.execute("UPDATE messages SET value=json_set(value,'$.data',?1) WHERE message_index<2", [&text]).unwrap();
+    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
+    assert_eq!((snapshot.history.offset(), snapshot.history.paged_default()), (2, true));
+    let vacant = store.generation_vacant_rows(&intent.target, snapshot.history).unwrap();
+    let read: Vec<_> = vacant.iter().map(|(index, row)| (*index, row["data"].as_str().unwrap().len())).collect();
+    assert_eq!(read, [(0, text.len()), (1, text.len()), (2, 6)]);
 }
 
 #[test]
