@@ -886,6 +886,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
+        // The first text is read beside the takeover of what the preparation stored, and shows after it. A reply that
+        // does not stream is followed after the takeover, which places unsaved rows as if there were no reply yet.
+        if (status.streaming) runtime.followNativeGenerationStream(status, receiveStreamEmotions)
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
