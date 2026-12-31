@@ -76,7 +76,7 @@ export const ParseMarkdown: typeof engine.ParseMarkdown = (
 ) => renderDisplayMarkdown(displayEngine, data, charArg, mode, chatID, cbsConditions, renderContext)
 
 export const prepareNativeDisplaySource: typeof engine.prepareNativeDisplaySource = (projection, source, markup, signal) =>
-    prepareDisplaySource(projection, source, markup, signal, () => source)
+    prepareDisplaySource(projection, source, markup, signal)
 
 export const prepareNativeLiveDisplay: typeof engine.prepareNativeLiveDisplay = (projection, signal) =>
     prepareLiveDisplay(projection, prepareNativeDisplaySource, signal)

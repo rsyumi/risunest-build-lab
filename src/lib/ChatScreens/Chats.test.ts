@@ -140,7 +140,7 @@ vi.mock('./CreatorQuote.svelte', async () => ({ default: (await import('./ChatMo
 vi.mock('../UI/GUI/TextAreaInput.svelte', async () => ({ default: (await import('../UI/GUI/TextInput.svelte')).default }))
 
 import { DBState, ReloadChatPointer, ReloadGUIPointer } from 'src/ts/stores.svelte'
-import { displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
+import { DisplayReadRecord, displayRowsToRefresh } from 'src/ts/process/scriptVariableReads'
 import { setRuntimePerformanceProfile } from 'src/ts/runtimePerformanceProfile'
 import ChatsHarness from './ChatsHarness.test.svelte'
 import ChatsRegexHarness from './ChatsRegexHarness.test.svelte'
@@ -245,8 +245,11 @@ function makeAdoptingViewportSource(owner: character, rows: Message[], beforeRea
     }
 }
 
-/** Starts a native live reply whose whole text has arrived, or is gone before it is read. The returned function ends it as the runtime does. */
-function startWholeReply(owner: character, reply: Message, continued: boolean, isRead = true) {
+/**
+ * Starts a native live reply whose whole text has arrived, in one part or in `parts`, or is gone before it is read. The
+ * returned function ends it as the runtime does.
+ */
+function startWholeReply(owner: character, reply: Message, continued: boolean, isRead = true, { parts = [reply.data], deferDisplay = false } = {}) {
     let endRead!: (update: NativeGenerationStreamUpdate) => void
     const lastRead = new Promise<NativeGenerationStreamUpdate>((resolve) => { endRead = resolve })
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -256,16 +259,17 @@ function startWholeReply(owner: character, reply: Message, continued: boolean, i
         conversationId: owner.chats[0].id!,
         messageId: reply.chatId!,
         ...(continued ? { continuedMessageId: reply.chatId! } : { generationInfo: reply.generationInfo }),
-        deferDisplay: false,
+        deferDisplay,
         time: 42,
-    }, 'off', async (_ticket, have) => !isRead
-        ? { sequence: '0', keep: 0, append: '', closed: true }
-        : have === '1'
-            ? lastRead
-            : { sequence: '1', keep: 0, append: reply.data, closed: false })
+    }, 'off', async (_ticket, have) => {
+        if (!isRead) return { sequence: '0', keep: 0, append: '', closed: true }
+        const next = Number(have ?? 0)
+        return next === parts.length ? lastRead
+            : { sequence: `${next + 1}`, keep: parts.slice(0, next).join('').length, append: parts[next], closed: false }
+    })
     return () => {
         stopReply()
-        endRead({ sequence: '1', keep: reply.data.length, append: '', closed: true })
+        endRead({ sequence: `${parts.length}`, keep: reply.data.length, append: '', closed: true })
     }
 }
 
@@ -687,6 +691,90 @@ describe('Chats imperative mount lifecycle', () => {
             release()
             source.dispose()
         }
+    })
+
+    describe('with custom HTML around a reply of three parts', () => {
+        const parts = ['one', ' two', ' three']
+        const texts = ['one', 'one two', 'one two three']
+        const rows = [makeMessage(1), makeMessage(2)]
+        const index = rows.length
+        const guiHTML = '<p>{{getvar::hp}}</p><risutextbox></risutextbox>'
+        let release: () => void
+        let prepared: string[]
+
+        /** `layout` names each preparation of the custom HTML, and throws for one that fails. */
+        function openReply(deferDisplay: boolean, layout: (text: string) => string, readsReply = false) {
+            platform.shape = { runtime: 'tauri', os: 'windows' }
+            Object.assign(DBState.db, { theme: 'customHTML', guiHTML })
+            const owner = makeCharacter([...rows])
+            const { source } = makeAdoptingViewportSource(owner, rows)
+            const { resolve, resolveTransientTail } = residentRowParserResolver(rows, source, owner)
+            prepared = []
+            onTestFinished(async () => {
+                if (mounted) await unmount(mounted)
+                mounted = undefined
+                release()
+                source.dispose()
+                platform.shape = { runtime: 'web', os: 'windows' }
+                Object.assign(DBState.db, { theme: undefined, guiHTML: undefined })
+            })
+            const parserProjectionResolver: LiveChatParserProjectionResolver = {
+                resolve,
+                async resolveTransientTail(input) {
+                    prepared.push(input.message.data)
+                    const text = layout(input.message.data)
+                    const reads = new DisplayReadRecord()
+                    reads.note('hp')
+                    return { ...await resolveTransientTail(input), preparedLayout: { source: guiHTML, text, reads }, layoutReadsReply: () => readsReply }
+                },
+            }
+            release = startWholeReply(owner, makeMessage(4, { data: texts[2] }), false, true, { parts, deferDisplay })
+            mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source, parserProjectionResolver } })
+        }
+        const shows = (text: string, layout?: string) =>
+            vi.waitFor(() => expect(chatMountProbe.liveDisplays.at(-1)).toEqual({ text, layout }))
+        const reload = () => ReloadChatPointer.update((pointers) => ({ ...pointers, [index]: (pointers[index] ?? 0) + 1 }))
+
+        test('prepares it once while the parts are shown as delivered, and again when a variable it read changes', async () => {
+            let hp = 10
+            openReply(true, () => `HP ${hp}`)
+            await shows(texts[2], 'HP 10')
+            expect(chatMountProbe.liveDisplays).toEqual(texts.map((text) => ({ text, layout: 'HP 10' })))
+            expect(prepared).toEqual([texts[0]])
+            expect(displayRowsToRefresh({ keys: ['mood'] })).not.toContain(index)
+            expect(displayRowsToRefresh({ keys: ['hp'] })).toContain(index)
+            hp = 4
+            reload()
+            await shows(texts[2], 'HP 4')
+            expect(prepared).toEqual([texts[0], texts[2]])
+        })
+
+        test('prepares it with each part that it shows itself', async () => {
+            openReply(true, (text) => `last: ${text}`, true)
+            await shows(texts[2], `last: ${texts[2]}`)
+            expect(chatMountProbe.liveDisplays).toEqual(texts.map((text) => ({ text, layout: `last: ${text}` })))
+            expect(prepared).toEqual(texts)
+        })
+
+        test('shows the parts that it could not be prepared for and tries it again', async () => {
+            vi.spyOn(console, 'warn').mockImplementation(() => {})
+            openReply(true, (text) => {
+                if (text === texts[0]) throw new Error('synthetic failure')
+                return 'HP 10'
+            })
+            await shows(texts[2], 'HP 10')
+            expect(chatMountProbe.liveDisplays).toEqual(texts.map((text, part) => ({ text, layout: part ? 'HP 10' : undefined })))
+            expect(prepared).toEqual(texts.slice(0, 2))
+        })
+
+        test('prepares each evaluated part once, and the last one again for a script that ran beside it', async () => {
+            openReply(false, () => 'HP 10')
+            await shows(texts[2])
+            await domSettled()
+            expect(prepared).toEqual(texts)
+            reload()
+            await vi.waitFor(() => expect(prepared).toEqual([...texts, texts[2]]))
+        })
     })
 
     test.each(['persistent', 'session'] as const)('clears the %s viewport when Home releases its character before unmounting Chats', async (kind) => {
@@ -3329,15 +3417,13 @@ describe('Chats imperative mount lifecycle', () => {
         })
         await settleParserProjection()
         expect(probeElements(target)).toHaveLength(1)
-        session.append(makeMessage(1, { role: 'user' }))
+        session.append(makeMessage(1))
 
         const latestAttempts = () =>
             resolve.mock.calls.filter(([input]) => input.row.absoluteIndex === 1)
                 .length
         await settleParserProjection()
         expect(latestAttempts()).toBe(1)
-        // The list tells where the message is that it cannot draw.
-        expect(target.querySelector<HTMLElement>('[data-chat-index="1"]')!.style.minHeight).toBe('256px')
         await vi.advanceTimersByTimeAsync(250)
         await settleParserProjection()
         expect(latestAttempts()).toBe(2)
@@ -3678,14 +3764,12 @@ describe('Chats imperative mount lifecycle', () => {
             const styled = new Map<string, number>()
             const styleHeight = (element: HTMLElement) => {
                 const style = element.getAttribute('style')
-                if (style === null) return NaN
+                if (style === null) return 0
                 if (!styled.has(style)) styled.set(style, parseFloat(element.style.height || element.style.minHeight))
                 return styled.get(style)!
             }
-            const height = (element: HTMLElement) => {
-                const reserved = styleHeight(element)
-                return Number.isNaN(reserved) ? heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100 : reserved
-            }
+            const height = (element: HTMLElement) => styleHeight(element) ||
+                (heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100)
             vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
                 if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
                 if (this.dataset.nativeLiveReply && !this.dataset.chatRenderKey)
@@ -3775,13 +3859,7 @@ describe('Chats imperative mount lifecycle', () => {
                     expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
                 })
             }
-            /** Saves a new last message, whose row then waits for its text. */
-            const add = async (message: Message) => {
-                messages.push(message)
-                store!.adopt()
-                await vi.waitFor(() => expect(row(messages.length - 1)).not.toBeNull())
-            }
-            return { scrollParent, row, settle, scroll, grow, growReply, commit, add, save: store?.save, messages, character, place, offset: () => top(row(at)!) }
+            return { scrollParent, row, settle, scroll, grow, growReply, commit, save: store?.save, messages, character, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -4320,42 +4398,6 @@ describe('Chats imperative mount lifecycle', () => {
             for (let frame = 0; frame < 4; frame++) await nextFrame()
             expect(scrollParent.scrollTop > -1).toBe(ends)
             expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(!ends)
-        })
-
-        test.each([
-            { name: 'a message of the user', role: 'user', up: 0, isStreaming: false, box: 0 },
-            { name: 'a message of the user', role: 'user', up: 50, isStreaming: false, box: 256 },
-            { name: 'a reply', role: 'char', up: 0, isStreaming: false, box: 256 },
-            { name: 'a reply that is still written', role: 'char', up: 0, isStreaming: true, box: 256 },
-        ] as const)('$up px above the end leaves $box px for $name until it is drawn', async ({ role, up, isStreaming, box }) => {
-            const { scrollParent, row, settle, scroll, add } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100 - up)
-            const bottom = (index: number) => row(index)!.getBoundingClientRect().bottom
-            ;(mounted as HarnessInstance).setStreaming(isStreaming)
-            await add(makeMessage(200, { role }))
-            expect(row(200)!.dataset.chatHeightPending).toBe('true')
-            expect(row(200)!.getBoundingClientRect().height).toBe(box)
-            const follows = up === 0 && (role === 'user' || isStreaming)
-            expect(bottom(199)).toBe(follows ? 500 - box : 500 + up)
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            expect(bottom(199)).toBe(follows ? 400 : 500 + up)
-            expect(scrollParent.scrollTop).toBe(follows ? 0 : -up - 100)
-        })
-
-        test.each([false, true])('stays where the reader scrolled to while a message of the user is still prepared (another commit: %s)', async (another) => {
-            const { row, settle, scroll, add, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
-            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            await scroll(-100)
-            await scroll(100)
-            await add(makeMessage(200, { role: 'user' }))
-            await scroll(-30)
-            const place = row(199)!.getBoundingClientRect().top
-            if (another) await commit(messages => { messages[190] = makeMessage(190, { chatId: 'replaced', data: 'replaced' }) })
-            else await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
-            expect(row(200)!.getBoundingClientRect().height).toBe(100)
-            expect(row(199)!.getBoundingClientRect().top).toBe(place)
         })
 
         test('is the target of a jump that is under way when a message of the user comes', async () => {

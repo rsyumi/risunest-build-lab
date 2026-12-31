@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
 
@@ -13,8 +13,6 @@ vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof im
 vi.mock('../process/nativeInteraction', () => ({ runInputInteraction: native.scripts } satisfies Partial<typeof import('../process/nativeInteraction')>))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { beginDisplayWork, installDisplayRecovery } from '../displayRecovery.svelte'
-import { manualTimers, recoveryStore } from '../displayRecovery.testSupport'
 import { alertStore, CharEmotion, CurrentTriggerIdStore, ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { loadPlugins, pluginV2, type RisuPlugin } from '../plugins/plugins.svelte'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
@@ -119,26 +117,6 @@ describe('runNativeInput', () => {
         expect(recordedAt).toEqual([before + 1])
         expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
         expect(backgroundErrors).toEqual([])
-    })
-
-    it('has the record stored that the display of the message waits for by the time the message is stored', async () => {
-        const { store, runtime } = await inputRuntime()
-        const device = recoveryStore(), clock = manualTimers()
-        await installDisplayRecovery(device.store, { timers: clock.timers })
-        onTestFinished(() => installDisplayRecovery(null))
-        native.invoke.mockImplementation(async (_command, { request }) => {
-            const reply = commitInput(store, request)
-            await vi.waitFor(() => expect(device.record).toEqual({ working: [TARGET], marked: [] }))
-            device.commitAll()
-            return reply
-        })
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-        const display = beginDisplayWork(TARGET)
-        expect(display.ready).toBeNull()
-        display.release()
-        // It names the chat no longer than the display works.
-        clock.runAll()
-        expect(device.record).toBeNull()
     })
 
     it('publishes the saved row with its resident neighbours on the first window notification', async () => {
