@@ -1,5 +1,6 @@
 use super::*;
 use crate::persistent_store::generation::preparation_tests::stored;
+use crate::render_display_regex::{tests::scripts_host, DisplayScriptRow, DisplayScripts};
 use risunest_ir::rng::Tape;
 use risunest_render::{encode_style, StyleOutcome};
 use serde_json::{json, Value as Json};
@@ -79,17 +80,17 @@ fn style_payloads(encoded: &str) -> Vec<&str> {
     payloads
 }
 
-struct Passes { output: TextOutput, styles: Vec<StyleOutcome> }
+struct Passes { main: Text, styles: Vec<StyleOutcome> }
 
-// Without `messages` the context loads what it reads.
-fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, messages: Option<&[Value]>, return_css_error: bool,
+// The text as a display without rules makes it, then its style elements. Without `messages` the context loads what it reads.
+fn passes(scripts: &mut DisplayScripts<Tape>, text: &Text, row: &DisplayRow<'_>, messages: Option<&[Value]>, return_css_error: bool,
     budget: &Budget) -> Result<Passes, StageError> {
     let history = || messages.map(|messages| complete_history(messages, budget)).transpose();
-    let output = cbs.run(text, row, history()?, budget)?;
-    let encoded = string(&encode_style(&output.text, budget)?);
+    let main = scripts.run(row.index.map_or(DisplayScriptRow::Greeting, DisplayScriptRow::Stored), text, budget)?.text;
+    let encoded = string(&encode_style(&main, budget)?);
     let payloads = style_payloads(&encoded).into_iter().map(|payload| Text::from_str(payload, budget)).collect::<Result<Vec<_>, _>>()?;
-    let styles = cbs.styles(&payloads, row, return_css_error, history, budget)?;
-    Ok(Passes { output, styles })
+    let styles = scripts.cbs().styles(&payloads, row, return_css_error, history, budget)?;
+    Ok(Passes { main, styles })
 }
 
 // One bounded case against what TS recorded; each difference as a line.
@@ -104,8 +105,8 @@ fn replay(file: &Json, case: &Json, expected: &Json, on_demand: bool) -> Vec<Str
     };
     let host: DisplayHost = serde_json::from_value(expected["host"].clone()).unwrap();
     let random = case.get("random").and_then(Json::as_array).map_or_else(Vec::new, |values| values.iter().map(|value| value.as_f64().unwrap()).collect());
-    let mut cbs = match DisplayCbs::new(&records, &host, Tape::new(random), &budget) {
-        Ok(cbs) => cbs,
+    let mut scripts = match DisplayScripts::new(&records, &host, &scripts_host(case), Tape::new(random), &budget) {
+        Ok(scripts) => scripts,
         Err(error) => return vec![format!("context: {error:?}")],
     };
     let index = case["index"].as_i64().unwrap();
@@ -113,7 +114,6 @@ fn replay(file: &Json, case: &Json, expected: &Json, on_demand: bool) -> Vec<Str
         Ok(index) => DisplayRow { index: Some(index), role: database["characters"][0]["chats"][0]["message"][index]["role"].as_str(), first_message: false },
         Err(_) => DisplayRow { index: None, role: Some("char"), first_message: true },
     };
-    if let Some(history) = &records.history { cbs.set_history(history.clone(), row.index); }
     let mut found = Vec::new();
     let projection = match row.index {
         Some(_) => json!({"chatID": index, "projectedChatID": 0, "historyOffset": index}),
@@ -121,28 +121,19 @@ fn replay(file: &Json, case: &Json, expected: &Json, on_demand: bool) -> Vec<Str
     };
     if expected["projection"] != projection { found.push(format!("projection {} != {projection}", expected["projection"])); }
     let text = Text::from_str(case["text"].as_str().unwrap(), &budget).unwrap();
-    let result = passes(&mut cbs, &text, &row, (!on_demand).then_some(&records.messages[..]), database["returnCSSError"] == true, &budget);
-    if let Some(decline) = case.get("rustDecline").and_then(Json::as_str).filter(|name| !matches!(*name, "style-duplicate" | "model-info")) {
-        match result {
-            Err(StageError::Unsupported(name)) if name == decline => {}
-            Err(error) => found.push(format!("expected the decline {decline}, got {error:?}")),
-            Ok(_) => found.push(format!("expected the decline {decline}, got a result")),
-        }
-        return found;
-    }
-    let Passes { output, styles } = match result {
+    let result = passes(&mut scripts, &text, &row, (!on_demand).then_some(&records.messages[..]), database["returnCSSError"] == true, &budget);
+    let Passes { main, styles } = match result {
         Ok(passes) => passes,
         Err(error) => { found.push(format!("{error:?}")); return found; }
     };
-    if !output.effects.is_empty() { found.push(format!("effects {:?}", output.effects)); }
-    let main = string(&output.text);
+    let main = string(&main);
     if expected["main"].as_str() != Some(main.as_str()) { found.push(format!("main {main:?} != {}", expected["main"])); }
     let styles: Vec<String> = styles.iter().map(|outcome| match outcome {
         StyleOutcome::Style(css) => format!("<style>{}</style>", string(css)),
         StyleOutcome::Fallback(text) => escape_text(&string(text)),
     }).collect();
     if expected["styles"] != json!(styles) { found.push(format!("styles {styles:?} != {}", expected["styles"])); }
-    let draws = cbs.rng().consumed();
+    let draws = scripts.cbs().rng().consumed();
     if expected["draws"].as_u64() != u64::try_from(draws).ok() { found.push(format!("draws {draws} != {}", expected["draws"])); }
     found
 }
@@ -171,7 +162,7 @@ fn display_cbs_replays_the_typescript_display() {
             }
         }
         assert!(mismatches.is_empty(), "{} of {bounded} cases differ:\n{}", mismatches.len(), mismatches.join("\n"));
-        assert_eq!((bounded, complete), (85, 5));
+        assert_eq!((bounded, complete), (92, 5));
     });
 }
 

@@ -8,7 +8,6 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
-import type { TakeoverAsk } from '../storage/commitTakeover'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { isStoreBusy, onceStoreFree } from '../storage/storeBusy'
@@ -548,18 +547,16 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         return receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
             previous ? observeNativeGenerationStatus(previous) : undefined)))
     }
-    const readProof = async (ask: TakeoverAsk, live?: AbortSignal): Promise<NativeGenerationProof> => {
+    const proof = async (live?: AbortSignal) => {
         live?.throwIfAborted()
-        const read = (normalization?: Parameters<typeof nativeGenerationProof>[1]) =>
-            retryNativeGenerationRead(() => ask(takeover => nativeGenerationProof(ticket!, normalization, takeover)), live)
-        if (!original || !witness) return read()
+        if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
         const current = await store.acquireCurrentRevision()
-        try { return await read({ witness, original: leaseDto(original), current: leaseDto(current) }) }
-        finally { await releasePersistentRevisionLease(current) }
+        try {
+            return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
+                witness: witness!, original: leaseDto(original!), current: leaseDto(current),
+            }), live)
+        } finally { await releasePersistentRevisionLease(current) }
     }
-    /** Hands the ticket's commits so far to `use`, which adopts them or leaves them. */
-    const withProof = <T>(use: (checkpoint: NativeGenerationProof) => Promise<T>, live?: AbortSignal): Promise<T> =>
-        runtime.withNativeGenerationProof(ticket!, ask => readProof(ask, live), use)
     // Status, the next editoutput listener and IGP can all observe the same issued reply.
     let projected: { revision: number; done: Promise<void> } | undefined
     const adopt = (checkpoint: NativeGenerationProof, beforeNewerReply?: () => Promise<void>) => {
@@ -632,11 +629,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (primary || current.messageId !== messageId || current.output !== 'committed' || current.phase !== 'running') {
             throw new PersistentMutationFencedError()
         }
-        await withProof(async committed => {
-            hostSignal.throwIfAborted()
-            if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
-            await adopt(committed)
-        }, hostSignal)
+        const committed = await proof(hostSignal)
+        hostSignal.throwIfAborted()
+        if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
+        await adopt(committed)
         const { row, continuedIndex } = await readOutput(current)
         // Another writer took the row or changed its text. Native ends the send as stale at its next step.
         if (!row) return
@@ -672,14 +668,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const beforeNextChoice = async (text: string | undefined, live: AbortSignal, listenerCommitted: boolean) => {
         try {
             if (listenerCommitted || hookedChoices === 0) {
-                await withProof(async checkpoint => {
-                    signal?.throwIfAborted()
-                    live.throwIfAborted()
-                    if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
-                        throw new Error('Missing native generation checkpoint')
-                    }
-                    await adopt(checkpoint)
-                }, live)
+                const checkpoint = await proof(live)
+                signal?.throwIfAborted()
+                live.throwIfAborted()
+                if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
+                    throw new Error('Missing native generation checkpoint')
+                }
+                await adopt(checkpoint)
             }
             signal?.throwIfAborted()
             live.throwIfAborted()
@@ -891,22 +886,18 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
-        // The first text is read beside the takeover of what the preparation stored, and shows after it. A reply that
-        // does not stream is followed after the takeover, which places unsaved rows as if there were no reply yet.
-        if (status.streaming) runtime.followNativeGenerationStream(status, receiveStreamEmotions)
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
         }
         // Native closes the embedding port after preparation unless output scripts can still use it.
-        await withProof(async initialProof => {
-            // A fast tool round may have already committed a reply since the dispatch status.
-            const refreshStatus = async () => {
-                status = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
-            }
-            if (!terminal(status!) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
-            await adopt(initialProof, terminal(status!) ? undefined : refreshStatus)
-        })
+        const initialProof = await proof()
+        // A fast tool round may have already committed a reply since the dispatch status.
+        const refreshStatus = async () => {
+            status = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
+        }
+        if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
+        await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
         showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
@@ -932,14 +923,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     && status.output === 'committed' && status.checkpoint === '1' && status.committedRevision !== null
                     && (!projected || status.committedRevision > projected.revision)
                     && (status.cancelDecision === null || status.cancelDecision === 'user') && ownsOutput()) {
-                    const { messageId, committedRevision } = status
-                    await withProof(async saved => {
-                        // The owner may have settled or begun another write since the status read.
-                        if (saved.at === 'issued' && saved.outputMessageId === messageId
-                            && saved.revision >= committedRevision && ownsOutput()) {
-                            await adopt(saved)
-                        }
-                    })
+                    const saved = await proof()
+                    // The owner may have settled or begun another write since the status read.
+                    if (saved.at === 'issued' && saved.outputMessageId === status.messageId
+                        && saved.revision >= status.committedRevision && ownsOutput()) {
+                        await adopt(saved)
+                    }
                 }
                 speakStored(status)
                 showRedraws()

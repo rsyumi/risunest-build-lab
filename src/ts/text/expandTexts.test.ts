@@ -52,8 +52,8 @@ beforeEach(() => {
     loadDeviceSettings(createLocalDeviceMarkers(localStorage))
     setDatabaseLite({
         aiModel: 'gpt-5.5', username: 'Rin', personaPrompt: 'Prompt', mainPrompt: 'Main', globalChatVariables: { toggle_a: '1' },
-        personas: [{ id: 'other', name: 'Mika', personaPrompt: 'Other', icon: '' }], botPresets: [], enabledModules: [],
-        modules: [{ id: 'module', name: 'Module', description: '', namespace: 'space' }],
+        personas: [{ id: 'other', name: 'Mika', personaPrompt: 'Other', icon: '' }], botPresets: [], enabledModules: ['enabled'],
+        modules: [{ id: 'module', name: 'Module', description: '', namespace: 'space' }, { id: 'enabled', name: 'Enabled', description: '' }],
         characters: [{ type: 'character', chaId: 'character', name: 'Aria', desc: 'Description', firstMessage: 'Welcome', alternateGreetings: ['Other'], emotionImages: [], globalLore: [], chatPage: 0,
             chats: [{ id: 'conversation', name: 'Chat', note: '', fmIndex: -1, localLore: [], scriptstate: { $mood: 'calm' }, message: [
                 { role: 'user', data: 'first' }, { role: 'char', data: 'second' }, { role: 'user', data: 'third' },
@@ -99,6 +99,10 @@ describe('accurate counts', () => {
         ['a new variable', '{{getvar::fresh}}', () => { chat().scriptstate!.$fresh = 'x' }],
         ['a variable', '{{getvar::mood}}', () => { chat().scriptstate!.$mood = 'bright' }],
         ['a toggle', '{{getglobalvar::toggle_a}}', () => { DBState.db.globalChatVariables.toggle_a = '0' }],
+        ['a toggle of the chat', '{{getglobalvar::toggle_a}}', () => { chat().GLGlobalVariables = { toggle_a: '2' } }],
+        ['a toggle the preset defines', '{{getglobalvar::toggle_new}}', () => { DBState.db.customPromptTemplateToggle = 'new=New' }],
+        ['a toggle the character defines', '{{getglobalvar::toggle_new}}', () => { character().customModuleToggle = 'new=New' }],
+        ['a toggle an enabled module defines', '{{getglobalvar::toggle_new}}', () => { DBState.db.modules[1].customModuleToggle = 'new=New' }],
         ['the user name', '{{user}}', () => { DBState.db.username = 'Rena' }],
         ['the bound persona', '{{persona}}', () => { chat().bindedPersona = 'other' }],
         ['the persona prompt', '{{persona}}', () => { DBState.db.personaPrompt = 'Changed' }],

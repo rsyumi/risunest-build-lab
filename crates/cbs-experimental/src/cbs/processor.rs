@@ -58,6 +58,8 @@ pub struct Database {
     pub template_default_variables: Units,
     /// `db.globalChatVariables`.
     pub global_variables: HashMap<Units, Units>,
+    /// The `toggle_` variables that read `0` where `global_variables` and the chat hold none.
+    pub zero_toggles: Arc<HashSet<Units>>,
     /// `db.aiModel` and `db.subModel`; None is undefined.
     pub model: Option<Units>,
     pub sub_model: Option<Units>,
@@ -605,7 +607,8 @@ mod tests {
     fn snapshot() -> Snapshot {
         let chat = Chat { variables: pairs(&[("score", "7"), ("name", "equal")]), ..Chat::default() };
         let character = Character { default_variables: units("score=1"), chat, ..Character::default() };
-        let database = Database { character: Some(character), global_variables: pairs(&[("toggle_demo", "1")]), ..Database::default() };
+        let database = Database { character: Some(character), global_variables: pairs(&[("toggle_demo", "1")]),
+            zero_toggles: Arc::new(["toggle_demo", "toggle_unset"].map(units).into()), ..Database::default() };
         Snapshot { user: units("Synthetic"), source: Source::Database(Box::new(database)), ..Snapshot::default() }
     }
     // The input comes from its own budget so that `budget` bounds only the evaluation and its output.
@@ -625,6 +628,9 @@ mod tests {
         assert_eq!(process(&mut p, text, &context, &b).unwrap(), "Synthetic/4/7/null/on/b/a");
         assert_eq!((p.draws(), p.rng().consumed()), (2, 2));
         assert_eq!(process(&mut p, "{{random}}", &context, &b), Err(StageError::Limit("rng-tape".into())));
+        // A toggle without a value reads what its definition gives.
+        let text = "{{getglobalvar::toggle_demo}}/{{getglobalvar::toggle_unset}}/{{getglobalvar::toggle_text}}/{{calc::@toggle_unset+1}}";
+        assert_eq!(process(&mut p, text, &context, &b).unwrap(), "1/0/null/1");
     }
 
     #[test]

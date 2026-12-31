@@ -207,7 +207,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
         let authorityEpoch: number | undefined
         let result
         try {
-            result = await onceStoreFree(() => runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call, askNative) => {
+            result = await onceStoreFree(() => runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
                 if ((!phase || phase === 'trigger' || pending) && stopped(submit)) return { kind: 'cancelled', emotions: [] }
                 if (pending && (pending.request.libraryIdentity !== call.libraryIdentity || pending.request.bindingAuthority !== call.bindingAuthority)) {
                     return { kind: 'stale', reason: 'stale-authority' }
@@ -232,9 +232,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                     host: submit.host, ...(inputPhase && { phase: inputPhase }),
                 }
                 dispatched = { original: submit.text, phase, request }
-                const ask = () => askNative(takeover => invoke<NativeInputReply>(COMMAND, {
-                    request: pending ? { ...request, resolveOnly: true } : request, ...(takeover && { takeover }),
-                }))
+                const ask = () => invoke<NativeInputReply>(COMMAND, { request: pending ? { ...request, resolveOnly: true } : request })
                 try {
                     return await ask()
                 } catch (error) {

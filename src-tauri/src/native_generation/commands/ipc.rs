@@ -138,7 +138,6 @@ pub(crate) async fn native_generation_capture_witness(app: AppHandle, ticket: Ti
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, normalization: Option<NormalizationInput>,
-    takeover: Option<TakeoverRequest>) -> Result<WithTakeover<Proof>, StoreError> {
-    logged("native_generation_proof", Box::pin(proof_for_takeover(app, ticket, normalization, takeover)).await)
+pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, normalization: Option<NormalizationInput>) -> Result<Proof, StoreError> {
+    logged("native_generation_proof", Box::pin(proof(app, ticket, normalization)).await)
 }

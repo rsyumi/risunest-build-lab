@@ -1,7 +1,7 @@
 import type { LocalModel } from '../process/memory/localModels'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
-import { RevisionConflictError, type HeldRevision, type HeldRevisionRequest, type WorkingSetCommit } from './persistentDataStore'
+import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
 import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
@@ -373,8 +373,6 @@ export interface NativeGenerationProof {
     idDeltas: unknown[] | null
     mappingUnavailable: boolean
     failedWithOutput: boolean
-    /** The answer to the `takeover` of the read, on a lease that `askWithTakeover` opens. */
-    takeover?: HeldRevision
 }
 
 export const NATIVE_GENERATION_STATUS_WAIT_CAP_MS = 25_000
@@ -640,11 +638,10 @@ export async function nativeGenerationProof(
         original: NativeGenerationLease
         current: NativeGenerationLease
     },
-    takeover?: HeldRevisionRequest,
 ): Promise<NativeGenerationProof> {
     requireTauri()
     return invoke<NativeGenerationProof>('native_generation_proof', {
-        ticket, normalization: normalization ?? null, ...(takeover && { takeover }),
+        ticket, normalization: normalization ?? null,
     })
 }
 
@@ -741,7 +738,7 @@ export function createNativeGenerationPort(
             return next
         },
         stream: (ticket, have, waitMs, seenEmotions) => result(nativeGenerationStream(ticket, have, waitMs, seenEmotions)),
-        proof: (ticket, takeover) => result(nativeGenerationProof(ticket, undefined, takeover)),
+        proof: (ticket) => result(nativeGenerationProof(ticket)),
         finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
         async cancel(ticket, reason, options) {
             const status = await result(nativeGenerationCancel(ticket, reason, options))
