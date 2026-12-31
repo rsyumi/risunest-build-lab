@@ -35845,6 +35845,12 @@
       "sha256": "4b9ffa7202e86bcdcdb58c064dd46c32f6ee53bac02dbf742bf6bf6184d16985"
     },
     {
+      "path": "tests/native/app-run/baselineAndroid.mjs",
+      "mode": "100644",
+      "bytes": 7290,
+      "sha256": "8942e71a6dff3db10a927e8557ea3706bfd69d1603a5cfa3380a5142e98257f1"
+    },
+    {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
       "bytes": 34929,
