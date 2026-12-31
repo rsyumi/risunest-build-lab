@@ -5922,6 +5922,29 @@ async fn proof_at_issued_names_only_the_pre_dispatch_units() {
     let unmapped = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((unmapped.id_deltas, unmapped.mapping_unavailable), (None, true));
 
+    let metadata = json!({ "read": "conversationMetadata", "characterId": "character", "conversationId": "conversation" });
+    let take_over = |document: &str| {
+        let request = json!({ "lease": format!("snapshot-{}", uuid::Uuid::new_v4()), "document": document, "reads": [metadata] });
+        let (request, lease) = (serde_json::from_value(request.clone()).unwrap(), request["lease"].as_str().unwrap().to_owned());
+        let answer = commands::proof_for_takeover(harness.handle(), ticket.clone(), None, Some(request));
+        async move { (json!(answer.await.unwrap()), lease) }
+    };
+    let leased = |lease: &str| with_store(harness.state(), |store| Ok(store.has_revision_lease(lease))).unwrap();
+    harness.state().claim_renderer_document("page").unwrap();
+    let (answer, lease) = take_over("page").await;
+    assert_eq!((&answer["at"], &answer["affectedUnitKeys"]), (&json!("issued"), &json!(affected_keys())));
+    let takeover = &answer["takeover"];
+    assert_eq!((&takeover["lease"], &takeover["revision"]), (&json!(lease), &json!(harness.revision())));
+    let reads: Vec<_> = takeover["reads"].as_array().unwrap().iter().map(|read| read["read"].as_str().unwrap()).collect();
+    assert_eq!(reads, ["conversationMetadata", "rootSelection", "characterFields"]);
+    assert_eq!(takeover["reads"][0]["value"]["value"]["totalMessages"], 3);
+    assert!(leased(&lease));
+    // The page was replaced while its request ran. The proof still answers and leaves no lease.
+    harness.state().claim_renderer_document("next").unwrap();
+    let (answer, lease) = take_over("page").await;
+    assert_eq!((&answer["at"], answer.get("takeover")), (&json!("issued"), None));
+    assert!(!leased(&lease));
+
     server.release();
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
     let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();

@@ -19,6 +19,7 @@ use crate::native_script::lua_thread::{handler_error, RequestListenerNotice, Req
 use crate::persistent_store::{
     commands::{copy_document, hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, GenerationRequestPatch, OutputReceipt, RerollAction, RerollDisposition, TerminalDecision},
+    takeover::{TakeoverRequest, WithTakeover},
     PersistentStore, PersistentStoreState, StoreError, StoreResult,
 };
 use risunest_sync_wire::{stamp::DecimalU64, unit::UnitKey};

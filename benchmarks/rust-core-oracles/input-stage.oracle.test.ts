@@ -366,7 +366,6 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/pluginDatabaseAccess.ts',
             'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
             'src/ts/process/scriptConversationAccess.ts', 'public/lua/json.lua',
-            'src/ts/parser/cbsSyntax.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/toggleDefinitions.ts',
         ],
     })).toMatch(/written|matched/)
 }, 600_000)

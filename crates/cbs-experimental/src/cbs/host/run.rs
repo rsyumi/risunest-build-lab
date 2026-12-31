@@ -492,7 +492,7 @@ impl rcbs::Context for Run<'_> {
     fn get_global_var(&mut self, key: &JsStr) -> Option<&JsStr> {
         if self.failure.is_some() { return None; }
         if let Some(observe) = &self.host.variable_observer { observe(None); }
-        let text = js(self.host.global_var(&key.to_utf16())?);
+        let text = js(self.host.globals.get(&key.to_utf16())?);
         Some(self.answer(text))
     }
 

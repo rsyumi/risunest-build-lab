@@ -368,12 +368,12 @@ const UNSAVED_SETTINGS = [
     'username', 'personaPrompt', 'personas', 'selectedPersona', 'globalChatVariables', 'jailbreakToggle', 'language',
     'customModels', 'authorNotePresets', 'enabledModules', 'dynamicAssets', 'dynamicAssetsEditDisplay', 'loreBookDepth',
     'loreBookToken', 'mainPrompt', 'jailbreak', 'globalNote', 'maxContext', 'aiModel', 'subModel', 'promptTemplate',
-    'templateDefaultVariables', 'moduleIntergration', 'customPromptTemplateToggle', 'customFlags', 'enableCustomFlags', 'presetRegex',
+    'templateDefaultVariables', 'moduleIntergration', 'customFlags', 'enableCustomFlags', 'presetRegex',
 ] as const satisfies readonly (keyof Database)[]
 const UNSAVED_CHARACTER = [
     'type', 'chaId', 'name', 'nickname', 'personality', 'desc', 'scenario', 'exampleMessage', 'firstMessage',
     'alternateGreetings', 'firstMsgIndex', 'defaultVariables', 'emotionImages', 'additionalAssets', 'prebuiltAssetCommand',
-    'prebuiltAssetExclude', 'globalLore', 'loreSettings', 'modules', 'customscript', 'triggerscript', 'customModuleToggle',
+    'prebuiltAssetExclude', 'globalLore', 'loreSettings', 'modules', 'customscript', 'triggerscript',
 ] as const satisfies readonly (keyof character)[]
 
 /** A field the page has cleared goes as null, so that the stored value does not come back. */

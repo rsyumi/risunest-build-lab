@@ -166,22 +166,6 @@ c('modules-enabled', 1, '{{module_enabled::alpha}}|{{module_enabled::beta}}|{{mo
 c('modules-chat', 1, '{{module_enabled::alpha}}|{{module_enabled::beta}}', { conversation: { modules: ['module-b'] } })
 c('modules-none', 1, '{{module_enabled::alpha}}', { root: { enabledModules: [] } })
 c('modules-toggle-variable', 1, '{{getglobalvar::toggle_flavor}}|{{module_enabled::alpha}}')
-// A switch and a select that nobody set read `0`, wherever they are defined. A text field reads `null`.
-const toggles = 'flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nhead=Head=group\n=Line=divider\n=End=groupEnd'
-const readToggles = (...names) => names.map((name) => `{{getglobalvar::toggle_${name}}}`).join('|')
-c('toggle-unset-of-preset', 1, `${readToggles('flag', 'mode', 'name', 'area', 'head', 'absent')}|{{getglobalvar::flag}}`,
-    { preset: { customPromptTemplateToggle: toggles } })
-c('toggle-unset-of-module', 1, readToggles('flavor', 'depth', 'scent'), { root: { globalChatVariables: {}, modules: [
-    base.root.modules[0], { ...base.root.modules[1], customModuleToggle: 'depth=Depth=select=A,B' },
-    { id: 'module-c', name: 'Gamma', description: '', customModuleToggle: 'scent=Scent' }] }, conversation: { modules: ['module-b'] } })
-c('toggle-unset-of-character', 1, readToggles('own', 'kind', 'title'), { character: { customModuleToggle: 'own=Own\nkind=Kind=select=A,B\ntitle=Title=text' } })
-c('toggle-value-order', 1, readToggles('kept', 'empty', 'nulled', 'shared', 'blank'), {
-    preset: { customPromptTemplateToggle: 'kept=Kept\nempty=Empty\nnulled=Nulled\nshared=Shared\nblank=Blank' },
-    root: { globalChatVariables: { toggle_kept: '1', toggle_empty: '1', toggle_shared: '1', toggle_blank: '' } },
-    conversation: { GLGlobalVariables: { toggle_kept: '2', toggle_empty: '', toggle_nulled: 'null' } } })
-c('toggle-unset-conditions', 1, '{{#when::toggle::flag}}on{{:else}}off{{/when}}|{{#when::flag::tis::0}}zero{{:else}}other{{/when}}|'
-    + '{{#when::name::tis::null}}null{{:else}}other{{/when}}|{{#if {{getglobalvar::toggle_mode}}}}yes{{/if}}|{{? @toggle_mode+1}}|{{? @toggle_name+1}}',
-    { preset: { customPromptTemplateToggle: toggles } })
 c('lorebook', 1, '{{lorebook}}')
 
 // --- <risu-style> ---

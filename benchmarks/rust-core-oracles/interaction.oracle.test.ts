@@ -355,7 +355,7 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
             'src/ts/storage/messageFollowEdits.ts', 'src/ts/storage/activeConversationSession.ts', 'src/ts/alertQueue.ts', 'src/ts/alert.ts',
             'src/lib/ChatScreens/defaultChatInput.ts', 'src/ts/process/scripts.ts',
             'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
-            'public/lua/json.lua', 'src/ts/parser/cbsSyntax.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/toggleDefinitions.ts',
+            'public/lua/json.lua',
         ],
     })).toMatch(/written|matched/)
 }, 600_000)

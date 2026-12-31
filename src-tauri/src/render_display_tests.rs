@@ -433,14 +433,6 @@ fn calculator_global_reads_invalidate_the_render_on_variable_changes() {
         assert_eq!(output["text"], "42", "{response}");
         assert_eq!(output["untracked"], true, "calculator global dependency");
         sessions.cancel(session);
-        // Toggles without a value, defined by the preset, the character and a module in use.
-        let case = json!({"index":1, "text":"{{getglobalvar::toggle_a}}{{getglobalvar::toggle_b}}{{getglobalvar::toggle_c}}{{getglobalvar::toggle_d}}",
-            "root":{"enabledModules":["on"], "modules":[{"id":"on","name":"On","customModuleToggle":"c=C"}, {"id":"off","name":"Off","customModuleToggle":"d=D"}]},
-            "preset":{"customPromptTemplateToggle":"a=A"}, "character":{"customModuleToggle":"b=B"}});
-        let (_dir, mut store, _) = stored(&database(&cases(), &case));
-        let (session, response) = begin_stored_pass(&sessions, &case, json!({"prepared":[1]}), false, &mut store);
-        assert_eq!((&response["step"]["value"]["text"], &response["step"]["value"]["untracked"]), (&json!("000null"), &json!(true)), "{response}");
-        sessions.cancel(session);
     });
 }
 

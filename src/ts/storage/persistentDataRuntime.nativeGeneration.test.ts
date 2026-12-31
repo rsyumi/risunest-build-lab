@@ -245,7 +245,7 @@ async function nativeRuntime(options: {
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         getNativeGenerationPort: () => native.port,
-        startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
+        startNativeLiveReply: (status, read, onEmotions, ready) => startNativeLiveReply(status, 'off', read, onEmotions, ready),
         isNativeLiveReplyOnScreen,
         restoreGeneration: options.page ? (stop) => restoreGeneration(runtime.store, stop) : undefined,
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
@@ -3673,6 +3673,56 @@ describe('native generation guard in the save path', () => {
             expect(reply()).toBeUndefined()
             expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row']])
             expect(native.cancels).toEqual([])
+        })
+
+        it.each([
+            { sent: 'here', windowed: false }, { sent: 'here', windowed: true }, { sent: 'before a reload', windowed: false },
+        ] as const)('reads the text of a reply at once and shows it below the rows that its request left (sent $sent, windowed=$windowed)', async ({ sent, windowed }) => {
+            const here = sent === 'here'
+            const preparing: NativeGenerationRouteStatus = { ...routeStatus('running', 'none'), dispatch: 'none' }
+            const { runtime, native, store, backgroundErrors } = await nativeRuntime({ windowed, active: here ? [] : [preparing] })
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+            const reads: (string | undefined)[] = []
+            native.port.stream = (_ticket, have) => {
+                reads.push(have)
+                return have ? new Promise(() => {}) : Promise.resolve({ sequence: '1', keep: 0, append: 'Streamed', closed: false })
+            }
+            const takeOver = deferred<void>()
+            native.port.proof = async value => {
+                await takeOver.promise
+                return native.proofs.get(value.sequence)!
+            }
+            if (here) runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const unwatch = watchNativeLiveReplyTarget(TARGET.characterId, TARGET.conversationId)
+            const reply = () => getNativeLiveReply(TARGET.characterId, TARGET.conversationId)
+            const shown = await selectedRows(runtime)
+            const { revision } = await store.commit({ expectedRevision: (await store.readRoot()).revision,
+                conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [row('trigger-row')] }] })
+            native.proofs.set('1', proofAt(revision, 'issued'))
+            const running: NativeGenerationRouteStatus = { ...routeStatus('running', 'none', revision), dispatch: 'issued', streaming: true, messageId: NATIVE_ROW.chatId }
+            try {
+                const adopted = here ? native.port.proof(ticket()).then(proof => runtime.adoptNativeGenerationCommit(proof)) : undefined
+                if (here) runtime.followNativeGenerationStream(running)
+                else native.publish(running)
+                await vi.waitFor(() => expect(reads).toEqual([undefined]))
+                await new Promise(resolve => setTimeout(resolve, 20))
+                expect(await selectedRows(runtime)).toEqual(shown)
+                expect(reply()).toMatchObject({ sequence: '0', text: '' })
+
+                takeOver.resolve()
+                await adopted
+                await vi.waitFor(() => expect(reply()).toMatchObject({ sequence: '1', text: 'Streamed' }))
+                expect(await selectedRows(runtime)).toEqual([...shown, ['trigger-row', 'trigger-row row']])
+            } finally {
+                takeOver.resolve()
+                unwatch()
+                native.proofs.set('1', proofAt(revision, 'cancelled', []))
+                if (here) await runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))
+                else native.publish(routeStatus('cancelled', 'none', revision))
+                await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
+            }
+            expect(reply()).toBeUndefined()
+            expect(backgroundErrors).toEqual([])
         })
 
         it.each(['replacement', 'activation', 'external refresh'] as const)('drops the old preview on library %s with the same conversation IDs', async operation => {

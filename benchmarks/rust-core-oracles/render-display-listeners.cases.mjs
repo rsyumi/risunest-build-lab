@@ -85,8 +85,6 @@ c('variable-written-twice', 1, 'Hi.', lua(listen(`setChatVar(id, 'mood', 'one')\
 c('variable-unchanged', 1, 'Hi.', lua(listen(`setChatVar(id, 'mood', 'scripted mood')\nlocal changed = setChatVarChanged(id, 'count', '3')\nreturn value .. '|' .. tostring(changed) .. '|' .. tostring(setChatVarChanged(id, 'count', '4'))`)))
 c('variable-back-to-its-value', 1, 'Hi.', lua(listen(`setChatVar(id, 'mood', 'other')\nsetChatVar(id, 'mood', 'scripted mood')\nreturn value`)))
 c('variable-defaults', 1, 'Hi.', lua(listen(`return value .. '|' .. getChatVar(id, 'color') .. '|' .. getChatVar(id, 'tmpl') .. '|' .. getChatVar(id, 'none') .. '|' .. getGlobalVar(id, 'shared')`)))
-c('toggles-without-a-value', 1, 'Hi.', lua(listen(`return table.concat({ value, getGlobalVar(id, 'toggle_flag'), getGlobalVar(id, 'toggle_mode'), getGlobalVar(id, 'toggle_name'), getGlobalVar(id, 'toggle_own'), getGlobalVar(id, 'toggle_absent'), cbs('{{getglobalvar::toggle_flag}}') }, '|')`)),
-    { preset: { customPromptTemplateToggle: 'flag=Flag\nmode=Mode=select=Low,High\nname=Name=text' }, character: { customModuleToggle: 'own=Own' } })
 c('state-counts-rows', 1, 'Hi.', lua(listen(`local seen = getState(id, 'seen') or { rows = 0 }\nseen.rows = seen.rows + 1\nsetState(id, 'seen', seen)\nreturn value .. '|' .. seen.rows`)), { repeat: 2 })
 
 // Errors.
@@ -138,8 +136,6 @@ const historyCbs = '{{chat_index}}|{{lastmessageid}}|{{lastmessage}}|{{previousc
 c('regex-cbs-reads-rows', 3, 'Mark', { character: { customscript: [rule('Mark', historyCbs)] } })
 c('regex-cbs-reads-rows-of-a-long-chat', 300, 'Mark', { messages: long(600), character: { customscript: [rule('Mark', historyCbs)] } })
 c('regex-cbs-reads-a-far-row', 599, 'Mark', { messages: long(600), character: { customscript: [rule('Mark', '{{previous_chat_log::120}}')] } })
-c('regex-cbs-read-again-reads-a-far-row', 599, 'Mark', { messages: long(600), conversation: { scriptstate: { $far: '{{getvar::next}}', $next: '{{previous_chat_log::120}}' } },
-    character: { customscript: [rule('Mark', '{{getvar::far}}'), rule('Row', 'Line')] } })
 c('regex-cbs-counts-every-row', 599, 'Mark', { messages: long(400).map((row, index) => index === 0 ? { ...row, data: 'First 77.' } : row).concat(long(200)),
     character: { customscript: [rule('Mark', '{{arraylength::{{history}}}}')] } })
 c('regex-cbs-search-past-the-window', 598, 'Mark', { messages: long(600).map((row, index) => index > 2 && index < 598 ? { ...row, role: 'user' } : row),

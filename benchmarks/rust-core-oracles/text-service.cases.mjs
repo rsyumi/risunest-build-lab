@@ -114,15 +114,6 @@ scripts('script-sources', 'c p m', [script('c', '1')], { preset: { regex: [scrip
 scripts('script-conditions', '{{role}}', [script('x', '{{isfirstmsg}}|{{role}}|{{chatindex}}')], { text: 'x', index: 2, conditions: { chatRole: 'char', firstmsg: false } })
 scripts('script-history', 'x', [script('x', '{{lastmessage}}|{{previouscharchat}}|{{lastusermessage}}')], { index: 4 })
 
-// CBS that a result holds is read again, up to five times, before the next rule.
-const nested = { conversation: { scriptstate: { $mood: 'scripted mood', $inner: '{{getvar::mood}}', $outer: '{{getvar::inner}}', $loop: 'x{{getvar::loop}}' } } }
-scripts('script-again', '{{getvar::outer}} a b', [script('a', '{{getvar::outer}}'), script('scripted', 'matched'), script('b', '@@move_top {{getvar::outer}}')], nested)
-scripts('script-again-limit', '{{getvar::loop}} a', [script('absent', 'A'), script('a', 'a')], nested)
-scripts('script-again-limit-changed', '{{getvar::loop}} a', [script('a', 'A')], nested)
-scripts('script-again-inject', '{{getvar::loop}} a', [script('a', '@@inject')], { ...nested, index: 3 })
-scripts('script-toggles', 'a', [script('a', '{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_name}}|{{#when::toggle::flag}}on{{:else}}off{{/when}}')],
-    { preset: { customPromptTemplateToggle: 'flag=Flag\nname=Name=text' } })
-
 // --- the editdisplay pass of a text without a message ---
 const shown = (find, replacement, extra = {}) => script(find, replacement, { type: 'editdisplay', ...extra })
 const setsDisplay = (value, extra = {}) => ({ comment: '', type: 'display', conditions: [], ...extra,
@@ -132,8 +123,6 @@ const display = (id, text, values = {}) => add(id, 'display', { text, ...values 
 display('display-pass-plain', '{{user}} and {{char}}|{{role}}|{{chatindex}}|{{isfirstmsg}}|{{lastmessage}}|{{getvar::mood}}')
 display('display-pass-scripts', 'c p m', { preset: { regex: [shown('p', '{{char}}'), script('p', 'never')] },
     character: { customscript: [shown('c', 'never')] }, root: withModule({ regex: [shown('m', '{{getvar::mood}}')] }) })
-display('display-pass-again', '{{getglobalvar::nested}} a', { root: { globalChatVariables: { nested: '{{getglobalvar::inner}}', inner: 'read' } },
-    preset: { regex: [shown('a', '{{getglobalvar::nested}}'), shown('read', '<$&>')] } })
 display('display-pass-actions', 'a b c d', { character: { emotionImages: [['happy', 'image']] }, preset: { regex: [
     shown('a', '@@emo happy'), shown('b', '@@inject'), shown('none', '@@repeat_back end'), shown('d', '@@move_top [$&]')] } })
 display('display-pass-trigger', 'text', { preset: { regex: [shown('seen', '<$&>')] }, character: { triggerscript: [setsDisplay('seen {{char}} {{lastmessage}} {{getvar::mood}}')] } })
