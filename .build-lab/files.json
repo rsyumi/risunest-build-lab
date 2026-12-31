@@ -33633,8 +33633,8 @@
     {
       "path": "tests/fixtures/rust-core/input/stage.expected.json",
       "mode": "100644",
-      "bytes": 291160,
-      "sha256": "18cdd9ffece8676d82e7f5dadad8bddbb0bc65a737b15247af32a45834bba40a"
+      "bytes": 291546,
+      "sha256": "b4bb0cd9005f560eab666047954b145b1fcfdcb022b51fac2379045496d534ea"
     },
     {
       "path": "tests/fixtures/rust-core/interaction/run.cases.json",
@@ -35121,8 +35121,8 @@
     {
       "path": "tests/fixtures/rust-core/render/display-listeners.expected.json",
       "mode": "100644",
-      "bytes": 42785,
-      "sha256": "035efdc35b2aff385ea8f835f2813d86ab60115ddfc337adf1f37a18a4672032"
+      "bytes": 42773,
+      "sha256": "e7437c0f222aebd7dca6560959c7ea0fdafd55635c6a71b5d4b32514b139773b"
     },
     {
       "path": "tests/fixtures/rust-core/render/display-regex.cases.json",
@@ -35583,8 +35583,8 @@
     {
       "path": "tests/fixtures/rust-core/text/service.expected.json",
       "mode": "100644",
-      "bytes": 338382,
-      "sha256": "a7aad5368ef00a402e0f4602babde54d41140448a6d3d1cf4f518b601a96317e"
+      "bytes": 338376,
+      "sha256": "6e811da07cbcb492cff40fcf4fce092d21d71ee98b7cf234d1cddaedc842ec34"
     },
     {
       "path": "tests/fixtures/rust-core/tokenizer/accounting.cases.json",
