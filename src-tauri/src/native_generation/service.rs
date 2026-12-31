@@ -1,5 +1,5 @@
 use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
-use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
+use super::operation::{NormalizationResolution, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::{CapturedProvider, Profile, SendTarget};
 use crate::persistent_store::{generation::{CancelReason, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
@@ -588,16 +588,8 @@ pub(crate) fn owner_status(store: &PersistentStore, ticket: &Ticket) -> StoreRes
     Ok(OwnerStatus { status, owned: true, dispatch, output, cancel_decision: execution.cancel, failure })
 }
 
-pub(crate) fn capture_normalization_witness(store: &PersistentStore, ticket: &Ticket, original: &GenerationLease, indices: &[usize]) -> StoreResult<NormalizationWitness> {
-    store.generation_capture_normalization_witness(ticket, original, indices)
-}
-
 pub(crate) fn resolve_normalization(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<NormalizationResolution> {
     store.generation_resolve_normalization(ticket)
-}
-
-pub(crate) fn project_normalization(store: &PersistentStore, ticket: &Ticket, witness: &NormalizationWitness, original: &GenerationLease, current: &GenerationLease) -> StoreResult<NormalizationProjectionResult> {
-    store.generation_project_normalization(ticket, witness, original, current)
 }
 
 #[cfg(test)]

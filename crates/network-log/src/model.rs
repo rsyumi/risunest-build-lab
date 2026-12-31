@@ -209,10 +209,8 @@ pub enum Replies {
     /// Every request, whether it belongs to a reply or not.
     #[default]
     Any,
-    /// The requests of every reply.
+    /// The requests of every reply, however old they are.
     All,
-    /// The requests of the reply with this ID, however old they are.
-    One(String),
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

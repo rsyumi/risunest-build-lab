@@ -21,18 +21,24 @@ pub(crate) struct ErrorInfo {
     pub(crate) max_context: serde_json::Number,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) token_breakdown: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_provider: Option<serde_json::Value>,
     pub(crate) stage1: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stage2: Option<u64>,
     pub(crate) returned_failure: bool,
 }
 
 impl ErrorInfo {
     pub(super) fn new(info: &OutputInfo, model: String, generation_id: String) -> Self {
         Self { generation_id, model, input_tokens: info.input_tokens.clone(), output_tokens: info.output_tokens.clone(),
-            max_context: info.max_context.clone(), token_breakdown: info.token_breakdown.clone(), stage1: 0, returned_failure: false }
+            max_context: info.max_context.clone(), token_breakdown: info.token_breakdown.clone(),
+            plugin_provider: info.plugin_provider.clone(), stage1: 0, stage2: None, returned_failure: false }
     }
 
     pub(super) fn terminal(&mut self, config: &ReadyConfig, sink: &CheckpointSink, outcome: &transport::Outcome, allow_retry: bool) {
         let Settlement::Failed(failure) = &outcome.settlement else { return; };
+        self.plugin_provider.clone_from(&sink.info.plugin_provider);
         if sink.accepted { return; }
         // Plugin rejections name their provider. A noRetry response names an explicit attempt. Exhaustion
         // without a response model keeps the original generation label.

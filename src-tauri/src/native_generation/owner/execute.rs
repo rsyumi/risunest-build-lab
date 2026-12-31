@@ -404,8 +404,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
         output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
+        memory_time: data.prepared.memory_time,
         prompt_info: data.prepared.prompt_info.take(), tool_calls: Vec::new(), finish: Vec::new(),
-        token_breakdown: data.prepared.token_breakdown.take(), empty: false };
+        token_breakdown: data.prepared.token_breakdown.take(), plugin_provider: None, empty: false };
     let records = Arc::new(ToolCallRecords::default());
     let selected = !data.prepared.tools.entries.is_empty();
     if selected { lifecycle.retain_tool_calls(Some(records.clone())); }
@@ -423,8 +424,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             // The claim itself commits nothing. Its reply could not be stored before sync connects again.
             if !cancel.is_cancelled() && store.generation_blocking_receive()?.is_some() { return Err(invalid("receive-pending")); }
             let status = store.generation_send_memory(&owner, &id, data.prepared.last_memory.as_ref().map(Option::as_ref))?;
-            if !can_dispatch || cancel.is_cancelled() { return Ok((DispatchClaim::Refused(status), false)); }
+            if !can_dispatch || cancel.is_cancelled() { return Ok((DispatchClaim::Refused(status), false, None)); }
+            let listed = store.request_history().for_send();
             store.generation_claim_target_with_card(&owner, &id, None, streaming, batch, super::triggers::has_card_request)
+                .map(|(claim, card_request)| (claim, card_request, Some(listed)))
         })).await
     };
     let (mut context, budget) = match checked {
@@ -440,17 +443,18 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     context.reply_id = Some(ready.status.message_id.into());
     let dispatched = Instant::now();
     let (card_request, continued_message_id) = match claim {
-        Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {
+        Ok((DispatchClaim::Issued { dispatch_id, status }, active, listed)) => {
             execution.dispatch_id = Some(dispatch_id);
+            context.listed = listed;
             (active, status.continued_message_id)
         }
-        Ok((DispatchClaim::Refused(status), _)) if status.phase.terminal() => {
+        Ok((DispatchClaim::Refused(status), ..)) if status.phase.terminal() => {
             lifecycle.release();
             execution.result = Ok(status);
             return execution;
         }
         // A refused live claim means a cancel or terminal decision was admitted first.
-        Ok((DispatchClaim::Refused(_), _)) => {
+        Ok((DispatchClaim::Refused(_), ..)) => {
             let decision = TerminalDecision::Cancelled { reason: lifecycle.reason() };
             execution.result = settle_now(&access, &owner, lifecycle, decision).await;
             return execution;
@@ -557,6 +561,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         if context.cancel.is_cancelled() {
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
+        sink.info.plugin_provider = None;
         if first {
             if let Some(session) = &mut tool_session { config.offer_tools(&mut session.offered); }
             sink.images = match &mut config {
@@ -668,7 +673,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                                         "interrupted", Stage::Request, Some(interruption(&error, "stream-claim")), None, None))),
                                 }
                                 // Make Stop durable before granting the plugin its first read credit.
-                                let first = Box::pin(plugin_transport::first_delta(&mut reply, &context)).await;
+                                let first = Box::pin(plugin_transport::first_delta(&mut reply, &context, &mut sink)).await;
                                 // With no delta, settle as a stream without publishing a live row.
                                 sink.stream = Some(if matches!(&first, Ok(Some(_))) {
                                     let stream = begin_stream(lifecycle.start_stream(sink.info.clone(), false, sink.prepared_inlays.clone()), true);

@@ -740,7 +740,7 @@ async fn stop_during_responses_follow_up_proves_the_record_without_an_output_row
     }).await.unwrap();
     assert_eq!(terminal.phase, Phase::Cancelled, "{terminal:?}");
     assert!(terminal.tool_alerts.is_empty());
-    let proof = commands::proof(handle(), ticket.clone(), None).await.unwrap();
+    let proof = commands::proof(handle(), ticket.clone()).await.unwrap();
     let key = UnitKey::new(&["conversation", "character", "conversation", "toolCalls"]).unwrap();
     assert!(proof.affected_unit_keys.iter().any(|affected| affected == key.as_str()), "missing tool record in proof: {proof:?}");
     assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());

@@ -1,7 +1,7 @@
 import type { LocalModel } from '../process/memory/localModels'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
-import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
+import { RevisionConflictError, type HeldRevision, type HeldRevisionRequest, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
 import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
@@ -11,6 +11,7 @@ import type { NAICharacterPrompt } from '../process/naiCharacterPrompts'
 import type { LLMModel } from '../model/types'
 import type { MessageGenerationInfo, PromptTokenBreakdown } from './database.svelte'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
+import type { PluginGeneration } from '../network/generationRequests'
 import {
     NativeGenerationUnknownTicketError, type NativeGenerationCancelOptions, type NativeGenerationPort, type NativeGenerationRouteStatus,
     type StalledNativeSend,
@@ -143,7 +144,10 @@ export interface NativePluginParticipation {
 export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
     | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
-    | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
+    | { kind: 'provider'; name: string; collectStream?: boolean
+        /** The generation ID of the reply that the provider answers. */
+        generationId?: string
+        argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
     | { kind: 'igpPrimary'; messageId: string; outputHash: string }
     | { kind: 'replacerBeforeRequest'; mainRequest?: true; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
@@ -261,7 +265,9 @@ export interface NativeGenerationStatus {
         outputTokens: number
         maxContext: number
         tokenBreakdown?: PromptTokenBreakdown
+        pluginProvider?: PluginGeneration
         stage1: number
+        stage2?: number
         returnedFailure: boolean
     }
     diagnosticsAvailable: boolean
@@ -347,19 +353,6 @@ export interface NativeGenerationStreamUpdate {
     behind?: boolean
 }
 
-export interface NativeGenerationLease {
-    token: string
-    revision: number
-}
-
-export interface NativeGenerationWitness {
-    ticket: NativeGenerationTicket
-    originalRevision: number
-    originalCount: number
-    rows: { originalIndex: number; rowHash: string; idState: 'missing' | 'null' | 'present' }[]
-    [field: string]: unknown
-}
-
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
@@ -370,9 +363,9 @@ export interface NativeGenerationProof {
     outputRecordKeys?: string[]
     outputMessageId: string | null
     receipts: { normalization: unknown | null; effects: unknown[]; output: unknown | null }
-    idDeltas: unknown[] | null
-    mappingUnavailable: boolean
     failedWithOutput: boolean
+    /** The answer to the `takeover` of the read, on a lease that `withCommitTakeover` opens. */
+    takeover?: HeldRevision
 }
 
 export const NATIVE_GENERATION_STATUS_WAIT_CAP_MS = 25_000
@@ -554,6 +547,12 @@ export async function nativeGenerationExecute(
     }
 }
 
+/** The requests that native still remembers for the reply with this generation ID, the oldest first. */
+export async function nativeGenerationRequests(generationId: string): Promise<{ body: string; truncated: boolean; url: string; response: string }[]> {
+    requireTauri()
+    return invoke('native_generation_requests', { generationId })
+}
+
 /** Consumes the ticket's pending view once. A null history releases it without a request. */
 export async function nativeGenerationEmotion(
     ticket: NativeGenerationTicket,
@@ -620,29 +619,12 @@ export async function nativeGenerationFinishReroll(
     })
 }
 
-export async function nativeGenerationCaptureWitness(
-    ticket: NativeGenerationTicket,
-    original: NativeGenerationLease,
-    indices: readonly number[],
-): Promise<NativeGenerationWitness> {
-    requireTauri()
-    return invoke<NativeGenerationWitness>('native_generation_capture_witness', {
-        ticket, original, indices: [...indices],
-    })
-}
-
 export async function nativeGenerationProof(
     ticket: NativeGenerationTicket,
-    normalization?: {
-        witness: NativeGenerationWitness
-        original: NativeGenerationLease
-        current: NativeGenerationLease
-    },
+    takeover?: HeldRevisionRequest,
 ): Promise<NativeGenerationProof> {
     requireTauri()
-    return invoke<NativeGenerationProof>('native_generation_proof', {
-        ticket, normalization: normalization ?? null,
-    })
+    return invoke<NativeGenerationProof>('native_generation_proof', { ticket, ...(takeover && { takeover }) })
 }
 
 const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
@@ -738,7 +720,7 @@ export function createNativeGenerationPort(
             return next
         },
         stream: (ticket, have, waitMs, seenEmotions) => result(nativeGenerationStream(ticket, have, waitMs, seenEmotions)),
-        proof: (ticket) => result(nativeGenerationProof(ticket)),
+        proof: (ticket, takeover) => result(nativeGenerationProof(ticket, takeover)),
         finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
         async cancel(ticket, reason, options) {
             const status = await result(nativeGenerationCancel(ticket, reason, options))
