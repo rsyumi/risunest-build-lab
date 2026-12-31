@@ -418,7 +418,7 @@ export class App {
     }
 
     /** Runs something and says in which functions the page spent its own time meanwhile, the longest first. It slows the page, so it is not for a run that is measured. */
-    async profile(run) {
+    async profiled(run) {
         await this.send('Profiler.enable')
         await this.send('Profiler.setSamplingInterval', { interval: 500 })
         await this.send('Profiler.start')

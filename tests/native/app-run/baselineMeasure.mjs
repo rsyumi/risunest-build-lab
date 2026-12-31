@@ -358,8 +358,8 @@ class Run {
         result.work.resting = Object.fromEntries(Object.keys(later.usage).map(name => [name, round((later.usage[name].cpuMs - after.usage[name].cpuMs) / (later.at - after.at) * 1000)]))
         if (scene.reply === false) return
         const reply = streamed(scene)
-        if (this.options.trace && app.profile) {
-            const { value, functions } = await app.profile(() => this.send(reply))
+        if (this.options.trace && app.profiled) {
+            const { value, functions } = await app.profiled(() => this.send(reply))
             result.reply = value
             result.functions = functions
         } else result.reply = await this.send(reply)
