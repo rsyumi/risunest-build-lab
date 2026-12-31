@@ -106,9 +106,9 @@ function hugeScene(id, { lua = false, macros = false, ...extra } = {}) {
     }
 }
 
-/** A picture of 256 by 256 points with some noise, about 100 KB, as base64. */
+/** A picture of 384 by 384 points with some noise, about 300 KB, as base64. */
 function portrait(seed) {
-    const size = 256, rows = Buffer.alloc(size * (size * 3 + 1))
+    const size = 384, rows = Buffer.alloc(size * (size * 3 + 1))
     let noise = seed * 2654435761 >>> 0
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) for (let channel = 0; channel < 3; channel++) {
         noise = Math.imul(noise ^ noise >>> 15, 1103515245) + 12345 >>> 0
@@ -121,7 +121,7 @@ function portrait(seed) {
         framed.writeUInt32BE(crc32(body), body.length + 4)
         return framed
     }
-    const header = Buffer.from([0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0])
+    const header = Buffer.from([0, 0, 1, 128, 0, 0, 1, 128, 8, 2, 0, 0, 0])
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]).toString('base64')
 }
 /** An ordinary library: 200 cards with a picture and three chats of 30 messages each. */
