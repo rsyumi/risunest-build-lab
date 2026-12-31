@@ -278,6 +278,7 @@ describe('native asset repository adapters', () => {
     function uploadBoundary(options: {
         maxUploads?: number
         capacityBytes?: number
+        selected?: Uint8Array
         beforeChunk?: () => Promise<void>
         beforeCancel?: () => Promise<void>
         failCommand?: string
@@ -304,10 +305,12 @@ describe('native asset repository adapters', () => {
             const input = args as Record<string, unknown>
             if (command === 'asset_cas_job_prepare') return save(Uint8Array.from(input.data as number[]))
             const id = String(input.uploadId)
-            if (command === 'asset_cas_job_upload_open') {
-                const size = Number(input.totalBytes)
+            if (command === 'asset_cas_job_upload_open' || command === 'asset_cas_job_prepare_selected') {
+                const selected = command === 'asset_cas_job_prepare_selected' ? options.selected : undefined
+                const size = selected?.length ?? Number(input.totalBytes)
                 if (active.size >= (options.maxUploads ?? 4)) throw new Error('CAS upload capacity is unavailable')
                 if (reservedBytes + size > (options.capacityBytes ?? 1024 * 1024 * 1024)) throw new Error('CAS upload byte quota is unavailable')
+                if (selected) return { prepared: await save(selected), imageExt: null }
                 active.set(id, { data: new Uint8Array(size), offset: 0 })
                 reservedBytes += size
                 peakUploads = Math.max(peakUploads, active.size)
@@ -361,6 +364,28 @@ describe('native asset repository adapters', () => {
         expect(native.usage().peakUploads).toBe(4)
         expect(native.active.size).toBe(0)
         expect(native.usage().reservedBytes).toBe(0)
+    })
+
+    it('queues selected files with concurrent byte uploads at the shared capacity', async () => {
+        const data = new Uint8Array(64 * 1024 + 1)
+        for (const bytes of [1, 0, undefined]) {
+            const selected = new Uint8Array(bytes ?? 1).fill(7)
+            const limits = { maxUploads: bytes === 1 ? 2 : 1, capacityBytes: bytes === undefined ? undefined : data.length }
+            const budget = createNativeCasUploadBudget(limits)
+            let resume!: () => void
+            const held = new Promise<void>(resolve => { resume = resolve })
+            const native = uploadBoundary({ ...limits, selected, beforeChunk: () => held })
+            const factory = createNativeDurableAssetWriteSessionFactory(native.invoke, budget)
+            const writer = await factory.begin()
+            const picker = await factory.begin()
+            const uploading = writer.prepare(data)
+            await vi.waitFor(() => expect(native.active.size).toBe(1))
+            const picking = picker.prepareSelected!({ path: '/selected', name: 'item.css', image: false, bytes })
+            resume()
+            const results = await Promise.allSettled([uploading, picking])
+            expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled'])
+            expect(native.stored.get(await hashPayloadBytes(selected))).toEqual(selected)
+        }
     })
 
     it('waits for byte quota even when native upload slots remain available', async () => {

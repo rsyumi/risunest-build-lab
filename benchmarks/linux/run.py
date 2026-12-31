@@ -17,7 +17,7 @@ import urllib.error
 parser = argparse.ArgumentParser()
 parser.add_argument('--binary', required=True)
 parser.add_argument('--output', required=True)
-parser.add_argument('--phase', choices=['persistence', 'reload', 'regex', 'app', 'app-restart', 'streaming', 'screen-capture', 'appearance-seed', 'appearance-app', 'app-lock-immediate', 'app-lock-timed', 'app-lock-immediate-mutant'], required=True)
+parser.add_argument('--phase', choices=['persistence', 'reload', 'app', 'app-restart', 'streaming', 'screen-capture', 'appearance-seed', 'appearance-app', 'app-lock-immediate', 'app-lock-timed', 'app-lock-immediate-mutant'], required=True)
 parser.add_argument('--app-theme', choices=['light', 'dark'])
 parser.add_argument('--system-theme', choices=['light', 'dark'])
 parser.add_argument('--capture-size')

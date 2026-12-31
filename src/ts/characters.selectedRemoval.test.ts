@@ -9,7 +9,10 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
-vi.mock('./tokenizer', () => ({ tokenizeAccurate: vi.fn(async () => 0) }))
+vi.mock('./tokenizer', () => ({
+    tokenizeAccurate: vi.fn(async () => 0),
+    tokenizeAccurateList: vi.fn(async (texts: readonly string[]) => texts.map(() => 0)),
+}))
 vi.mock('./gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: vi.fn(async () => undefined) }))
 vi.mock('./storage/persistentDataStoreFactory', async (importOriginal) => ({
     ...await importOriginal<typeof import('./storage/persistentDataStoreFactory')>(),
@@ -154,6 +157,29 @@ describe('removing characters while the save queue is busy', { timeout: 30_000 }
         expect(database.getDatabase().characters[get(stores.selectedCharID)]?.chaId).toBe('kept')
         for (const id of ['first', 'second', 'third']) expect(await store.readCharacter(id)).toBeNull()
         expect((await store.readRoot()).value.characterOrder).toEqual(['kept'])
+    })
+
+    it('removes no character in which a native send still runs, although another one is open', async () => {
+        const { store, database } = await openProductionLibrary('generating-removal', (value) => {
+            state.store = value
+        })
+        const characters = await import('./characters')
+        const { getPersistentDataRuntime } = await import('./storage/persistentDataRuntime.svelte')
+        const [open, answering, other] = database.getDatabase().characters.map((character) => character.chaId)
+        const live = () => database.getDatabase().characters.map((character) => character.chaId)
+        expect(await characters.changeChar(0)).toBe(true)
+        const [{ id: conversationId }] = (await store.queryConversations({ characterId: answering, order: 'configured', limit: 1 })).items
+        getPersistentDataRuntime().installNativeGenerationGuard({ epoch: '1', sequence: '1' }, { characterId: answering, conversationId })
+
+        expect(await characters.removeConfirmedCharacter(answering, 'normal')).toBe('blocked')
+        expect(await characters.removeConfirmedCharacter(answering, 'permanent')).toBe('blocked')
+        expect(await characters.deleteConfirmedCharacters([other, answering])).toBe('blocked')
+
+        expect(live()).toEqual([open, answering, other])
+        expect((await store.readCharacter(answering))!.value.trashTime).toBeUndefined()
+        expect(await store.readCharacter(other)).not.toBeNull()
+        expect(await characters.deleteConfirmedCharacters([other])).toBe(1)
+        expect(live()).toEqual([open, answering])
     })
 })
 
@@ -357,14 +383,21 @@ describe('leaving a selected character with the real chat view open', { timeout:
         opened.live().autoScrollToNewMessage = true
         opened.live().alwaysScrollToNewMessage = false
         opened.live().newMessageButtonStyle = 'bottom-center'
-        // Place incoming messages below the visible chat while the reader is scrolled up.
+        // Rows of 500 px end at the lower edge of a list of 300 px. Its reader scrolls up to the first message, so the last one is below the view.
+        const list = opened.target.querySelector<HTMLElement>('.default-chat-screen')!
+        const place = (row: HTMLElement) => Number(row.dataset.chatViewportIndex)
         const rect = HTMLElement.prototype.getBoundingClientRect
         const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-            if (this.dataset.chatRenderKey) return new DOMRect(0, 1200, 600, 300)
-            if (this.classList.contains('default-chat-screen')) return new DOMRect(0, 0, 600, 800)
-            return rect.call(this)
+            if (this === list) return new DOMRect(0, 0, 600, 300)
+            if (!this.dataset.chatRenderKey) return rect.call(this)
+            // A greeting and two messages at first. A row that is not drawn keeps its room.
+            const last = Math.max(2, ...[...list.querySelectorAll<HTMLElement>('[data-chat-render-key]')].map(place))
+            return new DOMRect(0, 300 - 500 * (last - place(this) + 1) - list.scrollTop, 600, 500)
         })
         state.cleanup.push(() => { layout.mockRestore() })
+        list.dispatchEvent(new WheelEvent('wheel', { deltaY: -700 }))
+        list.scrollTop = -700
+        list.dispatchEvent(new Event('scroll'))
         const lease = await acquireCompleteConversation('bound-editor')
         try {
             await opened.tick()
@@ -389,9 +422,13 @@ describe('leaving a selected character with the real chat view open', { timeout:
         const { language } = await import('src/lang')
         const { reserveGeneration } = await import('./process/generationState')
         opened.stores.CharConfigSubMenu.set(6)
-        await opened.tick()
-        const remove = [...opened.target.querySelectorAll('button')]
-            .find((button) => button.textContent?.trim() === language.removeCharacter)!
+        // This page opens once the whole conversation has loaded.
+        const remove = await vi.waitFor(() => {
+            const button = [...opened.target.querySelectorAll('button')]
+                .find((button) => button.textContent?.trim() === language.removeCharacter)
+            expect(button).toBeDefined()
+            return button!
+        })
         const alerts = opened.stores.alertStore
         if (timing === 'during') {
             remove.click()

@@ -19,7 +19,7 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
     const summary={id:'char-a',name:'Synthetic',type:'character' as const,configuredIndex:0,recentAt:0,trashed:true,conversationCount:0,trashTime:1,trashStampMs:stamp,
         ...(archived ? {archived:{archivedAt:1,conversationCount:1,messageCount:1}} : {})}
     // The native store: commits and alias deletes both expect its revision and advance it.
-    const native={revision:1}
+    const native={revision:1,stamp:recheck}
     const advance=(expectedRevision:number)=>{
         if(expectedRevision!==native.revision) throw new RevisionConflictError(expectedRevision,native.revision)
         return {revision:++native.revision}
@@ -35,7 +35,7 @@ function fixture(stamp: string | undefined, recheck=stamp, archived=false) {
             additionalAssets:[['extra','assets/extra.png','png']],
             // Imported cards can carry malformed bias data.
             bias:(id==='char-b' ? {} : [[null,-101],['banned text',-101],['softened',-100]]) as [string,number][]}}},
-        readCharacterSummary:async()=>({...summary,trashStampMs:recheck}),
+        readCharacterSummary:async()=>({...summary,trashStampMs:native.stamp}),
         queryCharacters:async()=>({revision,items:[]}),release,
     })
     const store=createStoreStub({queryCharacters:async()=>({revision:native.revision,items:[summary]}),acquireRevision:async(revision)=>lease(revision),commit})
@@ -98,10 +98,24 @@ describe('native stamped trash expiry', () => {
         await vi.waitFor(()=>expect(core.invoke).toHaveBeenCalledWith('pds_asset_delete_orphaned_aliases',{expectedRevision:2,owner:{
             keys:['assets/chat.png'],startedAtMs:expect.any(Number)}}))
     })
-    it('does not retry an expired candidate against a newer unchecked revision',async()=>{
+    it.each(['while the trash is read','before its delete'])('deletes an expired candidate when something else is stored %s',async moment=>{
         const f=fixture('1')
-        f.commit.mockRejectedValueOnce(new RevisionConflictError(1,2))
-        await expect(f.coordinator.expirePersistentTrash(10*day)).rejects.toBeInstanceOf(RevisionConflictError)
+        if(moment==='before its delete') f.commit.mockImplementationOnce(async()=>{throw new RevisionConflictError(1,++f.native.revision)})
+        else f.native.revision++
+        await expect(f.coordinator.expirePersistentTrash(10*day)).resolves.toBe(1)
+        expect(f.commit).toHaveBeenLastCalledWith(expect.objectContaining({expectedRevision:2,
+            unitMutations:expect.arrayContaining([{type:'delete',key:'["exists","character","char-a"]'}])}))
+        expect(f.database.characterOrder).toEqual([])
+    })
+    it('checks an expired candidate again at a newer revision before it is deleted',async()=>{
+        const f=fixture('1')
+        f.commit.mockImplementationOnce(async()=>{
+            // Another device moved it to the trash again.
+            f.native.stamp=String(9*day)
+            throw new RevisionConflictError(1,++f.native.revision)
+        })
+        await expect(f.coordinator.expirePersistentTrash(10*day)).resolves.toBe(0)
         expect(f.commit).toHaveBeenCalledOnce()
+        expect(f.database.characterOrder).toEqual(['char-a'])
     })
 })
