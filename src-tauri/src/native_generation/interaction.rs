@@ -981,7 +981,7 @@ impl Thread {
     }
 
     /// Reads what others stored while the run waited.
-    fn reread(&mut self, records: &mut LuaRecords) -> Result<(), StageError> { let _span = risunest_ir::span!("interaction.reread");
+    fn reread(&mut self, records: &mut LuaRecords) -> Result<(), StageError> {
         self.ledger.reread(&self.env, &self.run, &[], true)?;
         self.adopt(records)
     }
@@ -1056,7 +1056,7 @@ impl Thread {
     }
 
     /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
-    fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> { let _span = risunest_ir::span!("interaction.lua");
+    fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
         let Self { env, run, ledger, timed_out, listener_notice, refused, cloned, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
@@ -1319,7 +1319,7 @@ impl Ledger {
     }
 
     /// The next segment: the writes the store does not hold, of every kind at the end and only the immediate ones before.
-    fn segment(&mut self, env: &Env, handed: &[Effect], rows: Option<rows::Draft>, end: Option<End>) -> Result<Segment, StageError> { let _span = risunest_ir::span!("interaction.segment");
+    fn segment(&mut self, env: &Env, handed: &[Effect], rows: Option<rows::Draft>, end: Option<End>) -> Result<Segment, StageError> {
         let last = end.is_some();
         let effects = self.writes.iter().filter(|effect| match early_key(effect) {
             Some(key) => !self.stored.contains(&key),
@@ -1447,7 +1447,7 @@ pub(crate) struct Resources { pub host: OwnerHost, pub cache: Option<NativeCache
 
 /// `native_script_interaction` over an admitted store.
 pub(crate) fn interaction_in(store: &mut PersistentStore, request: InteractionRequest, resources: impl FnOnce(&str) -> StoreResult<Resources>)
-    -> StoreResult<InteractionReply> { let _span = risunest_ir::span!("interaction.interaction_in");
+    -> StoreResult<InteractionReply> {
     let InteractionRequest { operation, character_id, conversation_id, expected_revision, library_identity, binding_authority, step } = request;
     let (action, preset, user_agent, host) = match step {
         InteractionStep::Commit { segment } => {
@@ -1486,7 +1486,7 @@ type RunThread = Box<dyn FnOnce() + Send>;
 /// Reads the records and admits the run, or names why there is none.
 #[allow(clippy::too_many_arguments)]
 fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Action, preset: &str, host: HostCapture, finish: Finish,
-    resources: Resources) -> StoreResult<Result<(Arc<Run>, RunThread), InteractionReply>> { let _span = risunest_ir::span!("interaction.start");
+    resources: Resources) -> StoreResult<Result<(Arc<Run>, RunThread), InteractionReply>> {
     let refused = |error: StoreError| -> StoreResult<InteractionReply> {
         match &error {
             StoreError::RevisionConflict { .. } => Ok(stale("revision")),
@@ -1542,7 +1542,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let _span = risunest_ir::span!("interaction.drive"); thread.drive(program) }))
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thread.drive(program)))
             .unwrap_or_else(|_| Outcome::End(End { ran: true, failed: Some("panic".into()), ..End::default() }));
         let mut shared = thread.run.lock();
         // The last segment, once handed over, ends the run when it is stored.
@@ -1556,7 +1556,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, view: ReadView, preset: &str,
-    host: HostCapture) -> StoreResult<Result<PreparationSnapshot, &'static str>> { let _span = risunest_ir::span!("interaction.read_snapshot");
+    host: HostCapture) -> StoreResult<Result<PreparationSnapshot, &'static str>> {
     let records = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
     let (root, mut assets) = (records.root, records.assets);
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
@@ -1577,12 +1577,10 @@ fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, view: Re
 
 /// Starts a run or stores one of its segments. The page calls it with its own writes saved and held back.
 #[tauri::command(async)]
-pub(crate) async fn native_script_interaction(app: AppHandle, request: InteractionRequest) -> StoreResult<InteractionReply> { let _command = risunest_ir::wait_span!("cmd:native_script_interaction");
+pub(crate) async fn native_script_interaction(app: AppHandle, request: InteractionRequest) -> StoreResult<InteractionReply> {
     crate::native_tokenizer::initialize_generation_models(&app);
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
-    let queued = std::time::Instant::now();
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        drop(risunest_ir::spans::Wait::since("queue", queued));
         let state = app.state::<PersistentStoreState>();
         let mut store = state.open_admitted_native_job_store(&permit)?;
         store.waiting_for_admission(|store| interaction_in(store, request, |user_agent| {
@@ -1599,7 +1597,7 @@ pub(crate) async fn native_script_interaction(app: AppHandle, request: Interacti
 
 /// Waits for the next segment or the end of a run, after `halt` when it is given.
 #[tauri::command(async)]
-pub(crate) async fn native_script_interaction_status(operation: String, halt: Option<Halt>, wait_ms: Option<u64>) -> StoreResult<InteractionReply> { let _command = risunest_ir::wait_span!("cmd:native_script_interaction_status");
+pub(crate) async fn native_script_interaction_status(operation: String, halt: Option<Halt>, wait_ms: Option<u64>) -> StoreResult<InteractionReply> {
     Ok(status(&operation, halt, Duration::from_millis(wait_ms.unwrap_or(0).min(super::commands::MAX_STATUS_WAIT_MS))).await)
 }
 

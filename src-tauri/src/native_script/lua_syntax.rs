@@ -83,7 +83,7 @@ fn check_json(source: &str) -> Result<Verdict, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn native_script_check_syntax(source: String) -> Result<Verdict, String> { let _command = risunest_ir::wait_span!("cmd:native_script_check_syntax");
+pub(crate) async fn native_script_check_syntax(source: String) -> Result<Verdict, String> {
     let checked = tauri::async_runtime::spawn_blocking(move || check_json(&source)).await
         .unwrap_or_else(|_| Err("the Lua syntax check stopped".into()));
     crate::native_log::logged("native_script_check_syntax", checked)

@@ -95,7 +95,7 @@ async fn inspect(
 pub(crate) async fn external_storage_prepare_history_delete(
     app: tauri::AppHandle,
     request: PrepareHistoryDeleteRequest,
-) -> Result<HistoryDeletePreparation> { let _command = risunest_ir::wait_span!("cmd:external_storage_prepare_history_delete");
+) -> Result<HistoryDeletePreparation> {
     logged("external_storage_prepare_history_delete", Box::pin(async move {
         let connected = connection_commands::open_connected(&app, &request.connection_id).await?;
         let observation: StoredObject = serde_json::from_str(&request.point_observation)

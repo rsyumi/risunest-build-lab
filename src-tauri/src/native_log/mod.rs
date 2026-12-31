@@ -822,13 +822,13 @@ fn install_panic_hook_for(state: NativeLogState) {
 pub(crate) fn native_log_tail(
     state: State<'_, NativeLogState>,
     limit: Option<usize>,
-) -> Vec<LogEntry> { let _command = risunest_ir::wait_span!("cmd:native_log_tail");
+) -> Vec<LogEntry> {
     crate::slow_log::summarize_repeats();
     state.tail(limit)
 }
 
 #[tauri::command]
-pub(crate) fn native_log_error(state: State<'_, NativeLogState>, message: String) { let _command = risunest_ir::wait_span!("cmd:native_log_error");
+pub(crate) fn native_log_error(state: State<'_, NativeLogState>, message: String) {
     state.record_frontend_error(&message);
 }
 
@@ -851,7 +851,7 @@ fn file_path_for_command(state: &NativeLogState) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub(crate) fn native_log_file_path(state: State<'_, NativeLogState>) -> Result<String, String> { let _command = risunest_ir::wait_span!("cmd:native_log_file_path");
+pub(crate) fn native_log_file_path(state: State<'_, NativeLogState>) -> Result<String, String> {
     file_path_for_command(&state)
 }
 
@@ -870,7 +870,7 @@ fn set_file_enabled_for_command(state: &NativeLogState, enabled: bool) -> Result
 pub(crate) fn native_log_set_file_enabled(
     state: State<'_, NativeLogState>,
     enabled: bool,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_log_set_file_enabled");
+) -> Result<(), String> {
     set_file_enabled_for_command(&state, enabled)
 }
 

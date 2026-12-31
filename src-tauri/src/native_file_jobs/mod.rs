@@ -33,7 +33,7 @@ mod portable;
 pub(crate) mod portable_source_custody;
 
 #[tauri::command(async)]
-pub(crate) fn native_portable_source_discard(app:AppHandle,source:JobSource)->Result<bool,NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_source_discard");
+pub(crate) fn native_portable_source_discard(app:AppHandle,source:JobSource)->Result<bool,NativeJobError> {
     logged("native_portable_source_discard", (|| {
         portable_source_custody::ensure_platform_source(&app,&source)?;
         portable_source_custody::discard(&source)
@@ -41,7 +41,7 @@ pub(crate) fn native_portable_source_discard(app:AppHandle,source:JobSource)->Re
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_portable_source_cleanup_orphans(app:AppHandle)->Result<portable_source_custody::InterruptedSources,NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_source_cleanup_orphans");
+pub(crate) fn native_portable_source_cleanup_orphans(app:AppHandle)->Result<portable_source_custody::InterruptedSources,NativeJobError> {
     logged("native_portable_source_cleanup_orphans", portable_source_custody::cleanup_orphans(&app))
 }
 pub(crate) mod raw_recovery;
@@ -4097,7 +4097,7 @@ pub(crate) fn native_file_job_start(
     webview: tauri::Webview,
     state: State<'_, NativeFileJobState>,
     request: NativeFileJobStartRequest,
-) -> Result<NativeFileJobStarted, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_start");
+) -> Result<NativeFileJobStarted, NativeJobError> {
     logged("native_file_job_start", crate::async_worker::blocking(|| state.start(request, app, &webview)))
 }
 
@@ -4108,7 +4108,7 @@ pub(crate) fn native_file_job_chat_html_page(
     job_id: String,
     reply: Option<chat_html::Reply>,
     renew_page: Option<u64>,
-) -> Result<Option<chat_html::Page>, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_chat_html_page");
+) -> Result<Option<chat_html::Page>, NativeJobError> {
     chat_html::ensure_main(webview.label())?;
     chat_html::next(&state, &job_id, reply, renew_page)
 }
@@ -4118,7 +4118,7 @@ pub(crate) fn native_file_job_status(
     app: AppHandle,
     state: State<'_, NativeFileJobState>,
     job_id: String,
-) -> Result<JobStatus, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_status");
+) -> Result<JobStatus, NativeJobError> {
     let status = state.status_summary(&job_id);
     if status.as_ref().is_err() || status.as_ref().is_ok_and(|status| matches!(status.kind, JobKind::RestoreBlockRisuSave | JobKind::RestoreLegacyLocalBackup) && status.state == JobState::Failed) {
         crate::persistent_store::commands::with_store(app.state(), |store| restore_receipts::reconcile_job(store, &state.registry, &job_id))
@@ -4129,18 +4129,18 @@ pub(crate) fn native_file_job_status(
 }
 
 #[tauri::command(async)]
-pub(crate) async fn native_file_job_prepared_preset(app: AppHandle, job_id: String) -> Result<preset_import::PreparedPreset, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_prepared_preset");
+pub(crate) async fn native_file_job_prepared_preset(app: AppHandle, job_id: String) -> Result<preset_import::PreparedPreset, NativeJobError> {
     tauri::async_runtime::spawn_blocking(move || preset_import::receipt(&app.state::<NativeFileJobState>(), &job_id))
         .await.map_err(|error| NativeJobError::new("store-error", error.to_string()))?
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_file_job_preset_source(state: State<'_, NativeFileJobState>, job_id: String, offset: u64, length: usize) -> Result<Vec<u8>, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_preset_source");
+pub(crate) fn native_file_job_preset_source(state: State<'_, NativeFileJobState>, job_id: String, offset: u64, length: usize) -> Result<Vec<u8>, NativeJobError> {
     preset_import::source_chunk(&state, &job_id, offset, length)
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_preset_handoff_cleanup(state: State<'_, NativeFileJobState>, path: String) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_preset_handoff_cleanup");
+pub(crate) fn native_preset_handoff_cleanup(state: State<'_, NativeFileJobState>, path: String) -> Result<bool, NativeJobError> {
     cleanup_preset_handoff_path(&state.root, Path::new(&path))
 }
 
@@ -4152,7 +4152,7 @@ fn cleanup_preset_handoff_path(root: &Path, path: &Path) -> Result<bool, NativeJ
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_file_job_translator_preset(state: State<'_, NativeFileJobState>, job_id: String) -> Result<Value, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_translator_preset");
+pub(crate) fn native_file_job_translator_preset(state: State<'_, NativeFileJobState>, job_id: String) -> Result<Value, NativeJobError> {
     state.translator_preset(&job_id)
 }
 
@@ -4160,7 +4160,7 @@ pub(crate) fn native_file_job_translator_preset(state: State<'_, NativeFileJobSt
 pub(crate) async fn native_file_job_prepared_content(
     app: AppHandle,
     job_id: String,
-) -> Result<card_mapping::PreparedContentReceipt, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_prepared_content");
+) -> Result<card_mapping::PreparedContentReceipt, NativeJobError> {
     logged("native_file_job_prepared_content", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let (content, destination) = {
@@ -4183,7 +4183,7 @@ pub(crate) async fn native_file_job_stage_inline_asset(
     total_bytes: u64,
     offset: u64,
     data: Vec<u8>,
-) -> Result<content::InlineAssetStageResult, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_stage_inline_asset");
+) -> Result<content::InlineAssetStageResult, NativeJobError> {
     logged("native_file_job_stage_inline_asset", async move {
         if data.len() > 64 * 1024 {
             return Err(NativeJobError::new("invalid-input", "Inline asset chunk exceeds the IPC limit"));
@@ -4202,7 +4202,7 @@ pub(crate) async fn native_file_job_stage_inline_asset(
 pub(crate) fn native_file_job_list(
     app: AppHandle,
     state: State<'_, NativeFileJobState>,
-) -> Result<Vec<JobStatus>, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_list");
+) -> Result<Vec<JobStatus>, NativeJobError> {
     logged("native_file_job_list", (|| {
         crate::persistent_store::commands::with_store_if_ready(&app.state(), |store| restore_receipts::reconcile(store, &state.registry))
             .map_err(|error| NativeJobError::new("activation-outcome-unresolved", error.to_string()))?;
@@ -4226,7 +4226,7 @@ fn validate_snapshot_body_status(status: &JobStatus, receipt: &NativeSnapshotBod
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_snapshot_restore_bodies_status(app: AppHandle, state: State<'_, NativeFileJobState>, receipt: NativeSnapshotBodiesStarted) -> Result<JobStatus, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_snapshot_restore_bodies_status");
+pub(crate) fn native_snapshot_restore_bodies_status(app: AppHandle, state: State<'_, NativeFileJobState>, receipt: NativeSnapshotBodiesStarted) -> Result<JobStatus, NativeJobError> {
     logged("native_snapshot_restore_bodies_status", (|| {
         let status = state.status(&receipt.job_id)?;
         let revision = validate_snapshot_body_status(&status, &receipt)?;
@@ -4243,7 +4243,7 @@ pub(crate) fn native_snapshot_restore_bodies_start(
     activation_revision: String,
     binding_authority: String,
     previous_job_id: Option<String>,
-) -> Result<NativeSnapshotBodiesStarted,NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_snapshot_restore_bodies_start");
+) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
     logged("native_snapshot_restore_bodies_start", start_snapshot_bodies(&app, &state, staging_id, activation_revision, binding_authority, previous_job_id))
 }
 
@@ -4331,12 +4331,12 @@ pub(crate) fn native_portable_confirm_restore_adoption(
     activation_revision: String,
     binding_authority: String,
     device_session_id: String,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_confirm_restore_adoption");
+) -> Result<(), NativeJobError> {
     logged("native_portable_confirm_restore_adoption", state.confirm_portable_restore_adoption(&device,&job_id,&activation_revision,&binding_authority,&device_session_id))
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_portable_retry_restore_bodies(state:State<'_,NativeFileJobState>,request:PortableBodyRetryRequest)->Result<NativeFileJobStarted,NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_retry_restore_bodies");
+pub(crate) fn native_portable_retry_restore_bodies(state:State<'_,NativeFileJobState>,request:PortableBodyRetryRequest)->Result<NativeFileJobStarted,NativeJobError> {
     logged("native_portable_retry_restore_bodies", state.retry_portable_restore_bodies(&request))
 }
 
@@ -4345,7 +4345,7 @@ pub(crate) fn native_portable_select_sections(
     state: State<'_, NativeFileJobState>,
     job_id: String,
     selection: portable::PortableSelection,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_select_sections");
+) -> Result<(), NativeJobError> {
     logged("native_portable_select_sections", (|| {
         let job = state
             .registry
@@ -4366,7 +4366,7 @@ pub(crate) fn native_plugin_values_assign(
     job_id: String,
     assignments: Vec<crate::persistent_store::commit::StagedPluginAssignment>,
     automatic: bool,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_plugin_values_assign");
+) -> Result<(), NativeJobError> {
     logged("native_plugin_values_assign", (|| {
         let job = state
             .registry
@@ -4394,7 +4394,7 @@ pub(crate) fn native_file_job_finalize(
     state: State<'_, NativeFileJobState>,
     job_id: String,
     expected_revision: Option<i64>,
-) -> Result<FinalizeOutcome, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_finalize");
+) -> Result<FinalizeOutcome, NativeJobError> {
     logged("native_file_job_finalize", crate::async_worker::blocking(|| state.finalize(&job_id, expected_revision)))
 }
 
@@ -4403,7 +4403,7 @@ pub(crate) fn native_file_job_cancel(
     state: State<'_, NativeFileJobState>,
     job_id: String,
     prevent_late_start: Option<bool>,
-) -> Result<CancelOutcome, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_cancel");
+) -> Result<CancelOutcome, NativeJobError> {
     logged("native_file_job_cancel", if prevent_late_start == Some(true) {
         state.cancel_import_start(&job_id)
     } else {
@@ -4415,7 +4415,7 @@ pub(crate) fn native_file_job_cancel(
 pub(crate) fn native_file_job_official_publication_retry(
     state: State<'_, NativeFileJobState>,
     request: OfficialPublicationRetryRequest,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_official_publication_retry");
+) -> Result<(), NativeJobError> {
     logged("native_file_job_official_publication_retry", state.retry_official_publication(request))
 }
 
@@ -4423,7 +4423,7 @@ pub(crate) fn native_file_job_official_publication_retry(
 pub(crate) fn native_file_job_official_credential(
     state: State<'_, NativeFileJobState>,
     renewal: OfficialCredentialRenewal,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_official_credential");
+) -> Result<(), NativeJobError> {
     logged("native_file_job_official_credential", state.renew_official_credential(renewal))
 }
 
@@ -4433,7 +4433,7 @@ pub(crate) fn native_file_job_forget(
     state: State<'_, NativeFileJobState>,
     device: State<'_, crate::device_backup::DeviceBackupState>,
     job_id: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_forget");
+) -> Result<bool, NativeJobError> {
     logged("native_file_job_forget", (|| {
         let status = state.status_summary(&job_id).ok();
         if status.as_ref().is_some_and(|status| matches!(status.kind, JobKind::RestoreBlockRisuSave | JobKind::RestoreLegacyLocalBackup)) {
@@ -4487,7 +4487,7 @@ fn forget_device_session(
 pub(crate) fn native_portable_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_portable_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_portable_handoff_cleanup", cleanup_handoff_path(
         &state.root,
         Path::new(&path),
@@ -4501,7 +4501,7 @@ pub(crate) fn native_portable_handoff_cleanup(
 pub(crate) fn native_raw_recovery_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_raw_recovery_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_raw_recovery_handoff_cleanup", cleanup_handoff_path(
         &state.root,
         Path::new(&path),
@@ -4515,7 +4515,7 @@ pub(crate) fn native_raw_recovery_handoff_cleanup(
 pub(crate) fn native_legacy_backup_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_legacy_backup_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_legacy_backup_handoff_cleanup", cleanup_legacy_backup_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -4523,7 +4523,7 @@ pub(crate) fn native_legacy_backup_handoff_cleanup(
 pub(crate) fn native_character_charx_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_character_charx_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_character_charx_handoff_cleanup", cleanup_character_charx_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -4531,7 +4531,7 @@ pub(crate) fn native_character_charx_handoff_cleanup(
 pub(crate) fn native_character_card_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_character_card_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_character_card_handoff_cleanup", cleanup_character_card_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -4539,7 +4539,7 @@ pub(crate) fn native_character_card_handoff_cleanup(
 pub(crate) fn native_risu_module_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_risu_module_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_risu_module_handoff_cleanup", cleanup_risu_module_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -4547,7 +4547,7 @@ pub(crate) fn native_risu_module_handoff_cleanup(
 pub(crate) fn native_dataset_export_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_dataset_export_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_dataset_export_handoff_cleanup", cleanup_dataset_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -4555,7 +4555,7 @@ pub(crate) fn native_dataset_export_handoff_cleanup(
 pub(crate) fn native_all_chats_export_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_all_chats_export_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged("native_all_chats_export_handoff_cleanup", cleanup_all_chats_handoff_path(&state.root, Path::new(&path)))
 }
 
@@ -12019,7 +12019,7 @@ mod tests {
 pub(crate) async fn native_content_source_metadata(
     state: tauri::State<'_, NativeFileJobState>,
     token: String,
-) -> Result<tauri::ipc::Response, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_content_source_metadata");
+) -> Result<tauri::ipc::Response, NativeJobError> {
     logged("native_content_source_metadata", async move {
         let root = state.root.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -12102,7 +12102,7 @@ pub(crate) async fn native_content_update_base_read(
     state: tauri::State<'_, NativeFileJobState>,
     path: String,
     format: String,
-) -> Result<tauri::ipc::Response, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_content_update_base_read");
+) -> Result<tauri::ipc::Response, NativeJobError> {
     use crate::import_export_jobs::{update_base, FormatErrorKind};
     logged("native_content_update_base_read", async move {
         let root = state.root.clone();

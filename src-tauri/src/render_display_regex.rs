@@ -146,7 +146,7 @@ struct StoredTrigger<'a> {
 }
 
 /// The triggers of the character, then those of each selected module.
-fn stored_triggers<'a>(input: &'a PromptInput, modules: &'a SelectedModules, budget: &Budget) -> Result<Vec<StoredTrigger<'a>>, StageError> { let _span = risunest_ir::span!("display.stored_triggers");
+fn stored_triggers<'a>(input: &'a PromptInput, modules: &'a SelectedModules, budget: &Budget) -> Result<Vec<StoredTrigger<'a>>, StageError> {
     let mut lists = vec![input.character.get(b"triggerscript", budget)?];
     for module in modules.records() { lists.push(module.get(b"trigger", budget)?); }
     lists.into_iter().flatten().flat_map(Value::stored_list).map(|trigger| {
@@ -255,7 +255,7 @@ fn history(messages: &[Value], prepared: Option<&DisplayPrepared>, budget: &Budg
 }
 
 impl<R: Rng + Send> TextProcessor for DisplayText<R> {
-    fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { let _span = risunest_ir::hot!("display.cbs-process");
+    fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
         let history = self.access(budget)?;
         let row = DisplayRow { index: self.index, role: self.role.as_deref(), first_message: self.first_message };
         self.cbs.run(input, &row, history, budget)
@@ -301,7 +301,7 @@ fn same_role(left: Option<&Value>, right: Option<&Value>) -> bool {
 }
 
 fn config(input: &PromptInput, lists: Option<&AssetLists>, stored: &ChatScripts, scripts: &DisplayScriptHost, budget: &Budget)
-    -> Result<ScriptRunnerConfig, StageError> { let _span = risunest_ir::span!("display.regex-config");
+    -> Result<ScriptRunnerConfig, StageError> {
     let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
     let mut config = ScriptRunnerConfig::of_prepared(stored.running(scripts.regex_excluded));
     config.display_recovery = scripts.display_recovery;
@@ -374,7 +374,7 @@ pub(crate) struct DisplayScripts<R> {
 
 impl<R: Rng + Send> DisplayScripts<R> {
     pub(crate) fn new(records: &DisplayRecords, host: &DisplayHost, scripts: &DisplayScriptHost, rng: R, budget: &Budget)
-        -> Result<Self, StageError> { let _span = risunest_ir::span!("display.regex-new");
+        -> Result<Self, StageError> {
         let input = &records.input;
         let modules = script_records::selected_modules(input, budget)?;
         let lists = records.history.as_ref().map(History::lists);
@@ -414,7 +414,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
 
     /// The pass over `text`, the row's display text. For a transient reply without display recovery TypeScript runs the
     /// `display` triggers over the projection first, so `text` is what they left.
-    pub(crate) fn run(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> { let _span = risunest_ir::span!("display.regex-run");
+    pub(crate) fn run(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
         let processor = self.runner.processor();
         if let Some(stored) = &self.history {
             let mut history = stored.clone();
@@ -455,7 +455,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
         self.pass(chat_index, text, budget)
     }
 
-    fn pass(&mut self, chat_index: i64, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> { let _span = risunest_ir::span!("display.regex-pass");
+    fn pass(&mut self, chat_index: i64, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
         let processor = self.runner.processor();
         let chat_role = processor.role.as_deref().map(|role| Text::from_str(role, budget)).transpose()?;
         let conditions = CbsConditions { first_message: Some(processor.first_message), chat_role };

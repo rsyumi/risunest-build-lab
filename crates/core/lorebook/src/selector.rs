@@ -201,7 +201,7 @@ impl LoreInput {
     }
 
     /// Uses the same captured module records as the caller's other preparation stages.
-    pub fn from_records_with_modules(root: &Value, character: &Value, conversation: &Value, modules: &SelectedModules, budget: &Budget) -> Result<Self, StageError> { let _span = risunest_ir::span!("lore.from_records");
+    pub fn from_records_with_modules(root: &Value, character: &Value, conversation: &Value, modules: &SelectedModules, budget: &Budget) -> Result<Self, StageError> {
         let (entries, counts) = Self::character_entries(character, conversation, budget)?;
         let modules: Vec<&Value> = modules.records().iter().collect();
         Self::from_records_with_selected(root, character, conversation, entries, &modules, budget)
@@ -468,7 +468,7 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
     }
 
     /// The counts in activation order, then the error planning stopped at or the output.
-    fn count(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> { let _span = risunest_ir::hot!("lore.count");
+    fn count(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         while self.counted < self.planned.len() {
             self.at(LorePhase::Count, Some(self.planned[self.counted].index));
             let planned = &mut self.planned[self.counted];

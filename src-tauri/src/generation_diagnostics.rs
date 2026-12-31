@@ -542,7 +542,7 @@ fn off_thread(sink: &crate::native_log::NativeLogState) -> DiagnosticWriter<impl
 }
 
 #[tauri::command]
-pub(crate) fn native_generation_diagnostic(window: tauri::WebviewWindow, event: Event) -> Result<u64, &'static str> { let _command = risunest_ir::wait_span!("cmd:native_generation_diagnostic");
+pub(crate) fn native_generation_diagnostic(window: tauri::WebviewWindow, event: Event) -> Result<u64, &'static str> {
     // Existing IPC origin and main-frame invoke-key checks isolate plugin frames from native commands.
     if window.label() != "main" { return Err("diagnostic-main-document-required"); }
     with_context(|state, sink| state.record(event, &off_thread(sink)))

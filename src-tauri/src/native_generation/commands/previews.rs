@@ -232,14 +232,14 @@ fn begin_preview(operation: &str) -> StoreResult<input_host::Finish> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn native_generation_preview_host_exchange(webview: tauri::Webview, operation: String, consumer: String, serve: bool,
-    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, close: Option<bool>) -> StoreResult<HostExchange> { let _command = risunest_ir::wait_span!("cmd:native_generation_preview_host_exchange");
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, close: Option<bool>) -> StoreResult<HostExchange> {
     if webview.label() != "main" { return Err(invalid("preview-host-access")); }
     let end = close.unwrap_or(false).then_some(input_host::HostEnd::Close);
     Box::pin(input_host::exchange(previews(), preview_id(&operation)?, &consumer, serve, holding, answer, wait_ms, end)).await
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_preview(app: AppHandle, request: PreviewRequest) -> Result<Preview, StoreError> { let _command = risunest_ir::wait_span!("cmd:native_generation_preview");
+pub(crate) async fn native_generation_preview(app: AppHandle, request: PreviewRequest) -> Result<Preview, StoreError> {
     crate::native_tokenizer::initialize_generation_models(&app);
     logged("native_generation_preview", Box::pin(preview(app, request)).await)
 }

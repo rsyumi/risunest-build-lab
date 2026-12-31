@@ -224,18 +224,18 @@ impl TranslationState {
 // The commands answer every outcome in band. An invoke rejects only when the command never ran: its arguments did not
 // deserialize, or the IPC call did not reach it.
 #[tauri::command]
-pub async fn translation_start(state: tauri::State<'_, TranslationState>, request: TranslationRequest) -> Result<TranslationResponse, String> { let _command = risunest_ir::wait_span!("cmd:translation_start");
+pub async fn translation_start(state: tauri::State<'_, TranslationState>, request: TranslationRequest) -> Result<TranslationResponse, String> {
     Ok(Box::pin(state.start(request)).await.logged("translation_start"))
 }
 
 #[tauri::command]
-pub async fn translation_resume(state: tauri::State<'_, TranslationState>, session: u32, reply: WireReply) -> Result<TranslationResponse, String> { let _command = risunest_ir::wait_span!("cmd:translation_resume");
+pub async fn translation_resume(state: tauri::State<'_, TranslationState>, session: u32, reply: WireReply) -> Result<TranslationResponse, String> {
     Ok(Box::pin(state.resume(session, reply)).await.logged("translation_resume"))
 }
 
 /// Dropping a session cannot fail, so there is nothing to log.
 #[tauri::command]
-pub async fn translation_cancel(state: tauri::State<'_, TranslationState>, session: u32) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:translation_cancel");
+pub async fn translation_cancel(state: tauri::State<'_, TranslationState>, session: u32) -> Result<(), String> {
     state.cancel(session);
     Ok(())
 }

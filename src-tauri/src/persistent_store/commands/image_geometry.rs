@@ -16,16 +16,16 @@ async fn run<R: Send + 'static>(
 }
 
 #[tauri::command]
-pub(crate) async fn pds_read_image_geometry(state: State<'_, PersistentStoreState>, hashes: Vec<String>) -> Result<Vec<ImageGeometry>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_image_geometry");
+pub(crate) async fn pds_read_image_geometry(state: State<'_, PersistentStoreState>, hashes: Vec<String>) -> Result<Vec<ImageGeometry>, StoreError> {
     logged("pds_read_image_geometry", run(&state, move |root| image_geometry::read(root, &hashes)).await)
 }
 
 #[tauri::command]
-pub(crate) async fn pds_write_image_geometry(state: State<'_, PersistentStoreState>, values: Vec<ImageGeometry>) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_write_image_geometry");
+pub(crate) async fn pds_write_image_geometry(state: State<'_, PersistentStoreState>, values: Vec<ImageGeometry>) -> Result<(), StoreError> {
     logged("pds_write_image_geometry", run(&state, move |root| image_geometry::write(root, &values)).await)
 }
 
 #[tauri::command]
-pub(crate) async fn pds_compute_image_geometry(state: State<'_, PersistentStoreState>, content_hash: String) -> Result<Option<ImageGeometry>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_compute_image_geometry");
+pub(crate) async fn pds_compute_image_geometry(state: State<'_, PersistentStoreState>, content_hash: String) -> Result<Option<ImageGeometry>, StoreError> {
     logged("pds_compute_image_geometry", run(&state, move |root| image_geometry::compute(root, &content_hash)).await)
 }

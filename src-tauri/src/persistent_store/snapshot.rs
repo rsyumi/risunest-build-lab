@@ -478,7 +478,7 @@ pub(super) fn acquire_revision(
     database_path: &Path,
     expected: Option<i64>,
     active_readers: Arc<ActiveReaderRegistry>,
-) -> StoreResult<(String, RevisionReadLease)> { let _span = risunest_ir::span!("snapshot.acquire");
+) -> StoreResult<(String, RevisionReadLease)> {
     let repository_root = repository_root_from_database_path(database_path)?;
     let connection = open_revision_reader(database_path)?;
     #[cfg(test)]
@@ -556,7 +556,7 @@ pub(super) fn open_generation_reader(
 fn open_reader(
     database_path: &Path,
     prepare: &dyn Fn(&Connection) -> StoreResult<()>,
-) -> StoreResult<Connection> { let _span = risunest_ir::span!("snapshot.open-reader");
+) -> StoreResult<Connection> {
     let preferred = revision_reader_open_flags_for_target(cfg!(target_os = "android"));
     if cfg!(target_os = "android") {
         return configure_revision_reader(database_path, preferred, prepare);
@@ -598,7 +598,7 @@ fn configure_revision_reader(
     Ok(connection)
 }
 
-pub(super) fn close_revision(mut lease: RevisionReadLease) -> StoreResult<()> { let _span = risunest_ir::span!("snapshot.close");
+pub(super) fn close_revision(mut lease: RevisionReadLease) -> StoreResult<()> {
     let result = lease
         .connection
         .execute_batch("ROLLBACK")

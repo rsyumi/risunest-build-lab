@@ -556,7 +556,7 @@ impl<'de> Visitor<'de> for Folders<'_, '_> {
 #[tauri::command(async)]
 pub(crate) fn native_file_job_all_chats_source(
     state: State<'_, NativeFileJobState>, job_id: String, offset: u64, length: usize,
-) -> Result<tauri::ipc::Response, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_all_chats_source");
+) -> Result<tauri::ipc::Response, NativeJobError> {
     read_compatibility_source(&state, &job_id, offset, length).map(tauri::ipc::Response::new)
 }
 

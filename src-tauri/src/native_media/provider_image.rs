@@ -83,7 +83,7 @@ pub(crate) async fn native_media_provider_image(
     still_frame: bool,
     reuse: Option<String>,
     document: Option<String>,
-) -> Result<ProviderImage, String> { let _command = risunest_ir::wait_span!("cmd:native_media_provider_image");
+) -> Result<ProviderImage, String> {
     logged("native_media_provider_image", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let settings = Settings { quality: quality.clamp(1, 100), still_frame };

@@ -37,7 +37,7 @@ pub(crate) struct NewDeviceReplacement {
 pub(crate) fn pds_lww_replace_target_as_new_device(
     state: State<'_, PersistentStoreState>,
     request: NewDeviceReplacement,
-) -> Result<lww::NewDeviceResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_replace_target_as_new_device");
+) -> Result<lww::NewDeviceResult, StoreError> {
     logged("pds_lww_replace_target_as_new_device", with_store_mut(state, |store| {
         store.lww_replace_target_as_new_device(
             &request.header,
@@ -51,7 +51,7 @@ pub(crate) fn pds_lww_replace_target_as_new_device(
 pub(crate) fn pds_lww_read_outbox(
     state: State<'_, PersistentStoreState>,
     request: ReadOutbox,
-) -> Result<lww::OutboxPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_read_outbox");
+) -> Result<lww::OutboxPage, StoreError> {
     logged("pds_lww_read_outbox", with_store_mut(state, |store| {
         store.lww_read_outbox_generating(
             request.header.binding_authority,
@@ -64,7 +64,7 @@ pub(crate) fn pds_lww_read_outbox(
 pub(crate) fn pds_lww_stage_receive(
     state: State<'_, PersistentStoreState>,
     request: lww::StageReceive,
-) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_stage_receive");
+) -> Result<(), StoreError> {
     logged("pds_lww_stage_receive", with_store_mut(state, |store| store.lww_stage_receive_source(&request).map(drop)))
 }
 #[tauri::command(async)]
@@ -72,14 +72,14 @@ pub(crate) fn pds_lww_finish_receive(
     state: State<'_, PersistentStoreState>,
     request: Header,
     capability: super::receive_batches::Capability,
-) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_finish_receive");
+) -> Result<(), StoreError> {
     logged("pds_lww_finish_receive", with_store_mut(state, |store| store.lww_finish_native_receive(&request, &capability)))
 }
 #[tauri::command(async)]
 pub(crate) fn pds_lww_commit_replacement(
     state: State<'_, PersistentStoreState>,
     request: Replacement,
-) -> Result<super::RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_commit_replacement");
+) -> Result<super::RevisionResult, StoreError> {
     logged("pds_lww_commit_replacement", with_store_mut(state, |store| {
         store.lww_commit_replacement(&request.header, &request.staging_id)
     }))
@@ -89,7 +89,7 @@ pub(crate) fn pds_lww_commit_replacement(
 pub(crate) fn pds_lww_finish_initial_publication(
     state: State<'_, PersistentStoreState>,
     request: Header,
-) -> Result<bool, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_lww_finish_initial_publication");
+) -> Result<bool, StoreError> {
     logged("pds_lww_finish_initial_publication", with_store_mut(state, |store| {
         store.lww_finish_initial_publication(&request)
     }))

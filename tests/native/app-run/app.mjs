@@ -4,7 +4,6 @@ import { once } from 'node:events'
 import { createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
@@ -94,20 +93,6 @@ function retainers({ snapshot: { meta }, nodes, edges, strings }, token, limit =
     return paths
 }
 
-/** One process that reads the counters of others when it is asked, since each start of a shell costs the machine more than the reading. */
-class WindowsMeter {
-    constructor() {
-        const child = this.child = spawn('powershell', ['-NoProfile', '-File', fileURLToPath(new URL('./windowsUsage.ps1', import.meta.url))], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
-        this.answers = []
-        createInterface({ input: child.stdout }).on('line', line => this.answers.shift()?.accept(JSON.parse(line)))
-        child.once('exit', code => { for (const { reject } of this.answers.splice(0)) reject(new Error(`the reader of the counters ended with ${code}`)) })
-    }
-    ask(line) {
-        if (this.child.exitCode !== null) throw new Error(`the reader of the counters ended with ${this.child.exitCode}`)
-        return new Promise((accept, reject) => { this.answers.push({ accept, reject }); this.child.stdin.write(`${line}\n`) })
-    }
-}
-
 export async function freePort() {
     const server = createServer()
     await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
@@ -118,14 +103,12 @@ export async function freePort() {
 
 /** The agent app on its own synthetic profile, driven over the WebView2 debugging port. */
 export class App {
-    /** `quiet` leaves the calls of commands out, so that a measured page does nothing for the driver. */
-    constructor({ binary, profile, output, quiet = false, data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data') }) {
+    constructor({ binary, profile, output, data = resolve(process.env.LOCALAPPDATA ?? '', 'RisuNestProfiles-agent', profile, 'data') }) {
         assert.match(profile, /^agent-[a-z0-9-]{1,24}$/)
         this.binary = binary
         this.profile = profile
         this.output = output
         this.data = data
-        this.quiet = quiet
         this.ipc = []
         this.console = []
         this.dialogs = []
@@ -141,11 +124,9 @@ export class App {
         const port = await freePort()
         const child = spawn(this.binary, [`--profile=${this.profile}`], {
             cwd: dirname(this.binary), stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, ...(process.env.SPANS ? { RISUNEST_SPANS: join(this.output, 'spans.tsv') } : {}), RUST_BACKTRACE: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+            env: { ...process.env, RUST_BACKTRACE: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
         })
         this.child = child
-        this.launchedAt = Date.now()
-        this.port = port
         for (const name of ['stdout', 'stderr']) child[name].pipe(createWriteStream(join(this.output, `${name}-${this.launches}.log`)))
         this.exited = new Promise(accept => {
             child.once('error', error => accept({ error: String(error) }))
@@ -182,8 +163,7 @@ export class App {
         // On Android the app refuses every call until it has noticed the start of its page.
         this.own(await until(() => this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')"), 'the data directory of the app'))
         await this.send('Page.enable')
-        // With it the page writes a preview of every logged object for the driver.
-        if (!this.quiet) await this.send('Runtime.enable')
+        await this.send('Runtime.enable')
         const source = `(${installPageTools})()`
         await this.send('Page.addScriptToEvaluateOnNewDocument', { source })
         await this.evaluate(source)
@@ -191,8 +171,7 @@ export class App {
 
     /** Records the calls of commands and keeps the page off RisuRealm. */
     async observe() {
-        // An agent build has no RisuRealm in it either way. Without the domain of the network the page reports no request.
-        if (!this.quiet) await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
+        await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
         await this.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
     }
 
@@ -401,51 +380,6 @@ export class App {
         await this.send('HeapProfiler.disable')
         return { usedSize, found, retainers: (token, limit) => retainers(JSON.parse(chunks.join('')), token, limit) }
     }
-
-    /**
-     * What the processes of the app use now: `mb` of private memory, `cpuMs` since each began and `writtenMb`, which on Windows counts what the process gave to any handle.
-     * `rest` are the other processes of WebView2. The first call after a start looks for the processes, which takes a second.
-     */
-    async usage() {
-        this.meter ??= new WindowsMeter()
-        if (this.metered !== this.launches) {
-            this.members = await this.meter.ask(`family ${this.child.pid}`)
-            this.metered = this.launches
-        }
-        const { app, page, rest } = this.members
-        const found = await this.meter.ask(`usage ${[app, ...page, ...rest].join(' ')}`)
-        const sum = pids => pids.reduce((sum, pid) => { const { privateBytes = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + privateBytes / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, cpuMs: 0 })
-        return { app: { ...sum([app]), writtenMb: (found[app]?.written ?? 0) / 1e6 }, page: sum(page), rest: sum(rest) }
-    }
-
-    /** Runs something and says in which functions the page spent its own time meanwhile, the longest first. It slows the page, so it is not for a run that is measured. */
-    async profiled(run) {
-        await this.send('Profiler.enable')
-        await this.send('Profiler.setSamplingInterval', { interval: 500 })
-        await this.send('Profiler.start')
-        const value = await run(), { profile: { nodes, samples, timeDeltas } } = await this.send('Profiler.stop'), own = new Map(), places = new Map()
-        samples.forEach((id, index) => own.set(id, (own.get(id) ?? 0) + timeDeltas[index] / 1000))
-        for (const { id, callFrame } of nodes) {
-            const { functionName, url, lineNumber, columnNumber, scriptId } = callFrame, key = `${scriptId}:${lineNumber}:${columnNumber}:${functionName}`
-            const place = places.get(key) ?? { name: functionName, file: url.split('/').at(-1).split('?')[0], lineNumber, columnNumber, scriptId, ms: 0 }
-            place.ms += own.get(id) ?? 0
-            places.set(key, place)
-        }
-        const longest = [...places.values()].sort((a, b) => b.ms - a.ms).slice(0, 30)
-        await this.send('Debugger.enable')
-        for (const place of longest.filter(({ file }) => file)) {
-            const { scriptSource } = await this.send('Debugger.getScriptSource', { scriptId: place.scriptId }).catch(() => ({ scriptSource: '' }))
-            place.code = scriptSource.split('\n')[place.lineNumber]?.slice(place.columnNumber, place.columnNumber + 200)
-        }
-        await this.send('Debugger.disable')
-        await this.send('Profiler.disable')
-        return { value, functions: longest.map(({ name, file, ms, code }) => ({ name, file, ms: Math.round(ms), code })) }
-    }
-
-    /** Ends what this run started for the app. */
-    done() { this.meter?.child.kill() }
-
-    async collectGarbage() { for (const step of ['enable', 'collectGarbage', 'disable']) await this.send(`HeapProfiler.${step}`) }
 
     profileExists() { return existsSync(dirname(this.data)) }
 }

@@ -218,7 +218,7 @@ fn remember_item(items: &mut BTreeMap<String, Value>, id: String, mut next: Valu
 pub(crate) async fn external_storage_list_history(
     app: AppHandle,
     request: HistoryRequest,
-) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_list_history");
+) -> Result<Value> {
     logged("external_storage_list_history", Box::pin(async move {
         let state = decode_cursor(&request)?;
         let connected =

@@ -523,7 +523,7 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
 
 /// The model request of a script. A user Stop of the send does not reach it.
 pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost, lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> { let _span = risunest_ir::wait_span!("prep.script_request");
+    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost, lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
     let port = port.filter(|_| config.plan.uses_plugin_port());
     aux_call(request, config, None, transport, operation, None, None, port, Some(host), lost).await
 }
@@ -692,7 +692,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
     Ok(HostReply::Value(Value::Undefined))
 }
 
-pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion { let _span = risunest_ir::wait_span!("prep.prepare");
+pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
     let limits = resources.host.as_ref().and_then(OwnerHost::regex_limits).unwrap_or_else(|| crate::render_display_regex::run_limits(None));
@@ -739,7 +739,7 @@ fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostRe
 
 // The store calls of a waiting start trigger block.
 async fn with_waits<T: Send + 'static>(waits: &mut Option<StartWaits>, context: &mut Option<(PreparationSnapshot, Names)>,
-    work: impl FnOnce(&mut StartWaits, &PreparationSnapshot) -> T + Send + 'static) -> Result<Option<T>, OwnerError> { let _span = risunest_ir::wait_span!("prep.with_waits");
+    work: impl FnOnce(&mut StartWaits, &PreparationSnapshot) -> T + Send + 'static) -> Result<Option<T>, OwnerError> {
     let Some((snapshot, names)) = context.take_if(|_| waits.is_some()) else { return Ok(None) };
     let mut held = waits.take().expect("checked above");
     let work = move || { let value = work(&mut held, &snapshot); (held, snapshot, value) };
@@ -792,12 +792,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
             Ok(task) => task,
             Err(TaskRejection { work, error }) => return Completion::failed(error.into(), FailureState::Work(work), resources),
         };
-        let queued = std::time::Instant::now();
-        let handle = tokio::task::spawn_blocking(move || {
-            drop(risunest_ir::spans::Wait::since("queue", queued));
-            let _span = risunest_ir::span!("step");
-            task.run()
-        });
+        let handle = tokio::task::spawn_blocking(move || task.run());
         #[cfg(test)]
         if let Some(mut gate) = tests::take_step_gate(resources.operation.cancel(), 2) { gate.before(resources.operation.budget()); }
         let output = match settle_step(handle, &resources.operation).await {
@@ -887,9 +882,6 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     (HostRequest::LlmBatch(requests), Some(stage)) => HostRequest::LlmStagedBatch(stage(requests)),
                     (request, _) => request,
                 };
-                let _host = risunest_ir::wait_span!(match &request {
-                    HostRequest::Lua { .. } => "host.lua", HostRequest::Inlay(_) => "host.inlay", HostRequest::Http(_) => "host.http",
-                    HostRequest::Page(_) => "host.page", HostRequest::Embed(_) => "host.embed", _ => "host.other" });
                 match request {
                     HostRequest::Inlay(request) if context.is_some() => {
                         let (snapshot, _) = context.as_ref().unwrap();

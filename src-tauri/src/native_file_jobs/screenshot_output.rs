@@ -800,7 +800,7 @@ fn io_error(code: &str, operation: &str, error: impl std::fmt::Display) -> Nativ
 pub(crate) fn native_file_job_screenshot_output_start(
     state: State<'_, ScreenshotOutputState>,
     destination: Option<String>,
-) -> Result<NativeFileJobStarted, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_screenshot_output_start");
+) -> Result<NativeFileJobStarted, NativeJobError> {
     logged("native_file_job_screenshot_output_start", state.start(destination.map(PathBuf::from)))
 }
 
@@ -809,7 +809,7 @@ pub(crate) fn native_file_job_screenshot_output_append(
     state: State<'_, ScreenshotOutputState>,
     job_id: String,
     chunk: Vec<u8>,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_screenshot_output_append");
+) -> Result<(), NativeJobError> {
     logged("native_file_job_screenshot_output_append", state.append(&job_id, &chunk))
 }
 
@@ -817,7 +817,7 @@ pub(crate) fn native_file_job_screenshot_output_append(
 pub(crate) async fn native_file_job_screenshot_output_publish(
     state: State<'_, ScreenshotOutputState>,
     job_id: String,
-) -> Result<ScreenshotOutputPublished, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_screenshot_output_publish");
+) -> Result<ScreenshotOutputPublished, NativeJobError> {
     logged("native_file_job_screenshot_output_publish", async move {
         let state = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || state.publish(&job_id))
@@ -835,7 +835,7 @@ pub(crate) async fn native_file_job_screenshot_output_publish(
 pub(crate) fn native_file_job_screenshot_output_cancel(
     state: State<'_, ScreenshotOutputState>,
     job_id: String,
-) -> Result<ScreenshotOutputCancelOutcome, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_screenshot_output_cancel");
+) -> Result<ScreenshotOutputCancelOutcome, NativeJobError> {
     logged("native_file_job_screenshot_output_cancel", state.cancel(&job_id))
 }
 
@@ -843,7 +843,7 @@ pub(crate) fn native_file_job_screenshot_output_cancel(
 pub(crate) fn native_file_job_screenshot_output_release(
     state: State<'_, ScreenshotOutputState>,
     job_id: String,
-) -> Result<(), NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_file_job_screenshot_output_release");
+) -> Result<(), NativeJobError> {
     logged("native_file_job_screenshot_output_release", state.release(&job_id))
 }
 

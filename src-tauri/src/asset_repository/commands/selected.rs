@@ -24,7 +24,7 @@ pub(crate) async fn asset_cas_job_prepare_selected(
     name: String,
     bytes: Option<u64>,
     image: bool,
-) -> Result<SelectedPayload, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_prepare_selected");
+) -> Result<SelectedPayload, String> {
     crate::native_log::logged("asset_cas_job_prepare_selected", async move {
         tauri::async_runtime::spawn_blocking(move || {
             prepare_selected(&webview, &session_id, &document, &path, &name, bytes, image)

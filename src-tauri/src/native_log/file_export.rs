@@ -150,7 +150,7 @@ fn export(app: &tauri::AppHandle, destination: Option<String>) -> Result<Exporte
 pub(crate) async fn native_log_file_export(
     webview: tauri::Webview,
     destination: Option<String>,
-) -> Result<ExportedLog, String> { let _command = risunest_ir::wait_span!("cmd:native_log_file_export");
+) -> Result<ExportedLog, String> {
     if webview.label() != "main" {
         return Err("native-log-access-denied".to_owned());
     }

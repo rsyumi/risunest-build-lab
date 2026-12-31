@@ -33,7 +33,7 @@ impl Pattern for KeyPattern {
 }
 
 impl PatternEngine for KeyPatterns {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> { let _span = risunest_ir::hot!("lore.compile-pattern");
+    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
         let pattern = match self.engine.compile(source, flags, budget) {
             Ok(pattern) => Some(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.untold.clone())),
             Err(StageError::Unsupported(_)) => { self.limits.tell(&self.untold); None }
@@ -45,7 +45,7 @@ impl PatternEngine for KeyPatterns {
 
 pub(super) struct CapturedLore { input: Option<LoreInput> }
 
-pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<CapturedLore, StageError> { let _span = risunest_ir::span!("lore.capture");
+pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<CapturedLore, StageError> {
     let selected = modules.records().iter().collect::<Vec<_>>();
     let mut bearing = !module_lorebooks(&selected, budget)?.is_empty();
     for list in [input.character.get(b"globalLore", budget)?, input.conversation.get(b"localLore", budget)?] {
@@ -73,13 +73,13 @@ impl<C: TokenCounter> LoreSelector for Selection<C> {
         if let Some(selector) = &mut self.selector { selector.apply_preparation_effect(effect, budget)?; }
         Ok(())
     }
-    fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> { let _span = risunest_ir::span!("lore.select");
+    fn select(&mut self, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         match self.selector.as_mut() {
             Some(selector) => selector.select(budget),
             None => Ok(Step::Done(LoreOutput { fragments: Vec::new(), effects: Vec::new(), match_log: Vec::new() })),
         }
     }
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<LoreOutput>, StageError> { let _span = risunest_ir::span!("lore.resume");
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<LoreOutput>, StageError> {
         match self.selector.as_mut() {
             Some(selector) => selector.resume(reply, budget),
             None => Err(StageError::Invalid(Cow::Borrowed("resume"))),

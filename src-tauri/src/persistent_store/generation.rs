@@ -1215,7 +1215,7 @@ impl<'de> Deserialize<'de> for JournalMembers<'de> {
 }
 
 // Every reader decodes through here.
-fn decode_journal(body: &str) -> StoreResult<Journal> { let _span = risunest_ir::hot!("journal.decode");
+fn decode_journal(body: &str) -> StoreResult<Journal> {
     let format = |_: serde_json::Error| invalid("journal-format");
     let members: JournalMembers = serde_json::from_str(body).map_err(format)?;
     let version = members.version.ok_or_else(|| invalid("journal-shape"))?;
@@ -1694,7 +1694,7 @@ impl Journal {
 }
 
 // The byte cap applies in SQL before the body is materialized.
-fn read_journal_limited(db: &Connection, max_bytes: usize) -> StoreResult<Option<Journal>> { let _span = risunest_ir::hot!("journal.read");
+fn read_journal_limited(db: &Connection, max_bytes: usize) -> StoreResult<Option<Journal>> {
     let body: Option<Option<String>> = db.query_row(
         "SELECT CASE WHEN length(CAST(value AS BLOB))<=?2 THEN value ELSE NULL END FROM device_settings WHERE key=?1",
         params![JOURNAL_KEY, i64::try_from(max_bytes).unwrap_or(i64::MAX)], |row| row.get(0)).optional()?;
@@ -1737,7 +1737,7 @@ fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<J
 }
 
 // Stores `next` at `sequence` with the terminal cleanup, then the pruned journal.
-fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> { let _span = risunest_ir::hot!("journal.store-record");
+fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
     let mut stored = next.clone();
     let ended = stored.phase.terminal() && stored.attempt.is_none();
     // A stored reply replaces the text saved while its write was held up, and later writes only extend it.
@@ -1796,7 +1796,7 @@ pub(super) fn settle_unapplied_attempt(device: &Connection, library: &Connection
     }
 }
 
-fn write_journal(db: &Connection, journal: &Journal) -> StoreResult<()> { let _span = risunest_ir::hot!("journal.write");
+fn write_journal(db: &Connection, journal: &Journal) -> StoreResult<()> {
     validate_protection_journal(journal)?;
     let body = encode_journal(journal)?;
     if body.len() > MAX_PROTECTION_JOURNAL_BYTES { return Err(invalid("protection-journal-limit")); }
@@ -2086,7 +2086,7 @@ fn unit_fence(db: &Connection, parts: &[&str]) -> StoreResult<Option<UnitFence>>
         |row| Ok(UnitFence { stamp: row.get(0)?, version: row.get(1)? })).optional()?)
 }
 
-fn capture_fence(db: &Connection, target: &Target, count: i64) -> StoreResult<Fence> { let _span = risunest_ir::span!("generation.capture_fence");
+fn capture_fence(db: &Connection, target: &Target, count: i64) -> StoreResult<Fence> {
     Ok(Fence {
         character: unit_fence(db, &["exists", "character", &target.character_id])?,
         conversation: unit_fence(db, &["exists", "conversation", &target.character_id, &target.conversation_id])?,
@@ -2448,7 +2448,7 @@ impl PersistentStore {
             prefix_count: usize::try_from(replaced.unwrap_or(count)).map_err(|_| invalid("history-limit"))?, rows }))
     }
 
-    fn generation_record(&self, ticket: &Ticket) -> StoreResult<Record> { let _span = risunest_ir::span!("generation.generation_record");
+    fn generation_record(&self, ticket: &Ticket) -> StoreResult<Record> {
         let journal = read_journal(self.device_store()?.connection())?.ok_or_else(|| invalid("expired-ticket"))?;
         Ok(journal.record(ticket)?.clone())
     }
@@ -2458,7 +2458,7 @@ impl PersistentStore {
     }
 
     fn generation_replace_record_checked(&mut self, ticket: &Ticket, previous: &Record, next: &Record,
-        external_hard: Option<&AtomicBool>) -> StoreResult<()> { let _span = risunest_ir::span!("generation.generation_replace_record_checked");
+        external_hard: Option<&AtomicBool>) -> StoreResult<()> {
         let tx = self.device_store_mut()?.transaction()?;
         let mut journal = read_journal(&tx)?.ok_or_else(|| invalid("expired-ticket"))?;
         if journal.record(ticket)? != previous { return Err(StoreError::CommitBusy); }
@@ -2484,7 +2484,7 @@ impl PersistentStore {
         self.generation_reserve_record(target, fence, None, None)
     }
 
-    fn generation_reserve_record(&mut self, target: Target, fence: Fence, preparation: Option<Preparation>, parent_ticket: Option<&Ticket>) -> StoreResult<Ticket> { let _span = risunest_ir::span!("generation.generation_reserve_record");
+    fn generation_reserve_record(&mut self, target: Target, fence: Fence, preparation: Option<Preparation>, parent_ticket: Option<&Ticket>) -> StoreResult<Ticket> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| invalid("invalid-clock"))?.as_millis();
         let now = u64::try_from(now).map_err(|_| invalid("invalid-clock"))?;
         let tx = self.device_store_mut()?.transaction()?;
@@ -2544,7 +2544,7 @@ impl PersistentStore {
         Ok(ticket)
     }
 
-    pub(crate) fn generation_bind_reroll(&mut self, ticket: &Ticket, document: &str) -> StoreResult<()> { let _span = risunest_ir::span!("generation.generation_bind_reroll");
+    pub(crate) fn generation_bind_reroll(&mut self, ticket: &Ticket, document: &str) -> StoreResult<()> {
         let previous = self.generation_record(ticket)?;
         let Some(preparation) = previous.preparation.as_ref().filter(|value| value.reroll_attempt.is_some()) else { return Ok(()) };
         if previous.phase != Phase::Reserved || document.is_empty() { return Err(invalid("reroll-document")); }
@@ -2590,7 +2590,7 @@ impl PersistentStore {
     }
 
     /// The complete conversation as it now stands, for a view of `ticket` that renders its request with it.
-    pub(crate) fn generation_view_snapshot(&mut self, ticket: &Ticket) -> Result<PreparationSnapshot, GenerationError> { let _span = risunest_ir::span!("generation.generation_view_snapshot");
+    pub(crate) fn generation_view_snapshot(&mut self, ticket: &Ticket) -> Result<PreparationSnapshot, GenerationError> {
         let record = self.generation_record(ticket)?;
         let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(),
@@ -2713,7 +2713,7 @@ impl PersistentStore {
 
     /// Reserves with at most `max_bytes` of stored history.
     pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
-        -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> { let _span = risunest_ir::span!("generation.generation_reserve_ollama_limited");
+        -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
         let (continued_message_id, continues_added) = parent_ticket
             .map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?.unzip();
@@ -2805,7 +2805,7 @@ impl PersistentStore {
         self.generation_begin_preparing_limited(owner, lifecycle_id, MAX_PROTECTION_JOURNAL_BYTES)
     }
 
-    fn generation_begin_preparing_limited(&mut self, owner: &Owner, lifecycle_id: &str, max_bytes: usize) -> StoreResult<Start> { let _span = risunest_ir::span!("generation.generation_begin_preparing_limited");
+    fn generation_begin_preparing_limited(&mut self, owner: &Owner, lifecycle_id: &str, max_bytes: usize) -> StoreResult<Start> {
         if owner.session != runtime_session_id() || !canonical_uuid(&owner.token) || !canonical_uuid(lifecycle_id) {
             return Err(invalid("preparing-owner"));
         }
@@ -2861,7 +2861,7 @@ impl PersistentStore {
     }
 
     fn generation_complete_preparing_inner(&mut self, owner: &Owner, lifecycle_id: &str,
-        outcome: PreparingOutcome<'_>, plan: &PreparedVariablePlan, external_hard: Option<&AtomicBool>) -> StoreResult<Status> { let _span = risunest_ir::span!("generation.generation_complete_preparing_inner");
+        outcome: PreparingOutcome<'_>, plan: &PreparedVariablePlan, external_hard: Option<&AtomicBool>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -2936,7 +2936,7 @@ impl PersistentStore {
     }
 
     fn generation_promote_preparing_inner(&mut self, owner: &Owner, lifecycle_id: &str,
-        external_hard: Option<&AtomicBool>) -> StoreResult<Status> { let _span = risunest_ir::span!("generation.generation_promote_preparing_inner");
+        external_hard: Option<&AtomicBool>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3081,7 +3081,7 @@ impl PersistentStore {
     }
 
     fn generation_preparation_for_record(&mut self, record: &Record, history_for_card: Option<fn(&Value) -> bool>, followed: Option<&str>)
-        -> StoreResult<(PreparationSnapshot, Fence)> { let _span = risunest_ir::span!("generation.generation_preparation_for_record");
+        -> StoreResult<(PreparationSnapshot, Fence)> {
         use crate::native_generation::service::{hypa_v3_boundary_settings, hypa_v3_boundary_sources, hypa_v3_window_settings,
             plan_hypa_v3_boundary};
 
@@ -3183,7 +3183,7 @@ impl PersistentStore {
 
     // The current preparation view under the record's fence, with a history the store can read back whole. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
     // and the character's `lastInteraction`, which admission does not read.
-    fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &mut Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> { let _span = risunest_ir::span!("generation.generation_admitted_snapshot");
+    fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &mut Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
         let snapshot = self.generation_read_followed(ticket, previous, |store, record| store.generation_preparation_for_record(record, None, None))?;
         Ok(match snapshot { Some(snapshot) => Ok(snapshot), None => Err(self.generation_stale(ticket, previous)?) })
     }
@@ -3191,7 +3191,7 @@ impl PersistentStore {
     // The named fields of the root, character and conversation at one current revision, without history.
     fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>, fields: &GuardedFields)
         -> StoreResult<(StoredHistory, Value, Fence, Option<String>)>
-    { let _span = risunest_ir::span!("generation.generation_effect_view");
+    {
         let lease = self.generation_current_lease(target)?;
         let result = self.generation_fields_at_lease(target, &fields.character, &fields.conversation, &lease)
             .and_then(|(history, fence)| {
@@ -3213,7 +3213,7 @@ impl PersistentStore {
     fn generation_commit_effect(&mut self, owner: &Owner, mut previous: Record, effect: SendEffect,
         end: Option<PreparationEnd>, completion: Option<&PreparingCompletion>, expected_selection: Option<Option<&str>>, settles_memory: bool, external_hard: Option<&AtomicBool>,
         paid: bool, prepared_inlays: &[String], fields: &GuardedFields,
-        plan: &mut dyn FnMut(&Connection, &StoredHistory, &Value, &Record) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> { let _span = risunest_ir::span!("generation.generation_commit_effect");
+        plan: &mut dyn FnMut(&Connection, &StoredHistory, &Value, &Record) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> {
         let mut retries = 0;
         loop {
             if !paid && previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
@@ -3330,7 +3330,7 @@ impl PersistentStore {
     }
 
     // TS increments the root statics counter and stamps the character's interaction time in one write.
-    fn generation_send_interaction(&mut self, owner: &Owner, previous: Record, external_hard: Option<&AtomicBool>) -> Result<Record, GenerationError> { let _span = risunest_ir::span!("generation.generation_send_interaction");
+    fn generation_send_interaction(&mut self, owner: &Owner, previous: Record, external_hard: Option<&AtomicBool>) -> Result<Record, GenerationError> {
         let now = now_millis()?;
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = GuardedFields { root: vec!["statics"], ..Default::default() };
@@ -3341,7 +3341,7 @@ impl PersistentStore {
         })
     }
 
-    pub(crate) fn generation_send_variables(&mut self, owner: &Owner, lifecycle_id: &str, plan: &PreparedVariablePlan) -> StoreResult<Status> { let _span = risunest_ir::span!("generation.generation_send_variables");
+    pub(crate) fn generation_send_variables(&mut self, owner: &Owner, lifecycle_id: &str, plan: &PreparedVariablePlan) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3399,7 +3399,7 @@ impl PersistentStore {
     }
 
     // Settles the marker when the Variables write did not store it. The absence of an effect preserves the marker.
-    pub(crate) fn generation_send_memory(&mut self, owner: &Owner, lifecycle_id: &str, last_memory: Option<Option<&Value>>) -> StoreResult<Status> { let _span = risunest_ir::span!("generation.generation_send_memory");
+    pub(crate) fn generation_send_memory(&mut self, owner: &Owner, lifecycle_id: &str, last_memory: Option<Option<&Value>>) -> StoreResult<Status> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3433,7 +3433,7 @@ impl PersistentStore {
     }
 
     fn generation_ensure_history_ids_inner(&mut self, owner: &Owner,
-        external_hard: Option<&AtomicBool>) -> Result<Status, GenerationError> { let _span = risunest_ir::span!("generation.generation_ensure_history_ids_inner");
+        external_hard: Option<&AtomicBool>) -> Result<Status, GenerationError> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3525,7 +3525,7 @@ impl PersistentStore {
         Err(invalid("receipt-missing").into())
     }
 
-    pub(crate) fn generation_owned_preparation_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<PreparationSnapshot>> { let _span = risunest_ir::span!("generation.generation_owned_preparation_snapshot");
+    pub(crate) fn generation_owned_preparation_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<PreparationSnapshot>> {
         Ok(self.generation_owned_response_snapshot(owner)?.map(|(snapshot, _)| snapshot))
     }
 
@@ -3595,7 +3595,7 @@ impl PersistentStore {
     }
 
     fn generation_response_snapshot(&mut self, owner: &Owner, history_for_card: Option<fn(&Value) -> bool>,
-        followed: Option<&str>, received: bool) -> StoreResult<Option<(PreparationSnapshot, u64)>> { let _span = risunest_ir::span!("generation.generation_response_snapshot");
+        followed: Option<&str>, received: bool) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3812,7 +3812,7 @@ impl PersistentStore {
         Ok(status(ticket, &next))
     }
 
-    pub(crate) fn generation_status(&self, ticket: &Ticket) -> StoreResult<Status> { let _span = risunest_ir::span!("generation.generation_status");
+    pub(crate) fn generation_status(&self, ticket: &Ticket) -> StoreResult<Status> {
         Ok(status(ticket, &self.generation_record(ticket)?))
     }
 
@@ -3851,7 +3851,7 @@ impl PersistentStore {
 
     /// The receive that refuses every other commit until its last step. A plain read, since each step takes
     /// admission without waiting.
-    pub(crate) fn generation_blocking_receive(&self) -> StoreResult<Option<String>> { let _span = risunest_ir::span!("generation.generation_blocking_receive");
+    pub(crate) fn generation_blocking_receive(&self) -> StoreResult<Option<String>> {
         Ok(super::receive_batches::read_coordinator(self.device_store()?.connection())?
             .and_then(|state| state.active_producer).map(|receive| receive.nonce))
     }
@@ -3886,7 +3886,7 @@ impl PersistentStore {
         self.generation_barrier_for(owner, attempt, false)
     }
 
-    fn generation_barrier_for(&self, owner: &Owner, attempt: &Attempt, paid: bool) -> StoreResult<DeviceBarrier> { let _span = risunest_ir::span!("generation.generation_barrier_for");
+    fn generation_barrier_for(&self, owner: &Owner, attempt: &Attempt, paid: bool) -> StoreResult<DeviceBarrier> {
         let db = self.generation_device_lock()?;
         let journal = read_journal(&db)?.ok_or_else(|| invalid("expired-ticket"))?;
         let record = journal.record(&owner.ticket)?;
@@ -3988,7 +3988,7 @@ impl PersistentStore {
         }
     }
 
-    fn generation_settle_attempt(&mut self, ticket: &Ticket, previous: &Record, known_unapplied: bool) -> StoreResult<Record> { let _span = risunest_ir::span!("generation.generation_settle_attempt");
+    fn generation_settle_attempt(&mut self, ticket: &Ticket, previous: &Record, known_unapplied: bool) -> StoreResult<Record> {
         let Some(attempt) = &previous.attempt else { return Ok(previous.clone()) };
         let mut known_unapplied = known_unapplied;
         // Receipts outlive a binding or library switch, so the attempt still resolves exactly; the record then ends Stale.
@@ -4349,7 +4349,7 @@ impl PersistentStore {
     }
 
     // Verify the effects stored so far. A preparation still has effects to come, and an ended send may have skipped some.
-    pub(crate) fn generation_effects_evidence(&self, ticket: &Ticket) -> StoreResult<Option<EffectsEvidence>> { let _span = risunest_ir::span!("generation.generation_effects_evidence");
+    pub(crate) fn generation_effects_evidence(&self, ticket: &Ticket) -> StoreResult<Option<EffectsEvidence>> {
         let record = self.generation_projection_record(ticket)?;
         let open = record.attempt.is_some() || record.phase == Phase::Running && matches!(record.tool_write, Some(ToolWrite::Pending));
         if open && !self.generation_given_up(ticket)? { return Ok(None); }
@@ -4431,7 +4431,7 @@ impl PersistentStore {
     }
 
     // The record unit keys a reserved send may write, which the page's guard holds beside its target.
-    pub(crate) fn generation_record_units(&self, ticket: &Ticket) -> StoreResult<Vec<String>> { let _span = risunest_ir::span!("generation.generation_record_units");
+    pub(crate) fn generation_record_units(&self, ticket: &Ticket) -> StoreResult<Vec<String>> {
         Ok(self.generation_record(ticket)?.preparation.map(|preparation| preparation.record_units).unwrap_or_default())
     }
 

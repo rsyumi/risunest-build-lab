@@ -168,7 +168,7 @@ impl MediaServer {
 #[tauri::command]
 pub(crate) fn native_media_base_url(
     state: tauri::State<'_, MediaServerState>,
-) -> Result<String, String> { let _command = risunest_ir::wait_span!("cmd:native_media_base_url");
+) -> Result<String, String> {
     logged("native_media_base_url", (|| {
         state
             .0
@@ -180,7 +180,7 @@ pub(crate) fn native_media_base_url(
 }
 
 #[tauri::command]
-pub(crate) async fn native_media_ensure(app: tauri::AppHandle) -> Result<String, String> { let _command = risunest_ir::wait_span!("cmd:native_media_ensure");
+pub(crate) async fn native_media_ensure(app: tauri::AppHandle) -> Result<String, String> {
     logged("native_media_ensure", async move {
         tauri::async_runtime::spawn_blocking(move || app.state::<MediaServerState>().ensure())
             .await.map_err(|_| "native-media-unavailable".to_owned())?

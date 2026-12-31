@@ -288,7 +288,7 @@ pub(super) fn run_segment<T>(access: &dyn OwnerStore, work: impl FnOnce(&mut Per
     output.unwrap_or_else(|| Err(invalid("segment-skipped")))
 }
 
-pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult<T> { let _span = risunest_ir::wait_span!("segment.joined");
+pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult<T> {
     handle.await.unwrap_or_else(|_| Err(invalid("segment-failed")))
 }
 
@@ -353,7 +353,7 @@ impl ReceiveWait {
     /// A process can end while its commit is held up. `save` keeps what the commit would lose, and runs at each look
     /// that finds the commit held up until it answers that it is done.
     pub(super) fn run_held<T>(&self, access: &dyn OwnerStore, mut save: impl FnMut(&mut PersistentStore) -> bool,
-        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> { let _span = risunest_ir::span!("segment.run");
+        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
         let (mut saved, mut place, mut before_stop) = (false, None, false);
@@ -393,8 +393,7 @@ impl ReceiveWait {
         save: impl FnMut(&mut PersistentStore) -> bool + Send + 'static,
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
         let (receive, access) = (Arc::clone(self), Arc::clone(access));
-        let queued = std::time::Instant::now();
-        tokio::task::spawn_blocking(move || { drop(risunest_ir::spans::Wait::since("queue", queued)); receive.run_held(&*access, save, work) })
+        tokio::task::spawn_blocking(move || receive.run_held(&*access, save, work))
     }
 }
 

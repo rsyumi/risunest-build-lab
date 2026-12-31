@@ -45,7 +45,7 @@ fn json(value: impl serde::Serialize) -> Result<Value, String> { serde_json::to_
 pub(crate) async fn network_log_command(
     webview: tauri::Webview,
     request: Operation,
-) -> Result<Value, String> { let _command = risunest_ir::wait_span!("cmd:network_log_command");
+) -> Result<Value, String> {
     if webview.label() != "main" { return Err("network-log-access-denied".into()); }
     let recorder = risunest_network_log::global().ok_or("network-log-unavailable")?;
     let app = webview.app_handle().clone();

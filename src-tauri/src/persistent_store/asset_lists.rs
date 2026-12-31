@@ -82,7 +82,7 @@ impl PersistentStore {
         Ok(serde_json::from_str(&projected)?)
     }
 
-    pub(crate) fn generation_character(&self, id: &str, lease: &str, assets: &mut SendAssets) -> StoreResult<Option<Value>> { let _span = risunest_ir::span!("asset_lists.generation_character");
+    pub(crate) fn generation_character(&self, id: &str, lease: &str, assets: &mut SendAssets) -> StoreResult<Option<Value>> {
         let (db, read) = self.read_view(lease)?;
         Ok(query::read_character_with(db, id, &read, || {
             let mut card = Value::Null;

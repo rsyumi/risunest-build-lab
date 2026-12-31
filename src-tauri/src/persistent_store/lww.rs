@@ -1680,7 +1680,7 @@ impl PersistentStore {
     /// Runs `work` with each device admission it takes waiting, up to `admission_wait`, for a commit on
     /// another connection to end instead of failing at once. Only work on a thread that holds no store
     /// mutex may wait that long.
-    pub(crate) fn waiting_for_admission<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T { let _span = risunest_ir::span!("store.admission-body");
+    pub(crate) fn waiting_for_admission<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         self.waiting_up_to(self.admission_wait, work)
     }
     /// `waiting_for_admission` for a command that holds the store mutex and was let in already. Only a

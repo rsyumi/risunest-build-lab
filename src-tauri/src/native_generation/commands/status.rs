@@ -84,7 +84,7 @@ pub(crate) struct DeliveredReply {
 }
 
 pub(crate) fn delivered_reply(store: &PersistentStore, ticket: &Ticket, sequence: DecimalU64,
-    character_id: &str, conversation_id: &str, chat_id: &str) -> StoreResult<Option<DeliveredReply>> { let _span = risunest_ir::span!("status.delivered_reply");
+    character_id: &str, conversation_id: &str, chat_id: &str) -> StoreResult<Option<DeliveredReply>> {
     let scope = owner::scope(store)?;
     let Some(live) = owner::stream_output(&scope, ticket) else { return Ok(None) };
     let registered = registry().find(&scope, ticket).and_then(|operation| operation.target.clone());
@@ -252,7 +252,7 @@ pub(crate) async fn finish_reroll<R: Runtime>(app: AppHandle<R>, request: Finish
 }
 
 // Leases belong to the renderer's own store, so the witness and the projection read that store, not a job store.
-fn with_renderer_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T>) -> StoreResult<T> { let _span = risunest_ir::span!("status.renderer-store");
+fn with_renderer_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     with_store_if_ready(&app.state::<PersistentStoreState>(), work)?.ok_or_else(|| invalid("store-unavailable"))
 }
 

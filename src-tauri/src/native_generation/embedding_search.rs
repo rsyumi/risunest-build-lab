@@ -242,14 +242,14 @@ async fn run(request: Request, cache: NativeCache) -> StoreResult<Reply> {
 }
 
 #[tauri::command]
-pub(crate) async fn native_embedding_search(app: AppHandle, request: Request) -> StoreResult<Reply> { let _command = risunest_ir::wait_span!("cmd:native_embedding_search");
+pub(crate) async fn native_embedding_search(app: AppHandle, request: Request) -> StoreResult<Reply> {
     crate::native_log::logged("native_embedding_search", Box::pin(run(request, NativeCache::for_app(app))).await)
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn native_embedding_host_exchange(webview: tauri::Webview, operation: String, consumer: String, serve: bool,
-    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, close: bool) -> StoreResult<HostExchange> { let _command = risunest_ir::wait_span!("cmd:native_embedding_host_exchange");
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, close: bool) -> StoreResult<HostExchange> {
     if webview.label() != "main" { return Err(StoreError::Validation { message: "native-embedding:host-access".into() }); }
     let end = close.then_some(HostEnd::Close);
     Box::pin(input_host::exchange(operations(), &operation, &consumer, serve, holding, answer, wait_ms, end)).await

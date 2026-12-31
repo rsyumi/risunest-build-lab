@@ -47,7 +47,7 @@ async fn settle_later<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, lifecycle
 }
 
 // Publication precedes every terminal status a reader can observe for this claim.
-async fn publish(claim: &RunClaim, diagnostic: Option<LiveDiagnostic>) { let _span = risunest_ir::wait_span!("supervise.publish");
+async fn publish(claim: &RunClaim, diagnostic: Option<LiveDiagnostic>) {
     #[cfg(test)]
     publication_pause(&claim.ticket).await;
     update_operation(&claim.scope, &claim.ticket, claim.id, |operation| {
@@ -132,7 +132,7 @@ async fn conclude_unstarted<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, ent
 // Owns the claim from before the first owned begin: preparation, maintenance, the caller handoff, the accepted owner,
 // recovery and publication. A preparation that ends without a ready offer releases the caller to the stored phase.
 pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHost, mut claim: RunClaim,
-    handoff: Arc<watch::Sender<Handoff>>, detached: Arc<AtomicBool>) { let _span = risunest_ir::wait_span!("supervise.supervise");
+    handoff: Arc<watch::Sender<Handoff>>, detached: Arc<AtomicBool>) {
     // Dropped on every exit, including a panic, so an attached caller is never left waiting.
     let release = Release(handoff.clone());
     let scope = claim.scope.clone();
@@ -312,7 +312,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
 }
 
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
-    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim, stage1: u64) { let _span = risunest_ir::wait_span!("supervise.supervise_ready");
+    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim, stage1: u64) {
     let scope = claim.scope.clone();
     let plugins = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.host_port.clone());

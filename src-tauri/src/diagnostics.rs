@@ -15,7 +15,7 @@ struct NativeOsInfo {
 }
 
 #[tauri::command]
-pub(crate) async fn diagnostic_device_info() -> DeviceInfo { let _command = risunest_ir::wait_span!("cmd:diagnostic_device_info");
+pub(crate) async fn diagnostic_device_info() -> DeviceInfo {
     let (model, os) = tauri::async_runtime::spawn_blocking(|| (device_model(), native_os_info()))
         .await
         .unwrap_or_default();

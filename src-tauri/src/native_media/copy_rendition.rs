@@ -46,7 +46,7 @@ pub(crate) async fn native_media_copy_rendition(
     source: String,
     quality: f64,
     document: Option<String>,
-) -> Result<CopyRendition, String> { let _command = risunest_ir::wait_span!("cmd:native_media_copy_rendition");
+) -> Result<CopyRendition, String> {
     logged("native_media_copy_rendition", async move {
         tauri::async_runtime::spawn_blocking(move || copy_rendition(&app, &source, jpeg_quality(quality), document))
             .await

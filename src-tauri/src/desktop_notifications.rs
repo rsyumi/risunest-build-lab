@@ -35,7 +35,7 @@ fn activate(response: &NotificationResponse, window: Option<&impl ExistingWindow
 }
 
 #[tauri::command]
-pub(crate) fn desktop_notify(window: WebviewWindow, body: String) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:desktop_notify");
+pub(crate) fn desktop_notify(window: WebviewWindow, body: String) -> Result<(), String> {
     crate::native_log::logged_without_detail(
         "desktop_notify",
         (|| {

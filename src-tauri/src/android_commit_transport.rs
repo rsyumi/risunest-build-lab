@@ -197,7 +197,7 @@ pub(crate) fn pds_commit_android_open(
     id: String,
     total_bytes: usize,
     binary: bool,
-) -> StoreResult<Opened> { let _command = risunest_ir::wait_span!("cmd:pds_commit_android_open");
+) -> StoreResult<Opened> {
     logged("pds_commit_android_open", (|| {
         guard(&window)?;
         state.lock()?.open(id, total_bytes, binary)?;
@@ -214,7 +214,7 @@ pub(crate) fn pds_commit_android_chunk(
     id: String,
     offset: usize,
     chunk: String,
-) -> StoreResult<usize> { let _command = risunest_ir::wait_span!("cmd:pds_commit_android_chunk");
+) -> StoreResult<usize> {
     logged("pds_commit_android_chunk", (|| {
         guard(&window)?;
         state.lock()?.append(&id, offset, &chunk)
@@ -240,7 +240,7 @@ pub(crate) async fn pds_commit_android_finish(
     window: WebviewWindow,
     state: State<'_, AndroidCommitState>,
     id: String,
-) -> StoreResult<RevisionResult> { let _command = risunest_ir::wait_span!("cmd:pds_commit_android_finish");
+) -> StoreResult<RevisionResult> {
     logged("pds_commit_android_finish", async move {
         guard(&window)?;
         let bytes = state.lock()?.take(&id)?;
@@ -269,7 +269,7 @@ pub(crate) async fn pds_replace_android_finish(
     window: WebviewWindow,
     state: State<'_, AndroidCommitState>,
     id: String,
-) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_replace_android_finish");
+) -> StoreResult<()> {
     logged("pds_replace_android_finish", async move {
         guard(&window)?;
         let bytes = state.lock()?.take(&id)?;
@@ -300,7 +300,7 @@ struct PluginWrite {
 #[tauri::command]
 pub(crate) async fn pds_plugin_part_android_finish(
     app: AppHandle, window: WebviewWindow, state: State<'_, AndroidCommitState>, id: String,
-) -> StoreResult<u64> { let _command = risunest_ir::wait_span!("cmd:pds_plugin_part_android_finish");
+) -> StoreResult<u64> {
     logged("pds_plugin_part_android_finish", async move {
         guard(&window)?;
         let bytes = state.lock()?.take(&id)?;
@@ -321,7 +321,7 @@ pub(crate) async fn pds_plugin_part_android_finish(
 #[tauri::command]
 pub(crate) async fn pds_plugin_write_android_finish(
     app: AppHandle, window: WebviewWindow, state: State<'_, AndroidCommitState>, id: String,
-) -> StoreResult<Vec<crate::persistent_store::device_store::plugin_values::PluginDeviceObservation>> { let _command = risunest_ir::wait_span!("cmd:pds_plugin_write_android_finish");
+) -> StoreResult<Vec<crate::persistent_store::device_store::plugin_values::PluginDeviceObservation>> {
     logged("pds_plugin_write_android_finish", async move {
         guard(&window)?;
         let bytes = state.lock()?.take(&id)?;
@@ -346,7 +346,7 @@ pub(crate) fn pds_commit_android_cancel(
     window: WebviewWindow,
     state: State<'_, AndroidCommitState>,
     id: String,
-) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_commit_android_cancel");
+) -> StoreResult<()> {
     logged("pds_commit_android_cancel", (|| {
         guard(&window)?;
         state.lock()?.cancel(&id);

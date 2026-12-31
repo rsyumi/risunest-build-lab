@@ -136,7 +136,7 @@ fn stored_result(working_root: &Path) -> StoreResult<Option<ScanResult>> {
 pub(crate) fn pds_data_health_scan(
     state: State<'_, PersistentStoreState>,
     health: State<'_, DataHealthState>,
-) -> Result<ScanResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_scan");
+) -> Result<ScanResult, StoreError> {
     logged("pds_data_health_scan", quick_scan(&state, &health))
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn pds_data_health_deep_scan(
     state: State<'_, PersistentStoreState>,
     health: State<'_, DataHealthState>,
     resume: bool,
-) -> Result<ScanResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_deep_scan");
+) -> Result<ScanResult, StoreError> {
     logged("pds_data_health_deep_scan", deep_scan(&state, &health, resume))
 }
 
@@ -260,7 +260,7 @@ fn scan_deep_page(
 #[tauri::command(async)]
 pub(crate) fn pds_data_health_result(
     state: State<'_, PersistentStoreState>,
-) -> Result<Option<ScanResult>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_result");
+) -> Result<Option<ScanResult>, StoreError> {
     logged("pds_data_health_result", last_result(&state))
 }
 
@@ -272,7 +272,7 @@ fn last_result(state: &PersistentStoreState) -> StoreResult<Option<ScanResult>> 
 /// Asks a running scan to stop. The scan raises [`crate::data_health::CANCELLED`], and the
 /// renderer that requested the stop recognises it rather than reporting a failure.
 #[tauri::command(async)]
-pub(crate) fn pds_data_health_cancel(health: State<'_, DataHealthState>) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_cancel");
+pub(crate) fn pds_data_health_cancel(health: State<'_, DataHealthState>) -> Result<(), StoreError> {
     health.cancel();
     Ok(())
 }
@@ -300,7 +300,7 @@ fn current_diagnosis(
 #[tauri::command(async)]
 pub(crate) fn pds_data_health_repair_plan(
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<RepairCandidate>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_repair_plan");
+) -> Result<Vec<RepairCandidate>, StoreError> {
     logged("pds_data_health_repair_plan", repair_plan(&state))
 }
 
@@ -350,7 +350,7 @@ pub(crate) fn pds_data_health_repair_preview(
     state: State<'_, PersistentStoreState>,
     selection: Vec<String>,
     expected_scanned_at: i64,
-) -> Result<RepairPreview, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_repair_preview");
+) -> Result<RepairPreview, StoreError> {
     logged("pds_data_health_repair_preview", (|| {
         let operation_guard = state.admit_renderer_operation()?;
         let diagnosis = current_diagnosis(&state, &operation_guard)?.1;
@@ -369,7 +369,7 @@ pub(crate) fn pds_data_health_repair_apply(
     keep_count: Option<u32>,
     expected_revision: i64,
     expected_scanned_at: i64,
-) -> Result<RepairApplied, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_repair_apply");
+) -> Result<RepairApplied, StoreError> {
     logged("pds_data_health_repair_apply", (|| {
         let snapshot = match snapshot {
             true => Some(KeepCount::requested(keep_count)?),
@@ -393,7 +393,7 @@ pub(crate) fn pds_data_health_discard_intent(
     finding: usize,
     expected_revision: i64,
     expected_scanned_at: i64,
-) -> Result<IntentDiscarded, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_discard_intent");
+) -> Result<IntentDiscarded, StoreError> {
     logged("pds_data_health_discard_intent", discard_intent(&state, &health, finding, expected_revision, expected_scanned_at))
 }
 
@@ -433,7 +433,7 @@ pub(crate) struct IntentCompleted {
 pub(crate) fn pds_data_health_complete_intent(
     state: State<'_, PersistentStoreState>, health: State<'_, DataHealthState>,
     finding: usize, expected_revision: i64, expected_scanned_at: i64,
-) -> Result<IntentCompleted, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_complete_intent");
+) -> Result<IntentCompleted, StoreError> {
     logged("pds_data_health_complete_intent", complete_intent(&state, &health, finding, expected_revision, expected_scanned_at))
 }
 
@@ -528,7 +528,7 @@ fn apply_repair(
 #[tauri::command(async)]
 pub(crate) fn pds_data_health_journals(
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<JournalSummary>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_journals");
+) -> Result<Vec<JournalSummary>, StoreError> {
     logged("pds_data_health_journals", journals(&state))
 }
 
@@ -559,7 +559,7 @@ pub(crate) fn pds_data_health_undo(
     health: State<'_, DataHealthState>,
     journal_id: String,
     expected_revision: i64,
-) -> Result<RepairUndone, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_data_health_undo");
+) -> Result<RepairUndone, StoreError> {
     logged("pds_data_health_undo", undo_repair(&state, &health, &journal_id, expected_revision))
 }
 

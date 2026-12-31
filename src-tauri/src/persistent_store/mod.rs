@@ -2253,7 +2253,7 @@ impl PersistentStore {
         found
     }
 
-    pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> { let _span = risunest_ir::span!("store.open-job");
+    pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> {
         let mut connection = crate::sqlite_open::open(&self.database_path)?;
         schema::initialize(&mut connection)?;
         let mut device_store = open_device_store(&self.repository_root.join("persistent"));
@@ -2714,7 +2714,7 @@ impl PersistentStore {
         before_reserve: Option<&dyn Fn() -> StoreResult<()>>,
         on_reserve: Option<&dyn Fn(&rusqlite::Connection) -> StoreResult<()>>,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
-    ) -> StoreResult<RevisionResult> { let _span = risunest_ir::span!("store.commit");
+    ) -> StoreResult<RevisionResult> {
         let document = crate::generation_diagnostics::commit_document();
         let mut committed_revision = None;
         let result = self.lww_commit_holding(commit, &[], &mut committed_revision, before_reserve, on_reserve, hold);
@@ -3031,7 +3031,7 @@ impl PersistentStore {
         self.pin_revision(Some(revision))
     }
 
-    pub(crate) fn pin_revision(&mut self, expected: Option<i64>) -> StoreResult<LeaseResult> { let _span = risunest_ir::span!("store.pin-revision");
+    pub(crate) fn pin_revision(&mut self, expected: Option<i64>) -> StoreResult<LeaseResult> {
         let (lease, reader) = snapshot::acquire_revision(
             &self.database_path,
             expected,
@@ -3042,7 +3042,7 @@ impl PersistentStore {
         Ok(LeaseResult { lease, revision })
     }
 
-    pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> { let _span = risunest_ir::span!("store.release-revision");
+    pub(crate) fn release_revision(&mut self, lease: &str) -> StoreResult<()> {
         if !lease.starts_with("snapshot-") {
             return Err(StoreError::Validation {
                 message: "revision lease must be a snapshot lease".to_owned(),
@@ -3446,7 +3446,7 @@ impl PersistentStore {
 
     /// A save path's checkpoint: a truncate kept busy by a reader outside the lease
     /// registry still leaves every commit in the WAL, so it checkpoints passively.
-    pub(crate) fn checkpoint_or_passive(&self, mode: CheckpointMode) -> StoreResult<()> { let _span = risunest_ir::span!("store.checkpoint");
+    pub(crate) fn checkpoint_or_passive(&self, mode: CheckpointMode) -> StoreResult<()> {
         without_waiting(&self.connection, || match self.checkpoint(mode) {
             Err(error) if mode == CheckpointMode::Truncate && checkpoint_was_busy(&error) => {
                 snapshot::checkpoint(&self.connection, CheckpointMode::Passive)

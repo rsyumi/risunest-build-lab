@@ -597,7 +597,7 @@ impl Drop for Caller {
 
 impl Caller {
     // Accepts an offer in the same step that observes it, so no await separates acceptance from disarming.
-    async fn attend(&self) -> StoreResult<()> { let _span = risunest_ir::wait_span!("cmd.attend");
+    async fn attend(&self) -> StoreResult<()> {
         let mut updates = self.handoff.subscribe();
         loop {
             #[cfg(test)]
@@ -651,20 +651,16 @@ fn owner_host() -> &'static OnceLock<OwnerHost> {
 }
 
 // Every segment is admitted on its own; nothing is held across the provider wait.
-fn with_job_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> { let _span = risunest_ir::span!("cmd.job-store");
+fn with_job_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     let state = app.state::<PersistentStoreState>();
     let operation = state.admit_native_job_operation()?;
     let mut store = state.open_admitted_native_job_store(&operation)?;
-    let result = { let _span = risunest_ir::span!("cmd.work"); work(&mut store) };
-    let _span = risunest_ir::span!("store.drop");
-    drop(store);
-    result
+    work(&mut store)
 }
 
 async fn blocking<R: Runtime, T: Send + 'static>(app: &AppHandle<R>, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T> + Send + 'static) -> StoreResult<T> {
     let app = app.clone();
-    let queued = std::time::Instant::now();
-    tokio::task::spawn_blocking(move || { drop(risunest_ir::spans::Wait::since("queue", queued)); with_job_store(&app, work) }).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
+    tokio::task::spawn_blocking(move || with_job_store(&app, work)).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
 }
 
 // `entered` records whether any segment work ran, which is the evidence that a refused begin started nothing.
@@ -698,7 +694,7 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool, evidence: &OwnerStatus)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<StreamEmotions>, Vec<String>, Redraws, Arc<Vec<RouteSpeech>>)> { let _span = risunest_ir::span!("cmd.known");
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<StreamEmotions>, Vec<String>, Redraws, Arc<Vec<RouteSpeech>>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
@@ -895,7 +891,7 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
-fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> { let _span = risunest_ir::span!("cmd.read");
+fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatus, bool)> {
     match service::resolve_owner(store, ticket) {
         Ok(_) => {}
         Err(error) if error.is_busy() => {}
@@ -908,7 +904,7 @@ fn read(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<(RouteStatu
     report(store, ticket, true)
 }
 
-async fn read_published<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket) -> StoreResult<RouteStatus> { let _span = risunest_ir::wait_span!("cmd.read_published");
+async fn read_published<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket) -> StoreResult<RouteStatus> {
     wait_for_publication(app, ticket, read).await
 }
 
@@ -962,7 +958,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
     }
 }
 
-pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveRequest) -> StoreResult<Reservation> { let _span = risunest_ir::wait_span!("cmd.reserve");
+pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveRequest) -> StoreResult<Reservation> {
     let mode = match send_mode::from_intent(request.intent.as_ref()) {
         Ok(mode) => mode,
         Err(error) => return reservation_error(error.into()),
@@ -1028,7 +1024,7 @@ pub(crate) async fn execute<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> St
 }
 
 async fn execute_with_progress<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
-    progress: Option<owner::HypaProgressSink>) -> StoreResult<RouteStatus> { let _span = risunest_ir::wait_span!("cmd.execute");
+    progress: Option<owner::HypaProgressSink>) -> StoreResult<RouteStatus> {
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
     let host = if let Some(sink) = progress { host.with_hypa_progress(sink) } else { host };
     let claimed = ticket.clone();

@@ -237,7 +237,7 @@ pub(crate) fn document_started(app: &tauri::AppHandle) {
 pub(crate) fn macos_lifecycle_ready(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ExitState>,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:macos_lifecycle_ready");
+) -> Result<(), String> {
     crate::native_log::logged_without_detail("macos_lifecycle_ready", (|| {
         if window.label() != "main" {
             return Err("macOS lifecycle belongs to the main window".into());
@@ -253,7 +253,7 @@ pub(crate) async fn macos_exit_response(
     window: tauri::WebviewWindow,
     token: String,
     exit: bool,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:macos_exit_response");
+) -> Result<(), String> {
     crate::native_log::logged_without_detail("macos_exit_response", async {
         if window.label() != "main" {
             return Err("macOS lifecycle belongs to the main window".into());

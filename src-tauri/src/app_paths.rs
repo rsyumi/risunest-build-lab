@@ -505,7 +505,7 @@ pub(crate) struct Roots {
 }
 
 #[tauri::command]
-pub(crate) async fn app_paths_roots(app: tauri::AppHandle) -> Result<Roots, String> { let _command = risunest_ir::wait_span!("cmd:app_paths_roots");
+pub(crate) async fn app_paths_roots(app: tauri::AppHandle) -> Result<Roots, String> {
     crate::native_log::logged_without_detail("app_paths_roots", async {
         // The renderer cannot name a staged file before it has a root, so this is
         // where the native side is guaranteed to have received one.

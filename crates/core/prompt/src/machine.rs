@@ -253,7 +253,7 @@ impl PromptMachine {
         self.poll(budget)
     }
 
-    fn poll(&mut self, budget: &Budget) -> Result<Step<PromptOutcome>, StageError> { let _span = risunest_ir::hot!("prompt.poll");
+    fn poll(&mut self, budget: &Budget) -> Result<Step<PromptOutcome>, StageError> {
         let State::Running { run, shared, waiting } = &mut self.state else { return Err(invalid("poll")) };
         lock(shared).budget = Some(budget.clone());
         let polled = run.as_mut().poll(&mut Context::from_waker(Waker::noop()));
@@ -287,7 +287,7 @@ fn settings<'a>(input: &'a PromptInput, budget: &Budget) -> Result<Settings<'a>,
 
 /// The declines the run gives from the stored settings, character, chat and modules before it reads the history,
 /// without running it.
-pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::span!("prompt.admit_records");
+pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<(), StageError> {
     let db = settings(input, budget)?;
     notes::admit_records(&db, Character::new(&input.character)?, Conversation::new(&input.conversation)?, Some(modules), budget)
         .map(|_| ())
@@ -295,9 +295,9 @@ pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Bu
 
 /// `promptInfo` as `sendChat` builds it from these records before it prepares the request; `None` while
 /// `promptInfoInsideChat` is off.
-pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> { let _span = risunest_ir::span!("prompt.info");
+pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> {
     let db = settings(input, budget)?;
-    notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
+    notes::prompt_info(&db, input.preset.as_ref(), Character::new(&input.character)?, Conversation::new(&input.conversation)?, modules, budget)
 }
 
 #[cfg(test)]
@@ -400,7 +400,7 @@ impl Ctx {
     // it stands when it runs (`getVar` through the access's session, `src/ts/process/triggers.ts:1339-1345`,
     // `scriptConversationAccess.ts:93-104`), so every change made before it also goes to the trigger stage, whose CBS
     // and variables are its own.
-    pub(crate) fn absorb(&mut self, effects: impl IntoIterator<Item = Effect>, from_text: bool) -> Result<(), StageError> { let _span = risunest_ir::hot!("prompt.absorb");
+    pub(crate) fn absorb(&mut self, effects: impl IntoIterator<Item = Effect>, from_text: bool) -> Result<(), StageError> {
         let budget = self.budget();
         for effect in effects {
             if !from_text { self.stages.text.apply(&effect, &budget)?; }
@@ -420,7 +420,7 @@ impl Ctx {
     }
 
     /// `risuChatParser(input, context)`.
-    pub(crate) fn parse(&mut self, input: &[u16], context: TextContext) -> Result<js::S, StageError> { let _span = risunest_ir::hot!("prompt.parse");
+    pub(crate) fn parse(&mut self, input: &[u16], context: TextContext) -> Result<js::S, StageError> {
         let budget = self.budget();
         let output = self.stages.text.process(&js::text(input, &budget)?, &context, &budget)?;
         let text = js::units(&output.text, &budget)?;
@@ -687,7 +687,7 @@ fn copy_extra(extra: &[(Text, Value)], budget: &Budget) -> Result<Vec<(Text, Val
 }
 
 /// `safeStructuredClone(message)`.
-pub(crate) fn clone_message(message: &PromptMessage, budget: &Budget) -> Result<PromptMessage, StageError> { let _span = risunest_ir::hot!("prompt.clone_message");
+pub(crate) fn clone_message(message: &PromptMessage, budget: &Budget) -> Result<PromptMessage, StageError> {
     let multimodals = match &message.multimodals {
         None => None,
         Some(values) => {

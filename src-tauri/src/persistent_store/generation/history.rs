@@ -122,7 +122,7 @@ impl PersistentStore {
 
     /// Transfer the exact read transaction only after the last query against this lease.
     pub(crate) fn generation_attach_history(&mut self, history: &mut StoredHistory, character_id: &str, conversation_id: &str,
-        lease: &str, explicit: bool) -> StoreResult<()> { let _span = risunest_ir::span!("history.generation_attach_history");
+        lease: &str, explicit: bool) -> StoreResult<()> {
         if history.lua_history.is_some() { return Err(invalid("shared-history")); }
         if (explicit || history.window.is_none()) && !history.messages.iter().any(is_partial) { return Ok(()); }
         if self.read_view(lease)?.1.revision != history.revision { return Err(invalid("stale-target")); }
@@ -137,7 +137,7 @@ impl PersistentStore {
 
     /// The newest messages up to `end` that a send holds. The last one is there at any size, since a Continue and a stream go on from it.
     pub(super) fn generation_tail(&self, character_id: &str, conversation_id: &str, lease: &str, end: usize, max_bytes: usize)
-        -> StoreResult<(usize, Vec<Value>)> { let _span = risunest_ir::span!("history.generation_tail");
+        -> StoreResult<(usize, Vec<Value>)> {
         let tail = self.generation_bounded_tail(character_id, conversation_id, lease, end, max_bytes)?;
         if !tail.1.is_empty() || end == 0 { return Ok(tail); }
         Ok((end - 1, self.generation_read_rows(character_id, conversation_id, lease, end - 1..end, true, max_bytes)?))
@@ -145,7 +145,7 @@ impl PersistentStore {
 
     /// The messages of a send without a window. The lease moves into the history, so this is the last read on it.
     pub(super) fn generation_paged_history(&mut self, snapshot: &mut PreparationSnapshot, target: &Target, read: HistoryRead<'_>, fence: &Fence,
-        max_bytes: usize, lease: &str) -> Result<(), GenerationError> { let _span = risunest_ir::span!("history.generation_paged_history");
+        max_bytes: usize, lease: &str) -> Result<(), GenerationError> {
         let (character, conversation) = (target.character_id.as_str(), target.conversation_id.as_str());
         let total = read.paged_count(fence)?;
         let (db, view) = self.read_view(lease)?;
@@ -168,7 +168,7 @@ impl PersistentStore {
         Ok(self.generation_attach_history(&mut snapshot.history, character, conversation, lease, false)?)
     }
 
-    pub(super) fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> { let _span = risunest_ir::span!("history.generation_current_lease");
+    pub(super) fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> {
         let mut retries = 0;
         loop {
             if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
@@ -185,7 +185,7 @@ impl PersistentStore {
         }
     }
 
-    pub(super) fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&mut Self, &str) -> StoreResult<T>) -> StoreResult<T> { let _span = risunest_ir::span!("history.generation_history_on_lease");
+    pub(super) fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&mut Self, &str) -> StoreResult<T>) -> StoreResult<T> {
         let lease = self.generation_current_lease(target)?;
         let result = read(self, &lease);
         let released = self.release_revision(&lease);
@@ -196,7 +196,7 @@ impl PersistentStore {
 
 /// [`PersistentStore::generation_read_rows`] over a view of the store.
 pub(in crate::persistent_store) fn read_rows(db: &Connection, generation: &str, character_id: &str, conversation_id: &str,
-    range: std::ops::Range<usize>, whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> { let _span = risunest_ir::span!("generation.read_rows");
+    range: std::ops::Range<usize>, whole: bool, max_bytes: usize) -> StoreResult<Vec<Value>> {
     let count = range.end.checked_sub(range.start).ok_or_else(|| invalid("history-gap"))?;
     let rows = range.start as i64..range.end as i64;
     let visit = |visit: &mut dyn FnMut(i64, &str) -> StoreResult<bool>|
@@ -326,7 +326,7 @@ impl PersistentStore {
     }
 
     fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, settings: &[&Value], max_bytes: usize, lease: &str, assets: Option<&mut SendAssets>)
-        -> StoreResult<(StoredHistory, Fence)> { let _span = risunest_ir::span!("history.generation_snapshot_at_lease");
+        -> StoreResult<(StoredHistory, Fence)> {
         let (db, read) = self.read_view(lease)?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
         let mut character = match assets {
@@ -346,7 +346,7 @@ impl PersistentStore {
 
     // The rows `history` names, for records read on the same lease under `fence`. `whole` as `generation_read_rows` takes it.
     pub(super) fn generation_rows_at_lease(&self, target: &Target, history: HistoryRead<'_>, fence: &Fence, whole: bool, max_bytes: usize, lease: &str)
-        -> StoreResult<Vec<Value>> { let _span = risunest_ir::span!("history.generation_rows_at_lease");
+        -> StoreResult<Vec<Value>> {
         let mut messages = Vec::new();
         // A concurrent edit can move the absolute window past EOF or over the limit.
         // Return the changed fence to the caller before interpreting that obsolete range.
@@ -421,7 +421,7 @@ impl PersistentStore {
 
     pub(super) fn generation_send_snapshot(&mut self, intent: &OllamaIntent, max_bytes: usize, selected_total: Option<usize>)
         -> Result<(PreparationSnapshot, Fence, Option<HypaV3WindowRecord>), GenerationError>
-    { let _span = risunest_ir::span!("history.generation_send_snapshot");
+    {
         use crate::native_generation::service::{history_window_selector, plan_hypa_v3_window, precheck_provider};
 
         if intent.history_window.is_some_and(|request| !request.multiplier.is_finite() || request.multiplier < 1.0) {
@@ -646,7 +646,7 @@ impl PersistentStore {
 
     /// The root for a preparation, with the defaults a load gives it. Prompts, scripts and providers read most of its
     /// settings by name, so only the stored plugins with their code are left out, unless no page reported its own.
-    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<GenerationRoot> { let _span = risunest_ir::span!("history.generation_root_at_lease");
+    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<GenerationRoot> {
         let (db, read) = self.read_view(lease)?;
         let fields = super::root_store::read_fields(db, &read.generation)?;
         let mut assets = SendAssets::default();

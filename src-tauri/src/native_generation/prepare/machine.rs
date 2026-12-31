@@ -34,7 +34,7 @@ pub(super) fn evaluation(snapshot: &PreparationSnapshot) -> Result<(Budget, Eval
     capture().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-pub(super) fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Evaluation, StageError> { let _span = risunest_ir::span!("prep.evaluation");
+pub(super) fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Evaluation, StageError> {
     Evaluation::capture(prompt_input(snapshot, budget)?, budget)
 }
 
@@ -196,11 +196,11 @@ impl MachineCore {
     pub(in crate::native_generation) fn inlay_limit(&mut self, label: Cow<'static, str>) {
         self.trace.host_stop = Some(PreparationError::Invalid(format!("limit:{label}")));
     }
-    pub(in crate::native_generation) fn start(mut self, budget: &Budget) -> CoreYield { let _span = risunest_ir::span!("machine.start");
+    pub(in crate::native_generation) fn start(mut self, budget: &Budget) -> CoreYield {
         let step = self.machine.start(budget);
         self.accept(step)
     }
-    pub(in crate::native_generation) fn resume(mut self, reply: HostReply, budget: &Budget) -> CoreYield { let _span = risunest_ir::span!("machine.resume");
+    pub(in crate::native_generation) fn resume(mut self, reply: HostReply, budget: &Budget) -> CoreYield {
         self.trace.inlay_failed = matches!(reply, HostReply::Inlay(risunest_ir::stage::InlayAnswer::Failed { .. }));
         let step = self.machine.resume(reply, budget);
         self.accept(step)
@@ -257,7 +257,7 @@ impl RawMachineCompletion {
         Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, made: trace.made, text, bias_counter: trace.bias_counter,
             schema: trace.schema }
     }
-    pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget, preview_body: bool) -> PreparationAttempt { let _span = risunest_ir::span!("machine.finish");
+    pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget, preview_body: bool) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
             || matches!(&self.outcome, Err(StageError::Invalid(name)) if name == LEGACY_QUERY_MEMO);
         let machine = self.report();
@@ -398,19 +398,17 @@ pub(in crate::native_generation) fn provider_error(error: PreparationError) -> S
 
 pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
-    -> Result<MachineCore, RawMachineCompletion> { let _span = risunest_ir::span!("prep.build_machine");
+    -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
     let has_module_lua = !evaluation.lua().is_empty();
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<(PromptMachine, bool, Option<LuaSeed>), StageError> {
         let counter = profile::snapshot_counter(snapshot, budget).map_err(provider_error)?;
-        let _part = risunest_ir::span!("machine.settings");
         let google = profile::google_count(snapshot, db, budget).map_err(provider_error)?.map(Arc::new);
         let reuse_counts = google.is_none() && matches!(&counter, GenerationCounter::Tiktoken(_) | GenerationCounter::PluginMissing);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
         let accounting = chat_accounting(&settings, snapshot.host.as_ref(), budget)?;
-        drop(_part);
         let capture = super::lore::capture(&input, &modules, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let runtime = super::rng::RunEntropy::new(draws);
@@ -418,7 +416,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
             snapshot.host.as_ref())?);
         trace.text = Some(text.clone());
-        trace.schema = { let _span = risunest_ir::span!("machine.schema"); RequestSchema::capture(&settings, &text, budget)? };
+        trace.schema = RequestSchema::capture(&settings, &text, budget)?;
         drop(settings);
         let lua_seed = if has_module_lua || super::lua_admission::has_lua(&snapshot.history.character) {
             Some(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), snapshot.host.as_ref(), budget)?)
@@ -427,7 +425,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let entries = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let plain_scripts = entries.is_empty() && !snapshot.host.as_ref().is_some_and(|host| host.has_edit_process());
-        let mut scripts = { let _span = risunest_ir::span!("machine.scripts-new"); RouteScripts::new(&entries, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref()) };
+        let mut scripts = RouteScripts::new(&entries, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let limits = emotions.limits.clone();
         if !entries.is_empty() { scripts.set_process_emotions(emotions); }
         let tokens = || Tokens { accounting, counter: counter.clone(), failure: trace.failure.clone(),

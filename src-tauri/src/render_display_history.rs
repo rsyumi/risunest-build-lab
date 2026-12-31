@@ -26,7 +26,7 @@ type Read<'a> = &'a mut dyn FnMut(&mut PersistentStore) -> Result<(), DisplayRea
 pub(crate) type StoreAccess = Arc<dyn Fn(Read<'_>) -> Result<(), DisplayReadError> + Send + Sync>;
 
 pub(crate) fn with_store<T>(store: &StoreAccess, mut read: impl FnMut(&mut PersistentStore) -> Result<T, DisplayReadError>)
-    -> Result<T, DisplayReadError> { let _span = risunest_ir::span!("display.with_store");
+    -> Result<T, DisplayReadError> {
     let mut value = None;
     store(&mut |store| { value = Some(read(store)?); Ok(()) })?;
     value.ok_or(DisplayReadError::Missing("store"))
@@ -81,7 +81,7 @@ impl StoredRecords {
     // The page can still replace what selects the modules of an evaluation, so that one keeps them all.
     // `known` are the rules of the records read before, which stay prepared while they are the same.
     fn read(store: &PersistentStore, target: &RecordTarget, revision: i64, lease: &str, display: bool, known: &[Arc<RuleList>])
-        -> Result<Self, DisplayReadError> { let _span = risunest_ir::span!("display.records-read");
+        -> Result<Self, DisplayReadError> {
         let text = |value: &Json| serde_json::to_string(value).map_err(|_| StageError::Invalid("record".into()));
         let mut fields = StoredFields::read(store, target, true, Some(lease))?;
         if display { fields.keep_display_fields()?; }
@@ -205,7 +205,7 @@ impl Conversations {
     }
 
     fn open_records(&self, store: &StoreAccess, target: &RecordTarget, revision: i64, lent: Option<&str>, budget: &Budget)
-        -> Result<Arc<StoredConversation>, DisplayReadError> { let _span = risunest_ir::span!("display.open_records");
+        -> Result<Arc<StoredConversation>, DisplayReadError> {
         let mut known = lock(&self.known);
         let epoch = known.epoch;
         known.used = Some(Instant::now());
@@ -298,7 +298,7 @@ impl Conversations {
 
 impl StoredConversation {
     fn read(access: &StoreAccess, target: &RecordTarget, at: ReadAt<'_>, held: Option<Arc<StoredRecords>>, mut next: Option<Arc<Lease>>)
-        -> Result<Self, DisplayReadError> { let _span = risunest_ir::span!("display.history-read");
+        -> Result<Self, DisplayReadError> {
         with_store(access, |store| {
             let (revision, owner) = match at {
                 ReadAt::Display(revision) => (revision, LeaseOwner::Displays),
@@ -384,7 +384,7 @@ impl StoredConversation {
     }
 
     /// The records on `budget`, without the messages.
-    pub(crate) fn input(&self, budget: &Budget) -> Result<PromptInput, DisplayReadError> { let _span = risunest_ir::span!("display.input");
+    pub(crate) fn input(&self, budget: &Budget) -> Result<PromptInput, DisplayReadError> {
         Ok(PromptInput {
             assets: Default::default(),
             history: None,
@@ -402,7 +402,7 @@ impl StoredConversation {
     }
 
     // Rows of one conversation read the same recent messages, so a chunk outlives its reader up to the cap.
-    fn chunk(&self, start: usize) -> Result<Arc<Vec<StoredJson>>, DisplayReadError> { let _span = risunest_ir::span!("display.chunk");
+    fn chunk(&self, start: usize) -> Result<Arc<Vec<StoredJson>>, DisplayReadError> {
         let mut chunks = lock(&self.chunks);
         if let Some(at) = chunks.held.iter().position(|(held, ..)| *held == start) {
             let chunk = chunks.held.remove(at).expect("held chunk");
@@ -432,7 +432,7 @@ impl StoredConversation {
     }
 
     /// The list a reference in the records stands for. The rows share it.
-    pub(crate) fn list(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> { let _span = risunest_ir::span!("display.asset-list");
+    pub(crate) fn list(&self, owner: AssetOwner) -> Result<Arc<AssetList>, StageError> {
         let mut lists = lock(&self.records.lists);
         if let Some(list) = lists.get(&owner) { return Ok(list.clone()); }
         let RecordTarget { character_id, conversation_id, .. } = &self.records.target;
@@ -448,7 +448,7 @@ impl StoredConversation {
     }
 
     /// The records the display's Lua listeners read, without a chat's variables or messages. The rows share them.
-    pub(crate) fn lua(self: &Arc<Self>, input: &PromptInput) -> Result<Arc<ConversationSnapshot>, StageError> { let _span = risunest_ir::span!("display.lua");
+    pub(crate) fn lua(self: &Arc<Self>, input: &PromptInput) -> Result<Arc<ConversationSnapshot>, StageError> {
         if let Some(snapshot) = self.records.lua.get() { return Ok(snapshot.clone()); }
         let json = |text: &str| serde_json::from_str::<Json>(text).map_err(|_| StageError::Invalid("record".into()));
         let budget = Budget::new(risunest_ir::Limits {
@@ -475,7 +475,7 @@ impl StoredConversation {
             if let Some(lorebook) = module.get(b"lorebook", &budget)? { module_lore.push(copy(lorebook, &budget)?); }
         }
         let snapshot = ConversationSnapshot { character: json(&self.records.character)?, conversation, root: Json::Object(root),
-            module_lore: module_lore.into(), ..ConversationSnapshot::default() };
+            module_lore: module_lore.into(), zero_toggles: database.zero_toggles, ..ConversationSnapshot::default() };
         Ok(self.records.lua.get_or_init(|| Arc::new(snapshot)).clone())
     }
 }
@@ -758,7 +758,7 @@ impl CbsHistory {
     }
 
     /// The access of the current load, `None` when the processor already has it.
-    pub(crate) fn access(&mut self, budget: &Budget) -> Result<Option<HistoryAccess>, StageError> { let _span = risunest_ir::hot!("display.access");
+    pub(crate) fn access(&mut self, budget: &Budget) -> Result<Option<HistoryAccess>, StageError> {
         let wanted = (self.rows.version, self.level);
         if self.prepared == Some(wanted) { return Ok(None); }
         let total = self.rows.total;

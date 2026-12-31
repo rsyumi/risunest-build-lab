@@ -73,7 +73,7 @@ fn append(root: &Path, path: &Path, offset: u64, chunk: &str) -> Result<u64, Nat
 #[tauri::command(async)]
 pub(crate) fn native_download_handoff_create(
     state: State<'_, NativeFileJobState>,
-) -> Result<String, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_download_handoff_create");
+) -> Result<String, NativeJobError> {
     logged("native_download_handoff_create", (|| {
         let _cleanup_operation = state.admit_cleanup_operation()?;
         create(&state.root)
@@ -86,7 +86,7 @@ pub(crate) fn native_download_handoff_append(
     path: String,
     offset: u64,
     chunk: String,
-) -> Result<u64, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_download_handoff_append");
+) -> Result<u64, NativeJobError> {
     logged("native_download_handoff_append", (|| {
         let _cleanup_operation = state.admit_cleanup_operation()?;
         append(&state.root, Path::new(&path), offset, &chunk)
@@ -97,7 +97,7 @@ pub(crate) fn native_download_handoff_append(
 pub(crate) fn native_download_handoff_cleanup(
     state: State<'_, NativeFileJobState>,
     path: String,
-) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_download_handoff_cleanup");
+) -> Result<bool, NativeJobError> {
     logged(
         "native_download_handoff_cleanup",
         cleanup_handoff_path(&state.root, Path::new(&path), PREFIX, SUFFIX, LABEL),

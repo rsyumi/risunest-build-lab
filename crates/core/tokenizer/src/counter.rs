@@ -243,7 +243,7 @@ fn finish(total: f64) -> Result<u32, StageError> {
 }
 
 // The string the WASM encoder receives: an isolated surrogate arrives as U+FFFD.
-pub(crate) fn encoder_input<'a>(text: &'a Text, budget: &Budget) -> Result<Cow<'a, str>, StageError> { let _span = risunest_ir::hot!("tokens.encoder_input");
+pub(crate) fn encoder_input<'a>(text: &'a Text, budget: &Budget) -> Result<Cow<'a, str>, StageError> {
     budget.work(text.len_units())?;
     let input = match text.as_unicode() {
         Some(source) => {
@@ -276,7 +276,7 @@ fn count_builtin(encoding: Encoding, text: &Text, budget: &Budget) -> Result<usi
 impl TokenCounter for Counter {
     fn decline(&self) -> Option<&'static str> { self.id.decline() }
 
-    fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> { let _span = risunest_ir::hot!("tokens.count");
+    fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> {
         if self.pending.is_some() { return Err(StageError::Invalid(Cow::Borrowed("token-counter-busy"))); }
         let (texts, fixed) = self.plan(input, budget)?;
         if let Some(encoding) = self.id.encoding() {

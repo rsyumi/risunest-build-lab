@@ -749,7 +749,7 @@ pub(crate) async fn native_media_inlay_input_open(
     total_bytes: u64,
     binary: Option<bool>,
     document: Option<String>,
-) -> Result<NativeMediaInputOpened, String> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_input_open");
+) -> Result<NativeMediaInputOpened, String> {
     logged("native_media_inlay_input_open", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -792,7 +792,7 @@ pub(crate) async fn native_media_inlay_input_chunk(
     upload_id: String,
     offset: u64,
     data: Vec<u8>,
-) -> Result<u64, String> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_input_chunk");
+) -> Result<u64, String> {
     logged("native_media_inlay_input_chunk", async move {
         tauri::async_runtime::spawn_blocking(move || {
             if data.len() > NATIVE_MEDIA_IPC_CHUNK_BYTES { return Err("Native media JSON part exceeds its capacity".to_owned()); }
@@ -813,7 +813,7 @@ fn append_input(app: &AppHandle, upload_id: &str, offset: u64, data: &[u8]) -> R
 #[tauri::command(async)]
 pub(crate) async fn native_media_inlay_input_chunk_raw(
     app: AppHandle, request: tauri::ipc::Request<'_>,
-) -> Result<u64, crate::asset_byte_transport::ByteTransferError> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_input_chunk_raw");
+) -> Result<u64, crate::asset_byte_transport::ByteTransferError> {
     logged("native_media_inlay_input_chunk_raw", async move {
         let (id, offset, bytes) = crate::asset_byte_transport::raw_part(&request)?;
         let bytes = bytes.to_vec();
@@ -828,7 +828,7 @@ pub(crate) async fn native_media_inlay_input_chunk_raw(
 pub(crate) fn native_media_inlay_input_cancel(
     state: tauri::State<'_, NativeMediaIpcState>,
     upload_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_input_cancel");
+) -> Result<(), String> {
     logged("native_media_inlay_input_cancel", (|| {
         state
             .pool
@@ -846,21 +846,21 @@ pub(crate) async fn native_media_encode_inlay_finish(
     id: String,
     name: String,
     options: Option<InlayEncodeOptions>,
-) -> Result<EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_encode_inlay_finish");
+) -> Result<EncodedInlayIpcResult, String> {
     logged("native_media_encode_inlay_finish", encode_uploaded(app, upload_id, EncodeRequest::Inlay { id, name, options }).await)
 }
 
 #[tauri::command(async)]
 pub(crate) async fn native_media_encode_canvas_webp_finish(
     app: AppHandle, upload_id: String, width: u32, height: u32, quality: f32,
-) -> Result<EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_encode_canvas_webp_finish");
+) -> Result<EncodedInlayIpcResult, String> {
     logged("native_media_encode_canvas_webp_finish", encode_uploaded(app, upload_id, EncodeRequest::CanvasWebp { width, height, quality }).await)
 }
 
 #[tauri::command(async)]
 pub(crate) async fn native_media_encode_canvas_webp(
     app: AppHandle, data: Vec<u8>, width: u32, height: u32, quality: f32, document: Option<String>,
-) -> Result<EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_encode_canvas_webp");
+) -> Result<EncodedInlayIpcResult, String> {
     logged("native_media_encode_canvas_webp", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let store = app.state::<PersistentStoreState>();
@@ -883,21 +883,21 @@ fn logged_unless_declined(command: &str, result: Result<EncodedInlayIpcResult, S
 #[tauri::command(async)]
 pub(crate) async fn native_media_reencode_png_finish(
     app: AppHandle, upload_id: String,
-) -> Result<EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_reencode_png_finish");
+) -> Result<EncodedInlayIpcResult, String> {
     logged_unless_declined("native_media_reencode_png_finish", encode_uploaded(app, upload_id, EncodeRequest::CanvasPng).await)
 }
 
 #[tauri::command(async)]
 pub(crate) async fn native_media_reencode_png(
     app: AppHandle, data: Vec<u8>, document: Option<String>,
-) -> Result<EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_reencode_png");
+) -> Result<EncodedInlayIpcResult, String> {
     logged_unless_declined("native_media_reencode_png", encode_inline(app, data, document, EncodeRequest::CanvasPng).await)
 }
 
 #[tauri::command(async)]
 pub(crate) async fn native_media_persona_png(
     app: AppHandle, data: Vec<u8>, document: Option<String>, card_bytes: Option<usize>, default_icon: bool,
-) -> Result<EncodedInlayIpcResult<()>, String> { let _command = risunest_ir::wait_span!("cmd:native_media_persona_png");
+) -> Result<EncodedInlayIpcResult<()>, String> {
     let request = PersonaPng { card_bytes, default_icon };
     logged_without_detail("native_media_persona_png", encode_inline(app, data, document, request).await)
 }
@@ -905,7 +905,7 @@ pub(crate) async fn native_media_persona_png(
 #[tauri::command(async)]
 pub(crate) async fn native_media_persona_png_finish(
     app: AppHandle, upload_id: String, card_bytes: Option<usize>, default_icon: bool,
-) -> Result<EncodedInlayIpcResult<()>, String> { let _command = risunest_ir::wait_span!("cmd:native_media_persona_png_finish");
+) -> Result<EncodedInlayIpcResult<()>, String> {
     let request = PersonaPng { card_bytes, default_icon };
     logged_without_detail("native_media_persona_png_finish", encode_uploaded(app, upload_id, request).await)
 }
@@ -993,7 +993,7 @@ pub(crate) async fn native_media_inlay_output_read(
     output_id: String,
     start: u64,
     end_exclusive: u64,
-) -> Result<Vec<u8>, String> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_output_read");
+) -> Result<Vec<u8>, String> {
     logged("native_media_inlay_output_read", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -1015,7 +1015,7 @@ pub(crate) async fn native_media_inlay_output_read(
 pub(crate) fn native_media_inlay_output_cancel(
     state: tauri::State<'_, NativeMediaIpcState>,
     output_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_media_inlay_output_cancel");
+) -> Result<(), String> {
     logged("native_media_inlay_output_cancel", (|| {
         state
             .pool

@@ -255,7 +255,7 @@ pub(super) fn separate_model<'a>(mode: &str, enabled: &Value, models: &'a Value)
 
 // Only mirrors consumed by this preparation profile are resolved here. Missing
 // preset fields reset to their database defaults rather than stale root mirrors.
-pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value, PreparationError> { let _span = risunest_ir::span!("inputs.effective_settings");
+pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value, PreparationError> {
     let mut settings = snapshot.root.clone();
     let root = settings.as_object_mut().ok_or_else(|| PreparationError::Invalid("root".into()))?;
     let preset = snapshot.preset.as_object().ok_or_else(|| PreparationError::Invalid("preset".into()))?;

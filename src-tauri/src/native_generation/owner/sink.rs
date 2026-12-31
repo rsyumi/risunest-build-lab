@@ -114,7 +114,7 @@ pub(super) fn offered(store: &mut PersistentStore, owner: &Owner, sequence: u64,
 // A `late` buffered reply had arrived before a Stop that came while its write was held up, so Stop does not drop it.
 #[allow(clippy::too_many_arguments)]
 fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
-    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], late: bool) -> StoreResult<Offered> { let _span = risunest_ir::span!("sink.offer_segment");
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], late: bool) -> StoreResult<Offered> {
     if !streaming {
         let written = store.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, inlays, late);
         return offered(store, owner, checkpoint.sequence, output_hash, &written);
@@ -502,7 +502,7 @@ impl CheckpointSink {
 
     /// Starts the output scripts on `snapshot`, whose answer [`Self::take_pass`] publishes. While they still run on earlier
     /// text, this one is only kept.
-    fn begin_pass(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> { let _span = risunest_ir::span!("sink.begin_pass");
+    fn begin_pass(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
         let start = tokio::time::Instant::now();
         let (handlers, plugins) = (self.handlers(), self.plugin_handlers());
         let stream = self.stream.as_mut().expect("stream pacing requires live output");
@@ -581,7 +581,7 @@ impl CheckpointSink {
     }
 
     /// Publishes what the running pass answered.
-    fn take_pass(&mut self, answer: <PassAnswer as Future>::Output) -> Result<(), Refusal> { let _span = risunest_ir::span!("sink.take_pass");
+    fn take_pass(&mut self, answer: <PassAnswer as Future>::Output) -> Result<(), Refusal> {
         let handlers = self.handlers();
         let pass = self.stream.as_mut().and_then(|stream| stream.pass.take()).expect("an answer belongs to the running pass");
         let (preview, answer) = answer.map_err(|_| worker_fault())??;
@@ -656,7 +656,7 @@ impl CheckpointSink {
     }
 
     /// Runs the output scripts on `snapshot` once those on earlier text have ended, and waits for them.
-    async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> { let _span = risunest_ir::wait_span!("sink.observe");
+    async fn observe(&mut self, snapshot: Arc<Snapshot>) -> Result<(), Refusal> {
         let stopping = self.stopping();
         self.finish_before(&snapshot.value).await?;
         self.begin_pass(snapshot)?;
@@ -847,7 +847,7 @@ impl OutputSink for CheckpointSink {
         Ok(())
     }
 
-    async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult { let _span = risunest_ir::wait_span!("sink.offer");
+    async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
         if matches!(self.state, OfferState::Pending(_) | OfferState::Unresolved { .. }) { return OfferResult::Unknown; }
         if !snapshot.buffered && !self.accepted { self.stream_opened(); }
         if !snapshot.terminal {
@@ -1082,7 +1082,7 @@ impl OutputSink for CheckpointSink {
 }
 
 // The persisted caller reason names a cancellation over the provisional one.
-pub(super) fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision, records: Option<&ToolCallRecords>) -> StoreResult<Status> { let _span = risunest_ir::span!("sink.settle");
+pub(super) fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision, records: Option<&ToolCallRecords>) -> StoreResult<Status> {
     let decision = match decision {
         TerminalDecision::Cancelled { reason } => TerminalDecision::Cancelled {
             reason: store.generation_execution(&owner.ticket)?.and_then(|execution| execution.cancel).unwrap_or(reason) },
@@ -1097,7 +1097,7 @@ pub(super) fn settle(store: &mut PersistentStore, owner: &Owner, decision: Termi
     }
 }
 
-pub(super) async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision) -> StoreResult<Status> { let _span = risunest_ir::wait_span!("sink.settle_now");
+pub(super) async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision) -> StoreResult<Status> {
     let (owner, retained) = (owner.clone(), decision.clone());
     let records = lifecycle.retained_tool_calls();
     let result = joined(segment(access, move |store| settle(store, &owner, decision, records.as_deref()))).await;

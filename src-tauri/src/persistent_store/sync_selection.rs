@@ -207,7 +207,7 @@ impl super::PersistentStore {
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_lww_binding_content(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingContent> { let _command = risunest_ir::wait_span!("cmd:pds_lww_binding_content");
+pub(crate) fn pds_lww_binding_content(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingContent> {
     logged("pds_lww_binding_content", super::commands::with_binding_read(&state, |store| store.lww_binding_content()))
 }
 
@@ -1020,15 +1020,15 @@ fn validate_binding_inspection_stages(store: &super::PersistentStore, inspection
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_lww_binding_state(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingState> { let _command = risunest_ir::wait_span!("cmd:pds_lww_binding_state");
+pub(crate) fn pds_lww_binding_state(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingState> {
     logged("pds_lww_binding_state", super::commands::with_binding_read(&state, |store| store.lww_binding_state()))
 }
 #[tauri::command(async)]
-pub(crate) fn pds_lww_switch_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: SwitchBindingRequest) -> StoreResult<BindingState> { let _command = risunest_ir::wait_span!("cmd:pds_lww_switch_target");
+pub(crate) fn pds_lww_switch_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: SwitchBindingRequest) -> StoreResult<BindingState> {
     logged("pds_lww_switch_target", super::commands::with_binding_read(&state, |store| store.switch_lww_binding(&request)))
 }
 #[tauri::command(async)]
-pub(crate) fn pds_lww_replace_from_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: ReplaceBindingRequest) -> StoreResult<super::RevisionResult> { let _command = risunest_ir::wait_span!("cmd:pds_lww_replace_from_target");
+pub(crate) fn pds_lww_replace_from_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: ReplaceBindingRequest) -> StoreResult<super::RevisionResult> {
     logged("pds_lww_replace_from_target", super::commands::with_store_mut(state, |store| store.replace_lww_binding(&request)))
 }
 

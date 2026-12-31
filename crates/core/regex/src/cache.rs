@@ -123,7 +123,7 @@ impl PatternCache {
     pub fn retained_bytes(&self) -> usize { self.bytes }
 
     /// The compiled pattern and whether it came from the cache. A miss charges the source to `budget` as work.
-    pub fn get_or_compile(&mut self, pattern: &[u16], flags: &str, budget: &Budget) -> Result<(Compiled, bool), StageError> { let _span = risunest_ir::hot!("regex.get_or_compile");
+    pub fn get_or_compile(&mut self, pattern: &[u16], flags: &str, budget: &Budget) -> Result<(Compiled, bool), StageError> {
         let key = (pattern.to_vec(), flags.to_string());
         if let Some(cached) = self.entries.get(&key) { return Ok((cached.compiled.clone(), true)); }
         budget.work(pattern.len() + flags.len())?;

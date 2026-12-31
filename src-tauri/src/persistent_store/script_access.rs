@@ -239,7 +239,7 @@ pub(crate) struct Prepared {
 }
 
 impl PersistentStore {
-    pub(crate) fn script_read_view(&self, target: &Target) -> StoreResult<ReadView> { let _span = risunest_ir::span!("script_access.script_read_view");
+    pub(crate) fn script_read_view(&self, target: &Target) -> StoreResult<ReadView> {
         if self.library_identity()? != target.library_identity || self.lww_binding_authority()? != target.binding_authority {
             return Err(error("stale-authority"));
         }
@@ -285,7 +285,7 @@ impl PersistentStore {
     #[allow(clippy::too_many_arguments)]
     fn script_prepare_variables(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
-        raw: Option<(&RawVariables, VariableFinish)>, input: Option<InputEffects<'_>>) -> StoreResult<Prepared> { let _span = risunest_ir::span!("script_access.script_prepare_variables");
+        raw: Option<(&RawVariables, VariableFinish)>, input: Option<InputEffects<'_>>) -> StoreResult<Prepared> {
         let view = self.script_read_view(target)?;
         if let Some(effects) = &input {
             // Text-only listeners return without a commit to check the revision.
@@ -378,7 +378,7 @@ impl PersistentStore {
         Ok(Prepared { attempt, changed_keys, messages_changed, raw_selected })
     }
 
-    pub(crate) fn script_issue(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> { let _span = risunest_ir::span!("script_access.script_issue");
+    pub(crate) fn script_issue(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
         // The caller holds its owner admission guard before entering this reservation path.
@@ -392,7 +392,7 @@ impl PersistentStore {
     /// stays locked from the check until the library commit ends, and a target with a commit open refuses as
     /// `protected-target` without a commit. Check cancellation after waiting for admission, before reserving the intent.
     pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target,
-        before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<Resolution> { let _span = risunest_ir::span!("script_access.script_issue_unprotected");
+        before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
         let result = self.commit_holding_checked(&attempt.commit, before_reserve, |store| store.script_journal_barrier(target));
@@ -401,7 +401,7 @@ impl PersistentStore {
         Ok(resolved)
     }
 
-    fn script_journal_barrier(&self, target: &Target) -> StoreResult<Connection> { let _span = risunest_ir::span!("script_access.script_journal_barrier");
+    fn script_journal_barrier(&self, target: &Target) -> StoreResult<Connection> {
         use rusqlite::OpenFlags;
         let path = self.device_store()?.connection().path().filter(|path| !path.is_empty()).ok_or_else(|| error("device-path"))?;
         let db = crate::sqlite_open::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
@@ -417,7 +417,7 @@ impl PersistentStore {
         Ok(db)
     }
 
-    pub(crate) fn script_resolve(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> { let _span = risunest_ir::span!("script_access.script_resolve");
+    pub(crate) fn script_resolve(&mut self, attempt: &FrozenAttempt) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
         let request = attempt.commit.request_id.as_deref().ok_or_else(|| error("missing-request"))?;

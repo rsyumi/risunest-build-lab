@@ -123,19 +123,19 @@ fn ensure_ready(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) async fn app_lock_check(app: AppHandle) -> Result<Capabilities, String> { let _command = risunest_ir::wait_span!("cmd:app_lock_check");
+pub(crate) async fn app_lock_check(app: AppHandle) -> Result<Capabilities, String> {
     ensure_ready(&app)?;
     platform::check(&app).await
 }
 
 #[tauri::command]
-pub(crate) async fn app_lock_authenticate(window: WebviewWindow, reason: String) -> Result<AuthOutcome, String> { let _command = risunest_ir::wait_span!("cmd:app_lock_authenticate");
+pub(crate) async fn app_lock_authenticate(window: WebviewWindow, reason: String) -> Result<AuthOutcome, String> {
     ensure_ready(window.app_handle())?;
     platform::authenticate(&window, reason).await
 }
 
 #[tauri::command]
-pub(crate) async fn app_lock_set_policy(app: AppHandle, policy: CoverPolicy) -> Result<LifecycleSnapshot, String> { let _command = risunest_ir::wait_span!("cmd:app_lock_set_policy");
+pub(crate) async fn app_lock_set_policy(app: AppHandle, policy: CoverPolicy) -> Result<LifecycleSnapshot, String> {
     ensure_ready(&app)?;
     let result = platform::set_policy(&app, &policy).await;
     if let Err(error) = &result { crate::nlog!("warn", "app-lock policy update failed: {error}"); }
@@ -147,7 +147,7 @@ pub(crate) async fn app_lock_set_policy(app: AppHandle, policy: CoverPolicy) -> 
 const FRAME_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[tauri::command]
-pub(crate) async fn app_lock_ready(app: AppHandle, epoch: u64, locked: bool) -> Result<bool, String> { let _command = risunest_ir::wait_span!("cmd:app_lock_ready");
+pub(crate) async fn app_lock_ready(app: AppHandle, epoch: u64, locked: bool) -> Result<bool, String> {
     ensure_ready(&app)?;
     answer_frame(epoch, locked, platform::ready(&app, epoch, locked), FRAME_ANSWER_LIMIT).await
 }

@@ -133,7 +133,7 @@ pub(crate) struct SetSessionRequest {
 pub(crate) fn external_storage_set_execution_session(
     app: AppHandle,
     request: SetSessionRequest,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_execution_session");
+) -> Result<()> {
     logged("external_storage_set_execution_session", (|| {
         if !["foreground", "hidden"].contains(&request.kind.as_str())
             || request.id.is_empty()
@@ -159,7 +159,7 @@ pub(crate) fn external_storage_set_execution_session(
     })())
 }
 #[tauri::command(async)]
-pub(crate) fn external_storage_capture_exit_target(app: AppHandle) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_capture_exit_target");
+pub(crate) fn external_storage_capture_exit_target(app: AppHandle) -> Result<Value> {
     logged("external_storage_capture_exit_target", (|| {
         let store = native_store(&app)?;
         let identity = store.external_identity().map_err(local_error)?;
@@ -169,7 +169,7 @@ pub(crate) fn external_storage_capture_exit_target(app: AppHandle) -> Result<Val
     })())
 }
 #[tauri::command(async)]
-pub(crate) fn external_storage_get_state<R: Runtime>(app: AppHandle<R>) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_get_state");
+pub(crate) fn external_storage_get_state<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
     logged("external_storage_get_state", (|| {
         let root = root(&app)?;
         let connection_store = ConnectionStore::open(&root)?;
@@ -236,7 +236,7 @@ pub(crate) struct SetTargetRequest {
 pub(crate) async fn external_storage_set_sync_target(
     app: AppHandle,
     request: SetTargetRequest,
-) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_sync_target");
+) -> Result<Value> {
     logged("external_storage_set_sync_target", async move {
         let target = match request.connection_id {
             Some(id) => {
@@ -275,7 +275,7 @@ pub(crate) struct SetPausedRequest {
     expected_selection_epoch: String,
 }
 #[tauri::command(async)]
-pub(crate) fn external_storage_set_sync_paused(app: AppHandle, request: SetPausedRequest) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_sync_paused");
+pub(crate) fn external_storage_set_sync_paused(app: AppHandle, request: SetPausedRequest) -> Result<Value> {
     logged("external_storage_set_sync_paused", (|| {
         let selected = native_store(&app)?.external_set_paused(&request.expected_selection_epoch, request.paused).map_err(local_error)?;
         if selected.paused && matches!(selected.target, SyncTarget::Server(_)) {
@@ -285,11 +285,11 @@ pub(crate) fn external_storage_set_sync_paused(app: AppHandle, request: SetPause
     })())
 }
 #[tauri::command]
-pub(crate) fn external_storage_set_automatic_backup_paused(app: AppHandle, connection_id: String, paused: bool) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_automatic_backup_paused");
+pub(crate) fn external_storage_set_automatic_backup_paused(app: AppHandle, connection_id: String, paused: bool) -> Result<()> {
     logged("external_storage_set_automatic_backup_paused", (|| ConnectionStore::open(&root(&app)?)?.set_automatic_backup_paused(&connection_id, paused))())
 }
 #[tauri::command(async)]
-pub(crate) fn external_storage_get_job<R: Runtime>(app: AppHandle<R>, job_id: String) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_get_job");
+pub(crate) fn external_storage_get_job<R: Runtime>(app: AppHandle<R>, job_id: String) -> Result<Value> {
     logged("external_storage_get_job", (|| {
         let directory = root(&app)?;
         let job = reconcile_job_for_read(&app, JobStore::open(&directory)?.read(&job_id)?)?;
@@ -384,7 +384,7 @@ fn refresh_transfer_counters(root: &std::path::Path, job: &mut DurableJob) {
     }
 }
 #[tauri::command]
-pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, stopped_by_app: Option<bool>) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_cancel_job");
+pub(crate) async fn external_storage_cancel_job(app: AppHandle, job_id: String, stopped_by_app: Option<bool>) -> Result<Value> {
     logged("external_storage_cancel_job", async move {
         let store = JobStore::open(&root(&app)?)?;
         let state = app.state::<JobCommandState>();
@@ -449,7 +449,7 @@ fn settle_cancelled(job: &mut DurableJob, stopped_by_app: bool) {
     if stopped_by_app { job.summary["stoppedByApp"] = json!(true); }
 }
 #[tauri::command]
-pub(crate) async fn external_storage_stop_restore(app: AppHandle, job_id: String) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_stop_restore");
+pub(crate) async fn external_storage_stop_restore(app: AppHandle, job_id: String) -> Result<Value> {
     logged("external_storage_stop_restore", async move {
         let root = root(&app)?;
         let store = JobStore::open(&root)?;
@@ -471,7 +471,7 @@ pub(crate) async fn external_storage_start_job(
     app: AppHandle,
     mut request: StartJobRequest,
     job_id: Option<String>,
-) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_start_job");
+) -> Result<Value> {
     logged("external_storage_start_job", Box::pin(async move {
         request.validate()?;
         if let Some(id) = &job_id {
@@ -1899,7 +1899,7 @@ async fn run_backup(
 pub(crate) async fn external_storage_get_quota(
     app: AppHandle,
     connection_id: String,
-) -> Result<Value> { let _command = risunest_ir::wait_span!("cmd:external_storage_get_quota");
+) -> Result<Value> {
     logged("external_storage_get_quota", async move {
         let root = root(&app)?;
         let stored = ConnectionStore::open(&root)?.read(&connection_id)?;

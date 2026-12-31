@@ -666,7 +666,7 @@ impl From<Option<Reply>> for CallReply {
 fn consumer(consumer: &str) -> Result<Uuid, String> { Uuid::parse_str(consumer).map_err(|_| "invalid MCP page consumer".to_owned()) }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, url: String, consumer: Option<String>) -> Result<Opened, String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_open");
+pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, url: String, consumer: Option<String>) -> Result<Opened, String> {
     if url.is_empty() {
         let Some(consumer) = consumer.as_deref() else { return Ok(Opened::Failed { message: STDIO_FAILED }); };
         return Ok(Box::pin(owner.open_stdio(&entry, Some(self::consumer(consumer)?))).await);
@@ -678,24 +678,24 @@ pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, u
 }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_connect(owner: State<'_, McpOwner>, instance: u64, login: bool) -> Result<CallReply, String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_connect");
+pub(crate) async fn native_mcp_connect(owner: State<'_, McpOwner>, instance: u64, login: bool) -> Result<CallReply, String> {
     if !owner.registry().instances.contains_key(&instance) { return Ok(CallReply::NotStarted); }
     Ok(Box::pin(owner.connect(instance, login)).await.into())
 }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_list_tools(owner: State<'_, McpOwner>, instance: u64) -> Result<CallReply, String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_list_tools");
+pub(crate) async fn native_mcp_list_tools(owner: State<'_, McpOwner>, instance: u64) -> Result<CallReply, String> {
     if !owner.registry().instances.contains_key(&instance) { return Ok(CallReply::NotStarted); }
     Ok(Box::pin(owner.list_tools(instance)).await.into())
 }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u64, call: String) -> Result<CallReply, String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_call_tool");
+pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u64, call: String) -> Result<CallReply, String> {
     Ok(Box::pin(owner.page_call(instance, call)).await)
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) { let _command = risunest_ir::wait_span!("cmd:native_mcp_close");
+pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) {
     match (instance, entry) {
         (Some(instance), None) => owner.close(instance),
         #[cfg(desktop)]
@@ -705,16 +705,16 @@ pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>) { let _command = risunest_ir::wait_span!("cmd:native_mcp_order"); owner.select(&selected); }
+pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>) { owner.select(&selected); }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_page_next(owner: State<'_, McpOwner>, consumer: String, after: u64, wait_ms: u64) -> Result<PageBatch, String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_page_next");
+pub(crate) async fn native_mcp_page_next(owner: State<'_, McpOwner>, consumer: String, after: u64, wait_ms: u64) -> Result<PageBatch, String> {
     let consumer = self::consumer(&consumer)?;
     Ok(Box::pin(owner.page.next(consumer, after, Duration::from_millis(wait_ms).min(MAX_PAGE_WAIT))).await)
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_page_answer(owner: State<'_, McpOwner>, consumer: String, id: u64, answer: Option<String>) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_mcp_page_answer");
+pub(crate) fn native_mcp_page_answer(owner: State<'_, McpOwner>, consumer: String, id: u64, answer: Option<String>) -> Result<(), String> {
     owner.page.answer(self::consumer(&consumer)?, id, answer);
     Ok(())
 }

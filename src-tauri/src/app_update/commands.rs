@@ -220,7 +220,7 @@ pub(crate) struct StagedDeb {
 pub(crate) fn app_update_environment(
     app: AppHandle,
     state: tauri::State<'_, AppUpdateState>,
-) -> UpdateEnvironment { let _command = risunest_ir::wait_span!("cmd:app_update_environment");
+) -> UpdateEnvironment {
     UpdateEnvironment {
         current_version: app.package_info().version.to_string(),
         install_strategy: current_selection().strategy,
@@ -233,7 +233,7 @@ pub(crate) fn app_update_environment(
 pub(crate) async fn app_update_check(
     app: AppHandle,
     state: tauri::State<'_, AppUpdateState>,
-) -> Result<UpdateCheckResult, String> { let _command = risunest_ir::wait_span!("cmd:app_update_check");
+) -> Result<UpdateCheckResult, String> {
     logged("app_update_check", Box::pin(async move {
         tokio::time::timeout(Duration::from_secs(30), run_app_update_check(app, state))
             .await
@@ -392,7 +392,7 @@ fn verify_native_update(
 pub(crate) fn app_update_cancel(
     state: tauri::State<'_, AppUpdateState>,
     handle_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:app_update_cancel");
+) -> Result<(), String> {
     logged("app_update_cancel", (|| {
         let handles = state.handles.lock().map_err(|error| error.to_string())?;
         let handle = handles
@@ -408,7 +408,7 @@ pub(crate) async fn app_update_install(
     app: AppHandle,
     state: tauri::State<'_, AppUpdateState>,
     handle_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:app_update_install");
+) -> Result<(), String> {
     logged("app_update_install", Box::pin(async move {
         #[cfg(not(desktop))]
         {
@@ -442,7 +442,7 @@ pub(crate) async fn app_update_stage_deb(
     app: AppHandle,
     state: tauri::State<'_, AppUpdateState>,
     handle_id: String,
-) -> Result<StagedDeb, String> { let _command = risunest_ir::wait_span!("cmd:app_update_stage_deb");
+) -> Result<StagedDeb, String> {
     logged("app_update_stage_deb", Box::pin(async move {
         #[cfg(not(desktop))]
         {

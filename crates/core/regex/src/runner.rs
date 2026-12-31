@@ -41,6 +41,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
+/// How often CBS reads the input or what a rule left, while its own result still changes and holds CBS.
+const MAX_SCRIPT_CBS_PASSES: usize = 5;
+
 /// `pluginV2[mode].size` for each mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PluginHooks { pub edit_input: usize, pub edit_output: usize, pub edit_process: usize, pub edit_display: usize }
@@ -128,7 +131,7 @@ pub struct EngineUse { pub stage: EngineStage, pub engine: EngineClass }
 #[derive(Debug)]
 pub struct EmotionEvent { pub name: Text, pub image: Option<Text> }
 
-/// A rule that failed and left the data as it was.
+/// A rule that failed and left the data as it was, or as its directive made it when only the CBS of that text failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedRule {
     /// The index of the script in [`ScriptRunnerConfig::scripts`], the `sourceIndex` TS reports.
@@ -136,8 +139,8 @@ pub struct SkippedRule {
     pub mode: ScriptMode,
     /// A `regex-` limit of the search or the pattern, `Invalid("regex-syntax")` for a pattern the RegExp constructor
     /// rejects, a CBS failure inside the rule, or the `TypeError` of an `@@inject` into a message that does not exist
-    /// (`Invalid("inject-message")`) or of a `@@repeat_back` whose source is not text or does not match
-    /// (`Invalid("repeat-back-source")`, `Invalid("repeat-back-match")`). A failed conversation read is `Host`.
+    /// (`Invalid("inject-message")`) or of a `@@repeat_back` whose source is not text (`Invalid("repeat-back-source")`).
+    /// A failed conversation read is `Host`.
     pub error: StageError,
 }
 
@@ -562,7 +565,7 @@ impl<P: TextProcessor> Runner<P> {
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
-        let mut data = if config.skip_declined { run.parse_cbs(Data::from_text(data), true)? } else { run.parse_output_data(Data::from_text(data))? };
+        let mut data = run.parse_script(Data::from_text(data), config.skip_declined || run.preserves_unserved())?;
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
             for pattern in plan.key.iter().filter_map(|part| part.cbs_pattern.as_ref()) {
                 run.parse_key_pattern(pattern)?;
@@ -605,8 +608,8 @@ impl<P: TextProcessor> Runner<P> {
             let entry = &plan.entries[index];
             let compiled = rules.compiled.take().expect("waiting rule");
             match run.repeat_back(entry, &compiled, &mut rules.data, source) {
-                Ok(Some(next)) => rules.data = next,
-                Ok(None) => {}
+                Ok(Outcome::Data(next)) => rules.data = next,
+                Ok(_) => {}
                 Err(error) => run.skip_rule(entry, error).inspect_err(|_| preserve(&mut run.state))?,
             }
             index += 1;
@@ -658,7 +661,7 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
         true
     }
 
-    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> { let _span = risunest_ir::hot!("regex.run");
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
         if !matches!(self.phase, Phase::Idle) { return Err(invalid("script-runner-busy")); }
         self.report = RunReport::default();
         self.failed_effects.clear();
@@ -804,6 +807,12 @@ impl Data {
         Ok(found)
     }
 
+    /// Whether both hold the same text, compared in a form that both have.
+    fn equals(&mut self, other: &mut Self, budget: &Budget) -> Result<bool, StageError> {
+        if let (Some(left), Some(right)) = (&self.units, &other.units) { return Ok(left.data == right.data); }
+        Ok(self.text(budget)? == other.text(budget)?)
+    }
+
     fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         let copy = match (&self.text, &self.units) {
             (Some(text), _) => Self::from_text(text.copy(budget)?),
@@ -890,7 +899,17 @@ impl<P: TextProcessor> Run<'_, P> {
     fn preserves_unserved(&self) -> bool { self.mode == ScriptMode::EditOutput && self.config.preserve_unserved_output }
 
     fn parse_output_data(&mut self, data: Data) -> Result<Data, StageError> {
-        self.parse_cbs(data, self.preserves_unserved())
+        self.parse_script(data, self.preserves_unserved())
+    }
+
+    /// `runScriptCbsPasses`: `value` through CBS again while the result still changes and holds CBS.
+    fn parse_script(&mut self, mut data: Data, preserve_unserved: bool) -> Result<Data, StageError> {
+        for _ in 0..MAX_SCRIPT_CBS_PASSES {
+            let Some(mut next) = self.parse_pass(&mut data, preserve_unserved)? else { return Ok(data) };
+            if !next.has_cbs_syntax(self.budget)? || next.equals(&mut data, self.budget)? { return Ok(next); }
+            data = next;
+        }
+        Ok(data)
     }
 
     /// The pattern of a `<cbs>` rule as the cache key takes it.
@@ -913,7 +932,12 @@ impl<P: TextProcessor> Run<'_, P> {
     }
 
     fn parse_cbs(&mut self, mut data: Data, preserve_unserved: bool) -> Result<Data, StageError> {
-        if !data.has_cbs_syntax(self.budget)? { return Ok(data); }
+        Ok(self.parse_pass(&mut data, preserve_unserved)?.unwrap_or(data))
+    }
+
+    /// `parseCbs(value)` as new data; `None` when it stays as it is without a call or because nothing serves its CBS.
+    fn parse_pass(&mut self, data: &mut Data, preserve_unserved: bool) -> Result<Option<Data>, StageError> {
+        if !data.has_cbs_syntax(self.budget)? { return Ok(None); }
         if let Some(error) = &self.state.stale { return Err(error.clone()); }
         let input = data.text(self.budget)?;
         let output = match self.processor.process(input, &self.state.context, self.budget) {
@@ -922,12 +946,12 @@ impl<P: TextProcessor> Run<'_, P> {
                 self.budget.work(1)?;
                 self.report.declined |= self.config.skip_declined;
                 self.report.cbs_limited |= matches!(error, StageError::Limit(_));
-                return Ok(data);
+                return Ok(None);
             }
             Err(error) => return Err(error),
         };
         self.state.effects.extend(output.effects);
-        Ok(Data::from_text(output.text))
+        Ok(Some(Data::from_text(output.text)))
     }
 
     /// `generateScriptCacheKey`.
@@ -994,14 +1018,23 @@ impl<P: TextProcessor> Run<'_, P> {
         Ok(output.map(Data::from_units16))
     }
 
-    /// The data after a rule replaced its matches in `data`, which CBS reads again even when nothing matched.
+    /// The data after a rule replaced its matches in `data`. CBS reads it only when that changed the text.
     fn replaced(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data) -> Result<Outcome, StageError> {
-        let replaced = match self.replace(entry, compiled, data, &entry.replacement)? {
-            Some(replaced) => replaced,
-            None if data.has_cbs_syntax(self.budget)? => data.copy(self.budget)?,
-            None => return Ok(Outcome::Keep),
-        };
+        let Some(mut replaced) = self.replace(entry, compiled, data, &entry.replacement)? else { return Ok(Outcome::Keep) };
+        if replaced.has_cbs_syntax(self.budget)? && replaced.equals(data, self.budget)? { return Ok(Outcome::Keep); }
         self.parse_output_data(replaced).map(Outcome::Data)
+    }
+
+    /// The text a directive made of `data`, which CBS reads as the text of a replacement. A failure of that CBS keeps the
+    /// text as the directive made it.
+    fn directed(&mut self, entry: &PlanEntry, data: &mut Data, mut made: Data) -> Result<Outcome, StageError> {
+        if !made.has_cbs_syntax(self.budget)? { return Ok(Outcome::Data(made)); }
+        if made.equals(data, self.budget)? { return Ok(Outcome::Keep); }
+        let unparsed = made.copy(self.budget)?;
+        match self.parse_output_data(made) {
+            Ok(parsed) => Ok(Outcome::Data(parsed)),
+            Err(error) => self.skip_rule(entry, error).map(|()| Outcome::Data(unparsed)),
+        }
     }
 
     /// The data without the matches of a rule that matches.
@@ -1081,7 +1114,7 @@ impl<P: TextProcessor> Run<'_, P> {
             // a capture context writes nothing.
             Directive::Inject => {
                 let replaced = self.removed(entry, &compiled, data)?;
-                if self.config.capture_context { return Ok(Outcome::Data(replaced)); }
+                if self.config.capture_context { return self.directed(entry, data, replaced); }
                 let index = self.state.prompt_index.or_else(|| usize::try_from(chat_index).ok())
                     .ok_or_else(|| invalid("inject-message"))?;
                 let Some(length) = self.state.messages else { return Err(unsupported("@@inject")) };
@@ -1091,7 +1124,7 @@ impl<P: TextProcessor> Run<'_, P> {
                 // Later rules in the same operation read the edited chat through CBS.
                 if self.mode != ScriptMode::EditInput { self.processor.apply(&edit, budget)?; }
                 self.state.effects.push(edit);
-                Ok(Outcome::Data(replaced))
+                self.directed(entry, data, replaced)
             }
             directive @ (Directive::MoveTop | Directive::MoveBottom) => {
                 let (found, _held) = self.move_matches(entry, &compiled, data)?;
@@ -1107,7 +1140,7 @@ impl<P: TextProcessor> Run<'_, P> {
                     next.data.extend_from_slice(second);
                     current = next;
                 }
-                Ok(Outcome::Data(Data::from_units16(current)))
+                self.directed(entry, data, Data::from_units16(current))
             }
             Directive::Replace => self.replaced(entry, &compiled, data),
         }
@@ -1116,11 +1149,12 @@ impl<P: TextProcessor> Run<'_, P> {
     /// The rest of a `@@repeat_back` once the host has read `lastChat`:
     /// ```js
     /// const r = await regex('match', lastChat)
+    /// if(!r) return
     /// if(!v){ data = data + r[0] }
     /// else if(r[0]){ switch(v){ case 'end': ... case 'start': ... case 'end_nl': ... case 'start_nl': ... } }
     /// ```
-    /// A source that is not text, a failed read and a source without a match throw, which keeps the rule input.
-    fn repeat_back(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data, source: Source) -> Result<Option<Data>, StageError> {
+    /// A source that is not text and a failed read throw, which keeps the rule input.
+    fn repeat_back(&mut self, entry: &PlanEntry, compiled: &CompiledPattern, data: &mut Data, source: Source) -> Result<Outcome, StageError> {
         let budget = self.budget;
         let source = match source {
             Source::Text(text) => Units16::of(&text, budget)?,
@@ -1128,21 +1162,21 @@ impl<P: TextProcessor> Run<'_, P> {
             Source::Failed(message) => return Err(StageError::Host(message)),
         };
         compiled.admit(&source.data)?;
-        if self.ran_out_before(entry, &source.data) { return Ok(None); }
+        if self.ran_out_before(entry, &source.data) { return Ok(Outcome::Keep); }
         let found = compiled.exec(&source.data, 0, self.config.match_limits, budget).inspect_err(|error| self.remember(entry, &source.data, error))?;
         self.record(entry, regress_engine());
-        let Some(groups) = found else { return Err(invalid("repeat-back-match")) };
+        let Some(groups) = found else { return Ok(Outcome::Keep) };
         let matched = &source.data[groups[0].clone().expect("whole match")];
         // `outScript.split(' ', 2)[1]`, where an empty position reads as none.
         let position = directives::repeat_back_position(entry).filter(|position| !position.is_empty()).map(String::from_utf16_lossy);
         let (at_start, newline) = match position.as_deref() {
             None => (false, false),
-            Some(_) if matched.is_empty() => return Ok(None),
+            Some(_) if matched.is_empty() => return Ok(Outcome::Keep),
             Some("end") => (false, false),
             Some("start") => (true, false),
             Some("end_nl") => (false, true),
             Some("start_nl") => (true, true),
-            Some(_) => return Ok(None),
+            Some(_) => return Ok(Outcome::Keep),
         };
         let current = data.units(budget)?;
         let length = current.len() + matched.len() + usize::from(newline);
@@ -1152,7 +1186,7 @@ impl<P: TextProcessor> Run<'_, P> {
         next.data.extend_from_slice(first);
         if newline { next.data.push(10); }
         next.data.extend_from_slice(second);
-        Ok(Some(Data::from_units16(next)))
+        self.directed(entry, data, Data::from_units16(next))
     }
 }
 
@@ -1605,23 +1639,53 @@ mod tests {
         assert_eq!(names, ["call1-user", "call2-user", "call3-user", "call4-user"]);
     }
 
-    /// Takes one pair of braces from around the text.
+    /// Takes the outer pair of braces out of the text.
     struct PeelCbs;
     impl TextProcessor for PeelCbs {
         fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
             let input = lossy(input);
-            Ok(TextOutput { text: Text::from_str(input.strip_prefix("{{").and_then(|rest| rest.strip_suffix("}}")).unwrap(), budget)?, effects: Vec::new() })
+            let (start, end) = (input.find("{{").unwrap(), input.rfind("}}").unwrap());
+            let text = [&input[..start], &input[start + 2..end], &input[end + 2..]].concat();
+            Ok(TextOutput { text: Text::from_str(&text, budget)?, effects: Vec::new() })
         }
         fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
     }
 
+    fn braces(count: usize, text: &str) -> String { format!("{}{text}{}", "{{".repeat(count), "}}".repeat(count)) }
+
     #[test]
-    fn cbs_reads_the_text_again_after_a_rule_that_matches_nothing() {
+    fn cbs_reads_only_a_changed_text_and_at_most_five_times() {
         let budget = budget();
-        let scripts = ["z", "(?=z)z"].map(|pattern| plain(pattern, "-", ScriptMode::EditOutput, "", &budget)).into();
-        let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), PeelCbs, ResultLimits::NORMAL);
-        let output = finish(runner.run(request(ScriptMode::EditOutput, "{{{{{{{{x}}}}}}}}", &budget), &budget));
-        assert_eq!(lossy(&output.text), "{{x}}");
+        let run = |pattern: &str, out: &str| {
+            let rule = plain(pattern, out, ScriptMode::EditOutput, "", &budget);
+            let mut runner = Runner::new(ScriptRunnerConfig::new(vec![rule]), PeelCbs, ResultLimits::NORMAL);
+            lossy(&finish(runner.run(request(ScriptMode::EditOutput, &braces(7, "x"), &budget), &budget)).text)
+        };
+        // No match, a match that leaves the same text, and both on the general engine.
+        for (pattern, out) in [("z", "-"), ("x", "x"), ("(?=z)z", "-"), ("(?=x)x", "$&")] { assert_eq!(run(pattern, out), braces(2, "x"), "{pattern}"); }
+        assert_eq!(run("x", "y"), "y");
+        assert_eq!(run("x", &braces(4, "y")), braces(1, "y"));
+    }
+
+    #[test]
+    fn cbs_reads_what_a_directive_made_of_the_text() {
+        let budget = budget();
+        for (out, input, expected) in [("@@move_top {{{{y}}}}", "ax".to_string(), "y\na"), ("@@move_bottom {{{{y}}}}", "ax".into(), "a\ny"),
+            // The input keeps one pair after its five passes.
+            ("@@inject", braces(6, "ax"), "a"), ("@@repeat_back end", "a".into(), "ax")] {
+            for capture in [true, false] {
+                let pattern = if out.starts_with("@@repeat_back") { "\\{\\{x\\}\\}" } else { "x" };
+                let mut config = ScriptRunnerConfig::new(vec![plain(pattern, out, ScriptMode::EditOutput, "", &budget)]);
+                config.capture_context = capture;
+                config.message_count = Some(1);
+                let mut runner = Runner::new(config, PeelCbs, ResultLimits::NORMAL);
+                let step = match runner.run(ScriptRequest { chat_index: 0, ..request(ScriptMode::EditOutput, &input, &budget) }, &budget) {
+                    Ok(Step::NeedsHost(_)) => runner.resume(HostReply::Value(Value::Text(Text::from_str("{{x}}", &budget).unwrap())), &budget),
+                    step => step,
+                };
+                assert_eq!(lossy(&finish(step).text), expected, "{out}");
+            }
+        }
     }
 
     #[test]
@@ -1901,14 +1965,14 @@ mod tests {
         assert_eq!(lossy(&finish(waiting.resume(source("x q5 q6"), &budget)).text), "abCq5");
         let read = EngineUse { stage: EngineStage::Script(0), engine: EngineClass::Host(HostKind::Conversation) };
         assert!(waiting.report().engines.contains(&read));
-        // A source that is not text, a failed read and a source without a match keep the rule input.
-        for (reply, error) in [(HostReply::Value(Value::Undefined), invalid("repeat-back-source")),
-            (HostReply::Failed { message: Text::from_str("gone", &budget).unwrap() }, StageError::Host(units("gone"))),
-            (source("none"), invalid("repeat-back-match"))] {
-            let mut failed = runner(false, 0, scripts());
-            assert!(is_read(failed.run(at(), &budget)));
-            assert_eq!(lossy(&finish(failed.resume(reply, &budget)).text), "abC");
-            assert_eq!(skipped(&failed), [(0, error)]);
+        // A source that is not text, a failed read and a source without a match keep the rule input; the last is no failure.
+        for (reply, errors) in [(HostReply::Value(Value::Undefined), vec![(0, invalid("repeat-back-source"))]),
+            (HostReply::Failed { message: Text::from_str("gone", &budget).unwrap() }, vec![(0, StageError::Host(units("gone")))]),
+            (source("none"), vec![])] {
+            let mut kept = runner(false, 0, scripts());
+            assert!(is_read(kept.run(at(), &budget)));
+            assert_eq!(lossy(&finish(kept.resume(reply, &budget)).text), "abC");
+            assert_eq!(skipped(&kept), errors);
         }
         // An unsupported first read is a decline; after a served request it fails the run, as a later decline does.
         let mut first = runner(false, 0, scripts());
@@ -1986,6 +2050,14 @@ mod tests {
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget)).text), "aB");
         assert_eq!(skipped(&runner), [(0, host), (1, StageError::Invalid(Cow::Borrowed("cbs-test")))]);
+        // The text of a directive stays without its CBS, which the next change reads again.
+        let scripts = || vec![plain("a", "@@move_top {{x}}", ScriptMode::EditOutput, "", &budget), plain("z", "Z", ScriptMode::EditOutput, "", &budget)];
+        for (input, expected) in [("ab", "{{x}}\nb"), ("abz", "X\nbZ")] {
+            let fail = vec![(1, StageError::Host(units("boom")))];
+            let mut runner = Runner::new(ScriptRunnerConfig::new(scripts()), FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
+            assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, input, &budget), &budget)).text), expected);
+            assert_eq!(skipped(&runner), [(0, StageError::Host(units("boom")))]);
+        }
         // A decline from CBS still ends the run.
         let scripts = vec![plain("a", "{{x}}", ScriptMode::EditOutput, "", &budget)];
         let fail = vec![(1, unsupported("cbs"))];

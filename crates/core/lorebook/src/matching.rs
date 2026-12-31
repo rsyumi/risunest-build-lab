@@ -129,7 +129,7 @@ fn strip_macro(units: &[u16], prefix: &[u16], budget: &Budget) -> Result<Vec<u16
 }
 
 /// The normalization `createMessageView` applies: lowercase, then remove `{{//...}}`, then `{{comment:...}}`.
-pub fn normalize(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError> { let _span = risunest_ir::hot!("lore.normalize");
+pub fn normalize(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError> {
     let lower = lowercase(units, budget)?;
     let without_comments = strip_macro(&lower, &"{{//".encode_utf16().collect::<Vec<_>>(), budget)?;
     strip_macro(&without_comments, &"{{comment:".encode_utf16().collect::<Vec<_>>(), budget)
@@ -150,7 +150,7 @@ impl Normalized {
     fn no_space(&self) -> impl Iterator<Item = u16> + '_ { self.units.iter().copied().filter(|unit| *unit != SPACE) }
 
     /// Whether `key` is one of the words, or occurs in the text without its spaces.
-    pub fn has(&self, key: &SearchKey, full_word: bool, budget: &Budget) -> Result<bool, StageError> { let _span = risunest_ir::hot!("lore.has");
+    pub fn has(&self, key: &SearchKey, full_word: bool, budget: &Budget) -> Result<bool, StageError> {
         if !full_word { return Ok(index_of(self.no_space(), &key.no_space, budget)?.is_some()); }
         budget.work(self.units.len())?;
         Ok(self.units.split(|unit| *unit == SPACE).any(|word| word == key.lower))
@@ -189,7 +189,7 @@ pub(crate) struct RecursiveIndex {
 impl RecursiveIndex {
     /// Recursive views are append-only. Add just the new views when a search
     /// reaches a block. Small books and overflow scan directly.
-    pub(crate) fn candidates(&mut self, block: usize, views: &[RecursiveView], keys: &[SearchKey], budget: &Budget) -> Result<u64, StageError> { let _span = risunest_ir::hot!("lore.candidates");
+    pub(crate) fn candidates(&mut self, block: usize, views: &[RecursiveView], keys: &[SearchKey], budget: &Budget) -> Result<u64, StageError> {
         if (block == 0 && views.len() < BLOCK) || block >= MAX_BLOCKS { return Ok(u64::MAX); }
         if block == self.blocks.len() {
             let mut masks = OwnedVec::new(budget)?;

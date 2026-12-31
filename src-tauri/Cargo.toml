@@ -45,7 +45,7 @@ aes = "0.8.4"
 ghash = "0.5.1"
 subtle = "2.6"
 tauri = { version = "2.12.5", features = ["protocol-asset", "devtools"] }
-rusqlite = { version = "0.40.2", features = ["bundled", "backup", "blob", "hooks", "trace"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "backup", "blob", "hooks"] }
 ryu-js = "1.0.3"
 encoding_rs = "0.8.35"
 async-compression = { version = "=0.4.50", default-features = false, features = ["gzip", "zlib", "brotli", "zstd"] }

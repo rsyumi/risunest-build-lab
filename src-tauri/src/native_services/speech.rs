@@ -240,28 +240,28 @@ pub async fn speech_start(
     state: tauri::State<'_, SpeechState>,
     translation: tauri::State<'_, TranslationState>,
     request: SpeechRequest,
-) -> Result<SpeechResponse, String> { let _command = risunest_ir::wait_span!("cmd:speech_start");
+) -> Result<SpeechResponse, String> {
     Ok(Box::pin(state.start(&translation, request)).await.logged("speech_start"))
 }
 
 #[tauri::command]
-pub async fn speech_resume(state: tauri::State<'_, SpeechState>, session: u32, reply: WireReply) -> Result<SpeechResponse, String> { let _command = risunest_ir::wait_span!("cmd:speech_resume");
+pub async fn speech_resume(state: tauri::State<'_, SpeechState>, session: u32, reply: WireReply) -> Result<SpeechResponse, String> {
     Ok(response(Box::pin(state.driver.resume(session, reply)).await).logged("speech_resume"))
 }
 
 #[tauri::command]
-pub async fn speech_resume_raw(state: tauri::State<'_, SpeechState>, request: tauri::ipc::Request<'_>) -> Result<SpeechResponse, RawUnavailable> { let _command = risunest_ir::wait_span!("cmd:speech_resume_raw");
+pub async fn speech_resume_raw(state: tauri::State<'_, SpeechState>, request: tauri::ipc::Request<'_>) -> Result<SpeechResponse, RawUnavailable> {
     let frame = raw_frame(request.body())?;
     Ok(response(Box::pin(state.driver.resume_raw(frame)).await).logged("speech_resume_raw"))
 }
 
 #[tauri::command]
-pub async fn speech_take(state: tauri::State<'_, SpeechState>, session: u32) -> Result<tauri::ipc::Response, String> { let _command = risunest_ir::wait_span!("cmd:speech_take");
+pub async fn speech_take(state: tauri::State<'_, SpeechState>, session: u32) -> Result<tauri::ipc::Response, String> {
     state.driver.take(session).map(tauri::ipc::Response::new).ok_or_else(|| "services-session".to_owned())
 }
 
 #[tauri::command]
-pub async fn speech_cancel(state: tauri::State<'_, SpeechState>, session: u32) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:speech_cancel");
+pub async fn speech_cancel(state: tauri::State<'_, SpeechState>, session: u32) -> Result<(), String> {
     state.driver.cancel(session);
     Ok(())
 }

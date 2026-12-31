@@ -349,7 +349,7 @@ type ConnectResult<T> = std::result::Result<T, ConnectionFailure>;
 pub(crate) fn external_storage_cancel_authorization(
     state: State<'_, ConnectionCommandState>,
     authorization_id: String,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_cancel_authorization");
+) -> Result<()> {
     logged("external_storage_cancel_authorization", (|| {
         let _cleanup_guard = state.admit()?;
         cancel_authorization(&state, &authorization_id)
@@ -930,7 +930,7 @@ pub(crate) fn summary(connection: &StoredConnection) -> Result<ConnectionSummary
 }
 
 #[tauri::command]
-pub(crate) fn external_storage_list_providers() -> Vec<ProviderDescriptor> { let _command = risunest_ir::wait_span!("cmd:external_storage_list_providers");
+pub(crate) fn external_storage_list_providers() -> Vec<ProviderDescriptor> {
     provider_descriptors()
 }
 
@@ -938,7 +938,7 @@ pub(crate) fn external_storage_list_providers() -> Vec<ProviderDescriptor> { let
 pub(crate) fn external_storage_prepare_connection(
     state: State<'_, ConnectionCommandState>,
     request: PrepareConnectionRequest,
-) -> Result<PreparedConnection> { let _command = risunest_ir::wait_span!("cmd:external_storage_prepare_connection");
+) -> Result<PreparedConnection> {
     logged("external_storage_prepare_connection", (|| {
         let _cleanup_guard = state.admit()?;
         insert_preparation(&state, request, None, None, None, false)
@@ -950,7 +950,7 @@ pub(crate) fn external_storage_prepare_renewal(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     connection_id: String,
-) -> Result<PreparedConnection> { let _command = risunest_ir::wait_span!("cmd:external_storage_prepare_renewal");
+) -> Result<PreparedConnection> {
     logged("external_storage_prepare_renewal", (|| {
         let _cleanup_guard = state.admit()?;
         let stored = ConnectionStore::open(&connection_root(&app)?)?.read(&connection_id)?;
@@ -990,7 +990,7 @@ pub(crate) async fn external_storage_change_endpoint(
     state: State<'_, ConnectionCommandState>,
     connection_id: String,
     endpoint: String,
-) -> Result<ConnectionResult> { let _command = risunest_ir::wait_span!("cmd:external_storage_change_endpoint");
+) -> Result<ConnectionResult> {
     logged("external_storage_change_endpoint", async move {
         let _cleanup_guard = state.admit()?;
         let root = connection_root(&app)?;
@@ -1094,7 +1094,7 @@ pub(crate) async fn external_storage_unlock_connection(
     state: State<'_, ConnectionCommandState>,
     connection_id: String,
     recovery_key: String,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_unlock_connection");
+) -> Result<()> {
     logged("external_storage_unlock_connection", async move {
         let _cleanup_guard = state.admit()?;
         let recovery_key = Zeroizing::new(recovery_key);
@@ -1129,7 +1129,7 @@ pub(crate) async fn external_storage_commit_connection(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: CommitConnectionRequest,
-) -> ConnectResult<ConnectionResult> { let _command = risunest_ir::wait_span!("cmd:external_storage_commit_connection");
+) -> ConnectResult<ConnectionResult> {
     logged("external_storage_commit_connection", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let preparation_id = request.preparation_id;
@@ -1189,7 +1189,7 @@ pub(crate) async fn external_storage_commit_connection(
 pub(crate) async fn external_storage_begin_authorization(
     state: State<'_, ConnectionCommandState>,
     request: BeginAuthorizationRequest,
-) -> Result<PendingAuthorizationSummary> { let _command = risunest_ir::wait_span!("cmd:external_storage_begin_authorization");
+) -> Result<PendingAuthorizationSummary> {
     logged("external_storage_begin_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let BeginAuthorizationRequest {
@@ -1251,7 +1251,7 @@ pub(crate) async fn external_storage_begin_authorization(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: BeginAuthorizationRequest,
-) -> Result<PendingAuthorizationSummary> { let _command = risunest_ir::wait_span!("cmd:external_storage_begin_authorization");
+) -> Result<PendingAuthorizationSummary> {
     logged("external_storage_begin_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let BeginAuthorizationRequest {
@@ -1309,7 +1309,7 @@ pub(crate) async fn external_storage_begin_authorization(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: BeginAuthorizationRequest,
-) -> Result<PendingAuthorizationSummary> { let _command = risunest_ir::wait_span!("cmd:external_storage_begin_authorization");
+) -> Result<PendingAuthorizationSummary> {
     logged("external_storage_begin_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let BeginAuthorizationRequest {
@@ -1382,7 +1382,7 @@ pub(crate) async fn external_storage_complete_authorization(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     mut request: CompleteAuthorizationRequest,
-) -> ConnectResult<CompleteAuthorizationResult> { let _command = risunest_ir::wait_span!("cmd:external_storage_complete_authorization");
+) -> ConnectResult<CompleteAuthorizationResult> {
     logged("external_storage_complete_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         if let Some(mut redirect_url) = request.redirect_url {
@@ -1447,7 +1447,7 @@ pub(crate) async fn external_storage_complete_authorization(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     mut request: CompleteAuthorizationRequest,
-) -> ConnectResult<CompleteAuthorizationResult> { let _command = risunest_ir::wait_span!("cmd:external_storage_complete_authorization");
+) -> ConnectResult<CompleteAuthorizationResult> {
     logged("external_storage_complete_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         if request.redirect_url.is_some() {
@@ -1503,7 +1503,7 @@ pub(crate) async fn external_storage_complete_authorization(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: CompleteAuthorizationRequest,
-) -> ConnectResult<CompleteAuthorizationResult> { let _command = risunest_ir::wait_span!("cmd:external_storage_complete_authorization");
+) -> ConnectResult<CompleteAuthorizationResult> {
     logged("external_storage_complete_authorization", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let redirect_url = request.redirect_url.map(Zeroizing::new);
@@ -1604,7 +1604,7 @@ pub(crate) async fn external_storage_list_folders(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: ListFoldersRequest,
-) -> Result<FolderPage> { let _command = risunest_ir::wait_span!("cmd:external_storage_list_folders");
+) -> Result<FolderPage> {
     logged("external_storage_list_folders", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let mut session = lock(&state.folder_selections)?
@@ -1723,7 +1723,7 @@ pub(crate) async fn external_storage_select_folder(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     request: SelectFolderRequest,
-) -> Result<FolderSelection> { let _command = risunest_ir::wait_span!("cmd:external_storage_select_folder");
+) -> Result<FolderSelection> {
     logged("external_storage_select_folder", Box::pin(async move {
         let _cleanup_guard = state.admit()?;
         let session = lock(&state.folder_selections)?
@@ -1791,7 +1791,7 @@ pub(crate) async fn external_storage_select_folder(
 pub(crate) fn external_storage_cancel_folder_selection(
     state: State<'_, ConnectionCommandState>,
     selection_id: String,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_cancel_folder_selection");
+) -> Result<()> {
     logged("external_storage_cancel_folder_selection", (|| {
         let _cleanup_guard = state.admit()?;
         lock(&state.folder_selections)?.remove(&selection_id);
@@ -2336,7 +2336,7 @@ pub(crate) async fn open_connected_with_cancel<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub(crate) fn external_storage_set_transfer_concurrency(app: AppHandle, connection_id: String, value: usize) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_transfer_concurrency");
+pub(crate) fn external_storage_set_transfer_concurrency(app: AppHandle, connection_id: String, value: usize) -> Result<()> {
     logged("external_storage_set_transfer_concurrency", (|| {
         let cleanup_state = app.state::<ConnectionCommandState>();
         let _cleanup_guard = cleanup_state.admit()?;
@@ -2349,7 +2349,7 @@ pub(crate) fn external_storage_set_retention_policy(
     app: AppHandle,
     connection_id: String,
     policy: super::connection::RetentionPolicy,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_set_retention_policy");
+) -> Result<()> {
     logged("external_storage_set_retention_policy", (|| {
         let cleanup_state = app.state::<ConnectionCommandState>();
         let _cleanup_guard = cleanup_state.admit()?;
@@ -2364,7 +2364,7 @@ pub(crate) fn external_storage_set_retention_policy(
 pub(crate) async fn external_storage_remove_connection(
     app: AppHandle,
     connection_id: String,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_remove_connection");
+) -> Result<()> {
     logged("external_storage_remove_connection", Box::pin(async move {
         let cleanup_state = app.state::<ConnectionCommandState>();
         let _cleanup_guard = cleanup_state.admit()?;
@@ -2421,7 +2421,7 @@ pub(crate) async fn external_storage_begin_connection_settings_export(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     connection_id: String,
-) -> Result<ConnectionSettingsMaterial> { let _command = risunest_ir::wait_span!("cmd:external_storage_begin_connection_settings_export");
+) -> Result<ConnectionSettingsMaterial> {
     logged("external_storage_begin_connection_settings_export", async move {
         let _cleanup_guard = state.admit()?;
         let root = connection_root(&app)?;
@@ -2471,7 +2471,7 @@ pub(crate) async fn external_storage_save_connection_settings_file(
     app: AppHandle,
     state: State<'_, ConnectionCommandState>,
     transfer_id: String,
-) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_save_connection_settings_file");
+) -> Result<()> {
     logged("external_storage_save_connection_settings_file", async move {
         let _cleanup_guard = state.admit()?;
         let pending = state.connection_settings_for_save(&transfer_id, now_ms())?;
@@ -2536,7 +2536,7 @@ pub(crate) async fn external_storage_save_connection_settings_file(
 pub(crate) fn external_storage_prepare_connection_settings_import(
     state: State<'_, ConnectionCommandState>,
     request: PrepareConnectionSettingsImportRequest,
-) -> Result<PreparedConnection> { let _command = risunest_ir::wait_span!("cmd:external_storage_prepare_connection_settings_import");
+) -> Result<PreparedConnection> {
     logged("external_storage_prepare_connection_settings_import", (|| {
         let _cleanup_guard = state.admit()?;
         let max_encoded = risunest_external_storage_format::crypto::MAX_CONNECTION_SETTINGS_BYTES
@@ -3486,7 +3486,7 @@ mod tests {
 }
 
 #[tauri::command]
-pub(crate) fn external_storage_validate_sync_root(config: super::contract::ConnectionConfig) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_validate_sync_root");
+pub(crate) fn external_storage_validate_sync_root(config: super::contract::ConnectionConfig) -> Result<()> {
     logged("external_storage_validate_sync_root", match config.provider.as_str() {
         "google_drive" if !config.location.contains_key("folderId") => Ok(()),
         "onedrive" if !config.location.contains_key("syncRootPath") => Ok(()),

@@ -110,7 +110,7 @@ pub(crate) async fn pds_commit_shared_open(
     window: WebviewWindow,
     request_id: String,
     total_bytes: usize,
-) -> StoreResult<Option<Opened>> { let _command = risunest_ir::wait_span!("cmd:pds_commit_shared_open");
+) -> StoreResult<Option<Opened>> {
     logged("pds_commit_shared_open", async move {
         guard(&window)?;
         if uuid::Uuid::parse_str(&request_id).is_err() {
@@ -159,7 +159,7 @@ pub(crate) async fn pds_commit_shared_chunk(
     id: String,
     offset: usize,
     length: usize,
-) -> StoreResult<usize> { let _command = risunest_ir::wait_span!("cmd:pds_commit_shared_chunk");
+) -> StoreResult<usize> {
     logged("pds_commit_shared_chunk", async move {
         guard(&window)?;
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -207,7 +207,7 @@ pub(crate) async fn pds_commit_shared_finish(
     app: AppHandle,
     window: WebviewWindow,
     id: String,
-) -> StoreResult<RevisionResult> { let _command = risunest_ir::wait_span!("cmd:pds_commit_shared_finish");
+) -> StoreResult<RevisionResult> {
     logged("pds_commit_shared_finish", async move {
         guard(&window)?;
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -238,7 +238,7 @@ pub(crate) async fn pds_commit_shared_finish(
 pub(crate) async fn pds_commit_shared_cancel(
     window: WebviewWindow,
     request_id: String,
-) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_commit_shared_cancel");
+) -> StoreResult<()> {
     logged("pds_commit_shared_cancel", async move {
         guard(&window)?;
         let (sender, receiver) = futures::channel::oneshot::channel();

@@ -620,7 +620,7 @@ pub(crate) async fn asset_cas_job_begin(
     app: AppHandle,
     kind: CasJobKind,
     document: Option<String>,
-) -> Result<String, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_begin");
+) -> Result<String, String> {
     logged("asset_cas_job_begin", async move {
         tauri::async_runtime::spawn_blocking(move || begin_page_job(&app, kind, document))
             .await
@@ -667,7 +667,7 @@ pub(crate) async fn asset_cas_job_prepare(
     session_id: String,
     data: Vec<u8>,
     role: CasObjectRole,
-) -> Result<PreparedPayload, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_prepare");
+) -> Result<PreparedPayload, String> {
     logged("asset_cas_job_prepare", async move {
         if data.len() > CAS_UPLOAD_CHUNK_BYTES {
             return Err("direct CAS prepare exceeds the IPC chunk limit".to_owned());
@@ -700,7 +700,7 @@ pub(crate) async fn asset_cas_job_upload_open(
     total_bytes: u64,
     binary: Option<bool>,
     document: Option<String>,
-) -> Result<CasUploadOpened, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_upload_open");
+) -> Result<CasUploadOpened, String> {
     logged("asset_cas_job_upload_open", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -754,7 +754,7 @@ pub(crate) async fn asset_cas_job_upload_chunk(
     upload_id: String,
     offset: u64,
     data: Vec<u8>,
-) -> Result<u64, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_upload_chunk");
+) -> Result<u64, String> {
     logged("asset_cas_job_upload_chunk", async move {
         tauri::async_runtime::spawn_blocking(move || {
             if data.len() > CAS_UPLOAD_CHUNK_BYTES { return Err("CAS JSON part exceeds its capacity".to_owned()); }
@@ -780,7 +780,7 @@ fn append_upload(app: &AppHandle, upload_id: &str, offset: u64, data: &[u8]) -> 
 #[tauri::command(async)]
 pub(crate) async fn asset_cas_job_upload_chunk_raw(
     app: AppHandle, request: tauri::ipc::Request<'_>,
-) -> Result<u64, crate::asset_byte_transport::ByteTransferError> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_upload_chunk_raw");
+) -> Result<u64, crate::asset_byte_transport::ByteTransferError> {
     logged("asset_cas_job_upload_chunk_raw", async move {
         let (id, offset, bytes) = crate::asset_byte_transport::raw_part(&request)?;
         let bytes = bytes.to_vec();
@@ -795,7 +795,7 @@ pub(crate) async fn asset_cas_job_upload_chunk_raw(
 pub(crate) async fn asset_cas_job_upload_finish(
     app: AppHandle,
     upload_id: String,
-) -> Result<PreparedPayload, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_upload_finish");
+) -> Result<PreparedPayload, String> {
     logged("asset_cas_job_upload_finish", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -827,7 +827,7 @@ pub(crate) async fn asset_cas_job_upload_finish(
 pub(crate) async fn asset_cas_job_upload_cancel(
     app: AppHandle,
     upload_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_upload_cancel");
+) -> Result<(), String> {
     logged("asset_cas_job_upload_cancel", async move {
         tauri::async_runtime::spawn_blocking(move || {
             cancel_upload(&app.state::<PersistentStoreState>(), &app.state::<DurableCasJobState>(), &upload_id)
@@ -855,7 +855,7 @@ pub(crate) async fn asset_cas_job_pin_existing(
     content_hash: String,
     byte_size: u64,
     role: CasObjectRole,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_pin_existing");
+) -> Result<(), String> {
     logged("asset_cas_job_pin_existing", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -872,7 +872,7 @@ pub(crate) async fn asset_cas_job_pin_existing(
 }
 
 #[tauri::command(async)]
-pub(crate) async fn asset_cas_job_seal(app: AppHandle, session_id: String) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_seal");
+pub(crate) async fn asset_cas_job_seal(app: AppHandle, session_id: String) -> Result<(), String> {
     logged("asset_cas_job_seal", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let operation_guard = app
@@ -914,7 +914,7 @@ pub(crate) async fn asset_cas_job_release(
     app: AppHandle,
     session_id: String,
     outcome: CasReleaseOutcome,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_release");
+) -> Result<(), String> {
     logged("asset_cas_job_release", async move {
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = app
@@ -1023,7 +1023,7 @@ pub(crate) async fn asset_cas_read_bytes(
     start: u64,
     end_exclusive: u64,
     expected_size: u64,
-) -> Result<tauri::ipc::Response, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_read_bytes");
+) -> Result<tauri::ipc::Response, String> {
     let result = async {
         let dispatched = app
             .state::<PersistentStoreState>()
@@ -1080,7 +1080,7 @@ fn read_cas_part(
 pub(crate) async fn asset_cas_stat_object(
     app: AppHandle,
     content_hash: String,
-) -> Result<Option<u64>, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_stat_object");
+) -> Result<Option<u64>, String> {
     logged("asset_cas_stat_object", async move {
         let root = repository_root(&app)?;
         tauri::async_runtime::spawn_blocking(move || {
@@ -1101,7 +1101,7 @@ pub(crate) async fn asset_cas_stat_object(
 pub(crate) async fn asset_remote_stat_object(
     app: AppHandle,
     content_hash: String,
-) -> Result<Option<u64>, String> { let _command = risunest_ir::wait_span!("cmd:asset_remote_stat_object");
+) -> Result<Option<u64>, String> {
     logged("asset_remote_stat_object", async move {
         let root = repository_root(&app)?;
         tauri::async_runtime::spawn_blocking(move || {
@@ -1119,7 +1119,7 @@ pub(crate) async fn asset_remote_stat_object(
 pub(crate) async fn asset_cas_stat_objects(
     app: AppHandle,
     content_hashes: Vec<String>,
-) -> Result<Vec<Option<u64>>, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_stat_objects");
+) -> Result<Vec<Option<u64>>, String> {
     if content_hashes.len() > 512 { return Err("asset-stat-batch-too-large".to_owned()); }
     logged("asset_cas_stat_objects", async move {
         let root = repository_root(&app)?;
@@ -1137,7 +1137,7 @@ pub(crate) async fn asset_cas_stat_objects(
 pub(crate) async fn asset_remote_stat_objects(
     app: AppHandle,
     content_hashes: Vec<String>,
-) -> Result<Vec<Option<u64>>, String> { let _command = risunest_ir::wait_span!("cmd:asset_remote_stat_objects");
+) -> Result<Vec<Option<u64>>, String> {
     if content_hashes.len() > 512 { return Err("asset-stat-batch-too-large".to_owned()); }
     logged("asset_remote_stat_objects", async move {
         let root = repository_root(&app)?;
@@ -1155,7 +1155,7 @@ pub(crate) async fn asset_remote_stat_objects(
 pub(crate) async fn asset_remote_hydrate_object(
     app: AppHandle,
     content_hash: String,
-) -> Result<Option<u64>, String> { let _command = risunest_ir::wait_span!("cmd:asset_remote_hydrate_object");
+) -> Result<Option<u64>, String> {
     logged("asset_remote_hydrate_object", async move {
         let root = repository_root(&app)?;
         tauri::async_runtime::spawn_blocking(move || {
@@ -1301,7 +1301,7 @@ pub(crate) async fn asset_cas_job_finalize_content(
     native_jobs: State<'_, NativeFileJobState>,
     session_id: String,
     owner_manifest: Vec<u8>,
-) -> Result<PreparedPayload, String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_finalize_content");
+) -> Result<PreparedPayload, String> {
     logged("asset_cas_job_finalize_content", async move {
         let native_jobs = NativeFileJobState::clone(&native_jobs);
         tauri::async_runtime::spawn_blocking(move || {
@@ -1419,7 +1419,7 @@ pub(crate) async fn asset_cas_job_seal_prepared_content(
     app: AppHandle,
     native_jobs: State<'_, NativeFileJobState>,
     session_id: String,
-) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:asset_cas_job_seal_prepared_content");
+) -> Result<(), String> {
     logged("asset_cas_job_seal_prepared_content", async move {
         let native_jobs = NativeFileJobState::clone(&native_jobs);
         tauri::async_runtime::spawn_blocking(move || {
