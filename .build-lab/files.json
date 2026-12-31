@@ -35811,8 +35811,14 @@
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 13445,
-      "sha256": "0a978a1e7030bc3e0a1c6cf08851c59bb28647110ea18fda7ecea47afed37125"
+      "bytes": 17191,
+      "sha256": "ebdd4363a1a39cab2df0c8911d95105d1d59858bc1859917baf1ae27bad7f6e4"
+    },
+    {
+      "path": "tests/native/app-run/apple/baseline.mjs",
+      "mode": "100644",
+      "bytes": 1655,
+      "sha256": "b9f635b41c542f203eedcd98a9413acb6c12fbd368c7692160090af8c49964f3"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -35843,12 +35849,6 @@
       "mode": "100644",
       "bytes": 8094,
       "sha256": "4b9ffa7202e86bcdcdb58c064dd46c32f6ee53bac02dbf742bf6bf6184d16985"
-    },
-    {
-      "path": "tests/native/app-run/baselineAndroid.mjs",
-      "mode": "100644",
-      "bytes": 7215,
-      "sha256": "9d555ad54e7937adee763ee9b6053b6c15ba0307bf5be38eed7a5cffea34a090"
     },
     {
       "path": "tests/native/app-run/baselineMeasure.mjs",
