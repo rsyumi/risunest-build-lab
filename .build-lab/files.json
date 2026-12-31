@@ -32055,8 +32055,8 @@
     {
       "path": "src/ts/text/expandTexts.test.ts",
       "mode": "100644",
-      "bytes": 12742,
-      "sha256": "e1472e2bcde2b56170227ef7a24c3b9b8ae8c0f0aa93710a0b6743f94c1d253b"
+      "bytes": 12869,
+      "sha256": "bd60b5f68f32574cbb72026995b91e5fbbab32aee5221f4a758de537f3d816ab"
     },
     {
       "path": "src/ts/text/expandTexts.ts",

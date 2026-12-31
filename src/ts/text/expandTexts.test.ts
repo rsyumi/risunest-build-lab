@@ -29,7 +29,7 @@ import { parseChatML } from '../parser/chatML'
 import { setDatabaseLite, type Database, type loreBook } from '../storage/database.svelte'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings } from '../storage/deviceSettings'
-import { DBState, selectedCharID } from '../stores.svelte'
+import { DBState, selectedCharID, selIdState } from '../stores.svelte'
 import * as engine from '../tokenizer'
 import * as sibling from '../tokenizer.native'
 import { parseChatMLText } from './chatML'
@@ -60,6 +60,8 @@ beforeEach(() => {
             ] }] }],
     } as unknown as Database)
     selectedCharID.set(0)
+    // The app follows the selection in an effect of its stores, which does not run here.
+    selIdState.selId = 0
     app.evaluate = (request) => answer(request)
     app.sent = []
 })
