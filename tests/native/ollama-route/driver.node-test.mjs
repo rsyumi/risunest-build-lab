@@ -933,18 +933,18 @@ test('a stopped native Send ends Cancelled without dispatch, output or error, wi
 
 test('the real product receives a stopped native Send Cancelled from its one execute and adopts its terminal proof', () => {
     const stopEvents = () => [event('native_generation_host_init', null), event('native_generation_reserve_ollama', { ticket }),
-        event('native_generation_capture_witness', null), event('native_generation_execute', { ticket, phase: 'cancelled', dispatch: 'none' }),
+        event('native_generation_execute', { ticket, phase: 'cancelled', dispatch: 'none' }),
         event('native_generation_proof', { ticket, at: 'cancelled' })]
     const witness = events => ({ events, blocked: null, active: true })
     verifyTriggerStopWitness(witness(stopEvents()), ticket)
     const changed = change => { const events = stopEvents(); change(events); return witness(events) }
     for (const [events, expected] of [
-        [changed(events => { events[3].result.phase = 'running' }), /receives the stopped Send as Cancelled from execute/],
-        [changed(events => { events[3].result.ticket = otherTickets[1] }), /receives the stopped Send as Cancelled from execute/],
+        [changed(events => { events[2].result.phase = 'running' }), /receives the stopped Send as Cancelled from execute/],
+        [changed(events => { events[2].result.ticket = otherTickets[1] }), /receives the stopped Send as Cancelled from execute/],
         [changed(events => { events.push(event('native_generation_cancel', { ticket, phase: 'cancelled', cancelDecision: 'user' })) }), /never cancels/],
         [changed(events => { events.pop() }), /terminal adoption proof/],
-        [changed(events => { events[4].result.at = 'issued' }), /terminal adoption proof/],
-        [changed(events => { events.splice(3, 0, structuredClone(events[3])) }), /Only the real product Send issues execute/],
+        [changed(events => { events[3].result.at = 'issued' }), /terminal adoption proof/],
+        [changed(events => { events.splice(2, 0, structuredClone(events[2])) }), /Only the real product Send issues execute/],
         [changed(events => { events.splice(1, 1) }), /native_generation_reserve_ollama/]]) {
         assert.throws(() => verifyTriggerStopWitness(events, ticket), expected)
     }

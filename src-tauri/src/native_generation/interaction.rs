@@ -38,6 +38,7 @@ use risunest_ir::history::HistoryRef;
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, ReadView, RecoveryIssue, Resolution, ScriptVariable,
     Splice, Target};
+use crate::persistent_store::takeover::{TakeoverRequest, WithTakeover};
 use crate::persistent_store::{LuaHistorySource, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, PageCall,
@@ -162,6 +163,13 @@ pub(crate) enum InteractionReply {
     Declined { name: String },
     /// The start found another revision or conversation and began nothing, or the operation is unknown.
     Stale { reason: String },
+}
+
+impl InteractionReply {
+    /// The revision and the units of a commit.
+    fn committed(&self) -> Option<(i64, &[String])> {
+        match self { Self::Committed { revision, affected_unit_keys, .. } => Some((*revision, affected_unit_keys)), _ => None }
+    }
 }
 
 fn declined(name: impl Into<String>) -> InteractionReply { InteractionReply::Declined { name: name.into() } }
@@ -1577,18 +1585,21 @@ fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, view: Re
 
 /// Starts a run or stores one of its segments. The page calls it with its own writes saved and held back.
 #[tauri::command(async)]
-pub(crate) async fn native_script_interaction(app: AppHandle, request: InteractionRequest) -> StoreResult<InteractionReply> {
+pub(crate) async fn native_script_interaction(app: AppHandle, request: InteractionRequest, takeover: Option<TakeoverRequest>)
+    -> StoreResult<WithTakeover<InteractionReply>> {
     crate::native_tokenizer::initialize_generation_models(&app);
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PersistentStoreState>();
         let mut store = state.open_admitted_native_job_store(&permit)?;
-        store.waiting_for_admission(|store| interaction_in(store, request, |user_agent| {
+        let reply = store.waiting_for_admission(|store| interaction_in(store, request, |user_agent| {
             super::commands::host_init(user_agent)?;
             let opened = app.clone();
             Ok(Resources { host: OwnerHost::new(user_agent)?.with_lua_request(app.clone()).with_inlays(app.clone()), cache: Some(NativeCache::for_app(app.clone())),
                 draws: Draws::Fresh, reads: Arc::new(move |read| opened.state::<PersistentStoreState>().with_status_job_store(|store| read(store))) })
-        }))
+        }))?;
+        drop(store);
+        Ok(WithTakeover::new(&state, &permit, takeover, reply, InteractionReply::committed))
     }).await;
     crate::native_log::logged("native_script_interaction", joined.unwrap_or_else(|_| Err(StoreError::Store {
         message: "native interaction worker stopped".to_owned(),

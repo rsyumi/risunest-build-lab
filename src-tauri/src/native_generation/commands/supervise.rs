@@ -214,7 +214,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
                 operation.ban_updates.as_ref().map(|slot| slot.renderer_reset.clone()))
         }).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
-    let (preparation_started, began_at) = (std::time::Instant::now(), crate::native_generation::preparation_effects::now_ms());
+    let preparation_started = std::time::Instant::now();
     let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins.clone()));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
@@ -239,7 +239,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
             }
         }
     };
-    let preparation = u64::try_from(preparation_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let stage1 = u64::try_from(preparation_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if !matches!(&joined, Ok(Ok(ReadyPreparation::Ready(ready))) if ready.keeps_embedding_port()) {
         if let Some(slot) = embedding { slot.port.close(); }
     }
@@ -271,10 +271,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
                     _ = tokio::time::sleep(MAINTENANCE_POLL) => {}
                 }
             };
-            if accepted {
-                let stages = ready.memory_time().stages(began_at, preparation);
-                return supervise_ready(app, ticket, ready, access, maintenance, stop.lifecycle, claim, stages).await;
-            }
+            if accepted { return supervise_ready(app, ticket, ready, access, maintenance, stop.lifecycle, claim, stage1).await; }
             // An abandoned offer never dispatches; recovery settles the dropped lifecycle as a cancellation.
             stop.observe(&maintenance, &handoff, &scope, &ticket);
             drop(ready);
@@ -315,7 +312,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
 }
 
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
-    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim, (stage1, stage2): (u64, Option<u64>)) {
+    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim, stage1: u64) {
     let scope = claim.scope.clone();
     let plugins = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.host_port.clone());
@@ -380,7 +377,7 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
         let diagnostic = execution.diagnostic?;
         Some(LiveDiagnostic {
             failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)),
-            prefix: diagnostic.prefix, error_info: execution.error_info.map(|info| owner::ErrorInfo { stage1, stage2, ..info }),
+            prefix: diagnostic.prefix, error_info: execution.error_info.map(|info| owner::ErrorInfo { stage1, ..info }),
         })
     });
     // Readers wait for publication, so the names are in place before any terminal status shows.

@@ -97,7 +97,7 @@ fn reply(f: &Fixture, reply_id: Option<&str>) -> String {
 }
 
 #[test]
-fn the_requests_of_replies_are_found_however_many_others_were_recorded_since() {
+fn a_reply_finds_its_own_requests_however_many_others_were_recorded_since() {
     let f = Fixture::new();
     f.recorder.configure(Settings { enabled: true, retain: true, recent_count: 100, ..Settings::default() }).unwrap();
     let first = reply(&f, Some("reply-a"));
@@ -112,15 +112,19 @@ fn the_requests_of_replies_are_found_however_many_others_were_recorded_since() {
     };
     let recent = ids(Replies::Any);
     assert!(recent.contains(&retry) && !recent.contains(&first));
+    let mut found = ids(Replies::One("reply-a".into()));
+    found.sort();
+    let mut expected = vec![first.clone(), retry.clone()];
+    expected.sort();
+    assert_eq!(found, expected);
     let mut all = ids(Replies::All);
     all.sort();
-    let mut expected = vec![first.clone(), other.clone(), retry];
+    expected.push(other);
     expected.sort();
     assert_eq!(all, expected);
-    let kept = f.recorder.list(Query { retained: true, replies: Replies::All, ..Query::default() }).unwrap();
-    let mut kept: Vec<_> = kept.items.iter().map(|item| (item.reply_id.as_deref(), item.id.as_str())).collect();
-    kept.sort();
-    assert_eq!(kept, [(Some("reply-a"), first.as_str()), (Some("reply-b"), other.as_str())]);
+    assert!(ids(Replies::One("reply-c".into())).is_empty());
+    let kept = f.recorder.list(Query { retained: true, replies: Replies::One("reply-a".into()), ..Query::default() }).unwrap();
+    assert_eq!(kept.items.iter().map(|item| (item.id.as_str(), item.reply_id.as_deref())).collect::<Vec<_>>(), [(first.as_str(), Some("reply-a"))]);
 }
 
 #[test]

@@ -4,7 +4,6 @@ use super::{
     memory_http::{plugin_client_with_redirects, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
-    request_history::SentRequest,
 };
 use reqwest::{header::{self, HeaderMap, HeaderName, HeaderValue}, Method, Url};
 use risunest_ir::{json, Budget, Charge, Error, Text, TextBuilder, Value};
@@ -20,7 +19,6 @@ pub(super) const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(600);
 pub(super) struct OpenResponse {
     pub(super) status: u16,
     response: reqwest::Response,
-    pub(super) request: Option<Arc<SentRequest>>,
 }
 
 impl OpenResponse {
@@ -42,8 +40,7 @@ impl OpenResponse {
         let budget = &context.budget;
         let gzip = self.response.headers().get(header::CONTENT_ENCODING).is_some_and(|value| value.as_bytes() == b"gzip");
         let source = transport::http_source(self.response, limits.decode.max_encoded_bytes, budget)?;
-        let request = self.request.filter(|request| request.shows(self.status));
-        Ok(Pipeline::native_plugin(source, gzip, limits.decode, budget.clone())?.shown_with(request))
+        Ok(Pipeline::native_plugin(source, gzip, limits.decode, budget.clone())?)
     }
 }
 
@@ -192,11 +189,6 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
         _ => reqwest::redirect::Policy::limited(10),
     };
     let client = plugin_client_with_redirects(idle, redirects).map_err(|_| network_failure(Stage::Request))?;
-    // The token request of Vertex carries a signed credential.
-    let request = if source == VERTEX_TOKEN_SOURCE { None } else {
-        // The copy shares the bytes of the body.
-        context.remember(source, wire.url(), || wire.try_clone()?.body_mut().take())
-    };
     let logged = context.log_source(source);
     let execute = async {
         let response = async {
@@ -234,7 +226,7 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
         bytes = bytes.checked_add(name.as_str().len()).and_then(|n| n.checked_add(value.as_bytes().len()))
             .filter(|n| *n <= limits.decode.max_header_bytes).ok_or(Failure::Limit("response-header-bytes"))?;
     }
-    Ok(OpenResponse { status, response, request })
+    Ok(OpenResponse { status, response })
 }
 
 /// The HTTP plugin answers a `data:` URL itself: status 200, the URL's media type and its decoded body.
@@ -245,7 +237,7 @@ fn data_response(url: &Url) -> Result<OpenResponse, Failure> {
     let mut response = tauri::http::Response::new(reqwest::Body::from(body));
     let media = HeaderValue::from_str(&data.mime_type().to_string()).map_err(|_| refused("failed to process data url"))?;
     response.headers_mut().insert(header::CONTENT_TYPE, media);
-    Ok(OpenResponse { status: 200, response: response.into(), request: None })
+    Ok(OpenResponse { status: 200, response: response.into() })
 }
 
 /// A request whose URL `fetch` refuses fails before any network access, as a `fetch` that threw. Both `globalFetch` and

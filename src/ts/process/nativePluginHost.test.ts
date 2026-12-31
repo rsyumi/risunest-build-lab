@@ -13,7 +13,6 @@ import { getDatabase } from '../storage/database.svelte'
 import { captureNativeHost, capturePreparingProviders, pinNativeProviders } from './nativeHostCapture'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
-import { requestsForGeneration } from '../network/generationRequests'
 import { registerMCPModule, unregisterMCPModule } from './mcp/pluginmcp'
 import {
     captureNativePreviewHooks, handoffNativePluginHost, startNativeEmotionHost, startNativeInferenceHost, startNativeInputHost,
@@ -887,39 +886,6 @@ describe('native plugin host exchange', () => {
         expect(recipients).toEqual(replaced ? [] : ['original'])
         expect(streaming).toBe(!replaced)
         expect(answers).toEqual(replaced ? [{ kind: 'fail', value: language.pluginProviderNotFound }] : [{ kind: 'open' }, { kind: 'end' }])
-    })
-
-    it('names the plugin with its answer and remembers the requests that it reports for the reply', async () => {
-        const read = deferred<void>()
-        await api.addProvider('synthetic', async arg => {
-            const report = (body: string, model?: string) => api.risunestReportProviderRequest({ scope: Reflect.get(arg, 'risunestRequestScope'), body, model })
-            report('{"round":1}')
-            return { success: true, content: new ReadableStream<string>({
-                start(controller) { controller.enqueue('Text') },
-                async pull(controller) {
-                    await read.promise
-                    report('{"round":2}', 'wire-model')
-                    controller.close()
-                },
-            }) }
-        }, { risunestRequestLog: true })
-        const answers: { kind: string }[] = []
-        const generationId = crypto.randomUUID()
-        await serve(({ serve, answer }) => {
-            if (!serve) return observation.promise
-            if (!answer) {
-                const request = providerRequest()
-                return { ...request, call: { ...(request as { call: NativeHostCall }).call, generationId } } as NativeHostExchange
-            }
-            answers.push(JSON.parse(answer.text).value)
-            if (answers.at(-1)!.kind === 'delta') read.resolve()
-            return answer.chunk ? { state: 'more' } : closed
-        }).finished
-        const provider = { name: 'synthetic', plugin: plugin.name, reportsRequests: true }
-        expect(answers).toEqual([{ kind: 'open', provider }, { kind: 'delta', value: 'Text' },
-            { kind: 'end', provider: { ...provider, modelId: 'wire-model' } }])
-        expect(requestsForGeneration(generationId).map(({ body, modelId }) => [body, modelId]))
-            .toEqual([['{"round":1}', undefined], ['{"round":2}', 'wire-model']])
     })
 
     // The request of a view or of IGP, which follows the stored reply.

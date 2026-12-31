@@ -45,7 +45,6 @@ pub(super) struct Machine {
     pub(super) text: Option<SharedText>,
     pub(super) bias_counter: Option<GenerationCounter>,
     pub(super) schema: Option<RequestSchema>,
-    pub(super) memory_time: MemoryTime,
 }
 
 #[derive(Default)]
@@ -58,7 +57,6 @@ struct MachineTrace {
     host_stop: Option<PreparationError>,
     trigger_llm_failed: bool,
     memory_cut: super::rng::DependencyCut,
-    memory_time: Arc<OnceLock<MemoryTime>>,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
     /// Set while a counter waits on the Google count API.
@@ -257,7 +255,7 @@ impl RawMachineCompletion {
         let Self { outcome, effects, mut trace } = self;
         let text = trace.text.take();
         Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, made: trace.made, text, bias_counter: trace.bias_counter,
-            schema: trace.schema, memory_time: trace.memory_time.get().copied().unwrap_or(MemoryTime::Unused) }
+            schema: trace.schema }
     }
     pub(in crate::native_generation) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget, preview_body: bool) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
@@ -446,7 +444,6 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
             Some(stage) => stage,
             None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,
         };
-        let memory = super::memory::timed(memory, trace.memory_time.clone());
         // An override changes the request format, but bias still uses the prompt tokenizer.
         trace.bias_counter = Some(counter);
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
