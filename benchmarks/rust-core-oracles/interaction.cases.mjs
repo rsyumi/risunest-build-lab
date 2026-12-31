@@ -541,11 +541,6 @@ end)`)) },
     while getChatVar(id, 'shared') ~= 'theirs' do sleep(id, 50):await() end
     setChatVar(id, 'seen', getChatVar(id, 'other'))
 end)`)) },
-    // A switch and a select that nobody set read `0` in every script, a text field reads `null`.
-    { id: 'trigger-toggles-unset', action: run('press'), preset: { customPromptTemplateToggle: 'flag=Flag\nname=Name=text' },
-        character: { ...card(trigger('press', [setvar('seen', '{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}{{getglobalvar::toggle_own}}'),
-            { type: 'triggerlua', code: `function press(id) setChatVar(id, 'read', getGlobalVar(id, 'toggle_flag') .. getGlobalVar(id, 'toggle_name') .. cbs('{{getglobalvar::toggle_own}}')) end` }])),
-            customModuleToggle: 'own=Own=select=A,B' } },
     // A toggle of the sidebar is a global variable, or one of the chat's own while the chat keeps its toggles to itself.
     { id: 'input-toggle-wait-loop', action: input('Hello {{getvar::seen}}'), during: 'toggle', later: true, root: { globalChatVariables: { toggle_go: '0' } },
         character: card(trigger('', [setvar('on', '1'), waiting, ...within('100', 'on', '{{getglobalvar::toggle_go}}'),

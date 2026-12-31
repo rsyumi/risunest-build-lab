@@ -78,8 +78,12 @@ pub(super) enum Reply<'a> {
 
 enum Unit { Success(Text), Open { chunked: bool }, Delta(Text), End }
 
-async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool) -> Result<Unit, Failure> {
+/// `named` takes the plugin that the page names with an answer.
+async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool, named: &mut Option<serde_json::Value>) -> Result<Unit, Failure> {
     let (mut value, chunk) = reply.next_chunk().await.map_err(failure)?;
+    if let Some(provider @ Value::Object(_)) = value.take(b"provider", budget).map_err(request)? {
+        *named = super::preparation_effects::stored(&provider);
+    }
     let kind = value.take(b"kind", budget).map_err(request)?;
     let kind = match &kind { Some(Value::Text(kind)) => kind.as_unicode(), _ => None };
     let text = value.take(b"value", budget).map_err(request)?;
@@ -100,14 +104,17 @@ async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool
 
 pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
     context: &'a TransportContext, sink: &mut dyn OutputSink) -> Result<Reply<'a>, Failure> {
-    let result = start_request(messages, config, port, context, true).await?;
+    let mut named = None;
+    let result = start_request(messages, config, port, context, true, &mut named).await;
+    if let Some(provider) = named { sink.plugin_provider(provider); }
+    let result = result?;
     // A read error after Open belongs to the accepted stream, even before any delta.
     if matches!(result, Reply::Stream { .. }) { sink.stream_opened(); }
     Ok(result)
 }
 
 pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
-    context: &'a TransportContext, read_stream: bool) -> Result<Reply<'a>, Failure> {
+    context: &'a TransportContext, read_stream: bool, named: &mut Option<serde_json::Value>) -> Result<Reply<'a>, Failure> {
     let budget = &context.budget;
     let port = port.ok_or_else(|| failure(HostAnswer::Lost))?;
     let name = Text::from_str(&config.name, budget).map_err(request)?;
@@ -115,8 +122,9 @@ pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &Plu
     let argument = if config.registered {
         config.projected.argument(messages, budget).map_err(|error| build_failure(error, config, budget))?
     } else { Value::Null };
-    let mut reply = port.provider_in_turn(name, argument, read_stream, &context.cancel, budget).await.map_err(failure)?;
-    match receive(&mut reply, budget, false).await? {
+    let generation_id = context.reply_id.as_deref().map(|id| Text::from_str(id, budget)).transpose().map_err(request)?;
+    let mut reply = port.provider_in_turn(name, argument, read_stream, generation_id, &context.cancel, budget).await.map_err(failure)?;
+    match receive(&mut reply, budget, false, named).await? {
         Unit::Success(text) => Ok(Reply::Buffered(text)),
         Unit::Open { chunked: false } if read_stream => Err(failure(HostAnswer::Invalid)),
         Unit::Open { .. } => Ok(Reply::Stream { reply }),
@@ -124,8 +132,12 @@ pub(super) async fn start_request<'a>(messages: Vec<PromptMessage>, config: &Plu
     }
 }
 
-pub(super) async fn first_delta(reply: &mut ProviderReply<'_>, context: &TransportContext) -> Result<Option<Text>, Failure> {
-    receive(reply, &context.budget, true).await.map(|unit| match unit {
+pub(super) async fn first_delta(reply: &mut ProviderReply<'_>, context: &TransportContext, sink: &mut dyn OutputSink)
+    -> Result<Option<Text>, Failure> {
+    let mut named = None;
+    let unit = receive(reply, &context.budget, true, &mut named).await;
+    if let Some(provider) = named { sink.plugin_provider(provider); }
+    unit.map(|unit| match unit {
         Unit::Delta(text) => Some(text),
         Unit::End => None,
         _ => unreachable!(),
@@ -152,9 +164,10 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
     if too_long(latest.len_units()) { return Err(Failure::Limit("output-value-units")); }
     let shown = |latest: &Text| latest.copy(budget).map(Value::Text).map_err(request);
     let mut pending = true;
+    let mut named = None;
     loop {
         super::ollama_transport::next_read(budget)?;
-        let unit = delivery.read_part(receive(&mut reply, budget, true), &mut pending, limits, || shown(&latest)).await?
+        let unit = delivery.read_part(receive(&mut reply, budget, true, &mut named), &mut pending, limits, || shown(&latest)).await?
             .unwrap_or(Err(Failure::Cancelled));
         let unit = match unit {
             Ok(Unit::Delta(delta)) if too_long(latest.len_units().saturating_add(delta.len_units())) => Err(Failure::Limit("output-value-units")),
@@ -166,7 +179,10 @@ async fn stream(mut reply: ProviderReply<'_>, first: Option<Text>, limits: Trans
                 delivery.stream_updated();
                 pending = true;
             }
-            Ok(Unit::End) => return delivery.publish_snapshot(Value::Text(latest), limits, false, true).await,
+            Ok(Unit::End) => {
+                if let Some(provider) = named { delivery.plugin_provider(provider); }
+                return delivery.publish_snapshot(Value::Text(latest), limits, false, true).await;
+            }
             Err(error) => {
                 if !context.cancel.is_cancelled() {
                     // The page stops serving the handlers that still run once their provider is given up.

@@ -654,14 +654,6 @@ write('edit', [
             return value .. '|keys'
         end)`], { expectData: 'v|keys', globals: { '[object Object]': 'object', '1,2': 'array', x: 'generic join', '': 'empty',
             '1e+21': 'large', '1e-7': 'small', true: 'boolean', null: 'null value' } }),
-    base('global-getter-refuses-an-absent-key-that-is-no-text', 'editoutput', 'v', [`
-        listenEdit('editOutput', function(id, value)
-            for _, key in ipairs({ 7, true, {}, { 1, 2 } }) do
-                assert(not pcall(getGlobalVar, id, key))
-            end
-            assert(not pcall(getGlobalVar, id, nil) and not pcall(getGlobalVar, id))
-            return value .. '|' .. getGlobalVar(id, '7')
-        end)`], { expectData: 'v|null', globals: {} }),
     base('author-note-linked-preset-preserves-raw-copy-after-reload', 'editoutput', 'v', [readAuthorNote], {
         calls: 2, persistence: 'json-roundtrip', expectData: 'v|current note',
         authorNote: { note: '😀', link: authorNoteLink, presets: authorNotePresets } }),

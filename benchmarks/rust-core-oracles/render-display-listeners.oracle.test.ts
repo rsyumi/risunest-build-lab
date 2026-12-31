@@ -28,7 +28,7 @@ import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabaseLit
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { characterFormatUpdate } from '../../src/ts/characters'
-import { CharEmotion, CurrentTriggerIdStore, DBState, selectedCharID, selIdState } from '../../src/ts/stores.svelte'
+import { CharEmotion, CurrentTriggerIdStore, DBState, selectedCharID } from '../../src/ts/stores.svelte'
 import { processScriptFull, resetScriptCache } from '../../src/ts/process/scripts'
 import { createStreamingDisplayController } from '../../src/ts/process/streamingDisplayScheduler'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
@@ -39,7 +39,7 @@ type ListenerCase = OracleCase & {
     index: number
     text: string
     lua?: string[]; moduleLua?: string[]
-    root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
+    root?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
     recovery?: boolean
     plugins?: number
     repeat?: number
@@ -55,7 +55,7 @@ const tsSources = [
     'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts', 'src/ts/process/triggers.ts',
     'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts',
     'src/ts/displayRecovery.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/cbs.ts',
-    'src/ts/process/streamingDisplayScheduler.ts', 'src/ts/parser/cbsSyntax.ts', 'src/ts/toggleDefinitions.ts',
+    'src/ts/process/streamingDisplayScheduler.ts',
 ]
 
 const listener = (code: string) => ({ comment: 'lua', type: 'start', conditions: [], lowLevelAccess: false, effect: [{ type: 'triggerlua', code }] })
@@ -68,7 +68,7 @@ function databaseFor(entry: ListenerCase): Database {
     character.chats = [{ ...file.base.conversation, ...entry.conversation, message }]
     const root = { ...file.base.root, ...entry.root }
     root.modules = root.modules.map(module => ({ ...module, trigger: (entry.moduleLua ?? []).map(listener) }))
-    return structuredClone({ ...root, botPresets: [{ ...file.base.preset, ...entry.preset }], characters: [character] }) as unknown as Database
+    return structuredClone({ ...root, botPresets: [file.base.preset], characters: [character] }) as unknown as Database
 }
 
 // The database once loaded, as the prompt oracle prepares it.
@@ -135,8 +135,6 @@ async function streamTexts(texts: [at: number, text: string][], show: (text: str
 async function display(entry: ListenerCase) {
     setDatabaseLite(prepared(databaseFor(entry)))
     selectedCharID.set(0)
-    // The subscription that sets it is one of the suspended effects.
-    selIdState.selId = 0
     const character = DBState.db.characters[0]
     const chat = character.chats[0]
     const session = new ActiveConversationSession({ characterId: character.chaId, conversationId: chat.id!, conversation: chat as Chat, storeRevision: 1 })

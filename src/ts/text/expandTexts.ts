@@ -4,7 +4,6 @@ import { hasCbsSyntax } from '../parser/cbsSyntax'
 import type { Database } from '../storage/database.svelte'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { selectedCharID } from '../stores.svelte'
-import { trackToggleValues } from '../toggleDefinitions'
 import { getPersonaPrompt, getUserName } from '../util'
 import { evaluateTexts, selectedTextTarget, type TextOptions } from './textService'
 
@@ -30,7 +29,7 @@ function trackInputs(sources: string[], database: Database): void {
     const persona = getPersonaPrompt()
     void [getUserName(), database.mainPrompt, database.jailbreak, database.globalNote, database.jailbreakToggle, database.aiModel,
         database.subModel, database.maxContext, database.templateDefaultVariables, database.moduleIntergration]
-    trackToggleValues(database)
+    readAll(database.globalChatVariables)
     readAll(database.enabledModules)
     const character = database.characters?.[get(selectedCharID)]
     const chat = character?.chats?.[character.chatPage]

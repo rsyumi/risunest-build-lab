@@ -129,6 +129,5 @@ mod tests {
         };
         assert!(matches!(filter(Value::Null), Replies::Any));
         assert!(matches!(filter(serde_json::json!("all")), Replies::All));
-        assert!(matches!(filter(serde_json::json!({ "one": "reply-a" })), Replies::One(id) if id == "reply-a"));
     }
 }

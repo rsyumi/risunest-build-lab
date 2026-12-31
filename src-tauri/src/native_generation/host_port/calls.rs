@@ -61,7 +61,8 @@ pub(crate) enum HostCall {
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
     ToolRoundIntercepter { label: Text, body: Value },
-    Provider { name: Text, argument: Value, collect_stream: bool },
+    /// `generation_id` is that of the reply when the provider answers it.
+    Provider { name: Text, argument: Value, collect_stream: bool, generation_id: Option<Text> },
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
     LuaAvatar { persona: bool, character_id: Text },

@@ -6,6 +6,7 @@ use super::{
     memory_retrieval::PolicyRetrieval,
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
     paid_memory::{Keeper, PaidMemory},
+    preparation_effects::now_ms,
     prepare::{ir_value, names, stored_scalar},
     provider_http::DiagnosticSecrets,
     rng::{Dependency, DependencyCut, SharedRng},
@@ -25,10 +26,10 @@ use risunest_memory::{
     summary::Summary,
     supa::{SupaMemory, SupaMemoryConfig, LEGACY_QUERY_MEMO},
 };
-use crate::persistent_store::commands::hypa::native_cache::NativeCache;
+use crate::persistent_store::{commands::hypa::native_cache::NativeCache, generation::MemoryTime};
 use risunest_providers::embeddings::CapturedConfig;
 use serde_json::Value;
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, sync::{Arc, OnceLock}};
 
 pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     truth(&snapshot.history.character["supaMemory"]) && ((!db["supaModelType"].is_null() && db["supaModelType"] != "none")
@@ -649,6 +650,49 @@ impl MemoryStage for NoMemory {
 }
 
 type Stage = Box<dyn MemoryStage + Send>;
+
+/// Notes when the memory began and how long it took.
+struct TimedStage { stage: Stage, started_at: Option<u64>, time: Arc<OnceLock<MemoryTime>> }
+
+pub(super) fn timed(stage: Stage, time: Arc<OnceLock<MemoryTime>>) -> Stage { Box::new(TimedStage { stage, started_at: None, time }) }
+
+impl TimedStage {
+    fn step(&mut self, run: impl FnOnce(&mut Stage) -> Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
+        let started_at = *self.started_at.get_or_insert_with(now_ms);
+        let step = run(&mut self.stage);
+        if matches!(step, Ok(Step::Done(_))) { let _ = self.time.set(MemoryTime::Ran { started_at, spent: now_ms().saturating_sub(started_at) }); }
+        step
+    }
+}
+
+impl MemoryStage for TimedStage {
+    fn summary_boundary(&self) -> Option<usize> { self.stage.summary_boundary() }
+
+    fn select_paged_boundary(&mut self, budget: &Budget) -> Result<Option<usize>, StageError> { self.stage.select_paged_boundary(budget) }
+
+    fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.step(|stage| stage.run(input, budget))
+    }
+
+    fn run_with_memos(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        self.step(|stage| stage.run_with_memos(input, raw_memos, budget))
+    }
+
+    fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, history_start_index: usize, budget: &Budget)
+        -> Result<Step<MemoryOutput>, StageError> {
+        self.step(|stage| stage.run_with_history(input, raw_memos, history_start_index, budget))
+    }
+
+    fn run_paged(&mut self, source: Arc<dyn risunest_ir::history::PreparedHistory>, current_tokens: f64,
+        max_context: f64, history_start_index: usize, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.step(|stage| stage.run_paged(source, current_tokens, max_context, history_start_index, budget))
+    }
+
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        self.step(|stage| stage.resume(reply, budget))
+    }
+}
 
 pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapshot, db: &Value,
     tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>,

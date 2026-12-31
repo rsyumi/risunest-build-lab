@@ -17,19 +17,6 @@ export function currentToggleDefinitions(
     return `${database.customPromptTemplateToggle ?? ''}\n${enabled}\n${own}`
 }
 
-/**
- * Reads everything the value of a toggle depends on: the global values, those of the chat, and the definitions, which
- * give a toggle without a value its default. An effect whose text another engine evaluates runs again when one changes.
- */
-export function trackToggleValues(database: Database): void {
-    const selected = get(selectedCharID)
-    const character = database.characters?.[selected]
-    for (const values of [database.globalChatVariables, character?.chats?.[character.chatPage]?.GLGlobalVariables]) {
-        for (const key in values) void values[key]
-    }
-    currentToggleDefinitions(database, selected)
-}
-
 let cachedDefinitions = ''
 const zeroDefaultKeys = new Set<string>()
 
