@@ -17787,8 +17787,8 @@
     {
       "path": "src-tauri/src/persistent_store/takeover_tests.rs",
       "mode": "100644",
-      "bytes": 7517,
-      "sha256": "f14523bf321ff30f933278a3d991d43131f76fbc2ca1a315d1324af0c5983568"
+      "bytes": 7570,
+      "sha256": "aa5593c85f07192bb32e934067cec3404c913b203047a7e20f4e4ef11c6388ee"
     },
     {
       "path": "src-tauri/src/persistent_store/tests.rs",

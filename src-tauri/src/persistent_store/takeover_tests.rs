@@ -87,6 +87,7 @@ fn a_long_chat_and_a_large_card_send_no_more_than_the_limit() {
     assert_eq!(held[2]["value"].as_object().unwrap().keys().collect::<Vec<_>>(), ["lastInteraction"]);
     assert!(json!(taken).to_string().len() < 2 * limit);
 
+    store.release_revision(&request.lease).unwrap();
     let whole = store.hold_takeover(&request, committed, &units, limit).unwrap();
     let (card, value) = split(whole.reads.last().unwrap());
     assert_eq!((&card["leftOut"], value), (&json!(true), None));
