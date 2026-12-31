@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
 import { atEnd, atRest, closeSettings, exchange, hypa, jump, last, openBeside, openSettings, places, rootField, total, unchanged, wheel, words } from './checks.mjs'
-import { failing, failingModule, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
+import { failing, failingModule, framed, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
 
 /** The switches in a group of the settings by their names, once the group is on the screen. */
 const switches = (s, group) => until(() => s.app.evaluate(selector => {
@@ -361,6 +361,33 @@ const appearances = [
         assert.deepEqual(await appearance(s), before)
         return { source, ...before }
     }],
+    ['20.4 a chat HTML of its own around a reply whose effects wait for its end', async s => {
+        await choose(s, framed)
+        await s.at('second', 'second-c')
+        const { message: before } = await s.conversation('second', 'second-c')
+        const frames = () => s.app.evaluate(() => __appRun.all('.app-run-frame').map(__appRun.text))
+        // Every text that a frame shows from here on starts like this.
+        const named = values => assert.deepEqual(values.filter(text => !text.startsWith('Line of Second:')), [])
+        await until(async () => (await frames()).length > 1, 'the messages in their frames')
+        const from = s.main().length, mark = s.mark(), parts = words('FRAMEDREPLY', 8)
+        s.plans.push({ parts, holdAfter: 5 })
+        await s.submit('Framed one.')
+        const request = await s.request(from)
+        await until(() => request.held, 'the held stream')
+        await s.shown('FRAMEDREPLY')
+        const written = await frames()
+        named(written)
+        const reply = written.filter(text => text.includes('FRAMEDREPLY'))
+        assert.equal(reply.length, 1)
+        s.provider.release()
+        await s.idle()
+        await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim(), 'the whole reply')
+        await until(async () => (await frames()).includes(`Line of Second: ${parts.join('').trim()}`), 'the whole reply in its frame')
+        named(await frames())
+        const { counts } = await s.ranOnRoute(mark)
+        await choose(s, looks[1])
+        return { written: reply[0], frames: written.length, counts }
+    }],
 ]
 
 /** What a message that starts so shows of its picture and of the formatting around it. */
@@ -638,7 +665,7 @@ export const featureGroups = [
         more: [recalling()] }), checks: tools },
     { id: 'requests', options: () => ({ root: { plugins: [logPlugin], requestInfoInsideChat: true, requestRetrys: 1 } }), checks: requests },
     { id: 'notices', options: () => ({ root: { modules: [failingModule], autoContinueChat: true }, more: [failing(), searching()] }), checks: notices },
-    { id: 'looks', options: () => ({ root: { appearancePresets: looks, appearancePresetId: 0 }, more: [kept()], stored: Object.values(pictures) }), checks: appearances },
+    { id: 'looks', options: () => ({ root: { appearancePresets: [...looks, framed], appearancePresetId: 0, streamingDeferDisplayProcessing: true }, more: [kept()], stored: Object.values(pictures) }), checks: appearances },
     { id: 'rules', options: () => ({ more: [pictured()] }), checks: rules },
     { id: 'reopened', options: () => ({ more: [uneven()], stored: tall }), checks: reopened },
     // Sound reaches the provider only with these flags of the model.

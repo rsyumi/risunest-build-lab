@@ -1139,7 +1139,13 @@ const display = [
         await until(async () => (await rootField(s, 'autoTranslate')) === true, 'the saved option')
         await closeSettings(s)
         await s.openChat('Forty', '[ko:B0039]')
-        const result = await exchange(s, { chat: 'long-b', question: 'Translated one.', label: 'AUTOREPLY', plan: { parts: words('AUTOREPLY', 5), delayMs: 40 } })
+        const from = s.main().length, delayMs = 60, parts = words('AUTOREPLY', 30).toSpliced(1, 0, `${token('Y', 1)} `)
+        const result = await exchange(s, { chat: 'long-b', question: 'Translated one.', label: 'AUTOREPLY', plan: { parts, delayMs } })
+        await s.shown('[ko:Y0001]')
+        await delay(1_000)
+        const asked = s.provider.requests.filter(({ kind, text }) => kind === 'translate' && text.includes('AUTOREPLY'))
+        assert.equal(asked.length, 1, 'the reply is translated once')
+        assert.ok(asked[0].text.includes(parts.at(-1)) && asked[0].at - s.main()[from].at >= delayMs * (parts.length - 1), 'the reply is translated after its end')
         await openSettings(s)
         await s.do('clickText', 'Language')
         await until(() => s.app.evaluate(selector => !!document.querySelector(selector), option), 'the option')
@@ -1989,11 +1995,22 @@ async function besideStream(s, label, act, open, between) {
     return { ...result, parts: parts.join(' to '), raced: raced.length, counts: (await s.ranOnRoute(mark)).counts }
 }
 
-/** The file that the app writes for what `start` presses on the screen. It goes away again. */
-async function exported(s, { start, picks = true, ended, button }) {
+/** What `start` presses asks where to save. Cancelled there, no export starts, and nothing on the screen says that one ended. */
+async function dismissed(s, { start, ended }) {
     const from = s.mark()
     await start()
-    if (picks) await s.app.saveDialog()
+    const noted = await s.app.evaluate(() => __appRun.dialogs.length)
+    await s.app.saveDialog({ cancel: true })
+    await delay(1_000)
+    assert.deepEqual(s.app.ipc.slice(from).filter(({ command, args }) => command === 'native_file_job_start' && args.request.destination).map(({ args }) => args.request.kind), [])
+    assert.deepEqual(await s.app.evaluate((first, value) => __appRun.dialogs.slice(first).filter(({ text }) => text.includes(value)), noted, ended), [])
+}
+
+/** The file that the app writes for what `start` presses on the screen. It goes away again. */
+async function exported(s, { start, ended, button }) {
+    const from = s.mark()
+    await start()
+    await s.app.saveDialog()
     await s.beforeJob?.()
     await s.dialog(ended, button && (() => s.choose(button)), 60_000)
     const calls = s.app.ipc.slice(from).filter(({ command, args }) => command === 'native_file_job_start' && args.request.destination)
@@ -2085,16 +2102,18 @@ const kinds = [
     ['the open preset is exported', 'PRESET', async s => {
         await openSettings(s)
         await s.do('clickText', 'Change')
-        const { bytes, file } = await exported(s, {
-            picks: false, ended: 'Successfuly exported', button: 'OK',
+        await until(() => s.app.evaluate(() => __appRun.all('button[title="Preset actions"]').length === 1), 'the preset in the list')
+        await s.do('click', 'button[title="Preset actions"]')
+        const way = {
+            ended: 'Successfuly exported', button: 'OK',
             start: async () => {
-                await until(() => s.app.evaluate(() => __appRun.all('button[title="Preset actions"]').length === 1), 'the preset in the list')
-                await s.do('click', 'button[title="Preset actions"]')
                 await s.choose('Export')
                 await s.dialog('Risupreset', () => chooseIn(s, 'Risupreset', 'Risupreset'))
                 await chooseIn(s, 'Risupreset', 'Export')
             },
-        })
+        }
+        await dismissed(s, way)
+        const { bytes, file } = await exported(s, way)
         await s.app.evaluate(() => __appRun.modals().at(-1).querySelector('button[title="Cancel"]').click())
         await s.noDialog()
         await closeSettings(s)
@@ -2134,9 +2153,28 @@ const kinds = [
         return { file }
     }, s => characterPage(s, 'smile')],
 ]
-const exports = [['BESIDE', 'while a reply arrives', false], ['STORED', 'as a reply is stored', true]].flatMap(([prefix, when, between], round) =>
-    kinds.map(([what, name, act, open], index) => [`13.${round * kinds.length + index + 1} ${what} ${when}`,
-        s => besideStream(s, `${prefix}${name}`, beside => act(s, beside), open?.(s), between)]))
+const exports = [
+    ...[['BESIDE', 'while a reply arrives', false], ['STORED', 'as a reply is stored', true]].flatMap(([prefix, when, between], round) =>
+        kinds.map(([what, name, act, open], index) => [`13.${round * kinds.length + index + 1} ${what} ${when}`,
+            s => besideStream(s, `${prefix}${name}`, beside => act(s, beside), open?.(s), between)])),
+    ['13.15 all chats are exported as a dataset', async s => {
+        const done = s.expect()
+        await openSettings(s, 'Account & Files')
+        const way = { ended: 'Export completed.', button: 'Close', start: () => s.do('clickText', 'Export Save as Dataset') }
+        await dismissed(s, way)
+        await s.noDialog()
+        const { bytes, file } = await exported(s, way)
+        await s.noDialog()
+        await closeSettings(s)
+        await done()
+        const { message } = await s.conversation('kept', 'kept-chat')
+        const entries = JSON.parse(bytes.toString('utf8'))
+        assert.equal(entries.length, s.library.characters.flatMap(({ chats }) => chats).length, 'one entry for each chat')
+        const [{ description, chats }] = entries.filter(({ name }) => name === 'Keeper')
+        assert.deepEqual([description, chats.map(({ data }) => data)], ['Keeper speaks plainly.', message.map(({ data }) => data)])
+        return { file, entries: entries.length, messages: chats.length }
+    }],
+]
 
 /** The plugin works on the first words of the reply from before its chat is left, and does not come back. */
 const stalled = [
@@ -2219,6 +2257,23 @@ const far = [
             rounds.push(result)
         }
         return { rounds: rounds.map(({ index, ms, top, marked }) => `${index}: ${ms} ms ${top}, frame ${JSON.stringify(marked.times)}`) }
+    }],
+    ['14.3 a new message names one from the beginning of a chat of 36 MiB', async s => {
+        await s.at('distant', 'distant-long')
+        await s.openChat('Heavy', token('U', 359))
+        const index = 18, { data } = s.library.characters.find(({ chaId }) => chaId === 'distant').chats[1].message[index]
+        const from = s.main().length, mark = s.mark()
+        s.plans.push({ parts: words('RECALLINGREPLY', 6) })
+        await s.submit(`Of old: {{previouschatlog::${index}}}`)
+        await s.shown(token('U', index), 20_000)
+        const request = await s.request(from)
+        await s.shown('RECALLINGREPLY')
+        await s.idle()
+        await atRest(s)
+        assert.equal((await s.rows()).find(({ text }) => text.startsWith('Of old:'))?.text, `Of old: ${data}`)
+        assert.ok(request.body.messages.some(({ content }) => content === `Of old: ${data}`), 'the request has the old text')
+        const { counts, display } = await s.ranOnRoute(mark)
+        return { counts, display }
     }],
 ]
 

@@ -35901,14 +35901,14 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 20264,
-      "sha256": "23cb12fb6cbb0b99b52f63da62c0b55602f46df66d5386ea591d2155c102031d"
+      "bytes": 20334,
+      "sha256": "92f59d9f25cf502f85aa43705e9b628573fdfe5b3b65515fe3ae7a8bac18d228"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 13324,
-      "sha256": "47eff8c3db91d702d2d69bd04fa78c7bdc81917f94e2f0ed05637460ffdd3b56"
+      "bytes": 13379,
+      "sha256": "776192f5f4f0f9b72cc1ea441d52d081b0efb88b1d3bcd4c1423f33b1fb5fbd4"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -35943,14 +35943,14 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 131289,
-      "sha256": "48ea3d86f29a0838483c1d792b5e7b5ab53791ff27fc5f979a5b4acfb4c0a9da"
+      "bytes": 134544,
+      "sha256": "8b19fff9aacf8d2a2c45f697d2c23e92faa45be4b3beaa1922ae5f18ce8cc6d1"
     },
     {
       "path": "tests/native/app-run/featureChecks.mjs",
       "mode": "100644",
-      "bytes": 38806,
-      "sha256": "8928f4d40b341347276a5b867f5d1a3f5fbdba8dcdb989f19c398eba1782cd52"
+      "bytes": 40522,
+      "sha256": "ed06c3129da74cbbcf4e458762e5f932a0b83d0caf4b338c925e7df27e18e925"
     },
     {
       "path": "tests/native/app-run/files.mjs",
@@ -35961,14 +35961,14 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 23595,
-      "sha256": "4ae73e9042455092b5a9efa55541e4f01fb9d81194ffe4eb0b378f0aa4f5a19d"
+      "bytes": 24141,
+      "sha256": "e19e91ab708e8af3485d82dc719c533414d9999a3b6a51ed2ce86414e5ff4ff9"
     },
     {
       "path": "tests/native/app-run/linux/app.mjs",
       "mode": "100644",
-      "bytes": 10517,
-      "sha256": "9eb8b5085a64ce880e2b97b0294e41b64e4ae05de430121c3a06bb7d4e71639c"
+      "bytes": 10584,
+      "sha256": "16f05fa84614908d9f0268c2d7b48c6013a3a6abe022813ea5323eb1fc7f3124"
     },
     {
       "path": "tests/native/app-run/linux/bridge.c",
@@ -36009,8 +36009,8 @@
     {
       "path": "tests/native/app-run/saveDialog.ps1",
       "mode": "100644",
-      "bytes": 1947,
-      "sha256": "97f3a2c3a0df06a91fca7da3a576db1fdce22d0fa6d4ac0ea4ad0a8424aff638"
+      "bytes": 2050,
+      "sha256": "f33d4bf10431623c956181b6f4283ea8b3df00c5d91fe76fb2a1d677ebccfecc"
     },
     {
       "path": "tests/native/app-run/session.mjs",
