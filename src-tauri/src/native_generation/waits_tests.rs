@@ -157,27 +157,26 @@ async fn a_waiting_send_has_one_reader_open_at_most_and_nothing_waits_for_it() {
     } } }
 }
 
-/// A send that began with the newest messages only because the chat was large sends what a complete one does once a wait has
-/// read a short chat.
+/// A send that held only the newest messages of a large chat sends what a complete one does once a wait has read a short chat,
+/// which it holds whole.
 #[tokio::test]
-async fn a_wait_reads_the_messages_before_an_automatic_window_again() {
+async fn a_paged_send_holds_a_chat_that_became_short_during_a_wait() {
     let script = r#"onStart = async(function(id)
         getChatData(id, 0)
         alertInput(id, "?"):await()
     end)"#;
     let mut sends = Vec::new();
-    for limited in [false, true] {
-        let case = &format!("limited {limited}");
+    for paged in [false, true] {
+        let case = &format!("paged {paged}");
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""A reply.""#, None))]).await;
         let mut harness = scripted(&server, vec![lua(script)], false);
-        if limited { harness.read_history(super::generation::HistoryPaging { complete: 1024, tail: 1024 }); }
-        let ticket = harness.reserve();
-        let port = Arc::<HostPort>::default();
+        if paged { harness.read_history(super::generation::HistoryPaging { complete: 1024, tail: 1024 }); }
+        let (ticket, port) = (harness.reserve(), Arc::<HostPort>::default());
         let preparing = prepare(&harness, ticket, &port);
         let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
         let id = asked(&port, consumer, &mut delivered).await;
-        assert_eq!(harness.store.active_revision_readers(), usize::from(limited), "{case}");
+        assert_eq!(harness.store.active_revision_readers(), usize::from(paged), "{case}");
         replace(&mut harness, 0, 38, Vec::new());
         answer(&port, consumer, id, r#"{"ok":true,"value":"yes"}"#).await;
         finish(send(&harness, preparing, &port, &server, &release, case).await).await;
