@@ -35805,20 +35805,14 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 22948,
-      "sha256": "d6114c45de545617d5b4d3df561680a58a1ffb9457b4d15302a6026fd80e70d3"
+      "bytes": 24690,
+      "sha256": "e5b5b04de78401f28dbd0a1867faeb57c4b293710e4445e4d8506d66e5a89a6a"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
       "mode": "100644",
-      "bytes": 17191,
-      "sha256": "ebdd4363a1a39cab2df0c8911d95105d1d59858bc1859917baf1ae27bad7f6e4"
-    },
-    {
-      "path": "tests/native/app-run/apple/baseline.mjs",
-      "mode": "100644",
-      "bytes": 1655,
-      "sha256": "b9f635b41c542f203eedcd98a9413acb6c12fbd368c7692160090af8c49964f3"
+      "bytes": 13445,
+      "sha256": "0a978a1e7030bc3e0a1c6cf08851c59bb28647110ea18fda7ecea47afed37125"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
@@ -35853,8 +35847,8 @@
     {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
-      "bytes": 34365,
-      "sha256": "0f32406fb12cc119329d211b2a17a9d8eb1f8cfd95b6f50f470e9e23b106fd77"
+      "bytes": 34578,
+      "sha256": "deb3ab5fa1ac16153c57b80a42767d6c463e27f30f8f8a5107afd1359fce548e"
     },
     {
       "path": "tests/native/app-run/baselineScenes.mjs",

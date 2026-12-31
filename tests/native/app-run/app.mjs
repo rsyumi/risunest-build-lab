@@ -417,6 +417,30 @@ export class App {
         return { app: { ...sum([app]), writtenMb: (found[app]?.written ?? 0) / 1e6 }, page: sum(page), rest: sum(rest) }
     }
 
+    /** Runs something and says in which functions the page spent its own time meanwhile, the longest first. It slows the page, so it is not for a run that is measured. */
+    async profile(run) {
+        await this.send('Profiler.enable')
+        await this.send('Profiler.setSamplingInterval', { interval: 500 })
+        await this.send('Profiler.start')
+        const value = await run(), { profile: { nodes, samples, timeDeltas } } = await this.send('Profiler.stop'), own = new Map(), places = new Map()
+        samples.forEach((id, index) => own.set(id, (own.get(id) ?? 0) + timeDeltas[index] / 1000))
+        for (const { id, callFrame } of nodes) {
+            const { functionName, url, lineNumber, columnNumber, scriptId } = callFrame, key = `${scriptId}:${lineNumber}:${columnNumber}:${functionName}`
+            const place = places.get(key) ?? { name: functionName, file: url.split('/').at(-1).split('?')[0], lineNumber, columnNumber, scriptId, ms: 0 }
+            place.ms += own.get(id) ?? 0
+            places.set(key, place)
+        }
+        const longest = [...places.values()].sort((a, b) => b.ms - a.ms).slice(0, 30)
+        await this.send('Debugger.enable')
+        for (const place of longest.filter(({ file }) => file)) {
+            const { scriptSource } = await this.send('Debugger.getScriptSource', { scriptId: place.scriptId }).catch(() => ({ scriptSource: '' }))
+            place.code = scriptSource.split('\n')[place.lineNumber]?.slice(place.columnNumber, place.columnNumber + 200)
+        }
+        await this.send('Debugger.disable')
+        await this.send('Profiler.disable')
+        return { value, functions: longest.map(({ name, file, ms, code }) => ({ name, file, ms: Math.round(ms), code })) }
+    }
+
     /** Ends what this run started for the app. */
     done() { this.meter?.child.kill() }
 
