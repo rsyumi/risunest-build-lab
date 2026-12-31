@@ -1756,6 +1756,7 @@
             reloadPointerMap,
             sourceSnapshot,
             result.anchor?.key,
+            initialLatestFollow && newLastMessage?.role === 'user' ? newLastMessage.chatId : undefined,
         )
         chatBody.dataset.chatPinOverflow = String(result.pinOverflow?.count ?? 0)
         chatBody.dataset.chatMeasuredHeightCount = String(measuredHeights.size)
@@ -1844,6 +1845,7 @@
         reloadPointerMap: Record<number, number>,
         sourceSnapshot: ConversationViewportSnapshot | null,
         preferredMountKey?: string,
+        followedMessageId?: string,
     ): void {
         const currentRenderKeys = new Set<string>()
         const orderedElements: HTMLElement[] = []
@@ -1993,6 +1995,7 @@
             }
             const bookmarked = currentChat?.bookmarks?.includes(message.chatId ?? '') ?? false
             const lastHeight = (message.chatId ? movedHeights.get(message.chatId) : undefined) ?? replacedHeights.get(index)
+            const isFollowed = followedMessageId !== undefined && message.chatId === followedMessageId
             const renderSignature = createChatRenderSignature({
                 message,
                 index,
@@ -2046,7 +2049,7 @@
                     sourceSnapshot,
                 )
                 if (!parserProjectionState.projection) {
-                    markRowMountPending(key, element, lastHeight)
+                    markRowMountPending(key, element, lastHeight, isFollowed)
                     orderedElements.push(element)
                     continue
                 }
@@ -2117,7 +2120,7 @@
                 const displayRequestOrder = queuedMount && queuedMount.parserProjectionState === parserProjectionState
                     ? queuedMount.displayRequestOrder
                     : takeRowDisplayRequestOrder(parserProjectionState)
-                markRowMountPending(key, element, lastHeight)
+                markRowMountPending(key, element, lastHeight, isFollowed)
                 pendingRowMounts.set(key, {
                     key,
                     element,
@@ -2387,16 +2390,36 @@
         })
     }
 
-    function markRowMountPending(key: string, element: HTMLElement, replacedHeight?: number): void {
+    /**
+     * A message of the user that the list goes along with takes no space until it is drawn. A box for it would move the
+     * list in a frame of its own, and an engine that paints with the processor holds the next one, with the message, for it.
+     */
+    function markRowMountPending(key: string, element: HTMLElement, replacedHeight?: number, isFollowed = false): void {
         element.dataset.chatMountPending = 'true'
-        if (!mountInstances.has(key)) {
-            const height = measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT)
-            element.dataset.chatHeightPending = 'true'
-            element.setAttribute('aria-hidden', 'true')
-            element.dataset.chatMeasuringContent = 'true'
-            element.style.minHeight = `${height}px`
-            element.style.flexBasis = `${height}px`
-        }
+        if (mountInstances.has(key)) return
+        reserveRowHeight(element, initialLatestFollow && (isFollowed || hasNoBox(element)) ? 0
+            : measuredHeights.get(key) ?? (replacedHeight || parseFloat(element.style.minHeight) || ESTIMATED_MESSAGE_HEIGHT))
+    }
+
+    function reserveRowHeight(element: HTMLElement, height: number): void {
+        element.dataset.chatHeightPending = 'true'
+        element.setAttribute('aria-hidden', 'true')
+        element.dataset.chatMeasuringContent = 'true'
+        element.style.minHeight = `${height}px`
+        element.style.flexBasis = `${height}px`
+    }
+
+    function hasNoBox(element: HTMLElement): boolean {
+        return element.dataset.chatHeightPending === 'true' && parseFloat(element.style.minHeight) === 0
+    }
+
+    /** A row that could not be drawn shows where its message is. */
+    function giveBoxToFailedRow(key: string): void {
+        const element = mountedElements.get(key)
+        if (!element || !hasNoBox(element)) return
+        const anchor = initialLatestFollow ? null : readingAnchor()
+        reserveRowHeight(element, ESTIMATED_MESSAGE_HEIGHT)
+        correctDomAnchor(anchor)
     }
 
     function clearQueuedRowHeight(element: HTMLElement, rowsToMeasure: HTMLElement[], place?: ChatViewportAnchor | null): void {
@@ -2719,7 +2742,10 @@
             } catch (error) {
                 finishRowPreparation(request.key, token)
                 if (request.parserProjectionState) handleRowParserProjectionFailure(request.key, request.parserProjectionState)
-                else console.error('Failed to mount chat row', error)
+                else {
+                    giveBoxToFailedRow(request.key)
+                    console.error('Failed to mount chat row', error)
+                }
             }
             return true
         }
@@ -3413,6 +3439,7 @@
             return
         state.failed = true
         state.failureCount += 1
+        giveBoxToFailedRow(key)
         if (state.failureCount >= PARSER_PROJECTION_MAX_ATTEMPTS) {
             parserProjectionLoadFailed = true
             if (!hasMountedUsableRow) {

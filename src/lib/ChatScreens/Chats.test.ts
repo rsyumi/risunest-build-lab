@@ -3329,13 +3329,15 @@ describe('Chats imperative mount lifecycle', () => {
         })
         await settleParserProjection()
         expect(probeElements(target)).toHaveLength(1)
-        session.append(makeMessage(1))
+        session.append(makeMessage(1, { role: 'user' }))
 
         const latestAttempts = () =>
             resolve.mock.calls.filter(([input]) => input.row.absoluteIndex === 1)
                 .length
         await settleParserProjection()
         expect(latestAttempts()).toBe(1)
+        // The list tells where the message is that it cannot draw.
+        expect(target.querySelector<HTMLElement>('[data-chat-index="1"]')!.style.minHeight).toBe('256px')
         await vi.advanceTimersByTimeAsync(250)
         await settleParserProjection()
         expect(latestAttempts()).toBe(2)
@@ -3676,12 +3678,14 @@ describe('Chats imperative mount lifecycle', () => {
             const styled = new Map<string, number>()
             const styleHeight = (element: HTMLElement) => {
                 const style = element.getAttribute('style')
-                if (style === null) return 0
+                if (style === null) return NaN
                 if (!styled.has(style)) styled.set(style, parseFloat(element.style.height || element.style.minHeight))
                 return styled.get(style)!
             }
-            const height = (element: HTMLElement) => styleHeight(element) ||
-                (heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100)
+            const height = (element: HTMLElement) => {
+                const reserved = styleHeight(element)
+                return Number.isNaN(reserved) ? heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100 : reserved
+            }
             vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
                 if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
                 if (this.dataset.nativeLiveReply && !this.dataset.chatRenderKey)
@@ -3771,7 +3775,13 @@ describe('Chats imperative mount lifecycle', () => {
                     expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
                 })
             }
-            return { scrollParent, row, settle, scroll, grow, growReply, commit, save: store?.save, messages, character, place, offset: () => top(row(at)!) }
+            /** Saves a new last message, whose row then waits for its text. */
+            const add = async (message: Message) => {
+                messages.push(message)
+                store!.adopt()
+                await vi.waitFor(() => expect(row(messages.length - 1)).not.toBeNull())
+            }
+            return { scrollParent, row, settle, scroll, grow, growReply, commit, add, save: store?.save, messages, character, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -4310,6 +4320,42 @@ describe('Chats imperative mount lifecycle', () => {
             for (let frame = 0; frame < 4; frame++) await nextFrame()
             expect(scrollParent.scrollTop > -1).toBe(ends)
             expect((mounted as HarnessInstance).hasUnreadMessage()).toBe(!ends)
+        })
+
+        test.each([
+            { name: 'a message of the user', role: 'user', up: 0, isStreaming: false, box: 0 },
+            { name: 'a message of the user', role: 'user', up: 50, isStreaming: false, box: 256 },
+            { name: 'a reply', role: 'char', up: 0, isStreaming: false, box: 256 },
+            { name: 'a reply that is still written', role: 'char', up: 0, isStreaming: true, box: 256 },
+        ] as const)('$up px above the end leaves $box px for $name until it is drawn', async ({ role, up, isStreaming, box }) => {
+            const { scrollParent, row, settle, scroll, add } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-100)
+            await scroll(100 - up)
+            const bottom = (index: number) => row(index)!.getBoundingClientRect().bottom
+            ;(mounted as HarnessInstance).setStreaming(isStreaming)
+            await add(makeMessage(200, { role }))
+            expect(row(200)!.dataset.chatHeightPending).toBe('true')
+            expect(row(200)!.getBoundingClientRect().height).toBe(box)
+            const follows = up === 0 && (role === 'user' || isStreaming)
+            expect(bottom(199)).toBe(follows ? 500 - box : 500 + up)
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            expect(bottom(199)).toBe(follows ? 400 : 500 + up)
+            expect(scrollParent.scrollTop).toBe(follows ? 0 : -up - 100)
+        })
+
+        test.each([false, true])('stays where the reader scrolled to while a message of the user is still prepared (another commit: %s)', async (another) => {
+            const { row, settle, scroll, add, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-100)
+            await scroll(100)
+            await add(makeMessage(200, { role: 'user' }))
+            await scroll(-30)
+            const place = row(199)!.getBoundingClientRect().top
+            if (another) await commit(messages => { messages[190] = makeMessage(190, { chatId: 'replaced', data: 'replaced' }) })
+            else await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            expect(row(200)!.getBoundingClientRect().height).toBe(100)
+            expect(row(199)!.getBoundingClientRect().top).toBe(place)
         })
 
         test('is the target of a jump that is under way when a message of the user comes', async () => {
