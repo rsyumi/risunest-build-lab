@@ -125,6 +125,7 @@ async fn the_page_gets_a_large_image_with_the_reply_of_another_request() {
         let request: aux_request::Request = serde_json::from_value(json!({"requestId":"image","mode":"submodel","options":{},
             "expectedRevision":harness.store.revision().unwrap(),"messages":[{"role":"user","content":"Paint."}],
             "characterId":"character","conversationId":"conversation","host":output_host(false)})).unwrap();
+        assert!(!request.needs_host(), "the page serves no call for an image that may never come");
         let prepared = request.capture(&mut harness.store, USER_AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
         let response = serde_json::to_value(bounded(prepared.execute(&Cancellation::new(), None)).await).unwrap();

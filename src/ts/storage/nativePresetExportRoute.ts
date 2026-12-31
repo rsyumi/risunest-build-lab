@@ -1,6 +1,6 @@
-import { save } from './fileSelection'
 import { stageNativeDownload } from './nativeDownloadHandoff'
 import { isTauriDesktop, isTauriAndroid, isTauriIOS } from '../platform'
+import { downloadDir, join } from '@tauri-apps/api/path'
 import { normalizeDownloadFileName } from '../downloadFileName'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import { withPersistentRevisionLease } from './persistentRecordIterator'
@@ -21,10 +21,7 @@ const productionDependencies: NativePresetExportDependencies = {
     isAndroid: () => isTauriAndroid,
     isIOS: () => isTauriIOS,
     runtime: getPersistentDataRuntime,
-    chooseDestination: (name, format) => save({
-        defaultPath: name,
-        filters: [{ name: format === 'json' ? 'JSON preset' : 'Risu preset', extensions: [format] }],
-    }),
+    chooseDestination: async name => join(await downloadDir(), name),
     readPreset: async index => withPersistentRevisionLease(
         await getPersistentDataRuntime().store.acquireCurrentRevision(),
         reader => readPersistentPresetBody(reader, reader.revision, index),

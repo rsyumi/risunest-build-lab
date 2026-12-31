@@ -276,7 +276,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         processEmotions: undefined as string[] | undefined,
         onEmotion: undefined as undefined | ((ticket: NativeGenerationTicket, names: string[] | null) => Promise<unknown>),
         emotionLocalEmbedding: false,
-        emotionPageCalls: false,
         imageView: false,
         onImage: undefined as undefined | ((request: Record<string, unknown>) => Promise<unknown>),
         /** The `alertError` texts of the tool rounds a terminal status carries. */
@@ -702,8 +701,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     ...(withOutput && options.emotions && { emotions: options.emotions }),
                     ...(withOutput && options.onEmotion && { emotionPending: true as const }),
                     ...(withOutput && options.imageView && { imageView: true as const }),
-                    ...(options.emotionLocalEmbedding && { emotionLocalEmbedding: true as const, emotionPageCalls: true as const }),
-                    ...(options.emotionPageCalls && { emotionPageCalls: true as const }),
+                    ...(options.emotionLocalEmbedding && { emotionLocalEmbedding: true as const }),
                     ...(options.toolAlerts && { toolAlerts: options.toolAlerts }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
@@ -8332,11 +8330,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
-    it.each([
-        { kind: 'replacer', waits: true }, { kind: 'provider', waits: true }, { kind: 'none', waits: false },
-        // The core alone decides whether the page has a part in the view.
-        { kind: 'none', waits: true }, { kind: 'replacer', waits: false },
-    ] as const)('serves the plugins of a native emotion view on its own port after adoption ($kind, waits=$waits)', async ({ kind, waits }) => {
+    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
         const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
         const name = 'synthetic-view'
         const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
@@ -8350,9 +8344,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
         }
         if (plugin) settlePlugin()
-        h.options.emotionPageCalls = waits
         h.options.onEmotion = async () => {
-            if (waits) await answered.promise
+            if (plugin) await answered.promise
             return { name: 'happy' }
         }
         h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
@@ -8363,7 +8356,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { state: 'closed' }
             }
             ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
-            return { state: 'call', id: '1', call: { followUp: true, ...(kind !== 'provider'
+            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
                 ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
                 : { kind: 'provider', name, argument: {
                     prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
@@ -8375,9 +8368,9 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await h.pending()
             await h.finish()
             await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(waits ? [{ preparation: false, guards: [] }] : [])
-            if (waits) expect(await answered.promise).toEqual({ ok: true, ...(plugin && { value: kind === 'provider'
-                ? { kind: 'success', value: 'happy' } : [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] }) })
+            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
+            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
+                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
             expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
         } finally {
             answered.resolve(undefined)

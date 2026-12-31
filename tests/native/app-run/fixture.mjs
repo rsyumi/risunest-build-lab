@@ -176,8 +176,11 @@ export const keptModule = { id: 'app-run-kept', name: 'Kept module', description
     lorebook: [{ key: 'harbour', secondkey: '', insertorder: 100, comment: 'Harbour', content: 'The harbour freezes in winter.', mode: 'normal', alwaysActive: false, selective: false }] }
 /** Bookmarks of a long chat, each of them far from its end. */
 export const farBookmarks = [3, 700, 1800, 3000, 3900]
+/** A chat of 36 MiB, all but a little of it far from both ends. */
+export const heavy = () => longChat('U', 360).map((message, index) => index >= 20 && index < 56 ? { ...message, data: `${message.data}${' harbour'.repeat(128 * 1024)}` } : message)
 export const distant = () => character('distant', 'Distant', [chat('distant-long', 'Four thousand', longChat('V', 4000),
-    { bookmarks: farBookmarks.map(index => `v-${index}`), bookmarkNames: Object.fromEntries(farBookmarks.map(index => [`v-${index}`, `Mark ${index}`])) })])
+    { bookmarks: farBookmarks.map(index => `v-${index}`), bookmarkNames: Object.fromEntries(farBookmarks.map(index => [`v-${index}`, `Mark ${index}`])) }),
+chat('distant-heavy', 'Heavy', heavy())], { customscript: [{ comment: 'old', type: 'editdisplay', in: '\\[\\[old\\]\\]', out: '{{previouschatlog::18}}', flag: 'g', ableFlag: true }] })
 /** Short chats for the automatic translation, without a greeting that would be translated as well. */
 export const translatedChats = () => character('translated', 'Translated', [
     chat('translated-here', 'Four here', longChat('N', 4)), chat('translated-away', 'Four away', longChat('Q', 4)), chat('translated-between', 'One between', longChat('R', 1)),
@@ -243,6 +246,8 @@ const light = { bgcolor: '#fdf6e3', darkbg: '#eee8d5', borderc: '#93a1a1', selec
     darkBorderc: '#c9c2ad', darkbutton: '#e4ddc8', type: 'light' }
 /** Two appearance presets that differ in what a look at the screen tells. */
 export const looks = [{ id: 'look-first', name: 'First look' }, { id: 'look-second', name: 'Second look', colorSchemeName: 'custom', colorScheme: light, customColorScheme: light, zoomsize: 130 }]
+/** A preset that puts every message into a chat HTML of its own. */
+export const framed = { id: 'look-framed', name: 'Framed look', theme: 'customHTML', guiHTML: '<div class="app-run-frame"><div>Line of {{char}}:</div><risutextbox></risutextbox></div>' }
 
 /** The size of the picture that each of the rules of `pictured` puts in, in MB of the rule. */
 export const rulePictures = { pier: 1, mole: 2, quay: 4 }
