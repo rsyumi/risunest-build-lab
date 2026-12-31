@@ -35817,8 +35817,8 @@
     {
       "path": "tests/native/app-run/apple/baseline.mjs",
       "mode": "100644",
-      "bytes": 1730,
-      "sha256": "64469339399fda460824e8c58d6c8ee54f4eadf9a23aae23d005c39de58e9bf2"
+      "bytes": 1795,
+      "sha256": "1277a0ce6cc0ffa0ea3ed3c425ebc733470107f22872338786140193965ffbf1"
     },
     {
       "path": "tests/native/app-run/apple/bridge.m",
