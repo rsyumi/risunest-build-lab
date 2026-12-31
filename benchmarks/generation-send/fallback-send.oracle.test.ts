@@ -1,9 +1,11 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
+import { language } from '../../src/lang'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { reserveGeneration } from '../../src/ts/process/generationState'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
+import type { triggerscript } from '../../src/ts/process/triggers'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
 import { createPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
@@ -27,7 +29,11 @@ type FallbackCase = {
     models: string[]
     retries: number
     blank: boolean
+    /** A plugin replacer adds a mark to the last message of the prompt it gets. */
     markPrompt?: boolean
+    /** A request trigger adds a mark to the first message of the prompt it gets. */
+    markRequest?: boolean
+    banned?: string[]
     inlayErrorResponse?: boolean
     root?: Record<string, unknown>
     preset?: Record<string, unknown>
@@ -40,6 +46,11 @@ const set = readOracleCases<FallbackCase>('native-generation', 'fallback-send')
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
 const openai = 'https://api.openai.com/v1/chat/completions'
 const cohere = 'https://api.cohere.com/v1/chat'
+const markRequest: triggerscript = { type: 'request', comment: '', conditions: [], effect: [
+    { type: 'v2GetRequestState', index: '0', indexType: 'value', outputVar: 'current', indent: 0 },
+    { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' [request]', source2Type: 'value', outputVar: 'edited', indent: 0 },
+    { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
+] }
 const openAIKey = 'synthetic-openai-key'
 const cohereAPIKey = 'synthetic-cohere-key'
 
@@ -57,7 +68,9 @@ async function capture(entry: FallbackCase) {
         root: {
             openAIKey, cohereAPIKey, usePlainFetch: true, useStreaming: false, requestRetrys: retries,
             removeIncompleteResponse: false, inlayErrorResponse: entry.inlayErrorResponse ?? false, ...entry.root,
+            ...(entry.banned && { banCharacterset: entry.banned }),
         },
+        ...(entry.markRequest && { character: { triggerscript: [markRequest] } }),
         preset: {
             aiModel: 'reverse_proxy', customProxyRequestModel: 'synthetic-default',
             forceReplaceUrl: 'https://synthetic-unused.invalid/v1/chat/completions',
@@ -130,12 +143,17 @@ async function capture(entry: FallbackCase) {
         expect(headers.authorization, id).toBe('Bearer ' + (url === openai ? openAIKey : cohereAPIKey))
         if (url === openai) expect(JSON.parse(body).model, id).toBe('gpt-4o')
     }
-    if (entry.markPrompt) {
-        expect(requests.map(r => r.url), id).toEqual([openai, openai, cohere, cohere])
-        expect(requests.map(({ url, body }) => {
-            const wire = JSON.parse(body)
-            return url === openai ? wire.messages.at(-1).content : wire.message
-        }), id).toEqual(['Second question.!', 'Second question.!!', 'Second question.!', 'Second question.!!'])
+    // A model gets one request more than the retries, and every request starts from the prompt of the first.
+    if (id === 'retry-reset') expect(requests.map(r => r.url), id).toEqual([openai, openai, cohere, cohere])
+    if (id === 'banned-fallback') expect(requests.map(r => r.url), id).toEqual([openai, openai, openai, cohere, cohere])
+    if (id === 'banned-exhausted') expect(requests.map(r => r.url), id).toEqual([openai, openai, openai, cohere, cohere, cohere])
+    for (const url of [openai, cohere]) {
+        expect(new Set(requests.filter(r => r.url === url).map(r => r.body)).size, id).toBeLessThanOrEqual(1)
+    }
+    for (const { url, body } of requests) {
+        const wire = JSON.parse(body)
+        if (entry.markPrompt) expect(url === openai ? wire.messages.at(-1).content : wire.message, id).toBe('Second question.!')
+        expect(body.split(' [request]'), id).toHaveLength(entry.markRequest ? 2 : 1)
     }
     const reopened = createPersistentDataStore()
     await reopened.open()
@@ -150,12 +168,14 @@ async function capture(entry: FallbackCase) {
     expect(saved, id).toHaveLength(before.length + 1)
     const output = outputObservation(saved.at(-1), started, ended)
     expect(alerts.shown, id).toEqual([])
-    expect(returned, id).toBe(id !== 'exhausted')
+    const failed = ['exhausted', 'banned-once', 'banned-switch', 'banned-exhausted'].includes(id)
+    expect(returned, id).toBe(!failed)
     // A final blank or exhausted response leaves the original generation label in place.
-    const model = id === 'exhausted' || id === 'blank-final' ? 'custom-synthetic-default'
-        : id === 'retry-reset' || id === 'blank-on' ? 'cohere-command-r' : 'gpt4o'
+    const model = failed || id === 'blank-final' ? 'custom-synthetic-default'
+        : ['retry-reset', 'blank-on', 'banned-fallback'].includes(id) ? 'cohere-command-r' : 'gpt4o'
     expect(output, id).toMatchObject({ role: 'char', saying: 'character', generationInfo: { model } })
     if (id === 'exhausted') expect(output.text, id).toContain('Synthetic cohere failure.')
+    else if (failed) expect(output.text, id).toBe('```risuerror\n' + language.bannedCharacterset('Hangul') + '\n```')
     else expect(output.text, id).toBe(replies.at(-1)?.trim())
     return { database, requests, hooks, returned, output, alerts: alerts.shown }
 }

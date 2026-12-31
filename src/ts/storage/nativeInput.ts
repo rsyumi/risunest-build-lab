@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { get } from 'svelte/store'
 import { language } from '../../lang'
+import { beginDisplayWork } from '../displayRecovery.svelte'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
@@ -232,9 +233,14 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                     host: submit.host, ...(inputPhase && { phase: inputPhase }),
                 }
                 dispatched = { original: submit.text, phase, request }
-                const ask = () => askNative(takeover => invoke<NativeInputReply>(COMMAND, {
-                    request: pending ? { ...request, resolveOnly: true } : request, ...(takeover && { takeover }),
-                }))
+                const ask = () => askNative(takeover => {
+                    const reply = invoke<NativeInputReply>(COMMAND, {
+                        request: pending ? { ...request, resolveOnly: true } : request, ...(takeover && { takeover }),
+                    })
+                    // The message is displayed once it is stored. The record its display waits for is written meanwhile.
+                    beginDisplayWork({ characterId, conversationId }).release()
+                    return reply
+                })
                 try {
                     return await ask()
                 } catch (error) {

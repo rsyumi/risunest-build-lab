@@ -2,7 +2,7 @@ use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, Prepa
 use super::operation::{NormalizationResolution, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::{CapturedProvider, Profile, SendTarget};
-use crate::persistent_store::{generation::{CancelReason, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
+use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -214,11 +214,12 @@ pub(super) struct CapturedOllama {
     pub(super) think: Option<Think>,
     model_label: String,
     pub(super) additional: Option<risunest_ir::Value>,
+    retries: u32,
 }
 
 impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
-        ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, self.additional, host)
+        ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, self.additional, self.retries, host)
     }
 }
 
@@ -239,7 +240,8 @@ pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile
     };
     let model_label = match settings[label_field].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.to_owned() };
     let additional = super::ollama_transport::additional(settings)?;
-    Ok(CapturedOllama { host, cloud, model: model.to_owned(), streaming, think, model_label, additional })
+    Ok(CapturedOllama { host, cloud, model: model.to_owned(), streaming, think, model_label, additional,
+        retries: super::profile::request_retries(settings) })
 }
 
 #[cfg(test)]
@@ -254,7 +256,7 @@ pub(crate) struct ReservedInference {
 }
 
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
-    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, Vec<String>), GenerationError> {
     owner::reconcile(store)?;
     store.generation_reserve_ollama(intent, parent_ticket)
 }
@@ -527,26 +529,9 @@ pub(crate) fn cancel_generation(store: &mut PersistentStore, ticket: &Ticket) ->
 pub(crate) fn cancel_generation_for(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Status> {
     let scope = owner::scope(store)?;
     let (presence, closing) = owner::signal_with_output(&scope, ticket, reason);
-    finish_cancel(store, &scope, ticket, reason, presence, closing)
-}
-
-pub(super) fn cancel_before_reply(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Option<Status>> {
-    let scope = owner::scope(store)?;
-    let Some((presence, closing)) = owner::signal_before_reply(&scope, ticket) else { return Ok(None) };
-    finish_cancel(store, &scope, ticket, CancelReason::User, presence, closing).map(Some)
-}
-
-/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
-pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
-    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
-    cancel_generation_for(store, ticket, reason).map(Some)
-}
-
-fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reason: CancelReason,
-    presence: owner::Presence, closing: Option<(Owner, StreamClosing)>) -> StoreResult<Status> {
     let status = store.generation_cancel_with_output(ticket, reason, closing.as_ref())?;
     if reason == CancelReason::User && presence == owner::Presence::Live {
-        owner::signal_preparing_user_stop(scope, ticket);
+        owner::signal_preparing_user_stop(&scope, ticket);
     }
     match presence {
         owner::Presence::Live => Ok(status),
@@ -554,6 +539,12 @@ fn finish_cancel(store: &mut PersistentStore, scope: &str, ticket: &Ticket, reas
         owner::Presence::Absent if !status.phase.terminal() && store.generation_execution(ticket)?.is_some() => store.generation_recover(ticket),
         owner::Presence::Absent => Ok(status),
     }
+}
+
+/// Cancels a send whose request has not left. The decision comes first, because the signal would stop a request that has.
+pub(super) fn cancel_before_dispatch(store: &mut PersistentStore, ticket: &Ticket, reason: CancelReason) -> StoreResult<Option<Status>> {
+    if !store.generation_cancel_unsent(ticket, reason)? { return Ok(None); }
+    cancel_generation_for(store, ticket, reason).map(Some)
 }
 
 pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<Status> {
@@ -639,9 +630,9 @@ pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllam
 pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut PreparedOllamaTurn) -> PreparationSnapshot {
     let Some(mut messages) = prepared.before_request.take() else { return snapshot };
     let context = super::ollama_transport::TransportContext::new(super::prepare::PREPARATION_LIMITS, super::ollama_decode::Cancellation::new()).unwrap();
-    let mut previous = None;
+    super::prepare::unescape_messages(&mut messages, &context.budget).unwrap();
     let edited = futures::executor::block_on(async {
-        let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
+        let edit = owner::begin_request_edit(&mut messages, None, &context, "model", false).await.ok()?;
         let rules = super::request_triggers::Rules::capture(&snapshot, Default::default(), &context.budget).ok()?;
         edit.finish(rules, false).await.ok()
     });

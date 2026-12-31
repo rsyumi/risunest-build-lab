@@ -40,6 +40,12 @@ impl ErrorInfo {
         let Settlement::Failed(failure) = &outcome.settlement else { return; };
         self.plugin_provider.clone_from(&sink.info.plugin_provider);
         if sink.accepted { return; }
+        if sink.refusal.as_ref().is_some_and(|refusal| refusal.failure.category == BANNED) {
+            self.returned_failure = true;
+            // Ollama and plugins name their model with every reply, also with one that is rejected.
+            if config.is_plugin() || matches!(config, ReadyConfig::Ollama(_)) { self.model.clone_from(&sink.info.model); }
+            return;
+        }
         // Plugin rejections name their provider. A noRetry response names an explicit attempt. Exhaustion
         // without a response model keeps the original generation label.
         let named = match config {
@@ -69,6 +75,13 @@ pub(crate) struct OwnerExecution {
     pub(in crate::native_generation) emotion_view: Option<Box<super::emotion::Pending>>,
     // The `alertError` texts of the tool rounds, for the WebView to show; never journaled.
     pub(crate) tool_alerts: Vec<String>,
+}
+
+const BANNED: &str = "banned";
+
+/// The end of a send whose replies contain an excluded character set. The page words it with the name of the set.
+pub(super) fn banned_diagnostic(set: &str) -> Diagnostic {
+    Diagnostic { failure: descriptor(BANNED, Some(set), Some("offer")), message: None, prefix: None }
 }
 
 fn token(value: &str) -> Option<String> {

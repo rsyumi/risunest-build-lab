@@ -135,21 +135,20 @@ it.each(['success', 'fail', 'falsy', 'throw', 'missing', 'denied', 'failed strea
         } finally { unsubscribe() }
     })
 
-it('reapplies the replacer cumulatively on retry with the bound chat preset', async () => {
+it('gives the replacer the original prompt on retry with the bound chat preset', async () => {
     const api = await prepare({ retries: 1, bound: true })
     const seen: PluginV2ProviderArgument[] = []
     await api.addRisuReplacer('beforeRequest', messages => messages.map(m => ({ ...m, content: m.content + '!' })))
     await api.addProvider(name, async arg => {
         seen.push(arg)
-        return { success: arg.prompt_chat[0].content === 'Hello!!', content: 'retry response' }
+        return { success: seen.length === 2, content: 'retry response' }
     })
     expect(await request()).toMatchObject({ type: 'success', result: 'retry response' })
     const attempts = seen.splice(0)
-    let messages = prompt
+    expect(attempts.map(arg => arg.prompt_chat[0].content)).toEqual(['Hello!', 'Hello!'])
     for (const kind of ['fail', 'success']) {
-        const [next] = await pump({ kind: 'replacerBeforeRequest', mode: 'model', messages })
-        messages = next as typeof prompt
-        expect(await pump(provider({ ...argument, temperature: 0.73, prompt_chat: messages })))
+        const [messages] = await pump({ kind: 'replacerBeforeRequest', mode: 'model', messages: prompt })
+        expect(await pump(provider({ ...argument, temperature: 0.73, prompt_chat: messages as typeof prompt })))
             .toEqual([{ kind, value: 'retry response' }])
     }
     expect(seen).toEqual(attempts)

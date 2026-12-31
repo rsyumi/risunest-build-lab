@@ -20,7 +20,7 @@ import {
 } from './nativeGenerationGuard'
 import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
+import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus, type StalledNativeSend } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
 import { createNativeReceiveDriver, invalidateReceiveGaps, isJournalChange, isLastingConflict, prepareStoredReceive, receiveFailure, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
@@ -876,7 +876,6 @@ export function createPersistentDataRuntime(
         releaseLiveReply?: () => void
         /** Shows the text of a live reply whose reader started before the Issued commit was projected. */
         showLiveReply?: () => void
-        unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
         stalled?: { reached: Promise<StalledNativeSend>; report(outcome: StalledNativeSend): void; outcome?: StalledNativeSend; replaced?: boolean }
@@ -965,8 +964,6 @@ export function createPersistentDataRuntime(
     }
     const releaseNativeObservers = (record: NativeTicketRecord) => {
         record.releaseLiveReply?.()
-        record.unwatchBans?.()
-        record.unwatchBans = undefined
         record.page?.release()
     }
     const pruneNativeTickets = () => {
@@ -1766,35 +1763,8 @@ export function createPersistentDataRuntime(
         let readyForDrain: (() => void) | undefined
         const startup = (missedIssue && !initial.pendingCommit) || ((missedCommit || initial.rerollPending) && settledNativeStatus(initial))
             ? new Promise<void>(resolve => { readyForDrain = resolve }) : undefined
-        const stopWatchingBans = () => {
-            record.unwatchBans?.()
-            record.unwatchBans = undefined
-        }
         const host = port?.handoffRestoredHost && !initial.recovering ? new AbortController() : undefined
-        let onProviderStart: (() => (streaming: boolean) => void) | undefined
-        if (newlyFollowed && port && initial.banCharacterset?.length) {
-            const cancelBuffered = () => {
-                stopWatchingBans()
-                void port.cancel(initial.ticket, 'user', { beforeReply: true }).catch(error => dependencies.onBackgroundError?.(error))
-            }
-            let onBanEdit = cancelBuffered
-            onProviderStart = () => {
-                // A plugin may still return a stream, which ignores the ban list.
-                let edited = false
-                onBanEdit = () => { edited = true }
-                return streaming => {
-                    onBanEdit = cancelBuffered
-                    if (streaming) stopWatchingBans()
-                    else if (edited && record.unwatchBans) {
-                        cancelBuffered()
-                        host?.abort()
-                    }
-                }
-            }
-            record.unwatchBans = watchNativeGenerationBans(initial.banCharacterset,
-                () => dependencies.state.captureWorkingSetDatabase?.(), () => onBanEdit())
-        }
-        if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal, onProviderStart).catch(error => dependencies.onBackgroundError?.(error))
+        if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal).catch(error => dependencies.onBackgroundError?.(error))
         void (async () => {
             let status = initial
             let failures = 0
@@ -1803,7 +1773,6 @@ export function createPersistentDataRuntime(
             // A restored page only reports rounds completed after it took over the ticket.
             let shownToolAlerts = initial.toolAlerts?.length ?? 0
             while (nativeTickets.has(id)) {
-                if (status.streaming || status.phase !== 'running' || status.output !== 'none' || status.cancelDecision != null) stopWatchingBans()
                 if (newlyFollowed && coordinator.storageAuthorityEpoch === authorityEpoch && status.toolAlerts) {
                     while (shownToolAlerts < status.toolAlerts.length) {
                         const message = status.toolAlerts[shownToolAlerts++]
@@ -1867,7 +1836,6 @@ export function createPersistentDataRuntime(
             }
         })().catch((error) => dependencies.onBackgroundError?.(error)).finally(() => {
             readyForDrain?.()
-            stopWatchingBans()
             page?.release()
             host?.abort()
         })

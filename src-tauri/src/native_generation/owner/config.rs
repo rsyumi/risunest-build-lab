@@ -136,15 +136,8 @@ impl CompatibleProvider {
         };
     }
 
-    // Buffered Chat, Responses and Claude validate the original tool offer on a charset
-    // retry, then skip execution when the session has already run tools.
-    pub(in crate::native_generation) fn attempt_tools<'a>(&self, session: Option<&'a mut ToolSession>) -> Option<&'a mut ToolSession> {
-        session.filter(|session| !session.tools_ran() || match self {
-            Self::OpenAiCompatible(config) => !config.is_streaming(),
-            Self::Anthropic(config) => !config.is_streaming(),
-            _ => false,
-        })
-    }
+    /// Whether only a banned reply sends the request again. `requestEcho` never fails for a known model.
+    pub(in crate::native_generation) fn only_bans_retry(&self) -> bool { matches!(self, Self::Echo(config) if !config.is_unknown()) }
 
     pub(in crate::native_generation) async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
         limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
@@ -194,6 +187,20 @@ impl CompatibleProvider {
 }
 
 impl ReadyConfig {
+    pub(super) fn attempts(&self) -> BufferedAttempts {
+        match self {
+            Self::Ollama(config) => BufferedAttempts::OpenAi { remaining: config.retries },
+            Self::Compatible { provider, .. } => provider.attempts(),
+        }
+    }
+
+    /// Whether only a banned reply sends the request again. The Ollama SDK throws its failures.
+    pub(super) fn only_bans_retry(&self) -> bool {
+        match self { Self::Ollama(_) => true, Self::Compatible { provider, .. } => provider.only_bans_retry() }
+    }
+
+    pub(super) fn is_plugin(&self) -> bool { matches!(self, Self::Compatible { provider: CompatibleProvider::Plugin(_), .. }) }
+
     pub(super) fn has_wire_retry(&self) -> bool {
         matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
     }
@@ -256,10 +263,6 @@ impl ReadyConfig {
         }
     }
 
-    pub(super) fn active_bans(&self, prepared: &PreparedOllamaTurn) -> Arc<BannedScripts> {
-        if prepared.banned.is_empty() || self.checks_bans() { prepared.banned.clone() } else { Default::default() }
-    }
-
     pub(super) fn label(&self) -> String {
         match self {
             Self::Ollama(config) => {
@@ -310,7 +313,6 @@ impl Fallbacks {
 
     pub(super) fn next(&self) -> Option<&ReadyConfig> { self.remaining.front().map(|target| &target.config) }
     pub(super) fn has_next(&self) -> bool { !self.remaining.is_empty() }
-    pub(super) fn checks_bans(&self) -> bool { self.remaining.iter().any(|target| target.config.checks_bans()) }
 
     fn needs_host(&self) -> bool {
         self.remaining.iter().any(|target| self.prompt.before_request || (self.after_request && !target.config.is_streaming())
@@ -408,6 +410,7 @@ pub(crate) struct ReadyOllama {
     pub(super) edit_output: bool,
     pub(super) body_intercepters: bool,
     pub(super) tools: Option<SendTools>,
+    pub(super) ban_updates: Option<super::aux_request::BanUpdates>,
 }
 
 /// What a send lists and calls its tools with: the MCP owner and the `Math.random` of `internal:dice`.
@@ -429,17 +432,14 @@ impl ReadyOllama {
         if let Some(limits) = host.regex_limits() { self.response.set_output_limits(limits); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
-        // A script's model call reads the stored bans. The page can have stopped its updates by now.
+        // A script's model call reads the stored bans.
         self.response.lua_host = Some(OwnerHost { ban_updates: None, ..host.clone() });
         self.response.redraw = host.redraw.clone();
         self.response.user_agent = host.user_agent.clone();
     }
 
-    pub(in crate::native_generation) fn apply_ban_updates(&mut self, updates: Option<&super::aux_request::BanUpdates>) {
-        if let Some(banned) = updates.and_then(|updates| updates.borrow().clone()) {
-            self.prepared.banned = banned;
-        }
-    }
+    /// Holds each reply against the sets that the page excludes by then.
+    pub(in crate::native_generation) fn follow_bans(&mut self, updates: super::aux_request::BanUpdates) { self.ban_updates = Some(updates); }
 
     pub(in crate::native_generation) fn new(owner: Owner, lifecycle: Lifecycle, prepared: PreparedOllamaTurn, (mut config, mut fallbacks): (ReadyConfig, Fallbacks), status: Status,
         mut snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
@@ -447,7 +447,6 @@ impl ReadyOllama {
             config.set_chat(&snapshot.history.conversation);
         }
         let streaming = config.is_streaming();
-        if !config.checks_bans() && !fallbacks.checks_bans() { lifecycle.stop_watching_bans(); }
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
         let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
         // Pin the image request to the name this send expects after its own preparation writes.
@@ -459,7 +458,7 @@ impl ReadyOllama {
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
         let edit_output = response.has_edit_output();
         Self { variables, owner, lifecycle, prepared, config, fallbacks, status, response, after_request, preparation_retention: None, host_port: None,
-            edit_output, body_intercepters, tools: None }
+            edit_output, body_intercepters, tools: None, ban_updates: None }
     }
     /// Lists the send's tools through `registry` once its request is claimed.
     pub(in crate::native_generation) fn attach_tools(&mut self, registry: McpOwner) {

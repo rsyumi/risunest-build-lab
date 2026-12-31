@@ -11,7 +11,6 @@ pub(crate) struct Admission {
     pub local_distil_bart: bool,
     pub page_calls: bool,
     pub remote_mcp: bool,
-    pub preparation_only_bans: bool,
     pub ban_characterset: Vec<String>,
     pub record_units: Vec<RecordUnit>,
     /// The subset the page continues to guard after preparation commits.
@@ -128,8 +127,6 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let mut records = None;
     for target in &targets { target.capture_provider(snapshot, &mut records)?; }
     let all_streaming = targets.iter().all(|target| target.streaming);
-    // Even a streamed send can prepare buffered summaries. Keep the reserved list for page edits.
-    let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
     let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     names(snapshot, &db, &budget)?;
     let (output, output_record_units) = if stage.has_reply() {
@@ -162,7 +159,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
         if !record_units.contains(unit) { record_units.push(unit.clone()); }
     }
     Ok(Admission { streaming, all_streaming, local_embedding, local_distil_bart, page_calls, remote_mcp,
-        preparation_only_bans, ban_characterset, record_units, output_record_units })
+        ban_characterset, record_units, output_record_units })
 }
 
 // Reserve the selected persona, even for a chat bound to another one. A removed persona's reserved unit goes unused, and

@@ -41,6 +41,27 @@
         "seperateParameters": { "memory": {}, "emotion": {}, "translate": {}, "otherAx": {}, "overrides": { "gpt4o": {} } }
       },
       "replies": [" "], "throws": true
+    },
+    {
+      "id": "banned-once", "models": ["gpt4o"], "retries": 0, "blank": false, "banned": ["Thai", "Hang"],
+      "inlayErrorResponse": true, "replies": ["안녕"]
+    },
+    {
+      "id": "banned-accepted", "models": ["gpt4o"], "retries": 2, "blank": false, "banned": ["Hang"],
+      "markRequest": true, "replies": ["안녕", "Accepted answer."]
+    },
+    {
+      "id": "banned-fallback", "models": ["gpt4o", "cohere-command-r"], "retries": 2, "blank": false, "banned": ["Hang"],
+      "markPrompt": true, "replies": ["안녕", "안녕", null, "안녕", "Fallback answer."]
+    },
+    {
+      "id": "banned-switch", "models": ["gpt4o", "cohere-command-r"], "retries": 0, "blank": false, "banned": ["Hang"],
+      "inlayErrorResponse": true, "replies": ["안녕", "안녕"]
+    },
+    {
+      "id": "banned-exhausted", "models": ["gpt4o", "cohere-command-r"], "retries": 2, "blank": true, "banned": ["Hang"],
+      "markPrompt": true, "markRequest": true, "inlayErrorResponse": true,
+      "replies": ["안녕", "안녕", "안녕", "안녕", "안녕", "안녕"]
     }
   ]
 }

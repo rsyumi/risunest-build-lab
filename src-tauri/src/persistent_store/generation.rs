@@ -2346,7 +2346,7 @@ impl PersistentStore {
             || !document.is_empty() && record.reroll.as_ref().is_some_and(|claim| claim.document != document)))
     }
 
-    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
+    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, Vec<String>), GenerationError> {
         self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_BYTES).map_err(|error| match error {
             GenerationError::Store(error) if error == invalid("journal-newer") => PreparationError::Unsupported("generationJournalVersion".into()).into(),
             error => error,
@@ -2477,7 +2477,7 @@ impl PersistentStore {
 
     /// Reserves with at most `max_bytes` of stored history.
     pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
-        -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
+        -> Result<(Ticket, bool, ReservedInference, bool, bool, Vec<String>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
         let (continued_message_id, continues_added) = parent_ticket
             .map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?.unzip();
@@ -2522,7 +2522,7 @@ impl PersistentStore {
         }), parent_ticket)?;
         let inference = ReservedInference { local_embedding: admission.local_embedding, local_summary: admission.local_distil_bart };
         Ok((ticket, admission.all_streaming, inference, admission.page_calls, admission.remote_mcp,
-            admission.preparation_only_bans, admission.ban_characterset))
+            admission.ban_characterset))
     }
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.

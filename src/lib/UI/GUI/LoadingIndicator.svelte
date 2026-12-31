@@ -53,7 +53,7 @@
         border: 2px solid var(--risu-theme-borderc);
         border-top-color: var(--risu-theme-textcolor2);
         border-radius: 9999px;
-        animation: loading-ring-spin 0.8s linear infinite;
+        animation: loading-ring-spin 0.8s steps(24) infinite;
     }
 
     .loading-copy {

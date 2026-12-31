@@ -34,8 +34,7 @@ async function releaseHost(request: { ticket: NativeGenerationTicket; waitMs?: n
 }
 
 /** Supersedes the previous document before waiting for plugin startup to serve its pending call. */
-export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal,
-    onProviderStart?: NativePluginHostOptions['onProviderStart']): Promise<void> {
+export async function handoffNativePluginHost(ticket: NativeGenerationTicket, signal: AbortSignal): Promise<void> {
     let closing = false
     const close = () => { closing = true }
     window.addEventListener('pagehide', close, { once: true })
@@ -66,7 +65,7 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
             && entry.state === 'holding' && !entry.cancelled)
         const target = heldTarget()
         await startNativePluginHost(ticket, signal, {
-            providerPins, onProviderStart,
+            providerPins,
             avatarTarget: target && {
                 characterId: target.characterId,
                 assertCurrent(preparing) {

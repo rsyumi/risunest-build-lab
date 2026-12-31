@@ -360,7 +360,7 @@ async fn previews_send_every_page_call_on_the_list_and_no_other() {
     assert_eq!(server.requests().len(), 3);
 }
 
-// TypeScript would build the same body again and again: its reply check reads the preview as a reply.
+// TypeScript reports the preview as a rejected reply, because its reply check reads it as one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_body_preview_shows_a_request_that_contains_a_banned_script() {
     let (mut root, preset, character) = case_records("openai-compatible-reverse-proxy");

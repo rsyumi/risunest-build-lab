@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
-import { atEnd, atRest, closeSettings, exchange, hypa, jump, last, openBeside, openSettings, places, rootField, total, unchanged, wheel, words } from './checks.mjs'
-import { failing, failingModule, framed, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
+import { atEnd, atRest, closeSettings, exchange, hooked, hypa, jump, last, openBeside, openSettings, places, rootField, setStreaming, total, unchanged, wheel, words } from './checks.mjs'
+import { failing, failingModule, framed, hookPlugin, kept, logPlugin, looks, loudChats, pictured, pictures, recalling, rulePictures, searching, sounds, tall, token, toolModule, uneven } from './fixture.mjs'
 
 /** The switches in a group of the settings by their names, once the group is on the screen. */
 const switches = (s, group) => until(() => s.app.evaluate(selector => {
@@ -153,6 +153,25 @@ const pressLogKeys = s => s.app.evaluate(() => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', ctrlKey: true, bubbles: true, cancelable: true }))
 })
 
+const excluded = '항구는 조용합니다. EXCLUDEDREPLY end.'
+/** Sends a question in a chat whose replies come in one piece. `during` gets the first request. */
+async function ask(s, question, plans, during) {
+    await s.at('second', 'second-c')
+    if (await rootField(s, 'useStreaming')) await setStreaming(s, false)
+    const { message: before } = await s.conversation('second', 'second-c')
+    const from = s.main().length, mark = s.mark()
+    s.plans.push(...plans)
+    await s.submit(question)
+    const first = await s.request(from)
+    await during?.(first)
+    await s.idle()
+    await s.ranOnRoute(mark)
+    const sent = s.main().slice(from)
+    assert.deepEqual(sent.map(request => [request.streamed, hooked(request)]), sent.map(() => [false, ['HOOKED-model']]), 'what the plugin adds is there once')
+    for (const { body } of sent) assert.deepEqual(body, first.body, 'every attempt sends the same')
+    return { before, count: sent.length }
+}
+
 const requests = [
     ['17.1 the request of a reply is there while nothing is recorded', async s => {
         await exchange(s, { character: 'second', chat: 'second-c', question: 'Is this recorded?', label: 'UNRECORDED' })
@@ -223,6 +242,47 @@ const requests = [
         await done()
         assert.match(shown, /^REQUESTS 3: 200 \/v1\/chat\/completions asked, 200 \/v1\/chat\/completions asked answered, 500 \/v1\/chat\/completions asked without the key/)
         return { shown }
+    }],
+    ['17.5 a reply with excluded characters at every attempt ends in an error', async s => {
+        const done = s.expect()
+        const { before, count } = await ask(s, 'Is the harbour quiet?', [{ parts: [excluded] }, { parts: [excluded] }])
+        assert.equal(count, 2, 'one attempt and one retry')
+        const shown = await s.dialog('The response contains characters selected in "Auto Regenerate On Characterset": Hangul', () => s.choose('OK'))
+        await s.noDialog()
+        await done()
+        const { message } = await s.stored('second', 'second-c', value => value.length === before.length + 1, 'the question alone')
+        assert.equal(last(message).data, 'Is the harbour quiet?')
+        assert.equal(await s.do('count', 'EXCLUDEDREPLY'), 0)
+        await exchange(s, { character: 'second', chat: 'second-c', question: 'And in English?', label: 'AFTEREXCLUDED' })
+        return { shown, count }
+    }],
+    ['17.6 an accepted reply after one with excluded characters is the reply', async s => {
+        const { before, count } = await ask(s, 'Is the harbour deep?', [{ parts: [excluded] }, { parts: words('ACCEPTEDREPLY', 6) }])
+        assert.equal(count, 2)
+        await s.shown('ACCEPTEDREPLY')
+        const { message } = await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.endsWith('end.'), 'the accepted reply')
+        assert.deepEqual([total(message, 'ACCEPTEDREPLY'), total(message, 'EXCLUDEDREPLY'), await s.do('count', 'EXCLUDEDREPLY')], [1, 0, 0])
+        return { count, stored: last(message).data }
+    }],
+    ['17.7 allowing the characters during a request accepts its reply', async s => {
+        const { before, count } = await ask(s, 'Is the harbour far?', [{ parts: [excluded], holdAfter: 0 }], async request => {
+            await until(() => request.held, 'the held reply')
+            await openSettings(s, 'Advanced Settings')
+            await until(() => s.app.evaluate(() => {
+                const [button] = __appRun.all('button').filter(element => __appRun.text(element) === 'Auto Regenerate On Characterset')
+                button?.click()
+                return !!button
+            }), 'the character sets')
+            await s.do('clickText', 'Hangul (가나다)')
+            await until(async () => (await rootField(s, 'banCharacterset')).length === 0, 'the saved list')
+            s.provider.release()
+            await closeSettings(s)
+        })
+        assert.equal(count, 1)
+        await s.shown('EXCLUDEDREPLY')
+        const { message } = await s.stored('second', 'second-c', value => value.length === before.length + 2, 'the reply')
+        assert.equal(last(message).data, excluded)
+        return { count, stored: last(message).data }
     }],
 ]
 
@@ -674,7 +734,7 @@ const reopened = [
 export const featureGroups = [
     { id: 'tools', options: origin => ({ root: { modules: [toolModule(origin)], enabledModules: ['app-run-tools'], translator: 'ko', ...hypa(origin) }, preset: { maxContext: 1200 },
         more: [recalling()] }), checks: tools },
-    { id: 'requests', options: () => ({ root: { plugins: [logPlugin], requestInfoInsideChat: true, requestRetrys: 1 } }), checks: requests },
+    { id: 'requests', options: () => ({ root: { plugins: [logPlugin, hookPlugin], requestInfoInsideChat: true, requestRetrys: 1, banCharacterset: ['Hang'] } }), checks: requests },
     { id: 'notices', options: () => ({ root: { modules: [failingModule], autoContinueChat: true }, more: [failing(), searching()] }), checks: notices },
     { id: 'looks', options: () => ({ root: { appearancePresets: [...looks, framed], appearancePresetId: 0, streamingDeferDisplayProcessing: true }, more: [kept()], stored: Object.values(pictures) }), checks: appearances },
     { id: 'rules', options: () => ({ more: [pictured()] }), checks: rules },

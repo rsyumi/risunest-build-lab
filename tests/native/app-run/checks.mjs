@@ -1611,7 +1611,8 @@ const memory = [
 /** The picture beside the chat, once it is the expected one. */
 const view = (s, source, label) => until(() => s.app.evaluate(value => __appRun.all('.box .image-container img').some(image => value.startsWith('data:')
     ? image.src === value && image.naturalWidth === 1 : image.src.endsWith(`/${value}`)), source), label)
-const hooked = ({ body }) => body.messages.filter(({ content }) => String(content).startsWith('HOOKED-')).map(({ content }) => content)
+/** What the plugin with hooks added to a request. */
+export const hooked = ({ body }) => body.messages.filter(({ content }) => String(content).startsWith('HOOKED-')).map(({ content }) => content)
 const followUps = s => s.provider.requests.filter(({ kind }) => kind === 'emotion' || kind === 'image prompt' || kind === 'image')
 
 const views = [
