@@ -1328,7 +1328,7 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
     );
     let first = &oracle["cases"][0]["result"];
     let cases = oracle["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 9);
     for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(cases) {
         let id = record["id"].as_str().unwrap();
         assert_eq!(definition["id"], id);
@@ -1405,11 +1405,7 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
             assert_eq!(phase(&execution), Phase::Failed, "{id}");
             assert_eq!(harness.conversation()["message"], result["database"]["character"]["chats"][0]["message"], "{id}");
             let diagnostic = execution.diagnostic.as_ref().unwrap();
-            // The page words a rejected reply by the set that the failure names.
-            let text = if id.starts_with("banned-") {
-                assert_eq!(Some(&diagnostic.failure), failure("banned", Some("Hang"), Some("offer")).as_ref(), "{id}");
-                super::cbs::BannedText::default().of("Hangul")
-            } else { String::from_utf16(diagnostic.message.as_ref().unwrap()).unwrap() };
+            let text = String::from_utf16(diagnostic.message.as_ref().unwrap()).unwrap();
             assert_eq!(format!("```risuerror\n{text}\n```"), result["output"]["text"], "{id}");
             let info = execution.error_info.as_ref().unwrap();
             assert!(info.returned_failure, "{id}");
@@ -1784,8 +1780,9 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let spoken = Arc::new(Mutex::new(Vec::new()));
         let sink = spoken.clone();
         harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
-        let (ticket, .., bans) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None)
+        let (ticket, .., preparation_only_bans, bans) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None)
             .unwrap_or_else(|error| panic!("{id}: multiline must ignore a banned Latin script: {error:?}"));
+        assert!(preparation_only_bans, "{id}: multiline must not watch script bans after preparation");
         if id == "buffered-two-choices" { assert_eq!(bans, ["Latin"]); }
         else { assert!(bans.is_empty(), "{id}"); }
         let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
@@ -2304,8 +2301,7 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
         });
         let owner = harness.execute(ready);
         let consumer = uuid::Uuid::new_v4();
-        // Every attempt hands the replacers the prompt of the first.
-        let before_call = async |sent: usize| if before_sample != 0 {
+        if before_sample != 0 {
             let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
             let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: no callback"); };
             let wire = serde_json::to_value(&call).unwrap();
@@ -2313,13 +2309,12 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
             assert_eq!(wire["call"]["mode"], expected["mode"], "{id}");
             assert_eq!(wire["call"]["messages"], expected["prompt"], "{id}");
             assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::Issued, "{id}");
-            assert_eq!(server.requests().len(), sent, "{id}");
+            assert!(server.requests().is_empty(), "{id}");
             let answer = serde_json::from_value(json!({ "id": call_id, "index": 0, "last": true,
                 "text": serde_json::to_string(&expected["answer"]).unwrap() })).unwrap();
             let next = port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
             assert!(matches!(next, HostExchange::Idle), "{id}: {next:?}");
-        };
-        before_call(0).await;
+        }
 
         let invalid_after = after_sample != 0 && expected["afterAnswer"]["ok"] == true
             && expected["afterAnswer"].get("value").is_some_and(|value| !value.is_string());
@@ -2330,7 +2325,6 @@ async fn request_replacers_owner_matches_the_typescript_ollama_oracle() {
             assert_eq!(after_attempts.len(), 2, "{id}: expected a rejected reply and a replacement");
         }
         for (index, attempt) in after_attempts.iter().enumerate() {
-            if index != 0 { before_call(index).await; }
             let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
             let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: no afterRequest call for attempt {}", index + 1); };
             assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({"kind":"replacerAfterRequest","mainRequest":true,
@@ -4638,7 +4632,7 @@ async fn ollama_charset_retry_picks_up_a_new_request_trigger_without_a_replacer(
         reply(r#""두 번째""#, None),
         reply(r#""Accepted.""#, None),
     ]).await;
-    let mut harness = setup(&server.origin, json!({"banCharacterset":["Hang"],"requestRetrys":2}), None);
+    let mut harness = setup(&server.origin, json!({"banCharacterset":["Hang"],"requestRetrys":0}), None);
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
     let task = harness.execute(ready);
@@ -4657,7 +4651,7 @@ async fn ollama_charset_retry_picks_up_a_new_request_trigger_without_a_replacer(
     assert_eq!(requests.len(), 3);
     for (index, request) in requests.iter().enumerate() {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["messages"][0]["content"], format!("Synthetic main.{}", " [request]".repeat(index.min(1))));
+        assert_eq!(body["messages"][0]["content"], format!("Synthetic main.{}", " [request]".repeat(index)));
     }
 }
 
@@ -4703,7 +4697,7 @@ async fn check_openai_retry_trigger(mode: super::inputs::SendMode, installed: bo
     assert_eq!(requests.len(), 3);
     for (index, request) in requests.iter().enumerate() {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        assert_eq!(body["messages"][0]["content"], format!("{OPENAI_RETRY_SYSTEM}{}", " [request]".repeat(usize::from(installed || index != 0))),
+        assert_eq!(body["messages"][0]["content"], format!("{OPENAI_RETRY_SYSTEM}{}", " [request]".repeat(index + usize::from(installed))),
             "{mode:?} installed={installed} attempt={index}");
     }
 }
@@ -4736,26 +4730,45 @@ async fn ollama_fallback_reads_the_request_trigger_at_the_model_switch() {
 }
 
 #[tokio::test]
-async fn charset_banned_echo_ends_at_the_retry_limit() {
+async fn charset_banned_echo_waits_for_stop_without_redispatch() {
     let server = serve(vec![]).await;
     let mut harness = output_harness(&server.origin, &json!({
         "preset":{"aiModel":"echo_model"},
-        "root":{"echoMessage":"안녕","echoDelay":0,"requestRetrys":2,"banCharacterset":["Hangul"]}
+        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]}
     }));
     let original = harness.messages();
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
-    let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!(harness.evidence(&ticket).failure, failure("banned", Some("Hangul"), Some("offer")));
-    assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts, 3);
+    // Observe dispatch after variables. A retry must wake the test even if it keeps the runtime busy.
+    let (issued, dispatch) = oneshot::channel();
+    let (reissued, retry) = oneshot::channel();
+    harness.faults(vec![None, Some(Fault::After(Box::new(move |_| { let _ = issued.send(()); }))),
+        Some(Fault::After(Box::new(move |_| { let _ = reissued.send(()); })))]);
+    tokio::time::pause();
+    let mut task = harness.execute(ready);
+    tokio::select! {
+        claimed = dispatch => claimed.unwrap(),
+        ended = &mut task => panic!("Echo ended before dispatch: {ended:?}"),
+    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), retry).await;
+    tokio::time::resume();
+
+    let first = harness.store.generation_execution(&ticket).unwrap().unwrap();
+    assert_eq!(first.dispatch_attempts, 1);
+    assert_eq!(service::cancel_generation(&mut harness.store, &ticket).unwrap().phase, Phase::Running);
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+    let stored = harness.store.generation_execution(&ticket).unwrap().unwrap();
+    assert_eq!((stored.dispatch_id, stored.dispatch_attempts), (first.dispatch_id, 1));
+    assert!(execution.output.is_none());
     assert_eq!(harness.messages(), original);
+    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
 async fn charset_stop_after_ollama_rejection_ends_without_output() {
     let server = serve(vec![reply(r#""첫 번째""#, None), Reply::HoldHeaders]).await;
-    let mut harness = setup(&server.origin, json!({"banCharacterset":["Hang"],"requestRetrys":1}), None);
+    let mut harness = setup(&server.origin, json!({"banCharacterset":["Hang"],"requestRetrys":0}), None);
     let before = harness.messages();
     let since = now_millis();
     let ready = harness.ready().await;
@@ -4815,7 +4828,6 @@ async fn charset_rejections_count_toward_openai_error_retries() {
 fn openai_replacer_harness(origin: &str, bias: Value) -> Harness {
     use super::cbs::PluginCapture;
     let mut database = openai_retry_database(origin);
-    database["requestRetrys"] = json!(3);
     database["banCharacterset"] = json!(["Hang"]);
     database["botPresets"][0]["proxyRequestModel"] = json!("gpt-4o");
     database["botPresets"][0]["bias"] = bias;
@@ -4854,7 +4866,7 @@ async fn openai_empty_strong_ban_fails_after_before_request_without_sending() {
 }
 
 #[tokio::test]
-async fn openai_retry_gives_the_replacer_the_original_prompt_after_each_claim() {
+async fn openai_retry_uses_the_previous_replacer_result_after_each_claim() {
     use super::{host_port::{HostExchange, HostPort}, openai_transport::tests::completion};
     use std::time::Duration;
 
@@ -4870,9 +4882,9 @@ async fn openai_retry_gives_the_replacer_the_original_prompt_after_each_claim() 
     ready.attach_host_port(|| Some(port.clone()));
     let task = harness.execute(ready);
     let consumer = uuid::Uuid::new_v4();
-    // A removed replacer leaves the original prompt in place on the second attempt.
-    let supplied = [Some("First replacement \u{e9b8}."), None, Some("Second replacement."), Some("Third replacement.")];
-    let mut original = Value::Null;
+    let first = "First replacement \u{e9b8}.";
+    let supplied = [first, first, "Cumulative replacement \u{e9b8}.", "Third replacement."];
+    let metadata = json!({"parts":[1, null, {"kind":"image"}]});
     let mut first_dispatch = None;
     for (index, text) in supplied.into_iter().enumerate() {
         let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
@@ -4888,15 +4900,19 @@ async fn openai_retry_gives_the_replacer_the_original_prompt_after_each_claim() 
         let mut prompt = wire["call"]["messages"].clone();
         if index == 0 {
             install_request_trigger(&mut harness);
-            original = prompt.clone();
+            prompt[0]["content"] = json!("Plugin system.");
+            prompt[0]["pluginMetadata"] = metadata.clone();
+        } else {
+            assert_eq!(prompt[0]["content"], format!("Plugin system.{}", " [request]".repeat(index)));
+            assert_eq!(prompt[0]["pluginMetadata"], metadata);
         }
-        assert_eq!(prompt, original, "attempt {index}");
-        prompt[0]["content"] = json!("Plugin system.");
-        prompt[0]["pluginMetadata"] = json!({"parts":[1, null, {"kind":"image"}]});
         let last = prompt.as_array_mut().unwrap().last_mut().unwrap();
-        last["multimodals"] = json!([]);
+        assert_eq!(last["content"], if index == 0 { "Second question." } else { supplied[index - 1] });
+        if index == 0 { last["multimodals"] = json!([]); }
+        else { assert_eq!(last["multimodals"], json!([])); }
         last["content"] = json!(text);
-        let result = if text.is_none() { json!({"ok":true}) } else { json!({"ok":true,"value":prompt}) };
+        // A removed replacer leaves the previous raw result in place on the second attempt.
+        let result = if index == 1 { json!({"ok":true}) } else { json!({"ok":true,"value":prompt}) };
         let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true,
             "text": result.to_string() })).unwrap();
         assert!(matches!(port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap(), HostExchange::Idle));
@@ -4920,13 +4936,11 @@ async fn openai_retry_gives_the_replacer_the_original_prompt_after_each_claim() 
     assert_eq!(harness.messages().last().unwrap()["data"], "Edited successful retry.");
     let requests = server.requests();
     assert_eq!(requests.len(), supplied.len());
-    for (request, expected) in requests.iter().zip(supplied) {
+    for (index, (request, expected)) in requests.iter().zip(supplied).enumerate() {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         let system = body["messages"][0]["content"].as_str().unwrap();
-        let start = if expected.is_some() { "Plugin system." } else { OPENAI_RETRY_SYSTEM };
-        assert!(system.starts_with(&format!("{start} [request]")), "{system}");
-        assert_eq!(system.matches("[request]").count(), 1, "{system}");
-        assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], expected.unwrap_or("Second question."));
+        assert_eq!(system.lines().next().unwrap(), format!("Plugin system.{}", " [request]".repeat(index + 1)));
+        assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], expected);
         assert_eq!(body["logit_bias"], json!({"42": -7}));
     }
 }

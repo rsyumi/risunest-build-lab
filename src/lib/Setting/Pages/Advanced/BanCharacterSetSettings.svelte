@@ -1,11 +1,13 @@
 <script lang="ts">
     import { DBState } from 'src/ts/stores.svelte';
-    import { language } from "src/lang";
-    import { characterSetNames, characterSets } from "src/ts/characterSets";
+    import { currentLocale, language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import Accordion from "src/lib/UI/Accordion.svelte";
 
-    const names = $derived(characterSetNames(characterSets));
+    const characterSets = [
+        'Latn', 'Hani', 'Arab', 'Deva', 'Cyrl', 'Beng', 'Hira', 'Kana', 'Telu', 'Hang',
+        'Taml', 'Thai', 'Gujr', 'Knda', 'Ethi', 'Khmr', 'Grek', 'Hebr',
+    ];
 
     const characterSetsPreview: Record<string, string> = {
         'Latn': "ABC", 'Hani': "汉漢", 'Arab': "اعب", 'Deva': "अआइ", 'Cyrl': "АБВ",
@@ -24,7 +26,7 @@
                 DBState.db.banCharacterset.push(set)
             }
         }}>
-            {names[set]} ({characterSetsPreview[set]})
+            {new Intl.DisplayNames([currentLocale()], { type: 'script' }).of(set)} ({characterSetsPreview[set]})
         </Button>
     {/each}
 </Accordion>

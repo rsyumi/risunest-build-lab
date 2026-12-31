@@ -463,7 +463,8 @@ select optgroup {
 }
 
 .loadmove {
-  animation: spin 1s linear infinite;
+  /* Without a graphics processor the engine draws the whole window for each step, beside the messages it paints. */
+  animation: spin 1s steps(30) infinite;
   border-radius: 50%;
   border: 0.4rem solid rgba(0, 0, 0, 0);
   width: 1rem;

@@ -242,13 +242,13 @@ async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<Prepara
     let edited = before || prepared.request_triggers;
     let refresh = before || variables.after_request || super::memory::summary_page_calls(&snapshot)
         || snapshot.host.as_ref().is_some_and(HostCapture::has_edit_process);
+    let mut previous = None;
     let edit = if edited {
         let messages = match config {
             ReadyConfig::Ollama(_) => prepared.before_request.as_mut().expect("request prompt"),
             ReadyConfig::Compatible { messages, .. } => messages,
         };
-        unescape_messages(messages, budget).map_err(|error| owner::transport_failure(&transport::at(Stage::Request, error)))?;
-        Some(owner::begin_request_edit(messages, port, context, "model", before).await
+        Some(owner::begin_request_edit(messages, &mut previous, port, context, true, "model", before).await
             .map_err(|error| error.diagnostic("replacer-before"))?)
     } else { None };
     let replaced = match edit {

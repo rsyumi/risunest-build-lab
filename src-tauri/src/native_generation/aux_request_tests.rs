@@ -120,8 +120,7 @@ fn page_request(id: &str, revision: i64, mode: &str, messages: &Json, options: &
     serde_json::from_value(json!({
         "requestId": id, "mode": mode, "expectedRevision": revision, "messages": messages, "options": options,
         "characterId": "character", "conversationId": "conversation",
-        "host": { "timeZone": { "transitions": [[0, 0]], "end": 1000 }, "regexExcluded": false, "bannedText": {
-            "text":r#"The response contains characters selected in "Auto Regenerate On Characterset": {0}"#, "names":{"Hang":"Hangul","Latn":"Latin"} } }
+        "host": { "timeZone": { "transitions": [[0, 0]], "end": 1000 }, "regexExcluded": false }
     })).unwrap()
 }
 
@@ -282,8 +281,6 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
         "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
-        "banned-script", "banned-accepted", "banned-exhausted", "banned-after-overload", "banned-plugin-model", "profile-echo-banned", "profile-cloud-banned",
-        "risu-access-chat-banned", "risu-access-chat-banned-fallback",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-finish-reason", "direct-multigen-chat", "direct-multigen-reasons", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
@@ -1205,22 +1202,49 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
     }
 }
 
-#[test]
-fn a_page_request_with_an_unknown_script_in_its_own_list_is_not_sent() {
-    let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]});
+#[tokio::test]
+async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
+    let id = "banned-echo";
+    let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
+        "banCharacterset":["NotAScript"],"requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    // The page's own list counts. An unknown script in it ends the request before it is sent.
     let messages = json!([{"role":"user","content":"Summarize."}]);
     let unknown = page_request("unknown-script", intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul","NotAScript"]}));
     assert_eq!(unknown.capture(&mut store, AGENT).unwrap().err().map(|failure| json!(failure)), Some(json!({"type":"fail","thrown":true,
         "result":r"Invalid regular expression: /\p{Script=NotAScript}/gu: Invalid property name"})));
+    let request = page_request(id, intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul"]}));
+    let registration = super::Registration::start(id, false).unwrap();
+    let prepared = request.capture(&mut store, AGENT).unwrap()
+        .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+    let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
+    tokio::pin!(pending);
+
+    // A busy first poll also blocks Tokio's timers. Rescue a regression from outside the runtime.
+    let (yielded, observed) = std::sync::mpsc::channel();
+    let rescue = registration.cancel.clone();
+    let watchdog = std::thread::spawn(move || {
+        if observed.recv_timeout(Duration::from_secs(5)).is_err() { rescue.cancel(); }
+    });
+    let settled = tokio::select! { biased;
+        _ = &mut pending => true,
+        _ = std::future::ready(()) => false,
+    };
+    let _ = yielded.send(());
+    watchdog.join().unwrap();
+    assert!(!settled, "banned Echo settled before Stop");
+
+    super::cancel(id.into());
+    let response = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("Stop must end banned Echo");
+    assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"fail","result":"Aborted"}));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reply_is_held_against_the_list_of_its_moment_and_stop_ends_the_retry() {
+async fn preparation_echo_rechecks_live_bans() {
     use super::{run_preparation, BannedScripts};
     use tokio::time::timeout;
-    for edit in ["none", "clear", "stop"] {
-        let mut plan = plan(&json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":4,"requestRetrys":1,"banCharacterset":[]}), None).unwrap();
+    for stop in [false, true] {
+        let mut plan = plan(&json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":4,"banCharacterset":[]}), None).unwrap();
         let budget = budget();
         let user = Text::from_str("Synthetic user", &budget).unwrap();
         let request = request(&fixture("openai"), &budget);
@@ -1230,21 +1254,17 @@ async fn a_reply_is_held_against_the_list_of_its_moment_and_stop_ends_the_retry(
         let pending = run_preparation(&mut plan, &request, context, &cancel, Some(updates), None);
         tokio::pin!(pending);
 
-        // The setting changes during Echo's delay, and the retry takes a delay of its own.
+        // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
         assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
         changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()]).unwrap()))).unwrap();
-        assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "the rejected reply is asked for again");
-        match edit {
-            "clear" => { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
-            "stop" => cancel.cancel(),
-            _ => {}
-        }
-        let HostReply::Llm(reply) = timeout(Duration::from_secs(4), pending).await.expect("no third attempt").unwrap() else { panic!("{edit}: thrown") };
-        match (edit, reply) {
-            ("none", Err(failure)) => assert!(text(failure.sdk_message.as_ref().unwrap()).ends_with(": Hangul"), "{failure:?}"),
-            ("clear", Ok(output)) => assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["안녕"]),
-            ("stop", Err(failure)) => assert_eq!(failure.category, FailureCategory::Cancelled),
-            (_, reply) => panic!("{edit}: {reply:?}"),
+        assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "banned Echo must wait for an edit or cancellation");
+        if stop { cancel.cancel(); } else { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
+        let result = timeout(Duration::from_secs(1), pending).await.expect("Echo must settle without repeating its delay");
+        if stop {
+            assert!(matches!(result, Ok(HostReply::Llm(Err(failure))) if failure.category == FailureCategory::Cancelled));
+        } else {
+            let Ok(HostReply::Llm(Ok(output))) = result else { panic!("removing the ban must release Echo") };
+            assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["안녕"]);
         }
     }
 }

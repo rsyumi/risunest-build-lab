@@ -71,8 +71,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
     let after_request = host.is_some_and(|host| host.has_after_request(false)) && targets.iter().any(|target| target.attempt.can_replace_after());
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
-    Ok(AuxPlan { guard: None, progress: None, tools, mode, direct: false, http_error_prefix, targets, blank_fallback, banned: banned.into(),
-        banned_text: host.and_then(HostCapture::banned_text).cloned().unwrap_or_default(),
+    Ok(AuxPlan { guard: None, progress: None, tools, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
         before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters, schema: None,
         rules: if request_triggers::may_apply(snapshot) { RequestRules::Pending } else { RequestRules::None }, images: None })
 }
@@ -80,7 +79,8 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
 pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
     providers: &[PluginProvider], user_agent: &str) -> Result<Target, PreparationError> {
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
-        return Ok(Target::new(Attempt::BlockedPlugin(profile::request_retries(&snapshot.root)), false));
+        let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+        return Ok(Target::new(Attempt::BlockedPlugin(retries), false));
     }
     let profile = if providers.iter().any(|provider| provider.matches_model(id, &snapshot.preset)) {
         Profile::Plugin
@@ -96,17 +96,16 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         ollama_transport::message_format(snapshot, transport == Profile::OllamaCloud, &budget)?
     } else { None };
-    let retries = profile::request_retries(&snapshot.root);
     let ollama = match transport {
         Profile::Ollama => {
             let config = memory::ollama_config(db, user_agent)?;
             OllamaTarget { host: config.host.into(), model: config.model.into(), streaming, think: config.think,
-                user_agent: user_agent.into(), retries, cloud: None, additional: ollama_transport::additional(db)?, format }
+                user_agent: user_agent.into(), cloud: None, additional: ollama_transport::additional(db)?, format }
         }
         Profile::OllamaCloud => {
             let config = super::service::capture_ollama(&snapshot.root, streaming, profile)?;
             OllamaTarget { host: config.host, model: config.model, streaming, think: config.think,
-                user_agent: user_agent.into(), retries, cloud: config.cloud, additional: config.additional, format }
+                user_agent: user_agent.into(), cloud: config.cloud, additional: config.additional, format }
         }
         _ => return compatible(transport, id, mode, overrides, snapshot, providers, streaming),
     };
@@ -231,7 +230,8 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             }
             Profile::Mistral => {
                 let projected = mistral::project_in_mode(&target, &Text::from_str(mode, &budget)?, &budget)?;
-                let config = MistralConfig::new(projected, profile::request_retries(&snapshot.root)).with_mode(mode).with_tool_records(records());
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let config = MistralConfig::new(projected, retry_count).with_mode(mode).with_tool_records(records());
                 config.build(messages, &budget)?;
                 CompatibleProvider::Mistral(Box::new(config))
             }

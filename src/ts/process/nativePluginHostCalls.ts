@@ -377,8 +377,10 @@ export async function previewProviderAnswers(call: ProviderCall, signal: AbortSi
 export async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
     buffered: boolean, options?: NativePluginHostOptions,
     units: Iterable<ProviderUnit> | AsyncIterable<ProviderUnit> = providerAnswers(call, signal, buffered, options)): Promise<NativeHostExchange> {
+    const onReply = !call.preparing && !call.followUp ? options?.onProviderStart?.() : undefined
     let index = 0
     for await (const unit of units) {
+        if (index === 0 && !signal.aborted) onReply?.(unit.kind === 'open')
         signal.throwIfAborted()
         const chunk = !buffered && (unit.kind === 'open' || unit.kind === 'delta')
         const parts = encodeAnswer(id, call.kind, replacerAnswer(unit))
@@ -606,6 +608,8 @@ export type PreviewBodyCall = Extract<NativeHostCall, { kind: 'previewBody' }>
 export interface NativePluginHostOptions {
     ticket?: NativeGenerationTicket
     providerPins?: typeof pluginV2.providers
+    /** Resolve the main provider response type before forwarding its first answer. */
+    onProviderStart?(): (streaming: boolean) => void
     /** The conversation whose MCP entries this page serves. Only the page that initiated Send may serve them. */
     target?: Readonly<{ characterId: string; conversationId: string }>
     pageLost?: boolean

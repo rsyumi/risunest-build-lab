@@ -212,11 +212,7 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
     }
 }
 
-pub(super) enum RejectedReply {
-    /// The first set of the list that the reply has a character of.
-    Banned(String),
-    Blank,
-}
+pub(super) enum RejectedReply { Banned, Blank }
 
 // The store segment handle lives here, not in the offer future, so a dropped offer is still joined.
 pub(super) struct CheckpointSink {
@@ -242,9 +238,7 @@ pub(super) struct CheckpointSink {
     pub(super) resend_chat: bool,
     pub(super) refusal: Option<Diagnostic>,
     pub(super) after_request: bool,
-    pub(super) bans: Bans,
-    /// Whether the reply of the current model is held against `bans`.
-    pub(super) checks_bans: bool,
+    pub(super) banned: Arc<BannedScripts>,
     pub(super) rejected: Option<RejectedReply>,
     pub(super) fallback_blank: bool,
     pub(super) base_label: Option<String>,
@@ -389,6 +383,7 @@ impl CheckpointSink {
         let mut registry = registry();
         let Some(entry) = registry.entries.iter_mut().find(|entry| entry.lifecycle_id == self.lifecycle_id
             && entry.owner.ticket == self.owner.ticket) else { return };
+        entry.watch_bans = false;
         if publish_stream && entry.stream_pending && self.stream.as_ref().is_some_and(|stream|
             entry.stream.as_ref().is_some_and(|output| Arc::ptr_eq(output, &stream.latest))) {
             entry.stream_pending = false;
@@ -405,22 +400,25 @@ impl CheckpointSink {
 
     fn reject_reply(&mut self, value: &ir::Value, replacement: &AfterRequest) -> Result<Option<RejectedReply>, Refusal> {
         let coerced;
-        let banned = if self.checks_bans { self.bans.current() } else { Arc::default() };
         // The ban regexp coerces non-string values. Only a successful text reply can be blank.
         let (text, valid) = match replacement {
             AfterRequest::Replace(text) => (text, true),
             AfterRequest::Fallback(text) => (text, false),
             AfterRequest::Unchanged => match value {
                 ir::Value::Text(text) => (text, true),
-                _ if banned.is_empty() => return Ok(None),
+                _ if self.banned.is_empty() => return Ok(None),
                 _ => {
                     coerced = value.to_text(&self.budget).map_err(|error| owner_response::stage_error(error.into()))?;
                     (&coerced, false)
                 }
             },
         };
-        if let Some(set) = banned.find(text, &self.budget).map_err(owner_response::stage_error)? {
-            return Ok(Some(RejectedReply::Banned(set.to_owned())));
+        if self.banned.matches(text, &self.budget).map_err(owner_response::stage_error)? {
+            // A published image remains in the Gallery even when this reply is rejected.
+            if self.published_image() {
+                return Err(Refusal::Failed(descriptor("inlay", Some("banned-after-image"), Some("offer"))));
+            }
+            return Ok(Some(RejectedReply::Banned));
         }
         if valid && (self.fallback_blank || self.base_label.is_some()) {
             self.budget.work(text.len_units()).map_err(|error| owner_response::stage_error(error.into()))?;
@@ -438,10 +436,7 @@ impl CheckpointSink {
         Ok(None)
     }
 
-    /// Whether a reply of the current model can still be rejected for its characters.
-    pub(super) fn can_reject(&self) -> bool { self.checks_bans && self.bans.can_reject() }
-
-    pub(super) fn published_image(&self) -> bool {
+    fn published_image(&self) -> bool {
         self.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
     }
 

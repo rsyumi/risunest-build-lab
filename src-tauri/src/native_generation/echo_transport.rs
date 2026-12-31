@@ -47,7 +47,8 @@ impl EchoConfig {
 
     pub(super) fn is_unknown(&self) -> bool { self.unknown }
 
-    pub(super) fn retry_count(&self) -> u32 { self.retry_count }
+    /// `requestEcho` always succeeds, and a stopped wait is not retried.
+    pub(super) fn retry_count(&self) -> u32 { if self.unknown { self.retry_count } else { 0 } }
 
     // The `previewBody` result: TS ignores the preview, so it waits and shows the message.
     pub(super) async fn preview(&self, budget: &Budget) -> Result<Text, Failure> {

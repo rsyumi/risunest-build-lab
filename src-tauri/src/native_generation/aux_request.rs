@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport,
-    cbs::{BannedText, Draws, HostCapture, PluginProvider},
+    cbs::{Draws, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::{GeminiConfig, ReplyImage, ReplyImages},
     host_port::{HostCall, HostPort, REQUEST_LIMIT},
@@ -101,16 +101,11 @@ impl BufferedAttempts {
         if overloaded && matches!(self, Self::Anthropic { .. }) { 1000 } else { 0 }
     }
 
-    /// Spends a whole try on a banned reply or on a model the caller blocks, and says whether another one is left.
-    pub(super) fn spend(&mut self) -> bool {
+    // A banned answer and a caller-blocked model both consume a try without a transport failure.
+    pub(super) fn count_attempt(&mut self) {
         match self {
-            Self::OpenAi { remaining } => {
-                let left = *remaining != 0;
-                *remaining = remaining.saturating_sub(1);
-                left
-            }
-            Self::Anthropic { rule, tries } | Self::Gemini { rule, tries } | Self::Vertex { rule, tries } =>
-                rule.after_failure(tries, false) != Next::Stop,
+            Self::OpenAi { remaining } => *remaining = remaining.saturating_sub(1),
+            Self::Anthropic { tries, .. } | Self::Gemini { tries, .. } | Self::Vertex { tries, .. } => *tries += 1.0,
         }
     }
 
@@ -169,9 +164,8 @@ impl Overrides {
     }
 }
 
-/// The character sets a reply may not contain, by the names the settings store.
 #[derive(Debug, Default)]
-pub(super) struct BannedScripts(Vec<(String, risunest_regex::engine::CompiledPattern)>);
+pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
 
 impl BannedScripts {
     pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
@@ -190,46 +184,29 @@ impl BannedScripts {
             let unknown = || format!(r"Invalid regular expression: /\p{{Script={script}}}/gu: Invalid property name");
             if script.is_empty() || !script.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_') { return Err(unknown()); }
             let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-            patterns.push((script.to_owned(), risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unknown())?));
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unknown())?);
         }
         Ok(Self(patterns))
     }
 
     pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
 
-    /// The first set of the list that `text` has a character of.
-    pub(super) fn find(&self, text: &Text, budget: &Budget) -> Result<Option<&str>, StageError> {
-        if self.is_empty() { return Ok(None); }
+    pub(super) fn matches(&self, text: &Text, budget: &Budget) -> Result<bool, StageError> {
+        if self.is_empty() { return Ok(false); }
         let value = text.units().collect::<Vec<_>>();
-        for (script, pattern) in &self.0 {
-            if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { return Ok(Some(script)); }
+        for pattern in &self.0 {
+            if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { return Ok(true); }
         }
-        Ok(None)
+        Ok(false)
     }
 
     fn retained_bytes(&self) -> usize {
-        self.0.iter().map(|script| size_of_val(script) + script.0.len() + script.1.compiled_bytes()).sum()
+        self.0.iter().map(|pattern| size_of_val(pattern) + pattern.compiled_bytes()).sum()
     }
 }
 
 // None keeps the snapshot until the first edit. An explicit empty list clears even a nonempty snapshot.
 pub(super) type BanUpdates = tokio::sync::watch::Receiver<Option<Arc<BannedScripts>>>;
-
-/// The list of a request, which follows the settings while the page sends their edits.
-#[derive(Debug, Clone, Default)]
-pub(super) struct Bans { pub(super) stored: Arc<BannedScripts>, pub(super) updates: Option<BanUpdates> }
-
-impl Bans {
-    /// The list to check a reply against, read when the reply is there.
-    pub(super) fn current(&self) -> Arc<BannedScripts> {
-        self.updates.as_ref().and_then(|updates| updates.borrow().clone()).unwrap_or_else(|| self.stored.clone())
-    }
-
-    /// Whether a reply can still be rejected. Even an empty list can change while the request is in flight.
-    pub(super) fn can_reject(&self) -> bool {
-        self.updates.as_ref().is_some_and(|updates| updates.has_changed().is_ok()) || !self.current().is_empty()
-    }
-}
 
 /// A deferred view must still own the turn before any new provider attempt, including a retry.
 pub(super) type AttemptGuard = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -274,8 +251,7 @@ pub(super) struct AuxPlan {
     http_error_prefix: String,
     targets: Vec<Target>,
     blank_fallback: bool,
-    banned: Arc<BannedScripts>,
-    banned_text: BannedText,
+    banned: BannedScripts,
     before_request: bool,
     after_request: bool,
     body_intercepters: bool,
@@ -330,8 +306,6 @@ enum Attempt {
 
 struct OllamaTarget {
     host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String,
-    /// The further attempts after a banned reply. A request that fails throws instead.
-    retries: u32,
     cloud: Option<CloudRequest>,
     additional: Option<Ir>,
     format: Option<risunest_providers::common::reformat::MessageFormat>,
@@ -447,7 +421,7 @@ impl AuxPlan {
 
     /// The heap the plan holds outside any budget.
     pub(super) fn retained_bytes(&self) -> usize {
-        self.http_error_prefix.len() + self.banned.retained_bytes() + self.banned_text.retained_bytes() + self.tools.retained_bytes() + self.targets.iter().map(|target| {
+        self.http_error_prefix.len() + self.banned.retained_bytes() + self.tools.retained_bytes() + self.targets.iter().map(|target| {
             let bytes = match &target.attempt {
                 Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
                     + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes)
@@ -477,9 +451,9 @@ impl AuxPlan {
     #[cfg(test)]
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
-            user_agent: user_agent.into(), retries: 0, cloud: None, additional: None, format: None });
+            user_agent: user_agent.into(), cloud: None, additional: None, format: None });
         Self { guard: None, progress: None, tools: AuxTools::None, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
-            blank_fallback: false, banned: Arc::default(), banned_text: BannedText::default(), before_request: false, after_request: false, body_intercepters: false,
+            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false,
             rules: RequestRules::None, images: None }
     }
 

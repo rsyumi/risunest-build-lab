@@ -4,22 +4,26 @@ use super::*;
 
 #[cfg(test)]
 pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
-    cancel_on_screen(app, ticket, reason, None).await
+    cancel_with_policy(app, ticket, reason, false, None).await
 }
 
-pub(in crate::native_generation) async fn cancel_on_screen<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason,
+/// What leaves a send as it is instead of cancelling it.
+#[derive(Clone, Copy)]
+enum Unless { Replied, Dispatched }
+
+pub(in crate::native_generation) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool,
     on_screen: Option<bool>) -> StoreResult<RouteStatus> {
-    cancel_unless_sent(app, ticket, reason, false, on_screen).await
+    cancel_unless(app, ticket, reason, before_reply.then_some(Unless::Replied), on_screen).await
 }
 
 /// Cancels a send whose request has not left. The status says `issued` for one that has, which goes on.
 pub(in crate::native_generation) async fn cancel_unsent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
-    cancel_unless_sent(app, ticket, reason, true, None).await
+    cancel_unless(app, ticket, reason, Some(Unless::Dispatched), None).await
 }
 
-async fn cancel_unless_sent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unsent: bool, on_screen: Option<bool>)
+async fn cancel_unless<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, unless: Option<Unless>, on_screen: Option<bool>)
     -> StoreResult<RouteStatus> {
-    if let Some(on_screen) = on_screen.filter(|_| reason == CancelReason::User && !unsent) {
+    if let Some(on_screen) = on_screen.filter(|_| reason == CancelReason::User && unless.is_none()) {
         let requested = ticket.clone();
         let live = blocking(&app, move |store| Ok(owner::stream_output(&owner::scope(store)?, &requested))).await?;
         if let Some(live) = live { live.stop(on_screen, owner::STREAM_STOP_LIMIT).await; }
@@ -29,8 +33,11 @@ async fn cancel_unless_sent<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reaso
     let observation = crate::ollama_ui_verification::controller::capture(&app, &ticket);
     let renderer = app.clone();
     let signalled = blocking(&app, move |store| {
-        let mut request = || if unsent { service::cancel_before_dispatch(store, &requested, reason) }
-            else { service::cancel_generation_for(store, &requested, reason).map(Some) };
+        let mut request = || match unless {
+            Some(Unless::Replied) if reason == CancelReason::User => service::cancel_before_reply(store, &requested),
+            Some(Unless::Dispatched) => service::cancel_before_dispatch(store, &requested, reason),
+            _ => service::cancel_generation_for(store, &requested, reason).map(Some),
+        };
         #[cfg(all(test, target_os = "windows"))]
         let status = crate::ollama_ui_verification::adapters::cancel_scope(observation, &mut request)?;
         #[cfg(not(all(test, target_os = "windows")))]
@@ -189,8 +196,13 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
         }).await;
         match result {
             // A send that settled during the listing may have committed only effects, including a tool call.
-            Ok(status) if status.phase == Phase::Running || status.pending_commit || status.reroll_pending
+            Ok(mut status) if status.phase == Phase::Running || status.pending_commit || status.reroll_pending
                 || (running && status.committed_revision.is_some()) => {
+                if status.phase == Phase::Running && !status.streaming && status.cancel_decision.is_none() && status.output == RouteOutput::None {
+                    if let Some(operation) = registry().find(&scope, &status.ticket) {
+                        status.ban_characterset = operation.active_bans.clone().unwrap_or_default();
+                    }
+                }
                 statuses.push(status);
             }
             Ok(_) => {}

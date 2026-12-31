@@ -1086,7 +1086,7 @@ async fn a_stop_keeps_what_its_chat_shows_and_all_the_text_of_a_chat_that_was_le
             tokio::spawn(async move { port.exchange(consumer, true, None, None, Duration::from_secs(1)).await.unwrap() })
         });
         let pressed = std::time::Instant::now();
-        let stop = tokio::spawn(commands::cancel_on_screen(app.handle().clone(), ticket.clone(), CancelReason::User, Some(shown)));
+        let stop = tokio::spawn(commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(shown)));
         if !matches!(at, "last" | "ended" | "repeated") { server.stream_closed().await; }
         if (handler, at, shown) == ("late", "unread", false) { assert!(!stop.is_finished(), "the provider is left before the listener ends"); }
         stop.await.unwrap().unwrap();
@@ -1162,7 +1162,7 @@ async fn nothing_starts_between_the_last_pass_and_the_cancel_of_the_stop_that_wa
             assert!(matches!(port.exchange(uuid::Uuid::new_v4(), true, None, None, Duration::ZERO).await.unwrap(), HostExchange::Idle), "{case}");
         }
         if cancelled {
-            commands::cancel_on_screen(app.handle().clone(), ticket.clone(), CancelReason::User, Some(false)).await.unwrap();
+            commands::cancel_with_policy(app.handle().clone(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
         }
         let execution = finish(owner).await;
         let ended = cancelled || next == "early";
