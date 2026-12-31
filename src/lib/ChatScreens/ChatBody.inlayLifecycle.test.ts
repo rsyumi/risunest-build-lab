@@ -910,55 +910,6 @@ describe('ChatBody deferred inlay lifecycle', () => {
         expect(schedulingMocks.yieldToMainThread).not.toHaveBeenCalled()
     })
 
-    test.each([true, false])('does not translate a row again when rendering the translation fails (original parses: %s)', async (parses) => {
-        chatState.db = { autoTranslate: true, translatorType: 'llm', translateBeforeHTMLFormatting: true }
-        const original = '<em>source</em> &amp;'
-        const { translateHTML } = await import('src/ts/translator/translator')
-        vi.mocked(translateHTML).mockResolvedValue('translated row')
-        parserMocks.ParseMarkdown.mockImplementation(async (message: string) => {
-            if (!parses || message !== original) throw new Error('cannot render')
-            return message
-        })
-        mounted = mount(ChatBodyInlayHarness, {
-            target, props: { initialTranslated: true, initialMessage: original },
-        })
-        await vi.waitFor(() => expect(target.textContent).toContain(parses ? 'source &' : original))
-        expect(target.querySelector('em')?.textContent).toBe(parses ? 'source' : undefined)
-        expect(translateHTML).toHaveBeenCalledOnce()
-    })
-
-    test('allows another explicit translation after a rejection without replaying when the view is turned off', async () => {
-        chatState.db = { autoTranslate: true, translatorType: 'llm', translateBeforeHTMLFormatting: true }
-        const { translateHTML } = await import('src/ts/translator/translator')
-        const lost = new Error('translation reply lost')
-        const retry = deferred<string>()
-        vi.mocked(translateHTML).mockReset()
-            .mockResolvedValueOnce('cached')
-            .mockRejectedValueOnce(lost)
-            .mockReturnValueOnce(retry.promise)
-            .mockRejectedValueOnce(lost)
-            .mockResolvedValue('unexpected replay')
-        parserMocks.ParseMarkdown.mockImplementation(async (value: string) => value)
-        mounted = mount(ChatBodyInlayHarness, { target, props: { initialTranslated: true } })
-        const row = mounted as { requestRetranslation(): void, setTranslated(value: boolean): void }
-        await vi.waitFor(() => expect(target.textContent).toContain('cached'))
-        row.requestRetranslation()
-        await vi.waitFor(() => expect(target.textContent).toContain('first'))
-        row.requestRetranslation()
-        await vi.waitFor(() => expect(translateHTML).toHaveBeenCalledTimes(3))
-        row.requestRetranslation()
-        await domSettled()
-        retry.resolve('regenerated')
-        await vi.waitFor(() => expect(target.textContent).toContain('regenerated'))
-        row.requestRetranslation()
-        await vi.waitFor(() => expect(target.textContent).toContain('first'))
-        row.setTranslated(false)
-        await domSettled()
-        expect(await waitForDisplayRendersIdle({ timeoutMs: 1_000 })).toBe(true)
-        expect(target.textContent).toContain('first')
-        expect(vi.mocked(translateHTML).mock.calls.map(call => call[4])).toEqual([false, true, true, true])
-    })
-
     test('ignores a pending translation after translator configuration changes', async () => {
         chatState.db = { autoTranslate: true, translatorType: 'mock', translateBeforeHTMLFormatting: false }
         const { translateHTML } = await import('src/ts/translator/translator')
@@ -1559,32 +1510,6 @@ describe('ChatBody deferred inlay lifecycle', () => {
                 }),
             }),
         ])
-    })
-
-    test('refreshes a native row until its script and style variable reads arrive', async () => {
-        const row = registerDisplayRow(() => 6)
-        const projection = boundedLiveProjection()
-        Object.assign(projection.context.parserContext, { displayHistory: {} })
-        const first = deferred<string>()
-        parserMocks.ParseMarkdown.mockImplementationOnce(async (_message: string, ...args: unknown[]) => {
-            const result = await first.promise
-            ;(args[4] as ParseMarkdownRenderContext).variableReads?.note('hp')
-            return result
-        })
-        try {
-            mounted = mount(ChatBodyInlayHarness, {
-                target,
-                props: { idx: 6, displayRow: row, parserProjection: projection as any },
-            })
-            await vi.waitFor(() => expect(parserMocks.ParseMarkdown).toHaveBeenCalled())
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
-            first.resolve('<p>shown</p>')
-            await vi.waitFor(() => expect(target.textContent).toContain('shown'))
-            expect(displayRowsToRefresh({ keys: ['hp'] })).toEqual([6])
-            expect(displayRowsToRefresh({ keys: ['mood'] })).toEqual([])
-        } finally {
-            row.dispose()
-        }
     })
 
     test('translates a bounded live projection as a row of the live chat', async () => {

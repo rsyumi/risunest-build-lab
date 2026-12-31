@@ -1,12 +1,11 @@
 <script lang="ts">
     import { onDestroy, onMount, settled as domSettled, untrack } from 'svelte'
-    import type { MessageGenerationInfo, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte'
+    import type { StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte'
     import { chatMountProbe } from './chatMountProbe.testSupport'
     import ChatWindowLayer from './ChatWindowLayer.svelte'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { ChatEditorDraft } from 'src/ts/chatEditorDrafts'
-    import { registerDisplayRefreshTarget } from 'src/ts/process/displayRenderActivity'
 
     let {
         message,
@@ -18,7 +17,6 @@
         isStreaming = false,
         currentPage = 1,
         totalPages = 1,
-        messageGenerationInfo,
         parserProjection,
         parserAbortSignal,
         onDisplaySettled,
@@ -34,7 +32,6 @@
         isStreaming?: boolean
         currentPage?: number
         totalPages?: number
-        messageGenerationInfo?: MessageGenerationInfo | null
         parserProjection?: BoundedLiveChatParserProjection
         parserAbortSignal?: AbortSignal
         onDisplaySettled?: () => void
@@ -158,7 +155,6 @@
         })
     })
 
-    onDestroy(registerDisplayRefreshTarget(() => idx, () => {}))
     onDestroy(() => {
         chatMountProbe.pendingDisplays.delete(instanceId)
         chatMountProbe.closeEditors.delete(instanceId)
@@ -177,8 +173,6 @@
     data-candidate-total={totalPages}
     data-refresh-count={refreshCount}
     data-restored-draft={restored?.draft}
-    data-model={messageGenerationInfo?.model}
-    data-projected={parserProjection && `${parserProjection.chatID} of ${parserProjection.totalMessages}: ${parserProjection.messages[parserProjection.projectedChatID]?.data}`}
 ></div>
 {#if windowDialog}
     <ChatWindowLayer><span data-window-dialog={instanceId}></span></ChatWindowLayer>

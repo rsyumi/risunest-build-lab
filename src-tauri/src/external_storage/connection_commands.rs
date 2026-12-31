@@ -2372,7 +2372,7 @@ pub(crate) async fn external_storage_remove_connection(
             .state::<super::job_store::JobCommandState>()
             .hold_connection_removal(&connection_id)?;
         let root = connection_root(&app)?;
-        let _permit = runtime::claim_whole_library(&app, &Cancellation::default()).await?;
+        let _permit = runtime::claim_whole_library(&app, &super::contract::Cancellation::default()).await?;
         let mut pds = runtime::native_store(&app)?;
         pds.external_prepare_connection_removal(&connection_id)
             .map_err(runtime::local_error)?;

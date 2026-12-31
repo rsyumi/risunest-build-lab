@@ -208,6 +208,5 @@ export function requestScriptChatData(
 ) {
     return invocation
         ? requestChatData(arg, model, undefined, invocation.requestBoundary(), collect)
-        // Without an output script the reply goes to the script alone, so the native engine can answer it.
-        : requestChatData({ ...arg, nativeAux: collect ? 'stream' : true, toolUse: 'script' }, model)
+        : requestChatData(arg, model)
 }

@@ -12,7 +12,7 @@
     } from 'src/ts/storage/sync/external/applicationRecovery'
 
     const unknown = $derived($externalApplicationRecovery?.confirmationPending === true)
-    const recovery = $derived($externalApplicationRecovery?.jobId ?? $persistentWorkingSetRefreshRevision)
+    const open = $derived($externalApplicationRecovery !== null || $persistentWorkingSetRefreshRevision !== null)
     const title = $derived(unknown
         ? language.risuNest.persistentData.confirmApplicationTitle
         : language.risuNest.persistentData.refreshTitle)
@@ -21,13 +21,12 @@
     let refreshFailed = $state(false)
 
     $effect(() => {
-        if (recovery !== null) panel?.focus()
-        refreshFailed = false
+        if (open) panel?.focus()
+        else refreshFailed = false
     })
 
     async function refresh(): Promise<void> {
-        if (refreshing || recovery === null) return
-        const owner = recovery
+        if (refreshing) return
         refreshing = true
         refreshFailed = false
         try {
@@ -35,18 +34,18 @@
                 await retryExternalApplication()
             } else {
                 const outcome = await retryCommittedWorkingSetRefresh()
-                refreshFailed = owner === recovery && outcome?.projection === 'refresh-required'
+                refreshFailed = outcome?.projection === 'refresh-required'
             }
         } catch {
             // An operation that settled as not applied closes the dialog before its error arrives.
-            refreshFailed = owner === recovery
+            refreshFailed = open
         } finally {
             refreshing = false
         }
     }
 </script>
 
-{#if recovery !== null}
+{#if open}
     <div class="fixed inset-0 z-work-dialog-recovery flex items-center justify-center bg-black/60 p-4">
         <div
             bind:this={panel}
