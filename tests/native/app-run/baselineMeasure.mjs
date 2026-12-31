@@ -310,13 +310,13 @@ class Run {
         this.sent += 2
         const clock = at => round(at - (app.skew ?? 0) - seen.pressed), first = clock(request.sentAt[0]), last = clock(request.sentAt.at(-1))
         // The answer can still be on its way to the store when the composer is free.
-        const total = this.scene.count + this.sent, answer = parts.join('').trim(), from = Date.now()
+        const total = this.scene.count + this.sent, answer = parts.join('').trim(), ending = parts.at(-1).trim(), from = Date.now()
         const [asked, answered] = await until(async () => {
             const { totalMessages, messages } = await this.rows(total - 2, 2)
-            return totalMessages === total && messages.length === 2 && messages[1].data.trim().length >= answer.length && messages
+            return totalMessages === total && messages.length === 2 && messages[1].data.trim().endsWith(ending) && messages
         }, 'the stored answer', 20_000).catch(() => [])
         if (asked?.role !== 'user' || asked.data !== question) wrong.push('stored question')
-        if (answered?.role !== 'char' || answered.data.trim() !== answer) wrong.push('stored answer')
+        if (answered?.role !== 'char' || (this.scene.words ? !answered.data.startsWith(label) : answered.data.trim() !== answer)) wrong.push('stored answer')
         const count = s.provider.requests.length - before
         if (count !== 1) wrong.push(`${count} requests`)
         const calls = this.options.trace && (await app.evaluate('__calls')).map(([command, at, ...others]) => [command, at - seen.pressed, ...others])
@@ -328,7 +328,7 @@ class Run {
             own: seen.own, request: clock(request.at), text: round(seen.states[0] - first), free: round(seen.free - last), final: round(seen.states.at(-1) - last),
             states: during.length, provider: round(last - first), storedAfter: Date.now() - from,
             blocked: { request: blockedIn(seen.gaps, 0, clock(request.at)), answer: blockedIn(seen.gaps, first, last), after: blockedIn(seen.gaps, last), all: blockedIn(seen.gaps) },
-            asked: { messages: request.body.messages.length, bytes: messages.length, hash: hash(messages), ...(this.scene.marks ? { marks: new Set(messages.match(this.scene.marks)).size } : {}) }, shown: hash(seen.shown), ...(calls ? { calls, gaps: seen.gaps } : {}), ...(wrong.length ? { wrong } : {}),
+            asked: { messages: request.body.messages.length, bytes: messages.length, hash: hash(messages), ...(this.scene.marks ? { marks: new Set(messages.match(this.scene.marks)).size } : {}) }, shown: hash(seen.shown), stored: asked && hash(JSON.stringify([asked.data, answered.data])), ...(calls ? { calls, gaps: seen.gaps } : {}), ...(wrong.length ? { wrong } : {}),
         }
     }
     sent = 0

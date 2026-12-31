@@ -6,7 +6,7 @@ import { rules, text } from './regexScenes.mjs'
 
 /**
  * The synthetic chats, questions and answers of `baselineMeasure.mjs`. A chat says what its library needs (`more`, `root`, `preset`), which card is pressed and how many messages (`count`)
- * its chat holds. Three patterns tell what the screen shows once it is ready: `final` for the last message, `each` for every message in sight and `raw` for what none may still hold.
+ * its chat holds. `words` makes the text of its answers, which may hold macros that are stored evaluated. Three patterns tell what the screen shows once it is ready: `final` for the last message, `each` for every message in sight and `raw` for what none may still hold.
  */
 const start = Date.UTC(2026, 0, 1)
 const sentences = [
@@ -144,7 +144,7 @@ export const chats = {
         tail: status },
     long: { character: 'long', chat: 'long-a', count: 2000, final: 'A1999z', preset },
     scripted: { character: 'scripted', chat: 'scripted-long', count: 2000, final: 'D1999z[^]*mood is calm 2000 of 2000 bright', each: 'lua \\d+$', raw: '\\[\\[mood:|\\{\\{', preset, tail: [' [[mood:glad]]', 'mood is glad\\s*lua \\d+'] },
-    rules: { character: 'rules', chat: 'rules-chat', count: 200, final: '«300199»', each: '«\\d+»', more: () => [rulesCard()], preset, tail: ['[[end:9999]]', '«9999»'],
+    rules: { character: 'rules', chat: 'rules-chat', count: 200, final: '«300199»', each: '«\\d+»', more: () => [rulesCard()], preset, tail: ['[[end:9999]]', '«9999»'], asked: ' [[end:1]]',
         words: (size, label) => text(size, 400_000 + label.length).replace(/\[\[end:\d+\]\]$/, '') },
     lore: { character: 'lore', chat: 'lore-chat', count: 500, final: 'D0499z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\||\\[mood\\]', more: () => [loreCard()], preset, tail: status, marks: /LORE\d{3}X/g },
     huge: hugeScene('huge'),
@@ -160,8 +160,8 @@ function answer(scene, label, size, count, delayMs) {
     return { label, parts: [...Array.from({ length: Math.ceil(whole.length / step) }, (_, index) => whole.slice(index * step, (index + 1) * step)), tail], shown, delayMs }
 }
 /** The question and the short answer of one send, about 300 characters in 8 parts. */
-export const exchange = (scene, index) => ({ token: `ASK${index}X`, question: `ASK${index}X What did they find behind the customs house?`, ...answer(scene, `REPLY${index}X`, 300, 8, 50) })
+export const exchange = (scene, index) => ({ token: `ASK${index}X`, question: `ASK${index}X What did they find behind the customs house?${scene.asked ?? ''}`, ...answer(scene, `REPLY${index}X`, 300, 8, 50) })
 /** A question whose answer ends with a button of the card of `usual`. */
 export const button = scene => ({ ...exchange(scene, 99), ...answer({ tail: ['\n\n[ring]', 'Ring\\s*rung'] }, 'REPLY99X', 300, 8, 50) })
 /** The question and the streamed answer, about 3,000 characters in 150 parts over 6 seconds. */
-export const streamed = scene => ({ token: 'ASKLONGX', question: 'ASKLONGX Tell me the whole story of the pier.', ...answer(scene, 'REPLYLONGX', 3_000, 150, 40) })
+export const streamed = scene => ({ token: 'ASKLONGX', question: `ASKLONGX Tell me the whole story of the pier.${scene.asked ?? ''}`, ...answer(scene, 'REPLYLONGX', 3_000, 150, 40) })

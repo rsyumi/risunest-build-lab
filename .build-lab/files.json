@@ -35845,22 +35845,16 @@
       "sha256": "4b9ffa7202e86bcdcdb58c064dd46c32f6ee53bac02dbf742bf6bf6184d16985"
     },
     {
-      "path": "tests/native/app-run/baselineAndroid.mjs",
-      "mode": "100644",
-      "bytes": 7215,
-      "sha256": "9d555ad54e7937adee763ee9b6053b6c15ba0307bf5be38eed7a5cffea34a090"
-    },
-    {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
-      "bytes": 34218,
-      "sha256": "a981aca8a610e5a368eb7d1a0806dc62ebb8e202e614b40f42913ab2fc0f0399"
+      "bytes": 34365,
+      "sha256": "0f32406fb12cc119329d211b2a17a9d8eb1f8cfd95b6f50f470e9e23b106fd77"
     },
     {
       "path": "tests/native/app-run/baselineScenes.mjs",
       "mode": "100644",
-      "bytes": 13128,
-      "sha256": "f244a46fbf978029a84a5397a5d2f6f58257cbde8d7061ac5bab2a9e43c286b0"
+      "bytes": 13277,
+      "sha256": "32e3a5a7184f4eaeda3c23414a03f8af714bf8be4480ec1c561844c85824a535"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
