@@ -1,3 +1,4 @@
+import { withCommitTakeover, type CommitTakeover, type TakeoverAsk } from './commitTakeover'
 import { ConversationJournalConflictError } from './conversationJournalRebase'
 import type { DataRevision } from './persistentDataStore'
 import { NativeGenerationAdoptionError, type NativeScriptCommit, type PersistentDataRuntime } from './persistentDataRuntime'
@@ -10,7 +11,7 @@ export type NativeScriptTarget = Pick<NativeScriptCommit, 'characterId' | 'conve
  * What a native script command is called with: the revision and storage authority epoch the save
  * before it reached, and the library identity and sync binding read then.
  */
-export type NativeScriptCall = Omit<NativeScriptCommit, 'revision' | 'affectedUnitKeys' | 'appended'>
+export type NativeScriptCall = Omit<NativeScriptCommit, 'revision' | 'affectedUnitKeys' | 'appended' | 'takeover'>
 
 /** A native script command's `committed` reply: the revision it committed and every unit it changed. */
 export interface NativeScriptCommitted {
@@ -58,14 +59,24 @@ const placedBySaving = (runtime: PersistentDataRuntime, commit: NativeScriptComm
 
 /**
  * Runs a native script command in `target` while this WebView's writes are paused, after saving what
- * is pending, and adopts a `committed` reply before writes resume. The command is called once; a
- * replay of a lost reply belongs inside it. Rejects only when the command did not run or rejected;
+ * is pending, and adopts a `committed` reply before writes resume. The command is called once; it
+ * invokes native through `ask`, also to replay a lost reply. Rejects only when the command did not run or rejected;
  * once it answered, its reply comes back with how a commit was adopted.
  */
 export async function runNativeScriptCommand<Reply extends NativeScriptReply>(
     runtime: PersistentDataRuntime,
     target: NativeScriptTarget,
+    command: (call: NativeScriptCall, ask: TakeoverAsk) => Promise<Reply>,
+): Promise<NativeScriptCommandResult<Reply>> {
+    return withCommitTakeover(runtime.store, () => runtime.captureTakeoverReads(target), (ask, takeover) =>
+        runAndAdopt(runtime, target, call => command(call, ask), takeover))
+}
+
+async function runAndAdopt<Reply extends NativeScriptReply>(
+    runtime: PersistentDataRuntime,
+    target: NativeScriptTarget,
     command: (call: NativeScriptCall) => Promise<Reply>,
+    takeover: () => CommitTakeover | undefined,
 ): Promise<NativeScriptCommandResult<Reply>> {
     const answered: { value?: { readonly reply: Reply; readonly commit: NativeScriptCommit | null } } = {}
     let attempt: AdoptionAttempt | null
@@ -81,7 +92,7 @@ export async function runNativeScriptCommand<Reply extends NativeScriptReply>(
                 libraryIdentity, bindingAuthority: binding.targetAuthority, authorityEpoch,
             }
             const reply = await command(call)
-            const commit = isCommitted(reply) ? { ...call, revision: reply.revision, affectedUnitKeys: [...reply.affectedUnitKeys], appended: reply.appended } : null
+            const commit = isCommitted(reply) ? { ...call, revision: reply.revision, affectedUnitKeys: [...reply.affectedUnitKeys], appended: reply.appended, takeover: takeover() } : null
             answered.value = { reply, commit }
             return commit && attemptAdoption(runtime, token, commit, false)
         })

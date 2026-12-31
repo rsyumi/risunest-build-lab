@@ -937,6 +937,33 @@ pub(super) fn read_character(
     })
 }
 
+/// The named fields of a character. One it lacks is not a key.
+pub(super) fn read_character_fields(
+    connection: &Connection,
+    id: &str,
+    fields: &[String],
+    target: &ReadTarget,
+) -> StoreResult<Option<Versioned<Value>>> {
+    read_character_with(connection, id, target, || {
+        let names: Vec<_> = fields.iter().map(String::as_str).collect();
+        let values = record_fields::read_fields(connection, &target.generation, character_owner(id), &names)?;
+        let mut found = Map::new();
+        for (name, value) in names.into_iter().zip(values) {
+            let bytes = match value {
+                record_fields::FieldValue::Absent => continue,
+                record_fields::FieldValue::Json(bytes) => bytes,
+                record_fields::FieldValue::Map { .. } => {
+                    let mut bytes = Vec::new();
+                    record_fields::stream_field(connection, &target.generation, character_owner(id), name, &mut bytes)?;
+                    bytes
+                }
+            };
+            found.insert(name.to_owned(), serde_json::from_slice(&bytes)?);
+        }
+        Ok(Value::Object(found))
+    })
+}
+
 pub(super) fn read_character_with(
     connection: &Connection,
     id: &str,

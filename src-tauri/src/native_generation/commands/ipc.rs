@@ -133,11 +133,6 @@ pub(crate) async fn native_generation_finish_reroll(webview: tauri::Webview, req
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_capture_witness(app: AppHandle, ticket: Ticket, original: Lease, indices: Vec<usize>) -> Result<Witness, StoreError> {
-    logged("native_generation_capture_witness", Box::pin(capture_witness(app, ticket, original, indices)).await)
-}
-
-#[tauri::command]
-pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, normalization: Option<NormalizationInput>) -> Result<Proof, StoreError> {
-    logged("native_generation_proof", Box::pin(proof(app, ticket, normalization)).await)
+pub(crate) async fn native_generation_proof(app: AppHandle, ticket: Ticket, takeover: Option<TakeoverRequest>) -> Result<WithTakeover<Proof>, StoreError> {
+    logged("native_generation_proof", Box::pin(proof_for_takeover(app, ticket, takeover)).await)
 }
