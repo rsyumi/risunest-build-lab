@@ -435,6 +435,18 @@ fn a_row_does_not_read_the_messages_its_scripts_do_not_name() {
     });
 }
 
+#[test]
+fn a_row_reads_a_long_conversation_as_often_as_its_scripts_name_it() {
+    on_stack(|| {
+        let mut messages = listener_cases()["base"]["messages"].clone();
+        messages[0]["extra"] = json!(vec![0; 100_000]);
+        let rules = vec![rule("$", "|{{arraylength::{{history}}}}"); 12];
+        let case = json!({"index":1, "text":"Hi.", "messages":messages, "character":{"customscript":rules}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], shown.get("skipped")), (&json!(format!("Hi.{}", "|6".repeat(12))), None));
+    });
+}
+
 /// One message anywhere in the conversation is read alone, also in a conversation that does not fit in the memory.
 #[test]
 fn a_row_reads_an_old_message_its_scripts_name() {

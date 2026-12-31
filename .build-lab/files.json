@@ -18105,8 +18105,8 @@
     {
       "path": "src-tauri/src/render_display_listeners_tests.rs",
       "mode": "100644",
-      "bytes": 63000,
-      "sha256": "8d837bb9a83e03f14d05e156e8edcdcd82f8b2e03aa8be0211e6b064d01f9cc8"
+      "bytes": 63610,
+      "sha256": "c20d2511f9d0545208058e6f3b060f882bfee4f5944d277b7b6ee70c4e54a4e5"
     },
     {
       "path": "src-tauri/src/render_display_records.rs",
@@ -18567,8 +18567,8 @@
     {
       "path": "src-tauri/src/text_service/tests.rs",
       "mode": "100644",
-      "bytes": 44331,
-      "sha256": "e3e34f1cdf69955c43f3a12cf62571f5df7f79e074f4d9029fbf1f0a04f17107"
+      "bytes": 44780,
+      "sha256": "24e830a31740bcba8a1ff2d9fdb4e0c249d800bbb60d0a40216e6096b81281ee"
     },
     {
       "path": "src-tauri/src/trust_boundary.rs",

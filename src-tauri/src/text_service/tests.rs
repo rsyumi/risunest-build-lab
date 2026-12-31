@@ -251,6 +251,17 @@ fn an_evaluation_loads_the_messages_it_names() {
     });
 }
 
+#[test]
+fn texts_read_a_long_conversation_as_often_as_they_name_it() {
+    on_stack(|| {
+        let mut data = database();
+        data["characters"][0]["chats"][0]["message"][0]["extra"] = json!(vec![0; 100_000]);
+        let (_directory, _, store) = opened(&data);
+        let all = json!(vec![json!({"text": "{{arraylength::{{history}}}}"}); 12]);
+        assert_eq!(strings(run(&store, &request(target(), all), vec![])), ["4"; 12]);
+    });
+}
+
 /// The lists of a library as the store has them, or as the page sends them with its unsaved changes. A text that lists
 /// no asset costs the same however long they are.
 #[test]
