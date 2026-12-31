@@ -144,7 +144,7 @@ pub(crate) struct Status {
 }
 
 #[tauri::command]
-pub(crate) fn app_cleanup_status(app: AppHandle) -> Result<Status> {
+pub(crate) fn app_cleanup_status(app: AppHandle) -> Result<Status> { let _command = risunest_ir::wait_span!("cmd:app_cleanup_status");
     logged("app_cleanup_status", (|| {
         let state = app.try_state::<CleanupState>().ok_or("cleanup-state-unavailable")?;
         let (profile, named_profiles) = state.profile_status();
@@ -179,7 +179,7 @@ fn navigate(app: &AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-pub(crate) async fn app_cleanup_request(app: AppHandle, mode: Mode) -> Result<()> {
+pub(crate) async fn app_cleanup_request(app: AppHandle, mode: Mode) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:app_cleanup_request");
     logged("app_cleanup_request", async move {
         // Only the command line removes a single profile.
         if mode == Mode::RemoveProfile { return Err("cleanup-mode-unavailable".into()); }
@@ -215,7 +215,7 @@ struct Running<'a>(&'a AtomicBool);
 impl Drop for Running<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
 #[tauri::command]
-pub(crate) async fn app_cleanup_resume(app: AppHandle) -> Result<()> {
+pub(crate) async fn app_cleanup_resume(app: AppHandle) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:app_cleanup_resume");
     logged("app_cleanup_resume", async move {
         let state = app.state::<CleanupState>();
         state.available()?;
@@ -255,7 +255,7 @@ async fn cancel_with(paths: &Paths, restore: impl std::future::Future<Output = R
 }
 
 #[tauri::command]
-pub(crate) async fn app_cleanup_cancel(app: AppHandle) -> Result<()> {
+pub(crate) async fn app_cleanup_cancel(app: AppHandle) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:app_cleanup_cancel");
     logged("app_cleanup_cancel", async move {
         let state = app.state::<CleanupState>();
         state.available()?;

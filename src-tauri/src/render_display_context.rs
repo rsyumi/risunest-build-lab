@@ -54,7 +54,7 @@ pub(crate) enum DisplayRow {
 }
 
 impl DisplayRow {
-    pub(crate) fn row(&self) -> DisplayScriptRow<'_> {
+    pub(crate) fn row(&self) -> DisplayScriptRow<'_> { let _span = risunest_ir::span!("display.row");
         match self {
             Self::Stored(index) => DisplayScriptRow::Stored(*index),
             Self::Greeting => DisplayScriptRow::Greeting,
@@ -131,7 +131,7 @@ pub(crate) struct StyleTarget {
 
 impl StyleTarget {
     pub(crate) fn read(&self, store: &mut PersistentStore, prepared: Option<Vec<usize>>, searches: Vec<String>, budget: &Budget)
-        -> Result<(Vec<Value>, DisplayPrepared), DisplayReadError> {
+        -> Result<(Vec<Value>, DisplayPrepared), DisplayReadError> { let _span = risunest_ir::span!("display.context-read");
         budget.check()?;
         let target = DisplayTarget { character_id: &self.character_id, conversation_id: &self.conversation_id, preset_id: None };
         let indices = prepared.map(|indices| prepared_indices(indices, self.index, self.total, budget)).transpose()?;
@@ -226,7 +226,7 @@ impl DisplayContext {
 
     /// Opens the conversation at the page's revision, to read each message when a script asks for it.
     pub(crate) fn open(&self, unsaved: &UnsavedHistory, store: &StoreAccess, conversations: &Conversations, budget: &Budget)
-        -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
+        -> Result<(DisplayRecords, DisplayRow), DisplayReadError> { let _span = risunest_ir::span!("display.open");
         budget.check()?;
         if self.prepared.is_some() || !self.searches.is_empty() { return Err(DisplayReadError::Missing("display-history")); }
         let revision = self.revision.ok_or(DisplayReadError::Missing("revision"))?;

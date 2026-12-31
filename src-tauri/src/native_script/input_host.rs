@@ -172,7 +172,7 @@ pub(crate) async fn exchange(operations: &Mutex<Operations>, operation: &str, co
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn native_script_input_host_exchange(webview: tauri::Webview, operation: String, consumer: String, serve: bool,
-    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, end: Option<HostEnd>) -> StoreResult<HostExchange> {
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, end: Option<HostEnd>) -> StoreResult<HostExchange> { let _command = risunest_ir::wait_span!("cmd:native_script_input_host_exchange");
     let exchanged = if webview.label() != "main" {
         Err(error("input-host-access-denied"))
     } else {

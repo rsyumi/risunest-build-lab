@@ -204,7 +204,7 @@ pub(crate) fn native_official_asset_restore_enqueue(
     state: State<'_, NativeFileJobState>,
     job_id: String,
     keys: Vec<String>,
-) -> Result<bool, NativeJobError> {
+) -> Result<bool, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_official_asset_restore_enqueue");
     logged("native_official_asset_restore_enqueue", shared(&state, &job_id).and_then(|shared| shared.enqueue(keys)))
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn native_official_asset_restore_settled(
     job_id: String,
     offset: usize,
     limit: usize,
-) -> Result<SettledPage, NativeJobError> {
+) -> Result<SettledPage, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_official_asset_restore_settled");
     logged("native_official_asset_restore_settled", shared(&state, &job_id).and_then(|shared| shared.page(offset, limit)))
 }
 

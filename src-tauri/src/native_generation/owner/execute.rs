@@ -29,7 +29,7 @@ fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) 
 }
 
 // Drives the one admitted dispatch. Normal is decided only after the exact output receipt was accepted.
-pub(crate) async fn execute_ready_ollama(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
+pub(crate) async fn execute_ready_ollama(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution { let _span = risunest_ir::wait_span!("execute.execute_ready_ollama");
     // The capability, prompt and sink live on the heap so a caller can await this without a large frame.
     let mut execution = Box::pin(drive(ready, access, limits)).await;
     // A diagnostic explains only a Failed outcome; a record that ended Stale or Cancelled carries none.
@@ -61,9 +61,11 @@ impl PreparedData {
 // Every access outcome returns the same owned data. A detached task/output destroys data before its lease.
 async fn retained_segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, receive: &Arc<ReceiveWait>, data: PreparedData,
     work: impl FnOnce(&mut PersistentStore, &PreparedData) -> StoreResult<T> + Send + 'static)
-    -> (Option<PreparedData>, StoreResult<T>) {
+    -> (Option<PreparedData>, StoreResult<T>) { let _span = risunest_ir::wait_span!("execute.retained_segment");
     let (access, receive) = (access.clone(), receive.clone());
+    let queued = std::time::Instant::now();
     let handle = tokio::task::spawn_blocking(move || {
+        drop(risunest_ir::spans::Wait::since("queue", queued));
         let result = receive.run(&*access, |store, _| work(store, &data));
         (data, result)
     });
@@ -310,7 +312,7 @@ impl CheckpointSink {
     async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<ir::Value>,
         context: &TransportContext, first: bool, retry_available: bool, request_triggers: bool,
         schema: Option<(&mut RequestSchema, &mut serde_json::Value)>)
-        -> Result<Vec<PromptMessage>, BeforeFailure> {
+        -> Result<Vec<PromptMessage>, BeforeFailure> { let _span = risunest_ir::wait_span!("execute.main_hook_attempt");
         let port = self.host_port.as_deref().map(HostPort::main_request);
         let response = self.response.clone().ok_or(BeforeFailure::Trigger(Refusal::Cancelled))?;
         let budget = &context.budget;
@@ -372,7 +374,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
     }
 }
 
-async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
+async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution { let _span = risunest_ir::wait_span!("exec.drive");
     let ReadyOllama { variables, owner, lifecycle, prepared, config, fallbacks, response, after_request, preparation_retention, host_port,
         body_intercepters, tools, .. } = ready;
     let mut data = PreparedData { variables, prepared, config, fallbacks, response, retention: preparation_retention };
@@ -439,6 +441,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     if body_intercepters { context.interceptors = host_port.clone(); }
     context.reply_id = Some(ready.status.message_id.into());
     let dispatched = Instant::now();
+    risunest_ir::spans::mark("dispatched");
     let (card_request, continued_message_id) = match claim {
         Ok((DispatchClaim::Issued { dispatch_id, status }, active)) => {
             execution.dispatch_id = Some(dispatch_id);
@@ -911,7 +914,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
 
 /// `getTools()` runs once before the model loop, even when only a later target offers tools.
 pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
-    graph: Option<tools::GraphMem>, context: &TransportContext) -> Result<(Tools, Vec<ir::provider::ToolSpec>), Failure> {
+    graph: Option<tools::GraphMem>, context: &TransportContext) -> Result<(Tools, Vec<ir::provider::ToolSpec>), Failure> { let _span = risunest_ir::wait_span!("execute.list_tools");
     let SendTools { registry, rng, .. } = send_tools;
     // Stop during discovery prevents starting another client, even after a shared handshake returns.
     let host = tools::ToolHost { port, cancel: context.cancel.clone() };

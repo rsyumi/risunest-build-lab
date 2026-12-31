@@ -39,14 +39,14 @@ pub(in crate::native_generation) async fn auxiliary_host_exchange(request_id: St
 
 #[tauri::command]
 pub(crate) async fn native_generation_aux_host_exchange(webview: tauri::Webview, request_id: String, consumer: String, serve: bool,
-    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> Result<HostExchange, StoreError> {
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> Result<HostExchange, StoreError> { let _command = risunest_ir::wait_span!("cmd:native_generation_aux_host_exchange");
     if webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
     logged("native_generation_aux_host_exchange", Box::pin(auxiliary_host_exchange(request_id, consumer, serve, holding, answer, wait_ms)).await)
 }
 
 #[tauri::command]
 pub(crate) async fn native_generation_aux_request(webview: tauri::Webview, request: aux_request::Request,
-    progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<aux_request::Response, StoreError> {
+    progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<aux_request::Response, StoreError> { let _command = risunest_ir::wait_span!("cmd:native_generation_aux_request");
     Box::pin(auxiliary_with_progress(webview, request, progress)).await
 }
 
@@ -62,11 +62,11 @@ async fn auxiliary_with_progress(webview: tauri::Webview, mut request: aux_reque
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_aux_cancel(request_id: String) {
+pub(crate) async fn native_generation_aux_cancel(request_id: String) { let _command = risunest_ir::wait_span!("cmd:native_generation_aux_cancel");
     aux_request::cancel(request_id);
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_aux_bans(request_id: String, ban_characterset: Vec<String>) -> Result<bool, StoreError> {
+pub(crate) async fn native_generation_aux_bans(request_id: String, ban_characterset: Vec<String>) -> Result<bool, StoreError> { let _command = risunest_ir::wait_span!("cmd:native_generation_aux_bans");
     aux_request::update_bans(&request_id, &ban_characterset)
 }

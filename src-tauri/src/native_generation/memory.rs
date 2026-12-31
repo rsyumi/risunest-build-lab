@@ -81,7 +81,7 @@ pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool
 }
 
 /// Whether the send needs no complete list of its messages: the other memory modes work on one.
-pub(super) fn pages(snapshot: &PreparationSnapshot, db: &Value) -> bool { !active(snapshot, db) || hypa_v3_active(snapshot, db) }
+pub(super) fn pages(snapshot: &PreparationSnapshot, db: &Value) -> bool { let _span = risunest_ir::span!("memory.pages"); !active(snapshot, db) || hypa_v3_active(snapshot, db) }
 
 pub(super) fn legacy_hypa_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && !truth(&db["hypaV3"])
@@ -654,7 +654,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
     tokens: T, processor: SharedText, runtime: (DependencyCut, SharedRng), paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>,
     budget: &Budget)
     -> Result<Stage, StageError>
-{
+{ let _span = risunest_ir::span!("memory.stage");
     if !active(snapshot, db) { return Ok(Box::new(NoMemory)); }
     let (cut, rng) = runtime;
     let keeper = |fields: &[&'static str]| Keeper::new(paid, &snapshot.history.conversation, fields);

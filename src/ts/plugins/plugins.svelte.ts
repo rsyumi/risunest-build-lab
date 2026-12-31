@@ -531,8 +531,7 @@ export type PluginV2ProviderResult = {
 
 export type EditFunction = (content: string) => string | null | undefined | Promise<string | null | undefined>
 type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>
-type RegisteredProvider = (arg: PluginV2ProviderArgument, signal?: AbortSignal, admit?: () => Promise<void>,
-    log?: import('../network/generationRequests').ProviderLogContext) =>
+type RegisteredProvider = (arg: PluginV2ProviderArgument, signal?: AbortSignal, admit?: () => Promise<void>) =>
     Promise<PluginV2ProviderResult>
 export const pluginV2 = {
     providers: new Map<string, RegisteredProvider>(),

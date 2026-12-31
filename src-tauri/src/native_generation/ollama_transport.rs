@@ -467,7 +467,7 @@ impl<'a> Delivery<'a> {
         self.publish_value(Value::Array(lines), limits, true, true, Some(role)).await
     }
 
-    async fn publish_value(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>) -> Result<(), Failure> {
+    async fn publish_value(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>) -> Result<(), Failure> { let _span = risunest_ir::wait_span!("http.publish_value");
         let snapshot = self.snapshot(value, limits, buffered, terminal, multiline_role)?;
         self.offer(snapshot, false).await
     }
@@ -545,7 +545,7 @@ pub(super) fn message_format(snapshot: &PreparationSnapshot, cloud: bool, budget
 }
 
 // The before-request hook already received unescaped content. Keep the same names for reply cleanup as the wire prompt.
-pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Option<Vec<PromptMessage>>, budget: &Budget) -> Result<(), Failure> {
+pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Option<Vec<PromptMessage>>, budget: &Budget) -> Result<(), Failure> { let _span = risunest_ir::span!("http.format_messages");
     let messages = match replaced {
         Some(messages) => messages,
         None => {
@@ -652,7 +652,7 @@ struct RequestBody {
 }
 
 fn request_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
-    limits: TransportLimits, budget: &Budget) -> Result<RequestBody, Failure> {
+    limits: TransportLimits, budget: &Budget) -> Result<RequestBody, Failure> { let _span = risunest_ir::span!("http.request_body");
     let authorization = cloud.and_then(CloudRequest::authorization);
     let delivery = serde_json::Value::Bool(config.streaming);
     let stream = match payload { RequestPayload::Preview(_, stream) => stream, _ => Some(&delivery) };
@@ -1131,7 +1131,7 @@ impl CloudFraming {
     }
 }
 
-async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> {
+async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: TransportLimits) -> Result<(), Failure> { let _span = risunest_ir::wait_span!("http.stream");
     let mut state = StreamState::new(delivery.budget)?;
     let mut framing = delivery.cloud.then(CloudFraming::default);
     let (mut shown, mut pending) = (state.prefix(), false);
@@ -1240,7 +1240,7 @@ fn without_proxy(url: &Url) -> bool {
 }
 
 async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation,
-    interceptors: Option<&TransportContext>) -> Result<OpenResponse, Failure> {
+    interceptors: Option<&TransportContext>) -> Result<OpenResponse, Failure> { let _span = risunest_ir::wait_span!("http.response_body");
     limits.validate()?;
     budget.check().map_err(|error| at(Stage::Request, error))?;
     let (url, _url_charge) = match cloud { Some(cloud) => cloud.endpoint(limits, budget)?, None => endpoint(config.host, limits, budget)? };
@@ -1291,7 +1291,7 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
                 } else { reqwest::redirect::Policy::limited(20).redirect(attempt) }
             }))
     };
-    let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
+    let client = { let _span = risunest_ir::span!("http.client-build"); builder.build() }.map_err(|_| Failure::Network { stage: Stage::Request })?;
     #[cfg(test)]
     crate::platform_tls::loopback::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
@@ -1309,10 +1309,12 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
             risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, source).await.map_err(failed)
         }
     };
+    let sending = risunest_ir::wait_span!("http.send");
     let response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err(Failure::Cancelled),
         response = send => response?,
     };
+    drop(sending);
     let mut metadata = response_metadata(&response, limits, budget)?;
     if cloud.is_some() {
         metadata.reason = text(response.status().canonical_reason().unwrap_or(""), budget, Stage::Headers)?;

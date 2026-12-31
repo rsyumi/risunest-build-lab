@@ -658,7 +658,7 @@ impl<P: TextProcessor> ScriptRunner for Runner<P> {
         true
     }
 
-    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> { let _span = risunest_ir::hot!("regex.run");
         if !matches!(self.phase, Phase::Idle) { return Err(invalid("script-runner-busy")); }
         self.report = RunReport::default();
         self.failed_effects.clear();

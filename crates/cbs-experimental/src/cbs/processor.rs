@@ -423,7 +423,7 @@ impl host::Scope for ScopeBridge<'_, '_> {
 
 impl<R: Rng + Send> Processor<R> {
     fn process_bound(&mut self, input: &Text, context: &TextContext, budget: &StageBudget, scope: Option<&mut dyn host::Scope>)
-        -> Result<TextOutput, StageError> {
+        -> Result<TextOutput, StageError> { let _span = risunest_ir::hot!("cbs.bound");
         budget.check()?;
         self.host.index = context.chat_index;
         self.host.flags = host::Flags {

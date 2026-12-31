@@ -390,7 +390,7 @@ impl PersistentStoreState {
 
     /// A renderer reset only releases its leases. Native segments wait for that reset
     /// without holding an operation permit; device maintenance still refuses them.
-    pub(crate) fn admit_native_job_operation(&self) -> StoreResult<RendererOperationGuard> {
+    pub(crate) fn admit_native_job_operation(&self) -> StoreResult<RendererOperationGuard> { let _span = risunest_ir::span!("store.admit");
         let mut state = self.renderer_gate.state.lock().map_err(|_| renderer_gate_error())?;
         while state.maintenance_active && !state.device_maintenance_active {
             #[cfg(test)]
@@ -490,7 +490,7 @@ impl PersistentStoreState {
     pub(crate) fn open_admitted_native_job_store(
         &self,
         operation: &RendererOperationGuard,
-    ) -> StoreResult<PersistentStore> {
+    ) -> StoreResult<PersistentStore> { let _span = risunest_ir::span!("store.open-admitted");
         with_store_mutex_admitted(self, operation, PersistentStore::open_native_job_store)
     }
 
@@ -502,7 +502,7 @@ impl PersistentStoreState {
     }
 
     #[track_caller]
-    pub(crate) fn with_status_job_store<T>(&self, operation: impl FnOnce(&PersistentStore) -> T) -> StoreResult<T> {
+    pub(crate) fn with_status_job_store<T>(&self, operation: impl FnOnce(&PersistentStore) -> T) -> StoreResult<T> { let _span = risunest_ir::span!("store.status");
         let permit = self.admit_renderer_operation()?;
         let mut cached = self.status_store.lock().map_err(|_| renderer_gate_error())?;
         with_store_mutex_admitted(self, &permit, |store| {
@@ -935,15 +935,17 @@ fn with_store_mutex_admitted<T>(
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
     operation: impl FnOnce(&PersistentStore) -> StoreResult<T>,
-) -> StoreResult<T> {
+) -> StoreResult<T> { let _span = risunest_ir::span!("store.main-mutex");
     if !operation_guard.belongs_to(state) {
         return Err(StoreError::Validation {
             message: "renderer operation permit belongs to another persistent store".to_owned(),
         });
     }
+    let waiting = risunest_ir::span!("store.mutex-wait");
     let store = lock_store(&state.store).map_err(|error| StoreError::Store {
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
+    drop(waiting);
     let store = store.as_ref().ok_or_else(|| StoreError::Validation {
         message: "persistent store has not been opened".to_owned(),
     })?;
@@ -1143,7 +1145,7 @@ pub(crate) fn pds_open<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, PersistentStoreState>,
     document: Option<String>,
-) -> Result<PersistentStoreOpenResult, StoreError> {
+) -> Result<PersistentStoreOpenResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_open");
     logged("pds_open", open_for_renderer(&app, &state, document.as_deref()))
 }
 
@@ -1245,7 +1247,7 @@ pub(crate) fn pds_store_compaction_at_start(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
     progress: tauri::ipc::Channel<super::compaction::CompactionProgress>,
-) -> Result<Option<super::compaction::StartCompaction>, StoreError> {
+) -> Result<Option<super::compaction::StartCompaction>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_store_compaction_at_start");
     logged("pds_store_compaction_at_start", (|| {
         let operation_guard = state.admit_renderer_operation()?;
         let app_data_dir = crate::app_paths::data_root(&app).map_err(|message| StoreError::Store { message })?;
@@ -1325,7 +1327,7 @@ pub(crate) fn pds_store_upgrade_at_start(
     state: State<'_, PersistentStoreState>,
     progress: tauri::ipc::Channel<super::upgrade_v2::UpgradeProgress>,
     device_recovery: Option<bool>,
-) -> Result<Option<StartUpgrade>, StoreError> {
+) -> Result<Option<StartUpgrade>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_store_upgrade_at_start");
     logged("pds_store_upgrade_at_start", (|| {
         let operation_guard = if device_recovery == Some(true) {
             let resumes = app.try_state::<crate::device_backup::DeviceBackupState>()
@@ -1448,7 +1450,7 @@ fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
 #[tauri::command(async)]
 pub(crate) fn pds_store_compaction_request(
     state: State<'_, PersistentStoreState>,
-) -> Result<StoreCompactionRequest, StoreError> {
+) -> Result<StoreCompactionRequest, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_store_compaction_request");
     logged(
         "pds_store_compaction_request",
         with_store(state, |store| Ok(match store.request_compaction(|path| fs2::available_space(path))? {
@@ -1469,7 +1471,7 @@ pub(crate) enum StoreCompactionRequest {
 #[tauri::command(async)]
 pub(crate) fn pds_store_compaction_offer(
     state: State<'_, PersistentStoreState>,
-) -> Result<Option<u64>, StoreError> {
+) -> Result<Option<u64>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_store_compaction_offer");
     logged("pds_store_compaction_offer", with_store(state, PersistentStore::compaction_offer))
 }
 
@@ -1519,7 +1521,7 @@ fn open_persistent_store(
 pub(crate) fn pds_asset_gc_maintenance(
     jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
-) -> Result<crate::asset_repository::migration_gc::AssetGcDryRunPage, StoreError> {
+) -> Result<crate::asset_repository::migration_gc::AssetGcDryRunPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_asset_gc_maintenance");
     logged("pds_asset_gc_maintenance", with_store_mut(state, |store| {
         store.asset_gc_product_maintenance_page(current_time_ms()?, jobs.admission.external_active())
     }))
@@ -1531,7 +1533,7 @@ pub(crate) fn pds_asset_gc_maintenance(
 pub(crate) fn pds_message_object_sweep(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
-) -> Result<Option<bool>, StoreError> {
+) -> Result<Option<bool>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_message_object_sweep");
     let Some(operation_guard) = state.try_admit_renderer_operation()? else {
         return Ok(None);
     };
@@ -1555,7 +1557,7 @@ pub(crate) fn pds_read_root_page(
     state: State<'_, PersistentStoreState>,
     lease: String,
     cursor: Option<String>,
-) -> Result<tauri::ipc::Response, StoreError> {
+) -> Result<tauri::ipc::Response, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_root_page");
     logged(
         "pds_read_root_page",
         with_store(state, |store| store.read_root_page(&lease, cursor.as_deref(), super::root_store::ROOT_PAGE_BYTES)),
@@ -1569,18 +1571,18 @@ pub(crate) fn pds_read_root_selection(
     state: State<'_, PersistentStoreState>,
     selection: RootSelection,
     lease: Option<String>,
-) -> Result<RootSelectionResult, StoreError> {
+) -> Result<RootSelectionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_root_selection");
     logged("pds_read_root_selection", with_store(state, |store| store.read_root_selection(&selection, lease.as_deref())))
 }
 
 /// The current revision, for callers that would otherwise read the whole root for it.
 #[tauri::command(async)]
-pub(crate) fn pds_read_revision(state: State<'_, PersistentStoreState>) -> Result<i64, StoreError> {
+pub(crate) fn pds_read_revision(state: State<'_, PersistentStoreState>) -> Result<i64, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_revision");
     logged("pds_read_revision", with_store(state, |store| store.revision()))
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_read_library_identity(state: State<'_, PersistentStoreState>) -> Result<String, StoreError> {
+pub(crate) fn pds_read_library_identity(state: State<'_, PersistentStoreState>) -> Result<String, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_library_identity");
     logged("pds_read_library_identity", with_store(state, |store| super::active_generation(&store.connection)))
 }
 
@@ -1588,7 +1590,7 @@ pub(crate) fn pds_read_library_identity(state: State<'_, PersistentStoreState>) 
 pub(crate) fn pds_query_presets(
     state: State<'_, PersistentStoreState>,
     lease: Option<String>,
-) -> Result<PresetCatalog, StoreError> {
+) -> Result<PresetCatalog, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_query_presets");
     logged("pds_query_presets", with_store(state, |store| store.query_presets(lease.as_deref())))
 }
 
@@ -1597,7 +1599,7 @@ pub(crate) fn pds_read_preset(
     state: State<'_, PersistentStoreState>,
     id: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<Value>>, StoreError> {
+) -> Result<Option<Versioned<Value>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_preset");
     logged("pds_read_preset", with_store(state, |store| store.read_preset(&id, lease.as_deref())))
 }
 
@@ -1606,7 +1608,7 @@ pub(crate) fn pds_query_characters(
     state: State<'_, PersistentStoreState>,
     query: CharacterQuery,
     lease: Option<String>,
-) -> Result<CharacterPage, StoreError> {
+) -> Result<CharacterPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_query_characters");
     logged("pds_query_characters", with_store(state, |store| {
         store.query_characters(&query, lease.as_deref())
     }))
@@ -1617,7 +1619,7 @@ pub(crate) fn pds_read_character(
     state: State<'_, PersistentStoreState>,
     id: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<Value>>, StoreError> {
+) -> Result<Option<Versioned<Value>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_character");
     logged("pds_read_character", with_store(state, |store| store.read_character(&id, lease.as_deref())))
 }
 
@@ -1626,7 +1628,7 @@ pub(crate) fn pds_read_character_summary(
     state: State<'_, PersistentStoreState>,
     id: String,
     lease: Option<String>,
-) -> Result<Option<CharacterSummary>, StoreError> {
+) -> Result<Option<CharacterSummary>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_character_summary");
     logged("pds_read_character_summary", with_store(state, |store| {
         store.read_character_summary(&id, lease.as_deref())
     }))
@@ -1638,7 +1640,7 @@ pub(crate) fn pds_read_character_summary(
 pub(crate) fn pds_working_set_change_window(
     state: State<'_, PersistentStoreState>,
     lease: String,
-) -> Result<ContentChangeWindow, StoreError> {
+) -> Result<ContentChangeWindow, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_working_set_change_window");
     logged("pds_working_set_change_window", with_store(state, |store| store.working_set_change_window(&lease)))
 }
 
@@ -1649,7 +1651,7 @@ pub(crate) fn pds_working_set_change_page(
     after_revision: i64,
     after_key: Option<ContentKey>,
     limit: usize,
-) -> Result<Vec<ContentKey>, StoreError> {
+) -> Result<Vec<ContentKey>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_working_set_change_page");
     logged("pds_working_set_change_page", with_store(state, |store| {
         store.working_set_change_page(&lease, after_revision, after_key, limit)
     }))
@@ -1661,7 +1663,7 @@ pub(crate) fn pds_working_set_root_changes(
     lease: String,
     after_revision: i64,
     limit: usize,
-) -> Result<Option<Vec<Vec<String>>>, StoreError> {
+) -> Result<Option<Vec<Vec<String>>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_working_set_root_changes");
     logged("pds_working_set_root_changes", with_store(state, |store| {
         store.working_set_root_changes(&lease, after_revision, limit)
     }))
@@ -1671,7 +1673,7 @@ pub(crate) fn pds_working_set_root_changes(
 pub(crate) fn pds_commit_working_set_change_cursor(
     state: State<'_, PersistentStoreState>,
     revision: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_commit_working_set_change_cursor");
     logged("pds_commit_working_set_change_cursor", with_store_mut(state, |store| {
         store.commit_working_set_change_cursor(revision)
     }))
@@ -1682,7 +1684,7 @@ pub(crate) fn pds_query_conversations(
     state: State<'_, PersistentStoreState>,
     query: ConversationQuery,
     lease: Option<String>,
-) -> Result<ConversationPage, StoreError> {
+) -> Result<ConversationPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_query_conversations");
     logged("pds_query_conversations", with_store(state, |store| {
         store.query_conversations(&query, lease.as_deref())
     }))
@@ -1692,7 +1694,7 @@ pub(crate) fn pds_query_conversations(
 pub(crate) fn pds_query_author_note_preset_usage(
     state: State<'_, PersistentStoreState>,
     preset_id: String,
-) -> Result<Vec<super::AuthorNotePresetUsage>, StoreError> {
+) -> Result<Vec<super::AuthorNotePresetUsage>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_query_author_note_preset_usage");
     logged("pds_query_author_note_preset_usage", with_store(state, |store| {
         store.query_author_note_preset_usage(&preset_id)
     }))
@@ -1704,7 +1706,7 @@ pub(crate) fn pds_read_conversation(
     character_id: String,
     conversation_id: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<super::StoredConversation>>, StoreError> {
+) -> Result<Option<Versioned<super::StoredConversation>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_conversation");
     logged("pds_read_conversation", with_store(state, |store| {
         store.read_stored_conversation(&character_id, &conversation_id, lease.as_deref())
     }))
@@ -1718,7 +1720,7 @@ pub(crate) fn pds_read_conversation_selection(
     fields: Vec<String>,
     scriptstate_keys: Vec<String>,
     lease: Option<String>,
-) -> Result<Option<super::ConversationSelection>, StoreError> {
+) -> Result<Option<super::ConversationSelection>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_conversation_selection");
     logged("pds_read_conversation_selection", with_store(state, |store| {
         store.read_conversation_selection(&character_id, &conversation_id, &fields, &scriptstate_keys, lease.as_deref())
     }))
@@ -1730,7 +1732,7 @@ pub(crate) fn pds_read_conversation_metadata(
     character_id: String,
     conversation_id: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<super::PersistentConversationMetadata>>, StoreError> {
+) -> Result<Option<Versioned<super::PersistentConversationMetadata>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_conversation_metadata");
     logged("pds_read_conversation_metadata", with_store(state, |store| {
         store.read_conversation_metadata(&character_id, &conversation_id, lease.as_deref())
     }))
@@ -1740,7 +1742,7 @@ pub(crate) fn pds_read_conversation_metadata(
 pub(crate) fn pds_rebase_conversation_history(
     state: State<'_, PersistentStoreState>,
     request: super::conversation_rebase::Request,
-) -> Result<super::conversation_rebase::Mapping, StoreError> {
+) -> Result<super::conversation_rebase::Mapping, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_rebase_conversation_history");
     logged("pds_rebase_conversation_history", with_store(state, |store| store.rebase_conversation_history(&request)))
 }
 
@@ -1749,7 +1751,7 @@ pub(crate) fn pds_read_conversation_window(
     state: State<'_, PersistentStoreState>,
     query: ConversationWindowQuery,
     lease: Option<String>,
-) -> Result<Option<Versioned<ConversationWindow<super::StoredJson>>>, StoreError> {
+) -> Result<Option<Versioned<ConversationWindow<super::StoredJson>>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_conversation_window");
     logged("pds_read_conversation_window", with_store(state, |store| {
         store.read_stored_conversation_window(&query, lease.as_deref())
     }))
@@ -1760,7 +1762,7 @@ pub(crate) fn pds_read_conversation_message_metadata_window(
     state: State<'_, PersistentStoreState>,
     query: ConversationWindowQuery,
     lease: Option<String>,
-) -> Result<Option<Versioned<super::ConversationMessageMetadataWindow>>, StoreError> {
+) -> Result<Option<Versioned<super::ConversationMessageMetadataWindow>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_conversation_message_metadata_window");
     logged("pds_read_conversation_message_metadata_window", with_store(state, |store| {
         store.read_conversation_message_metadata_window(&query, lease.as_deref())
     }))
@@ -1771,7 +1773,7 @@ pub(crate) fn pds_query_plugin_storage(
     state: State<'_, PersistentStoreState>,
     lease: Option<String>,
     owner: Option<String>,
-) -> Result<PluginStorageCatalog, StoreError> {
+) -> Result<PluginStorageCatalog, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_query_plugin_storage");
     logged("pds_query_plugin_storage", with_store(state, |store| store.query_plugin_storage_for_owner(lease.as_deref(), owner.as_deref())))
 }
 
@@ -1780,7 +1782,7 @@ pub(crate) fn pds_read_plugin_storage_page(
     state: State<'_, PersistentStoreState>,
     query: super::PluginStorageValueQuery,
     lease: Option<String>,
-) -> Result<super::PluginStorageValuePage, StoreError> {
+) -> Result<super::PluginStorageValuePage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_storage_page");
     logged("pds_read_plugin_storage_page", with_store(state, |store| store.read_plugin_storage_page(&query, lease.as_deref())))
 }
 
@@ -1788,7 +1790,7 @@ pub(crate) fn pds_read_plugin_storage_page(
 pub(crate) fn pds_list_plugin_storage(
     state: State<'_, PersistentStoreState>,
     lease: Option<String>,
-) -> Result<Vec<PluginStorageListItem>, StoreError> {
+) -> Result<Vec<PluginStorageListItem>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_list_plugin_storage");
     logged("pds_list_plugin_storage", with_store(state, |store| store.list_plugin_storage(lease.as_deref())))
 }
 
@@ -1798,7 +1800,7 @@ pub(crate) fn pds_read_plugin_storage(
     owner: String,
     key: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<Value>>, StoreError> {
+) -> Result<Option<Versioned<Value>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_storage");
     logged("pds_read_plugin_storage", with_store(state, |store| {
         store.read_plugin_storage(&owner, &key, lease.as_deref())
     }))
@@ -1810,7 +1812,7 @@ pub(crate) fn pds_read_asset_alias(
     kind: String,
     key: String,
     lease: Option<String>,
-) -> Result<Option<Versioned<AssetAlias>>, StoreError> {
+) -> Result<Option<Versioned<AssetAlias>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_asset_alias");
     logged("pds_read_asset_alias", with_store(state, |store| {
         store.read_asset_alias(&kind, &key, lease.as_deref())
     }))
@@ -1822,7 +1824,7 @@ pub(crate) fn pds_read_asset_aliases_by_keys(
     kind: String,
     keys: Vec<String>,
     lease: Option<String>,
-) -> Result<Versioned<Vec<AssetAlias>>, StoreError> {
+) -> Result<Versioned<Vec<AssetAlias>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_asset_aliases_by_keys");
     logged("pds_read_asset_aliases_by_keys", with_store(state, |store| {
         store.read_asset_aliases_by_keys(&kind, &keys, lease.as_deref())
     }))
@@ -1833,7 +1835,7 @@ pub(crate) fn pds_list_asset_aliases(
     state: State<'_, PersistentStoreState>,
     query: AssetAliasListQuery,
     lease: Option<String>,
-) -> Result<AssetAliasPage, StoreError> {
+) -> Result<AssetAliasPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_list_asset_aliases");
     logged("pds_list_asset_aliases", with_store(state, |store| {
         store.list_asset_alias_page(&query, lease.as_deref())
     }))
@@ -1844,7 +1846,7 @@ pub(crate) fn pds_read_asset_owner_head(
     state: State<'_, PersistentStoreState>,
     owner: AssetOwnerLocator,
     lease: Option<String>,
-) -> Result<Option<Versioned<AssetOwnerHead>>, StoreError> {
+) -> Result<Option<Versioned<AssetOwnerHead>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_asset_owner_head");
     logged("pds_read_asset_owner_head", with_store(state, |store| {
         store.read_asset_owner_head(&owner, lease.as_deref())
     }))
@@ -1856,7 +1858,7 @@ pub(crate) fn pds_commit_asset_alias(
     alias: AssetAlias,
     expected_revision: i64,
     expected_library: Option<String>,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_commit_asset_alias");
     logged("pds_commit_asset_alias", with_store_mut(state, |store| {
         if let Some(expected) = expected_library {
             if super::active_generation(&store.connection)? != expected {
@@ -1873,7 +1875,7 @@ pub(crate) fn pds_delete_asset_alias(
     kind: String,
     key: String,
     expected_revision: i64,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_delete_asset_alias");
     logged("pds_delete_asset_alias", with_store_mut(state, |store| {
         store.delete_asset_alias(&kind, &key, expected_revision)
     }))
@@ -1884,7 +1886,7 @@ pub(crate) fn pds_commit(
     state: State<'_, PersistentStoreState>,
     commit: WorkingSetCommit,
     asset_aliases: Vec<AssetAlias>,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_commit");
     logged("pds_commit", with_store_mut(state, |store| {
         store.commit_with_asset_aliases(&commit, &asset_aliases)
     }))
@@ -1894,7 +1896,7 @@ pub(crate) fn pds_commit(
 pub(crate) async fn pds_duplicate_chat(
     app: AppHandle, character_id: String, conversation_id: String, expected_revision: i64,
     expected_library_identity: String, request_id: String,
-) -> StoreResult<super::duplicate_chat::DuplicateChatResult> {
+) -> StoreResult<super::duplicate_chat::DuplicateChatResult> { let _command = risunest_ir::wait_span!("cmd:pds_duplicate_chat");
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PersistentStoreState>();
@@ -1913,7 +1915,7 @@ pub(crate) fn pds_archive_preview(
     state: State<'_, PersistentStoreState>,
     character_id: String,
     lease: Option<String>,
-) -> Result<ArchivePreview, StoreError> {
+) -> Result<ArchivePreview, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_archive_preview");
     logged("pds_archive_preview", with_store(state, |store| {
         store.archive_preview(&character_id, lease.as_deref())
     }))
@@ -1938,7 +1940,7 @@ pub(crate) async fn pds_archive_character(
     character_id: String,
     expected_revision: i64,
     operation_id: String,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_archive_character");
     archive_character(app, character_id, expected_revision, operation_id).await
 }
 
@@ -1971,7 +1973,7 @@ pub(crate) async fn pds_restore_character(
     character_id: String,
     expected_revision: i64,
     operation_id: String,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_restore_character");
     restore_character(app, character_id, expected_revision, operation_id).await
 }
 
@@ -1998,21 +2000,21 @@ pub(super) async fn restore_character<R: tauri::Runtime>(
 #[tauri::command(async)]
 pub(crate) fn pds_read_native_receive_evidence(
     state: State<'_, PersistentStoreState>, lease: String,
-) -> Result<super::receive_evidence::NativeReceiveEvidence, StoreError> {
+) -> Result<super::receive_evidence::NativeReceiveEvidence, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_native_receive_evidence");
     logged("pds_read_native_receive_evidence", with_store(state, |store| store.read_native_receive_evidence(&lease)))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_recover(
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<receive::Recovery>, StoreError> {
+) -> Result<Vec<receive::Recovery>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_recover");
     logged("pds_native_receive_recover", with_store(state, PersistentStore::recover_native_receive))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_prepare(
     state: State<'_, PersistentStoreState>, request: receive::Source, native_baseline: Option<super::receive_evidence::NativeReceiveEvidence>,
-) -> Result<Option<receive::Capability>, StoreError> {
+) -> Result<Option<receive::Capability>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_prepare");
     logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive_with_work(&request, native_baseline.as_ref())))
 }
 
@@ -2131,7 +2133,7 @@ async fn receive_operation<R: tauri::Runtime, T: Send + 'static>(
 #[tauri::command]
 pub(crate) async fn pds_native_receive_begin(
     app: AppHandle, request: receive::BeginRequest,
-) -> Result<receive::BeginResult, ReceiveError> {
+) -> Result<receive::BeginResult, ReceiveError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_begin");
     native_receive_begin(app, request).await
 }
 
@@ -2150,7 +2152,7 @@ pub(super) async fn native_receive_begin<R: tauri::Runtime>(
 #[tauri::command]
 pub(crate) async fn pds_native_receive_advance(
     app: AppHandle, request: receive::AdvanceRequest,
-) -> Result<receive::AdvanceResult, ReceiveError> {
+) -> Result<receive::AdvanceResult, ReceiveError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_advance");
     native_receive_advance(app, request).await
 }
 
@@ -2170,14 +2172,14 @@ pub(super) async fn native_receive_advance<R: tauri::Runtime>(
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_read_page(
     state: State<'_, PersistentStoreState>, request: receive::ReadPage,
-) -> Result<receive::HistoryPage, StoreError> {
+) -> Result<receive::HistoryPage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_read_page");
     logged("pds_native_receive_read_page", with_store(state, |store| store.read_native_receive_page(&request)))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_acknowledge_delivery(
     state: State<'_, PersistentStoreState>, request: receive::DeliveryRequest,
-) -> Result<receive::OperationState, StoreError> {
+) -> Result<receive::OperationState, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_acknowledge_delivery");
     logged("pds_native_receive_acknowledge_delivery", with_receive_settlement(&state, |store| store.acknowledge_native_receive_delivery(&request)))
 }
 
@@ -2185,21 +2187,21 @@ pub(crate) fn pds_native_receive_acknowledge_delivery(
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_release(
     state: State<'_, PersistentStoreState>, request: receive::ReleaseRequest,
-) -> Result<receive::ReleaseResult, StoreError> {
+) -> Result<receive::ReleaseResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_release");
     logged("pds_native_receive_release", with_receive_settlement(&state, |store| release_receive(store, &request)))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_retire(
     state: State<'_, PersistentStoreState>, request: receive::RetireRequest,
-) -> Result<receive::RetireResult, StoreError> {
+) -> Result<receive::RetireResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_retire");
     logged("pds_native_receive_retire", with_receive_settlement(&state, |store| retire_receive(store, &request)))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_cleanup(
     state: State<'_, PersistentStoreState>, request: receive::Capability,
-) -> Result<bool, StoreError> {
+) -> Result<bool, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_native_receive_cleanup");
     logged("pds_native_receive_cleanup", with_receive_settlement(&state, |store| store.cleanup_native_receive(&request)))
 }
 
@@ -2213,7 +2215,7 @@ pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<
 #[tauri::command(async)]
 pub(crate) fn pds_archive_reconcile_histories(
     state: State<'_, PersistentStoreState>, lease: String, character_id: String, conversation_ids: Vec<String>,
-) -> Result<Vec<super::archive_reconcile::HistoryWitness>, StoreError> {
+) -> Result<Vec<super::archive_reconcile::HistoryWitness>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_archive_reconcile_histories");
     logged("pds_archive_reconcile_histories", with_store(state, |store| {
         store.archive_reconcile_histories(&lease, &character_id, &conversation_ids)
     }))
@@ -2222,7 +2224,7 @@ pub(crate) fn pds_archive_reconcile_histories(
 #[tauri::command(async)]
 pub(crate) async fn pds_hydrate_archive_reconcile(
     app: AppHandle, character_id: String, operation_id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_hydrate_archive_reconcile");
     hydrate_archive_reconcile(app, character_id, operation_id).await
 }
 
@@ -2240,7 +2242,7 @@ pub(super) async fn hydrate_archive_reconcile<R: tauri::Runtime>(
 #[tauri::command(async)]
 pub(crate) async fn pds_reconcile_archived_character(
     app: AppHandle, request: super::archive_reconcile::ArchiveReconcileRequest, operation_id: String,
-) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> {
+) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_reconcile_archived_character");
     reconcile_archived_character(app, request, operation_id).await
 }
 
@@ -2265,14 +2267,14 @@ pub(super) async fn reconcile_archived_character<R: tauri::Runtime>(
 pub(crate) fn pds_cancel_character_archive_operation(
     state: State<'_, PersistentStoreState>,
     operation_id: String,
-) -> Result<bool, StoreError> {
+) -> Result<bool, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_cancel_character_archive_operation");
     logged("pds_cancel_character_archive_operation", state.cancel_archive_operation(&operation_id))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_replace_begin(
     state: State<'_, PersistentStoreState>,
-) -> Result<StagingResult, StoreError> {
+) -> Result<StagingResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_begin");
     logged("pds_replace_begin", with_store_mut(state, PersistentStore::replace_begin))
 }
 
@@ -2282,7 +2284,7 @@ pub(crate) fn pds_replace_put_root(
     staging_id: String,
     root: Value,
     plugin_storage_values: Option<Vec<super::PluginStorageValue>>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_root");
     logged("pds_replace_put_root", with_store_mut(state, |store| {
         store.replace_put_root_with_plugin_storage(
             &staging_id,
@@ -2297,7 +2299,7 @@ pub(crate) fn pds_replace_add_characters(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     characters: Vec<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_add_characters");
     logged("pds_replace_add_characters", with_store_mut(state, |store| {
         store.replace_add_characters(&staging_id, &characters)
     }))
@@ -2308,7 +2310,7 @@ pub(crate) fn pds_replace_put_presets(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     presets: Vec<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_presets");
     logged("pds_replace_put_presets", with_store_mut(state, |store| {
         store.replace_put_presets(&staging_id, &presets)
     }))
@@ -2319,7 +2321,7 @@ pub(crate) fn pds_replace_add_presets(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     presets: Vec<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_add_presets");
     logged("pds_replace_add_presets", with_store_mut(state, |store| {
         store.replace_add_presets(&staging_id, &presets)
     }))
@@ -2330,7 +2332,7 @@ pub(crate) fn pds_replace_add_plugin_storage_values(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     values: Vec<super::PluginStorageValue>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_add_plugin_storage_values");
     logged("pds_replace_add_plugin_storage_values", with_store_mut(state, |store| {
         store.replace_add_plugin_storage_values(&staging_id, &values)
     }))
@@ -2342,7 +2344,7 @@ pub(crate) fn pds_replace_add_plugin_storage(
     staging_id: String,
     storage: serde_json::Map<String, Value>,
     meta: Option<serde_json::Map<String, Value>>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_add_plugin_storage");
     logged("pds_replace_add_plugin_storage", with_store_mut(state, |store| {
         store.replace_add_plugin_storage(&staging_id, &storage, meta.as_ref())
     }))
@@ -2354,7 +2356,7 @@ pub(crate) fn pds_replace_put_character_detail(
     staging_id: String,
     detail: Value,
     conversation_count: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_character_detail");
     logged("pds_replace_put_character_detail", with_store_mut(state, |store| {
         store.replace_put_character_detail(&staging_id, &detail, conversation_count)
     }))
@@ -2369,7 +2371,7 @@ pub(crate) fn pds_replace_put_conversation(
     conversation: Value,
     message_count: i64,
     last_message_time: Option<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_conversation");
     logged("pds_replace_put_conversation", with_store_mut(state, |store| {
         store.replace_put_conversation(
             &staging_id,
@@ -2390,7 +2392,7 @@ pub(crate) fn pds_replace_add_conversation_messages(
     conversation_id: String,
     start: i64,
     messages: Vec<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_add_conversation_messages");
     logged("pds_replace_add_conversation_messages", with_store_mut(state, |store| {
         store.replace_add_conversation_messages(
             &staging_id,
@@ -2521,7 +2523,7 @@ pub(crate) fn pds_replace_put_asset_aliases(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     aliases: Vec<AssetAlias>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_asset_aliases");
     logged("pds_replace_put_asset_aliases", with_store_mut(state, |store| {
         store.replace_put_asset_aliases(&staging_id, &aliases)
     }))
@@ -2532,7 +2534,7 @@ pub(crate) fn pds_replace_put_asset_owner_heads(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     heads: Vec<AssetOwnerHead>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_put_asset_owner_heads");
     logged("pds_replace_put_asset_owner_heads", with_store_mut(state, |store| {
         store.replace_put_asset_owner_heads(&staging_id, &heads)
     }))
@@ -2543,7 +2545,7 @@ pub(crate) fn pds_replace_preserve_repositories(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
     expected_revision: Option<i64>,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_preserve_repositories");
     logged("pds_replace_preserve_repositories", with_store_mut(state, |store| {
         store.replace_preserve_repositories(&staging_id, expected_revision)
     }))
@@ -2554,7 +2556,7 @@ pub(crate) fn pds_replace_commit(
     app: AppHandle,
     staging_id: String,
     expected_revision: Option<i64>,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_commit");
     logged("pds_replace_commit", commit_staged_replacement(&app, &staging_id, expected_revision, None))
 }
 
@@ -2562,7 +2564,7 @@ pub(crate) fn pds_replace_commit(
 pub(crate) fn pds_replace_abort(
     state: State<'_, PersistentStoreState>,
     staging_id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_replace_abort");
     logged("pds_replace_abort", with_store_mut(state, |store| store.replace_abort(&staging_id)))
 }
 
@@ -2570,7 +2572,7 @@ pub(crate) fn pds_replace_abort(
 pub(crate) fn pds_materialize(
     state: State<'_, PersistentStoreState>,
     revision: Option<i64>,
-) -> Result<Value, StoreError> {
+) -> Result<Value, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_materialize");
     logged("pds_materialize", with_store(state, |store| store.materialize(revision)))
 }
 
@@ -2580,7 +2582,7 @@ pub(crate) fn pds_acquire_revision(
     state: State<'_, PersistentStoreState>,
     revision: Option<i64>,
     document: Option<String>,
-) -> Result<LeaseResult, StoreError> {
+) -> Result<LeaseResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_acquire_revision");
     logged("pds_acquire_revision", with_store_for_read(&state, |store| {
         // Under the store lock, which the release of a replaced page's leases also takes.
         state.refuse_replaced_document(document.as_deref())?;
@@ -2594,7 +2596,7 @@ pub(crate) fn pds_acquire_revision(
 pub(crate) fn pds_release_revision(
     state: State<'_, PersistentStoreState>,
     lease: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_release_revision");
     logged("pds_release_revision", with_store_for_read(&state, |store| store.release_revision(&lease)))
 }
 
@@ -2604,7 +2606,7 @@ pub(crate) fn pds_export_risu_save(
     state: State<'_, PersistentStoreState>,
     lease: String,
     omit_account: bool,
-) -> Result<ExportedRisuSave, StoreError> {
+) -> Result<ExportedRisuSave, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_export_risu_save");
     logged("pds_export_risu_save", (|| {
         let account = crate::account_credential::export_account(&app, omit_account)
             .map_err(|message| StoreError::Validation { message })?;
@@ -2646,7 +2648,7 @@ fn reattach_export_lease(
 pub(crate) fn pds_export_risu_save_cleanup(
     state: State<'_, PersistentStoreState>,
     path: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_export_risu_save_cleanup");
     logged("pds_export_risu_save_cleanup", with_store(state, |store| {
         store.cleanup_risu_save_export(Path::new(&path))
     }))
@@ -2657,7 +2659,7 @@ pub(crate) fn pds_export_risu_save_cleanup(
 pub(crate) async fn official_publication_upload_file(
     state: State<'_, PersistentStoreState>,
     request: OfficialPublicationUploadRequest,
-) -> Result<OfficialPublicationUploadResult, OfficialPublicationUploadError> {
+) -> Result<OfficialPublicationUploadResult, OfficialPublicationUploadError> { let _command = risunest_ir::wait_span!("cmd:official_publication_upload_file");
     crate::publication_upload::logged_upload_outcome("official_publication_upload_file", async {
         let (source, bytes) = with_store(state, |store| {
             store.open_risu_save_export_for_upload(Path::new(&request.path))
@@ -2678,7 +2680,7 @@ pub(crate) async fn pds_kei_backup_upload(
     url: String,
     expected_account_id: String,
     token: String,
-) -> Result<KeiUploadResult, StoreError> {
+) -> Result<KeiUploadResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_kei_backup_upload");
     logged("pds_kei_backup_upload", async move {
         let account = crate::account_credential::export_account(&app, false)
             .map_err(|message| StoreError::Validation { message })?
@@ -2704,7 +2706,7 @@ pub(crate) async fn pds_kei_backup_upload(
 pub(crate) fn pds_checkpoint(
     state: State<'_, PersistentStoreState>,
     mode: CheckpointMode,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_checkpoint");
     logged("pds_checkpoint", with_store(state, |store| store.checkpoint_or_passive(mode)))
 }
 
@@ -2749,7 +2751,7 @@ pub(crate) fn pds_snapshot_create(
     state: State<'_, PersistentStoreState>,
     reason: String,
     keep_count: Option<u32>,
-) -> Result<SnapshotCreated, StoreError> {
+) -> Result<SnapshotCreated, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_snapshot_create");
     // A capture of a large library runs for minutes, so it leaves the async worker to other commands.
     logged("pds_snapshot_create", crate::async_worker::blocking(|| {
         let keep = super::snapshot::KeepCount::requested(keep_count)?;
@@ -2784,7 +2786,7 @@ pub(crate) fn pds_snapshot_create(
 pub(crate) fn pds_snapshot_list<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<SnapshotInfo>, StoreError> {
+) -> Result<Vec<SnapshotInfo>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_snapshot_list");
     logged("pds_snapshot_list", with_snapshot_directory(&state, || app_data_root(&app), super::snapshot::list))
 }
 
@@ -2793,7 +2795,7 @@ pub(crate) fn pds_snapshot_delete<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, PersistentStoreState>,
     id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_snapshot_delete");
     // Removing a snapshot's unshared pages scans the whole archive.
     logged(
         "pds_snapshot_delete",
@@ -2808,7 +2810,7 @@ pub(crate) fn pds_snapshot_delete<R: tauri::Runtime>(
 #[tauri::command(async)]
 pub(crate) fn pds_storage_stats(
     state: State<'_, PersistentStoreState>,
-) -> Result<PersistentStorageStats, StoreError> {
+) -> Result<PersistentStorageStats, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_storage_stats");
     logged(
         "pds_storage_stats",
         with_store(state, |store| {
@@ -2823,7 +2825,7 @@ pub(crate) fn pds_storage_stats(
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_preserved_sources_usage(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<u64> {
+pub(crate) fn pds_preserved_sources_usage(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<u64> { let _command = risunest_ir::wait_span!("cmd:pds_preserved_sources_usage");
     logged(
         "pds_preserved_sources_usage",
         crate::async_worker::blocking(|| preserved_sources_usage(&state, || app_data_root(&app))),
@@ -2837,7 +2839,7 @@ fn preserved_sources_usage(state: &PersistentStoreState, data_root: impl FnOnce(
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_preserved_sources_delete(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> {
+pub(crate) fn pds_preserved_sources_delete(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_preserved_sources_delete");
     logged(
         "pds_preserved_sources_delete",
         crate::async_worker::blocking(|| {
@@ -2904,7 +2906,7 @@ fn asset_gc_result(
 pub(crate) fn pds_asset_gc_preview(
     jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
-) -> Result<AssetGcMaintenanceResult, StoreError> {
+) -> Result<AssetGcMaintenanceResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_asset_gc_preview");
     let operation_guard = state.admit_renderer_operation()?;
     logged(
         "pds_asset_gc_preview",
@@ -2966,7 +2968,7 @@ fn pds_asset_gc_preview_all(
 pub(crate) fn pds_asset_gc_execute(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
-) -> Result<AssetGcMaintenanceResult, StoreError> {
+) -> Result<AssetGcMaintenanceResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_asset_gc_execute");
     let operation_guard = state.admit_renderer_operation()?;
     let admission = file_admission(&app).ok_or(StoreError::CommitBusy)?;
     logged(
@@ -3134,7 +3136,7 @@ pub(crate) fn pds_asset_delete_orphaned_aliases(
     state: State<'_, PersistentStoreState>,
     expected_revision: i64,
     owner: Option<DeletedOwnerAssets>,
-) -> Result<RevisionResult, StoreError> {
+) -> Result<RevisionResult, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_asset_delete_orphaned_aliases");
     logged(
         "pds_asset_delete_orphaned_aliases",
         delete_orphaned_aliases(&app, &state, expected_revision, owner),
@@ -3223,7 +3225,7 @@ const DELETED_CHARACTERS_MAX: usize = 128;
 pub(crate) fn pds_character_asset_keys(
     state: State<'_, PersistentStoreState>,
     character_ids: Vec<String>,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<String>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_character_asset_keys");
     let operation_guard = state.admit_renderer_operation()?;
     if character_ids.len() > DELETED_CHARACTERS_MAX {
         return Err(StoreError::Validation { message: "too many characters for one asset key read".into() });
@@ -3277,7 +3279,7 @@ pub(crate) fn pds_colliding_plugin_storage_keys(
     state: State<'_, PersistentStoreState>,
     owner: String,
     keys: Vec<String>,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<String>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_colliding_plugin_storage_keys");
     logged("pds_colliding_plugin_storage_keys", with_store(state, |store| {
         store.colliding_plugin_storage_keys(&owner, &keys)
     }))
@@ -3290,7 +3292,7 @@ pub(crate) fn pds_assign_plugin_storage(
     sources: Vec<PluginStorageSource>,
     collision: super::commit::AssignCollision,
     expected_revision: i64,
-) -> Result<AssignedPluginStorage, StoreError> {
+) -> Result<AssignedPluginStorage, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_assign_plugin_storage");
     logged("pds_assign_plugin_storage", (|| {
         let sources: Vec<(String, String)> = sources
             .into_iter()
@@ -3308,7 +3310,7 @@ pub(crate) fn pds_begin_plugin_claim_session(
     owner: String,
     code_hash: String,
     runtime_instance: String,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<String>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_begin_plugin_claim_session");
     logged("pds_begin_plugin_claim_session", with_store(state, |store| {
         store.begin_plugin_claim_session(&owner, &code_hash, &runtime_instance)
     }))
@@ -3323,7 +3325,7 @@ pub(crate) fn pds_claim_plugin_storage_value(
     runtime_instance: String,
     key: String,
     expected_revision: i64,
-) -> Result<ClaimedPluginValue, StoreError> {
+) -> Result<ClaimedPluginValue, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_claim_plugin_storage_value");
     logged("pds_claim_plugin_storage_value", with_store_mut(state, |store| {
         store.claim_plugin_storage_value(
             &session_id,
@@ -3339,7 +3341,7 @@ pub(crate) fn pds_claim_plugin_storage_value(
 #[tauri::command(async)]
 pub(crate) fn pds_close_plugin_claim_eligibility(
     state: State<'_, PersistentStoreState>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_close_plugin_claim_eligibility");
     logged("pds_close_plugin_claim_eligibility", with_store(state, |store| store.close_plugin_claim_eligibility()))
 }
 
@@ -3347,7 +3349,7 @@ pub(crate) fn pds_close_plugin_claim_eligibility(
 pub(crate) fn pds_close_plugin_claim_session(
     state: State<'_, PersistentStoreState>,
     session_id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_close_plugin_claim_session");
     logged("pds_close_plugin_claim_session", with_store(state, |store| store.close_plugin_claim_session(&session_id)))
 }
 
@@ -3355,7 +3357,7 @@ pub(crate) fn pds_close_plugin_claim_session(
 pub(crate) fn pds_hydrate_plugin_device_storage(
     state: State<'_, PersistentStoreState>,
     owner: String,
-) -> Result<PluginDeviceHydration, StoreError> {
+) -> Result<PluginDeviceHydration, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_hydrate_plugin_device_storage");
     logged("pds_hydrate_plugin_device_storage", with_store(state, |store| {
         store.device_store()?.hydrate_plugin_device_storage(&owner)
     }))
@@ -3367,7 +3369,7 @@ pub(crate) fn pds_read_plugin_device_value(
     owner: String,
     space: String,
     key: String,
-) -> Result<Option<PluginDeviceRead>, StoreError> {
+) -> Result<Option<PluginDeviceRead>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_device_value");
     logged("pds_read_plugin_device_value", with_store(state, |store| {
         store
             .device_store()?
@@ -3378,7 +3380,7 @@ pub(crate) fn pds_read_plugin_device_value(
 #[tauri::command(async)]
 pub(crate) fn pds_read_plugin_device_range(
     state: State<'_, PersistentStoreState>, owner: String, space: String, key: String, version: String, offset: u64,
-) -> Result<PluginDeviceRange, StoreError> {
+) -> Result<PluginDeviceRange, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_device_range");
     logged("pds_read_plugin_device_range", with_store(state, |store| {
         store.device_store()?.read_plugin_device_range(&owner, &space, &key, &version, offset)
     }))
@@ -3387,7 +3389,7 @@ pub(crate) fn pds_read_plugin_device_range(
 #[tauri::command(async)]
 pub(crate) fn pds_open_plugin_device_write(
     state: State<'_, PersistentStoreState>, owner: String, space: String, key: String, encoded_length: u64,
-) -> Result<super::device_store::plugin_values::sessions::OpenedWrite, StoreError> {
+) -> Result<super::device_store::plugin_values::sessions::OpenedWrite, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_open_plugin_device_write");
     logged("pds_open_plugin_device_write", with_store_mut(state, |store| {
         store.device_store_mut()?.open_plugin_device_write(&owner, &space, &key, encoded_length)
     }))
@@ -3396,7 +3398,7 @@ pub(crate) fn pds_open_plugin_device_write(
 #[tauri::command(async)]
 pub(crate) fn pds_append_plugin_device_write(
     state: State<'_, PersistentStoreState>, owner: String, session_id: String, offset: u64, part: String,
-) -> Result<u64, StoreError> {
+) -> Result<u64, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_append_plugin_device_write");
     logged("pds_append_plugin_device_write", with_store_mut(state, |store| {
         store.device_store_mut()?.append_plugin_device_write(&owner, &session_id, offset, &part)
     }))
@@ -3405,7 +3407,7 @@ pub(crate) fn pds_append_plugin_device_write(
 #[tauri::command(async)]
 pub(crate) fn pds_abort_plugin_device_write(
     state: State<'_, PersistentStoreState>, owner: String, session_id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_abort_plugin_device_write");
     logged("pds_abort_plugin_device_write", with_store_mut(state, |store| {
         store.device_store_mut()?.abort_plugin_device_write(&owner, &session_id);
         Ok(())
@@ -3415,7 +3417,7 @@ pub(crate) fn pds_abort_plugin_device_write(
 #[tauri::command(async)]
 pub(crate) fn pds_open_plugin_device_part(
     app: AppHandle, state: State<'_, PersistentStoreState>, owner: String, byte_length: u64,
-) -> Result<String, StoreError> {
+) -> Result<String, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_open_plugin_device_part");
     logged("pds_open_plugin_device_part", with_store_mut(state, |store| {
         let device = store.device_store_mut()?;
         let id = device.open_plugin_device_part(&owner, byte_length)?;
@@ -3442,7 +3444,7 @@ pub(crate) fn pds_open_plugin_device_part(
 #[tauri::command(async)]
 pub(crate) fn pds_append_plugin_device_part(
     state: State<'_, PersistentStoreState>, upload_id: String, offset: u64, data: Vec<u8>,
-) -> Result<u64, StoreError> {
+) -> Result<u64, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_append_plugin_device_part");
     logged("pds_append_plugin_device_part", with_store_mut(state, |store| {
         store.device_store_mut()?.append_plugin_device_part(&upload_id, offset, &data)
     }))
@@ -3451,7 +3453,7 @@ pub(crate) fn pds_append_plugin_device_part(
 #[tauri::command(async)]
 pub(crate) fn pds_append_plugin_device_part_raw(
     state: State<'_, PersistentStoreState>, request: tauri::ipc::Request<'_>,
-) -> Result<u64, crate::asset_byte_transport::ByteTransferError> {
+) -> Result<u64, crate::asset_byte_transport::ByteTransferError> { let _command = risunest_ir::wait_span!("cmd:pds_append_plugin_device_part_raw");
     logged("pds_append_plugin_device_part_raw", crate::asset_byte_transport::raw_part(&request).and_then(|(id, offset, bytes)| {
         with_store_mut(state, |store| store.device_store_mut()?.append_plugin_device_part(&id, offset, bytes))
             .map_err(|error| error.to_string().into())
@@ -3461,7 +3463,7 @@ pub(crate) fn pds_append_plugin_device_part_raw(
 #[tauri::command(async)]
 pub(crate) fn pds_finish_plugin_device_part(
     state: State<'_, PersistentStoreState>, owner: String, upload_id: String,
-) -> Result<String, StoreError> {
+) -> Result<String, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_finish_plugin_device_part");
     logged("pds_finish_plugin_device_part", with_store_mut(state, |store| {
         store.device_store_mut()?.finish_plugin_device_part(&owner, &upload_id)
     }))
@@ -3470,7 +3472,7 @@ pub(crate) fn pds_finish_plugin_device_part(
 #[tauri::command(async)]
 pub(crate) fn pds_abort_plugin_device_part(
     state: State<'_, PersistentStoreState>, owner: String, upload_id: String,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_abort_plugin_device_part");
     logged("pds_abort_plugin_device_part", with_store_mut(state, |store| {
         store.device_store_mut()?.abort_plugin_device_part(&owner, &upload_id);
         Ok(())
@@ -3480,7 +3482,7 @@ pub(crate) fn pds_abort_plugin_device_part(
 #[tauri::command(async)]
 pub(crate) fn pds_read_plugin_device_part(
     state: State<'_, PersistentStoreState>, hash: String, offset: u64,
-) -> Result<tauri::ipc::Response, StoreError> {
+) -> Result<tauri::ipc::Response, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_device_part");
     logged("pds_read_plugin_device_part", with_store(state, |store| {
         store.device_store()?.read_plugin_device_part(&hash, offset)
     }).map(tauri::ipc::Response::new))
@@ -3491,7 +3493,7 @@ pub(crate) fn pds_list_plugin_device_keys(
     state: State<'_, PersistentStoreState>,
     owner: String,
     space: String,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<String>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_list_plugin_device_keys");
     logged("pds_list_plugin_device_keys", with_store(state, |store| {
         store.device_store()?.list_plugin_device_keys(&owner, &space)
     }))
@@ -3500,7 +3502,7 @@ pub(crate) fn pds_list_plugin_device_keys(
 #[tauri::command(async)]
 pub(crate) fn pds_list_plugin_device_storage(
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<PluginDeviceListItem>, StoreError> {
+) -> Result<Vec<PluginDeviceListItem>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_list_plugin_device_storage");
     logged("pds_list_plugin_device_storage", with_store(state, |store| {
         store.device_store()?.list_plugin_device_storage()
     }))
@@ -3509,7 +3511,7 @@ pub(crate) fn pds_list_plugin_device_storage(
 #[tauri::command(async)]
 pub(crate) fn pds_plugin_device_sequence(
     state: State<'_, PersistentStoreState>, owner: String, space: String, key: String,
-) -> Result<String, StoreError> {
+) -> Result<String, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_plugin_device_sequence");
     logged("pds_plugin_device_sequence", with_store(state, |store| store.device_store()?.plugin_device_sequence(&owner, &space, &key)))
 }
 
@@ -3520,7 +3522,7 @@ pub(crate) fn pds_write_plugin_device_values(
     owner: String,
     mutations: Vec<PluginDeviceMutation>,
     observations: Option<Vec<super::device_store::plugin_values::PluginDeviceObservation>>,
-) -> Result<Vec<super::device_store::plugin_values::PluginDeviceObservation>, StoreError> {
+) -> Result<Vec<super::device_store::plugin_values::PluginDeviceObservation>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_write_plugin_device_values");
     logged("pds_write_plugin_device_values", (|| {
         let (changed, observed) = with_store_mut(state, |store| {
             let device = store.device_store_mut()?;
@@ -3539,7 +3541,7 @@ pub(crate) fn pds_write_plugin_device_values(
 pub(crate) fn pds_get_device_setting(
     state: State<'_, PersistentStoreState>,
     key: String,
-) -> Result<Option<Value>, StoreError> {
+) -> Result<Option<Value>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_get_device_setting");
     logged("pds_get_device_setting", with_store(state, |store| store.device_store()?.read_setting(&key)))
 }
 
@@ -3549,7 +3551,7 @@ pub(crate) fn pds_set_device_setting(
     state: State<'_, PersistentStoreState>,
     key: String,
     value: Option<Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_set_device_setting");
     logged("pds_set_device_setting", with_store(state, |store| {
         let device = store.device_store()?;
         match value {
@@ -3564,7 +3566,7 @@ pub(crate) fn pds_patch_device_setting(
     state: State<'_, PersistentStoreState>,
     key: String,
     entries: serde_json::Map<String, Value>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_patch_device_setting");
     logged("pds_patch_device_setting", with_store_mut(state, |store| {
         store.device_store_mut()?.patch_setting(&key, &entries)
     }))
@@ -3575,7 +3577,7 @@ pub(crate) fn pds_patch_device_setting(
 pub(crate) fn pds_read_device_settings(
     state: State<'_, PersistentStoreState>,
     keys: Vec<String>,
-) -> Result<Vec<Option<Value>>, StoreError> {
+) -> Result<Vec<Option<Value>>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_device_settings");
     logged("pds_read_device_settings", with_store(state, |store| store.device_store()?.read_settings(&keys)))
 }
 
@@ -3605,7 +3607,7 @@ pub(crate) struct PluginPermissionState {
 #[tauri::command(async)]
 pub(crate) fn pds_read_plugin_permissions(
     state: State<'_, PersistentStoreState>,
-) -> Result<PluginPermissionState, StoreError> {
+) -> Result<PluginPermissionState, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_plugin_permissions");
     logged("pds_read_plugin_permissions", with_store(state, |store| {
         let device = store.device_store()?;
         Ok(PluginPermissionState {
@@ -3637,7 +3639,7 @@ pub(crate) fn pds_write_plugin_permission(
     code_hash: String,
     permission: String,
     granted: bool,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_write_plugin_permission");
     logged("pds_write_plugin_permission", with_store(state, |store| {
         store
             .device_store()?
@@ -3651,7 +3653,7 @@ pub(crate) fn pds_write_plugin_permission_grant(
     plugin_name: String,
     permission: String,
     last_grant_at: i64,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_write_plugin_permission_grant");
     logged("pds_write_plugin_permission_grant", with_store(state, |store| {
         store.device_store()?.write_plugin_permission_grant(
             &plugin_name,
@@ -3664,7 +3666,7 @@ pub(crate) fn pds_write_plugin_permission_grant(
 #[tauri::command(async)]
 pub(crate) fn pds_clear_plugin_permissions(
     state: State<'_, PersistentStoreState>,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_clear_plugin_permissions");
     logged("pds_clear_plugin_permissions", with_store_mut(state, |store| {
         store.device_store_mut()?.clear_plugin_permissions()
     }))
@@ -3719,7 +3721,7 @@ fn set_section_participation<R: tauri::Runtime>(
 #[tauri::command(async)]
 pub(crate) fn pds_read_section_participation(
     state: State<'_, PersistentStoreState>,
-) -> Result<Vec<SectionParticipationRow>, StoreError> {
+) -> Result<Vec<SectionParticipationRow>, StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_read_section_participation");
     logged("pds_read_section_participation", read_section_participation(&state))
 }
 
@@ -3729,7 +3731,7 @@ pub(crate) fn pds_set_section_participating(
     state: State<'_, PersistentStoreState>,
     section: String,
     participating: bool,
-) -> Result<(), StoreError> {
+) -> Result<(), StoreError> { let _command = risunest_ir::wait_span!("cmd:pds_set_section_participating");
     logged("pds_set_section_participating", set_section_participation(&app, &state, &section, participating))
 }
 

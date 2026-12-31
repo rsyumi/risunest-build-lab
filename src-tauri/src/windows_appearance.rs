@@ -75,7 +75,7 @@ fn apply_caption<R: Runtime>(window: &Window<R>, appearance: &Appearance) -> tau
 pub(crate) fn windows_set_appearance(
     window: WebviewWindow,
     appearance: Appearance,
-) -> Result<(), String> {
+) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:windows_set_appearance");
     crate::native_log::logged_without_detail("windows_set_appearance", (|| {
         if window.label() != "main" {
             return Err("Windows appearance is limited to the main window".into());

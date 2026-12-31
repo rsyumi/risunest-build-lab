@@ -45,7 +45,7 @@ fn claim_export(id: &str) -> Result<(ExportClaim, Cancellation)> {
     Ok((ExportClaim(id.to_owned()), cancel))
 }
 #[tauri::command]
-pub(crate) fn external_storage_cancel_export(export_id: String) -> Result<()> {
+pub(crate) fn external_storage_cancel_export(export_id: String) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_storage_cancel_export");
     let exports = logged("external_storage_cancel_export", EXPORTS.lock().map_err(runtime::local_error))?;
     if let Some(cancel) = exports.get(&export_id) { cancel.cancel(); }
     Ok(())
@@ -216,7 +216,7 @@ pub(crate) async fn external_storage_export_snapshot(
     request: ExportSnapshotRequest,
     progress: tauri::ipc::Channel<serde_json::Value>,
     webview: tauri::Webview, transfer_progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<ExportSnapshotResponse> {
+) -> Result<ExportSnapshotResponse> { let _command = risunest_ir::wait_span!("cmd:external_storage_export_snapshot");
     logged("external_storage_export_snapshot", Box::pin(async move {
         let observer = super::progress::Observer::default();
         let _observation = observer.begin(transfer_progress.map(|channel| channel.channel_on(webview)));

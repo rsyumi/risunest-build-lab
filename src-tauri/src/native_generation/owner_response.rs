@@ -144,7 +144,7 @@ pub(super) struct AutoContinue {
 }
 
 impl AutoContinue {
-    pub(super) fn capture(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<Self>, Refusal> {
+    pub(super) fn capture(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<Self>, Refusal> { let _span = risunest_ir::span!("response.capture");
         let (minimum, unfinished) = prepare::auto_continue_settings(&snapshot.root);
         if minimum <= 0.0 && !unfinished { return Ok(None); }
         budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
@@ -270,7 +270,7 @@ pub(super) struct Response {
 }
 
 impl Response {
-    pub(super) fn new(mut snapshot: PreparationSnapshot, message_id: String) -> Self {
+    pub(super) fn new(mut snapshot: PreparationSnapshot, message_id: String) -> Self { let _span = risunest_ir::span!("response.new");
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
         snapshot.history.lua_history = None;
@@ -416,7 +416,7 @@ impl Response {
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
         progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
-        mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
+        mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> { let _span = risunest_ir::span!("response.apply");
         self.refresh_host(&mut snapshot);
         let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
         let Value::Text(reply) = value else {
@@ -584,7 +584,7 @@ impl Response {
     }
 
     pub(super) fn preview(self: &Arc<Self>, mut snapshot: PreparationSnapshot, message_time: u64, limits: Limits,
-        cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Previewed, Refusal> {
+        cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Previewed, Refusal> { let _span = risunest_ir::span!("response.preview");
         self.refresh_host(&mut snapshot);
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
         let (page, embedding) = self.output_hosts(port.as_deref());
@@ -659,7 +659,7 @@ impl Response {
         shown: &mut Option<Vec<u16>>, progress: &RefCell<Option<ReplyProgress>>,
         replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
-        latest: &Arc<LiveOutput>, terminal_repeat: bool) -> Result<StorageText, Refusal> {
+        latest: &Arc<LiveOutput>, terminal_repeat: bool) -> Result<StorageText, Refusal> { let _span = risunest_ir::span!("response.apply_stream");
         self.refresh_host(&mut snapshot);
         let reply = match value {
             Value::Text(reply) => Reply::Streamed {
@@ -700,7 +700,7 @@ impl Response {
         mut stream: Option<StreamPass<'_>>, budget: &Budget, max_bytes: usize,
         hosts: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>,
         commit_listener: Option<&mut CommitListener<'_>>, first: &mut FirstChoice<'_>, raw_reply: Option<&Value>)
-        -> Result<StorageText, Refusal> {
+        -> Result<StorageText, Refusal> { let _span = risunest_ir::span!("response.run");
         let draws = self.draws();
         // Only a multiline reply can add variants.
         let multiline = matches!(reply, Reply::Multiline(_));
@@ -1559,7 +1559,7 @@ impl StreamPreview {
     }
 
     pub(super) fn process(&mut self, value: &Value, max_bytes: usize, previous: Option<&str>, graph: Option<&PreparedVariablePlan>)
-        -> Result<(String, Vec<String>), Refusal> {
+        -> Result<(String, Vec<String>), Refusal> { let _span = risunest_ir::span!("response.process");
         let budget = &mut self.budget;
         let has_listener = self.listener.is_some();
         // Each shown text of a long reply runs the scripts again.

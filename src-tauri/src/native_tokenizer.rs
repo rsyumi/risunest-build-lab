@@ -590,7 +590,7 @@ impl GenerationCounter {
 pub async fn tokenize_batch(
     app: tauri::AppHandle,
     request: TokenizeBatchRequest,
-) -> Result<TokenizeBatchResponse, NativeTokenizerError> {
+) -> Result<TokenizeBatchResponse, NativeTokenizerError> { let _command = risunest_ir::wait_span!("cmd:tokenize_batch");
     tokenize_batch_with(request, app_models(&app)).await
 }
 

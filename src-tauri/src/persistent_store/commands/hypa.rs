@@ -155,7 +155,7 @@ fn request_frame(request: &Request<'_>) -> StoreResult<Vec<u8>> {
 pub(crate) fn pds_read_hypa_embeddings(
     state: State<'_, PersistentStoreState>,
     keys: Vec<String>,
-) -> StoreResult<Response> {
+) -> StoreResult<Response> { let _command = risunest_ir::wait_span!("cmd:pds_read_hypa_embeddings");
     logged("pds_read_hypa_embeddings", (|| {
         let rows = with_store(state, |store| {
             store.device_store()?.read_hypa_embeddings(&keys)
@@ -180,7 +180,7 @@ pub(crate) fn pds_write_hypa_embeddings(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
     request: Request<'_>,
-) -> StoreResult<()> {
+) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_write_hypa_embeddings");
     logged("pds_write_hypa_embeddings", (|| {
         let entries = decode_write_frame(&request_frame(&request)?)?;
         let changed = with_store_mut(state, |store| {
@@ -201,7 +201,7 @@ pub(crate) fn pds_write_hypa_embeddings(
 pub(crate) struct HypaEmbeddingUsage { count: u64, bytes: u64 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_hypa_embedding_usage(state: State<'_, PersistentStoreState>) -> StoreResult<HypaEmbeddingUsage> {
+pub(crate) fn pds_hypa_embedding_usage(state: State<'_, PersistentStoreState>) -> StoreResult<HypaEmbeddingUsage> { let _command = risunest_ir::wait_span!("cmd:pds_hypa_embedding_usage");
     logged("pds_hypa_embedding_usage", with_store(state, |store| {
         let (count, bytes) = store.device_store()?.hypa_embedding_usage()?;
         Ok(HypaEmbeddingUsage { count, bytes })
@@ -209,7 +209,7 @@ pub(crate) fn pds_hypa_embedding_usage(state: State<'_, PersistentStoreState>) -
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_clear_hypa_embeddings(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> {
+pub(crate) fn pds_clear_hypa_embeddings(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> { let _command = risunest_ir::wait_span!("cmd:pds_clear_hypa_embeddings");
     logged("pds_clear_hypa_embeddings", (|| {
         let changed = with_store_mut(state, |store| {
             let device = store.device_store_mut()?;

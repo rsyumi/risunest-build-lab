@@ -75,7 +75,7 @@ pub(crate) fn native_backup_source_format(
     app: AppHandle,
     state: State<'_, NativeFileJobState>,
     source: JobSource,
-) -> Result<BackupSourceFormat, NativeJobError> {
+) -> Result<BackupSourceFormat, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_backup_source_format");
     logged("native_backup_source_format", (|| if matches!(source,JobSource::SavedConflict{..}|JobSource::AndroidSeekable{..}|JobSource::IosScoped{..}) {
         portable_source_custody::ensure_platform_source(&app,&source)?;
         let copy_directory = match &source {
@@ -90,7 +90,7 @@ pub(crate) fn native_backup_source_format(
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_conflict_backup_source(app: AppHandle, backup_id: String) -> Result<JobSource, NativeJobError> {
+pub(crate) fn native_conflict_backup_source(app: AppHandle, backup_id: String) -> Result<JobSource, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_conflict_backup_source");
     if backup_id.is_empty() || backup_id.len() > 256 || backup_id.contains(['/', '\\', '\0']) {
         return Err(invalid_source_error("Invalid conflict backup ID"));
     }

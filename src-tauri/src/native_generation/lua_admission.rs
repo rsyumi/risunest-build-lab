@@ -473,7 +473,7 @@ impl LuaRecords {
     pub(super) fn failed_records(self) -> Vec<Effect> { self.failed_records.unwrap_or_default() }
 
     /// The next job reads the snapshot again, which others changed by `stored`. The view of each job holds a changed persona.
-    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+    pub(super) fn observe(&mut self, stored: &[&Effect], budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::span!("lua.observe");
         self.cached = None;
         let read: Vec<_> = stored.iter().copied().filter(|effect| !matches!(effect, Effect::PersonaPrompt { .. })).collect();
         match &mut self.seed { Some(seed) => seed.apply(&read, budget), None => Ok(()) }
@@ -515,7 +515,7 @@ impl LuaRecords {
 
     /// Later choices read the first answer with its actual ID and time, including a continued tail.
     pub(super) fn rebase_listener(&mut self, conversation: &Ir, fields: &[&Effect], history: Option<&HistoryRef>,
-        budget: &Budget) -> Result<(), StageError> {
+        budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::span!("lua.rebase_listener");
         let invalid = || StageError::Invalid(Cow::Borrowed("lua-output-records"));
         self.cached = None;
         let seed = self.seed.as_mut().ok_or_else(invalid)?;
@@ -529,7 +529,7 @@ impl LuaRecords {
 
     /// A fixed history with the latest raw variables followed by the listener or trigger's draft.
     pub(super) fn prepare_output(&mut self, snapshot: &PreparationSnapshot, character: &Ir, conversation: &Ir, view: &mut LuaView,
-        history: Option<&HistoryRef>, budget: &Budget) -> Result<(), StageError> {
+        history: Option<&HistoryRef>, budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::span!("lua.prepare_output");
         if let Some(state) = conversation.get(b"scriptstate", budget)? {
             let state = risunest_ir::chat::copy_value(state, 0, budget)?;
             let key = Text::from_str("scriptstate", budget)?;
@@ -595,7 +595,7 @@ fn registry() -> &'static Mutex<Option<LuaThread>> {
 }
 
 /// A Lua host with TS's deadlines and TS's default engine cache size.
-fn spawn(limits: Limits) -> std::io::Result<LuaThread> {
+fn spawn(limits: Limits) -> std::io::Result<LuaThread> { let _span = risunest_ir::span!("lua.spawn");
     LuaThread::spawn(LuaThreadConfig { limits, deadlines: Deadlines::default(), capacity: ENGINE_CACHE })
 }
 

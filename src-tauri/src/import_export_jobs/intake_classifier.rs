@@ -115,7 +115,7 @@ pub(crate) fn import_intake_classify<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, NativeFileJobState>,
     request: ImportIntakeClassifyRequest,
-) -> Vec<ImportIntakeClassification> {
+) -> Vec<ImportIntakeClassification> { let _command = risunest_ir::wait_span!("cmd:import_intake_classify");
     classify_sources(&request.sources, &|source| match source {
         JobSource::DesktopPath { path } => open_intake_path(&webview, path),
         _ => open_job_source(state.job_root(), source),

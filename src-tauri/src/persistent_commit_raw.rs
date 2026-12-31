@@ -34,7 +34,7 @@ pub(crate) fn pds_commit_raw(
     app: AppHandle,
     window: WebviewWindow,
     request: Request<'_>,
-) -> StoreResult<RevisionResult> {
+) -> StoreResult<RevisionResult> { let _command = risunest_ir::wait_span!("cmd:pds_commit_raw");
     if window.label() != "main" {
         return logged("pds_commit_raw", Err(StoreError::Validation {
             message: "commit transport requires the main webview".to_owned(),

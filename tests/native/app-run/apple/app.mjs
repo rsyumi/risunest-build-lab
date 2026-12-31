@@ -65,7 +65,7 @@ export class AppleApp extends App {
             for (const line of lines) this.received(JSON.parse(line))
         })
         await until(() => this.act('info'), 'the page of the app', 60_000)
-        const source = `(${observePage})();(${installPageTools})()`
+        const source = `${this.quiet ? '' : `(${observePage})();`}(${installPageTools})()`
         await this.act('observe', { source })
         await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
         await this.evaluate(`(() => { ${startHolds(this.atStart)}${source} })()`)
@@ -126,6 +126,9 @@ export class AppleApp extends App {
         if (method === 'Input.insertText') return this.act('compose', { text: params.text, accepted: true })
         throw new Error(`${method} has no counterpart in a WKWebView`)
     }
+
+    /** WebKit does not collect when it is asked from outside. */
+    collectGarbage = undefined
 
     /** WebKit offers no heap snapshot from outside. The memory of the page process says how much, not what. */
     async heap() {

@@ -85,7 +85,7 @@ fn array_index(key: &str) -> Option<u32> {
 }
 
 // Admission reads the stored IDs. The owned run and preview receive their own normalized snapshots.
-pub(in crate::native_generation) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<PromptInput, risunest_ir::Error> {
+pub(in crate::native_generation) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<PromptInput, risunest_ir::Error> { let _span = risunest_ir::span!("prep.prompt_input");
     let mut messages = OwnedVec::new(budget)?;
     for entry in &snapshot.history.messages {
         messages.push(ir_value(entry, 2, budget)?)?;
@@ -194,7 +194,7 @@ pub(in crate::native_generation) fn lower_messages(messages: &[PromptMessage], c
 pub(super) fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, mut names: Names, profile: Profile, snapshot: &PreparationSnapshot,
     ollama_format: Option<risunest_providers::common::reformat::MessageFormat>, retain_bias: bool)
     -> Result<PreparedOllamaTurn, PreparationError>
-{
+{ let _span = risunest_ir::span!("prep.prepared_turn");
     let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
     if let (Some(info), Some(text)) = (&mut names.prompt_info, output.prompt_text.as_ref().and_then(stored)) {
         info["promptText"] = text;

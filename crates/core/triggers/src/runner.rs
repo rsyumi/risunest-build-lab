@@ -783,13 +783,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self.input.apply(effect, budget)
     }
 
-    fn run(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
+    fn run(&mut self, request: TriggerRequest, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> { let _span = risunest_ir::span!("triggers.run");
         if !matches!(self.phase, Phase::Ready) { return Err(StageError::Invalid(Cow::Borrowed("trigger-run"))); }
         let result = self.start(request, budget);
         self.settle(result)
     }
 
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
+    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> { let _span = risunest_ir::span!("triggers.resume");
         if !matches!(self.phase, Phase::Host { .. }) { return Err(StageError::Invalid(Cow::Borrowed("resume"))); }
         let wait = self.running.as_ref().and_then(|running| running.waiting.as_ref()).map(Waiting::wait);
         let result = match wait {

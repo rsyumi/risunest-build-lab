@@ -22,7 +22,7 @@ pub(crate) use host_capture::*;
 pub(crate) use model_record::*;
 
 /// The stored records and host state consumed by the send's CBS calls.
-pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
+pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> { let _span = risunest_ir::span!("cbs.snapshot");
     let crate::cbs_records::Records { user, mut database } =
         crate::cbs_records::read(input, None, true, budget, |settings, model|
             send_model_info(settings, model, host.and_then(HostCapture::provider), host, budget))?;
@@ -48,10 +48,10 @@ impl RouteText {
 }
 
 impl TextProcessor for RouteText {
-    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { let _span = risunest_ir::hot!("cbs.process");
         self.text.process(input, context, budget).map_err(refusal)
     }
-    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::hot!("cbs.apply");
         self.text.apply(effect, budget).map_err(refusal)
     }
 }
@@ -94,7 +94,7 @@ pub(super) fn unselected_processor(input: &PromptInput, budget: &Budget, draws: 
 }
 
 pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng,
-    clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>) -> Result<Box<dyn TextProcessor + Send>, StageError> {
+    clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>) -> Result<Box<dyn TextProcessor + Send>, StageError> { let _span = risunest_ir::span!("cbs.processor");
     Ok(Box::new(RouteText::new(input, budget, rng, clock, host)?))
 }
 
@@ -135,7 +135,7 @@ pub(crate) struct LuaSeed {
 
 impl LuaSeed {
     pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, rng: super::rng::SharedRng,
-        clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>, budget: &Budget) -> Result<Self, StageError> {
+        clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>, budget: &Budget) -> Result<Self, StageError> { let _span = risunest_ir::span!("cbs.lua-seed");
         Self::new(snapshot(input, budget, host)?, modules, rng, clock, budget)
     }
 
@@ -166,7 +166,7 @@ impl LuaSeed {
     }
 
     /// A later listener sees the current rows and earlier character and local lore edits together.
-    pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+    pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::hot!("cbs.set_history");
         let messages = Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages });
         self.apply(&[&[&messages][..], edits].concat(), budget)
     }
@@ -183,7 +183,7 @@ impl LuaSeed {
 pub(super) struct ScopedText { text: Processor<super::rng::SharedRng> }
 
 impl TextProcessor for ScopedText {
-    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> { let _span = risunest_ir::hot!("cbs.scoped");
         self.text.process(input, context, budget).map_err(refusal)
     }
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
@@ -198,7 +198,7 @@ impl Calculator for ScopedText {
 }
 
 impl ScopedTextProcessor for ScopedText {
-    fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
+    fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> { let _span = risunest_ir::hot!("cbs.process-scoped");
         self.text.process_scoped(input, context, scope, budget).map_err(|error| match error {
             // A truthy value other than a string, such as a number or object a trigger wrote, reads as a `{text, var}`
             // result: TS throws a TypeError reading its missing `var`. An object that holds one ends the same way here.
@@ -209,7 +209,7 @@ impl ScopedTextProcessor for ScopedText {
 }
 
 pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>,
-    host: Option<&HostCapture>) -> Result<ScopedText, StageError> {
+    host: Option<&HostCapture>) -> Result<ScopedText, StageError> { let _span = risunest_ir::span!("cbs.scoped-processor");
     Ok(ScopedText { text: Processor::with_clock(snapshot(input, budget, host)?, rng, clock) })
 }
 

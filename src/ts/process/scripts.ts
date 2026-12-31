@@ -1,7 +1,6 @@
 import { get } from "svelte/store";
 import { planChatParserHistory } from '../chatParserHistory';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
-import { runScriptCbsPasses } from '../parser/cbsSyntax';
 import { Mutex } from '../mutex';
 import { selectedCharID } from "../stores.svelte";
 import { type Chat, type character, type customscript, type Database, type loreBook, type Message, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
@@ -771,13 +770,6 @@ async function applyScriptRegex(
                 }
                 : undefined,
         }))
-    const parsePass = (value: string) => {
-        const next = parseCbs(value)
-        preparedHistory?.assertComplete()
-        return next
-    }
-    const parseScriptCbs = (value: string, initial = false) =>
-        runScriptCbsPasses(value, parsePass, prepareHistory ? prepareFor : undefined, initial)
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     let pendingEmotions: [string, string, number][] | undefined
@@ -841,10 +833,7 @@ async function applyScriptRegex(
     if (prepareHistory) await prepareFor([data,
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
-    // Nested CBS can require different rows. Keep the initial projection for the rule patterns.
-    const patternHistory = preparedHistory
-    data = await parseScriptCbs(data, true)
-    preparedHistory = patternHistory
+    data = parseCbs(data)
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
         : undefined
@@ -869,8 +858,10 @@ async function applyScriptRegex(
     // Asset names can be matched without any rule, except in a chat opened without the Modify Display step.
     if(scripts.length === 0 && (displayRecovery || !dynamicAssets)) return finish({data, emoChanged}, hash)
 
-    const parseReplacement = async (value: string) => {
-        if (value !== data) data = await parseScriptCbs(value)
+    const parse = parseCbs
+    const parseReplacement = (value: string) => {
+        if (prepareHistory) return prepareFor(value).then(() => { data = parse(value) })
+        data = parse(value)
     }
 
     const executor = new RegexExecutor({
@@ -903,7 +894,7 @@ async function applyScriptRegex(
         if (entry.dynamicPattern) {
             // The key holds what the pattern reads.
             const read = readsVariables
-            pattern = parseCbs(pattern)
+            pattern = parse(pattern)
             readsVariables = read
         }
         const key = regexRuleKey(entry)
@@ -911,7 +902,6 @@ async function applyScriptRegex(
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
 
             if(outScript.startsWith('@@') || entry.actions.length > 0){
-                const before = data
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
@@ -1028,7 +1018,6 @@ async function applyScriptRegex(
                         }
 
                         const r = await regex('match', lastChat)
-                        if(!r) return
                         if(!v){
                             data = data + r[0]
                         }
@@ -1048,10 +1037,9 @@ async function applyScriptRegex(
                                     break
                             }
 
-                        }
+                        }                        
                     }
                 }
-                if (data !== before) data = await parseScriptCbs(data)
             }
             else{
                 return parseReplacement(await regex('replace', data, outScript))

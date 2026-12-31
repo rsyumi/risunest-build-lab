@@ -361,7 +361,7 @@
         <div class="flex flex-col">
             <ToggleItems
                 items={preview}
-                value={(name, fallback = '') => previewValues[name] ?? fallback}
+                value={(name) => previewValues[name] ?? ''}
                 onEdit={(name, next) => { previewValues[name] = next }}
                 openGroups
             />

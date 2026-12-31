@@ -1,6 +1,5 @@
 import { uiLanguageFor } from 'src/lang/uiLanguages'
 import { attachFetchLogToResponse } from './fetchLogPipe'
-import { rememberGenerationRequest } from './network/generationRequests'
 import { observeProviderRequest } from './network/providerDiagnostics'
 import {
     writeFile,
@@ -119,8 +118,7 @@ const FETCH_LOG_ENTRIES = 20
 const FETCH_LOG_CHARACTERS = 8_000_000
 
 /** Adds the newest entry and drops the oldest ones. Every request holds its whole prompt, so a long session would keep many. */
-function rememberFetch(entry: fetchLog, source?: object) {
-    rememberGenerationRequest(entry, source)
+function rememberFetch(entry: fetchLog) {
     fetchLog.unshift(entry)
     let characters = 0
     const end = fetchLog.findIndex(({ body, response }, index) => {
@@ -611,7 +609,7 @@ export function addFetchLog(arg: {
         url: arg.url,
         chatId: arg.chatId,
         status: arg.status
-    }, arg.body && typeof arg.body === 'object' ? arg.body : undefined);
+    });
     return 0;
 }
 

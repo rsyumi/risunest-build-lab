@@ -11,13 +11,8 @@ export type RegexWorkerPlanEntry = [
     replacement: string,
     flags: string,
     host?: boolean,
+    conditional?: boolean,
 ]
-
-interface RegexContinuation {
-    start: number
-    end: number
-    skipPlainCbs?: boolean
-}
 
 export type RegexWorkerRequest = {
     type: 'register'
@@ -29,7 +24,7 @@ export type RegexWorkerRequest = {
     id: number
     revision: number
     input: string
-    continuation?: RegexContinuation
+    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
     reuseInput?: boolean
     cbsContext?: DisplayCbsContext
 } | {
@@ -58,10 +53,11 @@ export type RegexWorkerResponse = { type: 'ready' } | {
     id: number
     data: string
     errors: [sourceIndex: number, message: string][]
-    needsParse?: boolean
+    steps?: { index: number, matched: boolean }[]
     nextIndex?: number
     cbsReads?: string[]
     checkpointInput?: string
+    unchangedCbsFallback?: boolean
 } | {
     type: 'operationResult'
     id: number
@@ -82,7 +78,7 @@ export interface RegexWorkerLike {
 export interface RegexWorkerExecuteOptions {
     signal?: AbortSignal
     timeoutMs?: number
-    continuation?: RegexContinuation
+    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
     cbsContext?: DisplayCbsContext
 }
 
@@ -92,7 +88,7 @@ interface PendingRequest {
     tests?: { pattern: string, flags: string, inputs: string[] }
     matches?: boolean[]
     cbsContext?: DisplayCbsContext
-    continuation?: RegexContinuation
+    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
     input: string
     timeoutMs: number
     ruleIndex?: number
@@ -242,7 +238,8 @@ export class RegexWorkerClient {
                     errors: response.errors.map(([sourceIndex, message]) => ({ sourceIndex, error: new Error(message) })),
                     ...(response.cbsReads ? { cbsReads: response.cbsReads } : {}),
                     ...(response.checkpointInput !== undefined ? { checkpointInput: response.checkpointInput } : {}),
-                    ...(response.nextIndex !== undefined ? { nextIndex: response.nextIndex, needsParse: response.needsParse } : {}),
+                    ...(response.unchangedCbsFallback ? { unchangedCbsFallback: true } : {}),
+                    ...(response.steps ? { steps: response.steps, nextIndex: response.nextIndex } : {}),
                 })
             }
             this.dispatchNext()
@@ -281,7 +278,7 @@ export class RegexWorkerClient {
                 this.worker.postMessage({ type: 'register', revision: plan.revision,
                     ...(plan.displayCbs ? { displayCbs: plan.displayCbs } : {}),
                     entries: plan.entries.map((entry) => [entry.sourceIndex, entry.pattern, entry.replacement, entry.flags,
-                        entry.requiresHostExecution || entry.dynamicPattern]),
+                        entry.requiresHostExecution || entry.dynamicPattern, entry.actions.length > 0]),
                 })
             }
             const reuseInput = request.continuation !== undefined

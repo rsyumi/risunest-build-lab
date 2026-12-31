@@ -300,7 +300,7 @@ fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cance
 }
 
 fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>, shutdown: &Cancellation, account: &Arc<memory::Account>)
-    -> ControlFlow<LuaResponse, Box<Turn>> {
+    -> ControlFlow<LuaResponse, Box<Turn>> { let _span = risunest_ir::span!("lua.handle");
     let host = match host {
         Some(host) => host,
         None => match LuaHost::new(config.limits, config.deadlines, 1) {
@@ -337,7 +337,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
 // Two batches can overlap on just one listener. Hand off the owned conversation and journal between
 // listeners, never reserving an engine that the batch has not yet reached.
 fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Box<Turn>, shutdown: &Cancellation)
-    -> ControlFlow<LuaResponse, Box<Turn>> {
+    -> ControlFlow<LuaResponse, Box<Turn>> { let _span = risunest_ir::span!("lua.listener");
     let job = &mut turn.job;
     let HostRequest::Lua { payload, view, .. } = &mut job.request else { unreachable!() };
     let overlay = match turn.overlay.take() {

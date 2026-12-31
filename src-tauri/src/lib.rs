@@ -184,7 +184,7 @@ impl NativeStartupState {
 }
 
 #[tauri::command]
-fn native_startup_status(state: tauri::State<'_, NativeStartupState>) -> Result<(), String> {
+fn native_startup_status(state: tauri::State<'_, NativeStartupState>) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_startup_status");
     state.ensure_ready()
 }
 
@@ -202,7 +202,7 @@ fn boot_marker_now() -> i64 {
 /// Records that a start has begun and reports what the last one left. The renderer calls it
 /// before anything it could fail in, so a start that never reaches the app still counts.
 #[tauri::command(async)]
-fn boot_attempt_begin(app: tauri::AppHandle) -> Result<boot_marker::BootDecision, String> {
+fn boot_attempt_begin(app: tauri::AppHandle) -> Result<boot_marker::BootDecision, String> { let _command = risunest_ir::wait_span!("cmd:boot_attempt_begin");
     crate::native_log::logged_without_detail("boot_attempt_begin", (|| {
         let version = app.package_info().version.to_string();
         let root = boot_marker_root(&app)?;
@@ -213,7 +213,7 @@ fn boot_attempt_begin(app: tauri::AppHandle) -> Result<boot_marker::BootDecision
 
 /// Records that the start finished, so the next one begins from zero.
 #[tauri::command(async)]
-fn boot_attempt_complete(app: tauri::AppHandle) -> Result<(), String> {
+fn boot_attempt_complete(app: tauri::AppHandle) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:boot_attempt_complete");
     crate::native_log::logged_without_detail("boot_attempt_complete", (|| {
         let root = boot_marker_root(&app)?;
         boot_marker::complete(&root)
@@ -222,7 +222,7 @@ fn boot_attempt_complete(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn greet(name: &str) -> String {
+fn greet(name: &str) -> String { let _command = risunest_ir::wait_span!("cmd:greet");
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
@@ -232,7 +232,7 @@ fn log_native_request_failure(code: &'static str) {
 }
 
 #[tauri::command]
-async fn native_request(url: String, body: String, header: String, method: String) -> String {
+async fn native_request(url: String, body: String, header: String, method: String) -> String { let _command = risunest_ir::wait_span!("cmd:native_request");
     let headers_json: Value = match serde_json::from_str(&header) {
         Ok(h) => h,
         Err(e) => {

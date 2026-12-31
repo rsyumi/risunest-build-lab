@@ -52,7 +52,7 @@ pub(super) fn edit_output_scripts<'a>(snapshot: &'a PreparationSnapshot, db: &'a
 
 // Startup exclusion skips the selected modules' regex contributions.
 pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modules: &SelectedModules, mode: &str,
-    budget: &Budget) -> Result<Vec<Ir>, StageError> {
+    budget: &Budget) -> Result<Vec<Ir>, StageError> { let _span = risunest_ir::span!("scripts.with_modules");
     let mut scripts = base.iter().map(|script| super::prepare::ir_value(script, 2, budget)).collect::<Result<Vec<_>, _>>()?;
     if regex_excluded(snapshot) { return Ok(scripts); }
     for script in crate::script_records::module_scripts(modules, budget)? {
@@ -110,7 +110,7 @@ impl ProcessEmotions {
 pub(super) struct RouteScripts(Runner<SharedText>, Option<ProcessEmotions>);
 pub(super) struct ResponseScripts(Runner<SharedText>, Option<dynamic_assets::DynamicAssets>);
 
-fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
+fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> { let _span = risunest_ir::span!("scripts.emotion_images");
     crate::script_records::emotion_images(character, budget)
 }
 
@@ -198,7 +198,7 @@ impl ScriptRunner for RouteScripts {
 }
 
 impl ScriptRunner for ResponseScripts {
-    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+    fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> { let _span = risunest_ir::hot!("scripts.run");
         let step = self.0.run(request, budget)?;
         self.finish(step, budget)
     }

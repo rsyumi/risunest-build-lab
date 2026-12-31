@@ -339,7 +339,7 @@ pub(crate) struct Inspection {
     server_restored: bool,
 }
 #[tauri::command]
-pub(crate) async fn external_lww_inspect(app: AppHandle, request: Request, webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<Inspection> {
+pub(crate) async fn external_lww_inspect(app: AppHandle, request: Request, webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<Inspection> { let _command = risunest_ir::wait_span!("cmd:external_lww_inspect");
     logged("external_lww_inspect", Box::pin(async move {
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
@@ -427,7 +427,7 @@ pub(crate) async fn external_lww_stage_binding(
     app: AppHandle,
     request: StageRequest,
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<Staged> {
+) -> Result<Staged> { let _command = risunest_ir::wait_span!("cmd:external_lww_stage_binding");
     logged("external_lww_stage_binding", Box::pin(async move {
         let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
             .admission.external().map_err(runtime::local_error)?;
@@ -465,7 +465,7 @@ pub(crate) async fn external_lww_publish(
     app: AppHandle,
     request: Request,
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<PublicationResult> {
+) -> Result<PublicationResult> { let _command = risunest_ir::wait_span!("cmd:external_lww_publish");
     logged("external_lww_publish", Box::pin(async move {
         let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
             .admission.external().map_err(runtime::local_error)?;
@@ -526,7 +526,7 @@ pub(crate) async fn external_lww_receive(
     app: AppHandle,
     request: Request,
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<Option<StageReceive>> {
+) -> Result<Option<StageReceive>> { let _command = risunest_ir::wait_span!("cmd:external_lww_receive");
     logged("external_lww_receive", Box::pin(async move {
         let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
             .admission.external().map_err(runtime::local_error)?;
@@ -555,7 +555,7 @@ pub(crate) async fn external_lww_receive(
 /// Reads the repository descriptor again and succeeds once the repository is
 /// at this app's format level, as after another device switched it.
 #[tauri::command]
-pub(crate) async fn external_lww_check_format(app: AppHandle, request: Request) -> Result<()> {
+pub(crate) async fn external_lww_check_format(app: AppHandle, request: Request) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_lww_check_format");
     logged("external_lww_check_format", Box::pin(async move {
         let context = context(&request.connection_id)?;
         let session = context.session.lock().await;
@@ -574,7 +574,7 @@ pub(crate) async fn external_lww_switch_format(
     app: AppHandle,
     request: Request,
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<()> {
+) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_lww_switch_format");
     logged("external_lww_switch_format", Box::pin(async move {
         let _external = app.state::<crate::native_file_jobs::NativeFileJobState>()
             .admission.external().map_err(runtime::local_error)?;
@@ -721,7 +721,7 @@ fn next_receive_page(
 }
 
 #[tauri::command]
-pub(crate) async fn external_lww_maintenance(app:AppHandle,request:Request)->Result<Option<serde_json::Value>> {
+pub(crate) async fn external_lww_maintenance(app:AppHandle,request:Request)->Result<Option<serde_json::Value>> { let _command = risunest_ir::wait_span!("cmd:external_lww_maintenance");
     logged("external_lww_maintenance", Box::pin(async move {
         let context=context(&request.connection_id)?;
         let Ok(mut session)=context.maintenance.try_lock() else {return Ok(None)};
@@ -786,7 +786,7 @@ pub(crate) async fn external_lww_fence(
     app: AppHandle,
     connection_id: String,
     new_device: bool,
-) -> Result<()> {
+) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_lww_fence");
     logged("external_lww_fence", Box::pin(async move {
         let context = context(&connection_id)?;
         context
@@ -832,14 +832,14 @@ async fn fence(app: &AppHandle, id: &str, session: &mut Session, new_device: boo
 /// Stops the connection's running sync requests without fencing its binding. The pages the last listing stored
 /// stay queued, and new work waits for `external_lww_resume`.
 #[tauri::command]
-pub(crate) async fn external_lww_cancel(connection_id: String) -> Result<()> {
+pub(crate) async fn external_lww_cancel(connection_id: String) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_lww_cancel");
     logged("external_lww_cancel", async move {
         context(&connection_id)?.cancel.lock().map_err(runtime::local_error)?.cancel();
         Ok(())
     }.await)
 }
 #[tauri::command]
-pub(crate) async fn external_lww_resume(connection_id: String) -> Result<()> {
+pub(crate) async fn external_lww_resume(connection_id: String) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:external_lww_resume");
     logged("external_lww_resume", async move {
         let context = context(&connection_id)?;
         context.checkpoints.lock().await.invalidate();
@@ -889,7 +889,7 @@ impl<'de> Deserialize<'de> for NewDeviceRequest {
 pub(crate) async fn external_lww_prepare_new_device(
     app: AppHandle,
     request: NewDeviceRequest,
-) -> Result<NewDevicePreparation> {
+) -> Result<NewDevicePreparation> { let _command = risunest_ir::wait_span!("cmd:external_lww_prepare_new_device");
     logged("external_lww_prepare_new_device", Box::pin(async move {
         let context = context(&request.request.connection_id)?;
         let mut session = context.session.lock().await;

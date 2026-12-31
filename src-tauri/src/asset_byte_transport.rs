@@ -19,7 +19,7 @@ impl crate::native_log::CommandFailure for ByteTransferError {
 }
 
 #[tauri::command(async)]
-pub(crate) fn native_asset_bytes_probe(request: Request<'_>) -> bool {
+pub(crate) fn native_asset_bytes_probe(request: Request<'_>) -> bool { let _command = risunest_ir::wait_span!("cmd:native_asset_bytes_probe");
     matches!(request.body(), InvokeBody::Raw(bytes) if bytes.is_empty())
 }
 

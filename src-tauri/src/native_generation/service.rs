@@ -74,10 +74,12 @@ impl PreparationDiagnostic {
 // A diagnostic first discovered inside is handed back independently of the store acknowledgement.
 async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::ReceiveWait>, known: Option<PreparationError>,
     work: impl FnOnce(&mut PersistentStore, &mut PreparationDiagnostic) -> StoreResult<T> + Send + 'static)
-    -> PreparationServiceResult<T> {
+    -> PreparationServiceResult<T> { let _span = risunest_ir::wait_span!("svc.preparing_segment");
     let (access, receive) = (access.clone(), receive.clone());
     let already_known = known.is_some();
+    let queued = std::time::Instant::now();
     let handle = tokio::task::spawn_blocking(move || {
+        drop(risunest_ir::spans::Wait::since("queue", queued));
         let mut diagnostic = PreparationDiagnostic { known: already_known, discovered: None };
         let result = receive.run(&*access, |store, _| work(store, &mut diagnostic));
         (result, diagnostic.discovered)
@@ -151,7 +153,7 @@ struct CapturedPlan {
 }
 
 impl CapturedPlan {
-    fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
+    fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> { let _span = risunest_ir::span!("svc.capture");
         let mut targets = super::profile::send_targets(snapshot)?.into_iter();
         let mut records = None;
         let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut records)?;
@@ -222,7 +224,7 @@ impl CapturedOllama {
     }
 }
 
-pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
+pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> { let _span = risunest_ir::span!("service.capture_ollama");
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
         let cloud = CloudRequest::new(text(settings, "ollamaApiKey", "")?);
         (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
@@ -254,7 +256,7 @@ pub(crate) struct ReservedInference {
 }
 
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
-    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> { let _span = risunest_ir::span!("service.reserve_ollama_with_route");
     owner::reconcile(store)?;
     store.generation_reserve_ollama(intent, parent_ticket)
 }
@@ -275,7 +277,7 @@ impl HypaV3WindowSettings {
 }
 
 /// Whether a send with the settings of `snapshot` can read its history in pages.
-pub(crate) fn pages_history(snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
+pub(crate) fn pages_history(snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> { let _span = risunest_ir::span!("service.pages_history");
     Ok(super::memory::pages(snapshot, &super::inputs::effective_settings(snapshot)?))
 }
 
@@ -508,7 +510,7 @@ pub(crate) fn history_window_row(
     Ok(())
 }
 
-pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> {
+pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> { let _span = risunest_ir::span!("service.precheck_provider");
     // Check delivery at admission, after reading the character's `escapeOutput`.
     for target in super::profile::targets_for(preset, root, host, mode, false)? {
         if target.profile.is_ollama() { capture_ollama(root, target.streaming, target.profile)?; }
@@ -563,7 +565,7 @@ pub(crate) fn active_generations(store: &PersistentStore) -> StoreResult<Vec<Act
 }
 
 // Read-only evidence for status reporting; it never settles or resolves anything.
-pub(crate) fn owner_status(store: &PersistentStore, ticket: &Ticket) -> StoreResult<OwnerStatus> {
+pub(crate) fn owner_status(store: &PersistentStore, ticket: &Ticket) -> StoreResult<OwnerStatus> { let _span = risunest_ir::span!("service.owner_status");
     let status = store.generation_status(ticket)?;
     let Some(execution) = store.generation_execution(ticket)? else {
         let preparing = store.generation_preparing(ticket)?;
@@ -867,7 +869,7 @@ fn finish_initial_failure(store: &mut PersistentStore, session: PreparingSession
     Ok(ReadyPreparation::Failed { error: status.preparation_error.clone().unwrap_or(error), status })
 }
 
-fn finish_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, diagnostic: &mut PreparationDiagnostic) -> StoreResult<CompletedPreparation> {
+fn finish_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, diagnostic: &mut PreparationDiagnostic) -> StoreResult<CompletedPreparation> { let _span = risunest_ir::span!("service.finish_completion");
     use crate::persistent_store::generation::PreparingOutcome;
     use super::preparation_owner::CompletionValue;
     // External requests are durable before any new prefix. Internal driver cleanup is not such a request.
@@ -934,7 +936,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     Ok(CompletedPreparation::Promote { session, payload, captured })
 }
 
-fn promote_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, captured: CapturedPlan, host: &OwnerHost) -> StoreResult<ReadyPreparation> {
+fn promote_completion(store: &mut PersistentStore, session: PreparingSession, payload: PreparationPayload, captured: CapturedPlan, host: &OwnerHost) -> StoreResult<ReadyPreparation> { let _span = risunest_ir::span!("service.promote_completion");
     // Recheck pending external hard requests after the prefix segment and before same-ID promotion.
     let preparing = joined_preparing_control(store, &session)?;
     if preparing.is_some_and(|preparing| preparing.hard_cancel) {
@@ -980,7 +982,7 @@ pub(crate) async fn prepare_ready_ollama_async(ticket: Ticket, host: OwnerHost, 
     prepare_ready_ollama_async_limited(ticket, host, access, detached, owner::RegistryLimits::PRODUCTION, embedding, plugins).await
 }
 
-pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
+pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> { let _span = risunest_ir::wait_span!("service.prepare_ready_ollama_async_limited");
     let receive_wait = owner::RECEIVE_WAIT;
     #[cfg(test)]
     let receive_wait = host.receive_wait.unwrap_or(receive_wait);
@@ -1001,7 +1003,7 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
 
 // `waits` answers `Held` instead of beginning while another connection writes to the store of the journal.
 async fn begin_preparing(access: &Arc<dyn owner::OwnerStore>, ticket: Ticket, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, waits: bool)
-    -> StoreResult<PreparingBegin> {
+    -> StoreResult<PreparingBegin> { let _span = risunest_ir::wait_span!("service.begin_preparing");
     owner::joined(owner::segment(access, move |store| {
         if waits && !detached.load(Ordering::SeqCst) && store.generation_device_held(owner::WRITER_LOOK)? { return Ok(PreparingBegin::Held); }
         owner::reconcile_limited(store, limits.pass, &mut owner::resolve_owner)?;
@@ -1057,7 +1059,7 @@ fn start_store(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::Receive
 
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
     embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>, receive_wait: std::time::Duration)
-    -> PreparationServiceResult<ReadyPreparation> {
+    -> PreparationServiceResult<ReadyPreparation> { let _span = risunest_ir::wait_span!("service.prepare_started_ollama");
     // Later segments carry paid summaries and script effects, so each waits for a receive to end.
     let stops = std::iter::once(session.lifecycle.preparing_cancel()).chain(session.lifecycle.preparing_user_stop()).collect();
     let receive = owner::ReceiveWait::new(stops, receive_wait);

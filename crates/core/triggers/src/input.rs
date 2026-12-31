@@ -87,7 +87,7 @@ impl TriggerInput {
 
     /// The supplied view includes the resident rows and any edits earlier stages have made.
     pub fn from_records_on_history(root: &Value, character: &Value, conversation: &Value, modules: Option<&SelectedModules>,
-        source: HistoryRef, budget: &Budget) -> Result<Self, StageError> {
+        source: HistoryRef, budget: &Budget) -> Result<Self, StageError> { let _span = risunest_ir::span!("triggers.from_records");
         let modules: Vec<&Value> = modules.into_iter().flat_map(|modules| modules.records()).collect();
         Self::from_selected(root, character, conversation, &modules, Some(source), budget)
     }
@@ -179,7 +179,7 @@ impl TriggerInput {
     /// field, so those decline as `trigger-applied-effect`. A `scriptstate` that is not an object reads as empty, so a
     /// chat variable written into it stores a fresh object holding the write, and a `message` that is not an array reads
     /// as an empty list, which the edit then changes.
-    pub fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+    pub fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { let _span = risunest_ir::hot!("triggers.apply");
         match effect {
             Effect::ChatVariable { name, value } => {
                 if !matches!(self.scriptstate, Value::Object(_)) { self.scriptstate = Value::Object(OwnedVec::new(budget)?); }

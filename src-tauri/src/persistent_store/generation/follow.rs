@@ -161,7 +161,7 @@ impl PersistentStore {
     /// What `read` returns under the record's fence, once the record follows the messages it reads. `None` when the target
     /// or the place of the reply is gone, or when the read itself refuses the target.
     pub(super) fn generation_read_followed<T>(&mut self, ticket: &Ticket, previous: &mut Record,
-        mut read: impl FnMut(&mut Self, &Record) -> StoreResult<(T, Fence)>) -> StoreResult<Option<T>> {
+        mut read: impl FnMut(&mut Self, &Record) -> StoreResult<(T, Fence)>) -> StoreResult<Option<T>> { let _span = risunest_ir::span!("follow.generation_read_followed");
         for _ in 0..=MAX_REVISION_RETRIES {
             match read(self, previous) {
                 Ok((value, fence)) if fence == previous.fence => return Ok(Some(value)),
@@ -176,7 +176,7 @@ impl PersistentStore {
     }
 
     /// Whether the target still has a place for the reply, once the record follows it.
-    pub(super) fn generation_keeps_place(&mut self, ticket: &Ticket, previous: &mut Record) -> StoreResult<bool> {
+    pub(super) fn generation_keeps_place(&mut self, ticket: &Ticket, previous: &mut Record) -> StoreResult<bool> { let _span = risunest_ir::span!("follow.generation_keeps_place");
         Ok(self.generation_read_followed(ticket, previous, |store, record| store.generation_snapshot(&record.target, false))?.is_some())
     }
 }

@@ -231,7 +231,7 @@ const LOOP: &str = "trigger-effect-v2Loop";
 const SENDS: &str = "trigger-sends";
 
 /// The records and host state `risuChatParser` reads during the stage, as the Send route captures them.
-fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Snapshot, StageError> {
+fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Snapshot, StageError> { let _span = risunest_ir::span!("input.snapshot");
     let cbs_records::Records { user, mut database } = cbs_records::read(input, None, true, budget,
         |settings, model| send_model_info(settings, model, host.plugins.provider.as_ref(), None, budget))?;
     database.local_time = cbs_records::local_time_zone(&host.time_zone.transitions, host.time_zone.end)
@@ -240,12 +240,12 @@ fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Sn
 }
 
 /// The modules `getModules()` selects for the conversation.
-fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, StageError> {
+fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, StageError> { let _span = risunest_ir::span!("input.modules");
     crate::script_records::selected_modules(input, budget)
 }
 
 /// Only the initial, nonblank call admits scripts. Subsequent calls may see different settings after plugins run.
-fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, bool)>>, StageError> {
+fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, bool)>>, StageError> { let _span = risunest_ir::span!("input.admit");
     let modules = modules(&records.input, budget)?;
     let triggers = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
     let request = input_request();
@@ -320,7 +320,7 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
 
 /// Run both Lua phases against one snapshot. As in sendMain, stopSending is not consulted at input.
 fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRequest, rng: SharedRng<R>, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua, budget: &Budget) -> Result<Triggered, StageError> {
+    new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua, budget: &Budget) -> Result<Triggered, StageError> { let _span = risunest_ir::span!("input.run_trigger");
     let modules = modules(&records.input, budget)?;
     let input = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
     let cbs = snapshot(&records.input, &request.host, budget)?;
@@ -433,7 +433,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
 
 /// `presetRegex`, the character's scripts and the module scripts in that order, or only the character's scripts when
 /// the start excludes regex.
-fn scripts(input: &PromptInput, modules: &SelectedModules, regex_excluded: bool, budget: &Budget) -> Result<Vec<CustomScript>, StageError> {
+fn scripts(input: &PromptInput, modules: &SelectedModules, regex_excluded: bool, budget: &Budget) -> Result<Vec<CustomScript>, StageError> { let _span = risunest_ir::span!("input.scripts");
     crate::script_records::stored_scripts(input, modules, regex_excluded, budget)
 }
 
@@ -447,7 +447,7 @@ fn lossy(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect
 /// the processed text, the `@@emo` matches and the stops of its rules. A run that meets something it cannot
 /// reproduce fails with its name.
 pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text: &str, rng: R,
-    clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<(String, Vec<(String, String)>, Untold), StageError> {
+    clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<(String, Vec<(String, String)>, Untold), StageError> { let _span = risunest_ir::span!("input.process");
     let modules = modules(input, budget)?;
     let mut config = ScriptRunnerConfig::new(scripts(input, &modules, host.regex_excluded, budget)?);
     config.emotions = emotion_images(&input.character, budget)?;
@@ -472,7 +472,7 @@ pub(crate) fn process<R: Rng + Send>(input: &PromptInput, host: &InputHost, text
 /// Assign IDs to window rows, then run only the steps of this phase.
 fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputRequest, rng: R,
     clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua,
-    budget: &Budget) -> Result<Prepared, StageError> {
+    budget: &Budget) -> Result<Prepared, StageError> { let _span = risunest_ir::span!("input.prepare");
     let mut edits = BTreeMap::new();
     // Opening the window of the option assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
     let start = if request.phase == InputPhase::Tail { Some(records.total.saturating_sub(1)) } else { records.input.history_start };
@@ -525,7 +525,7 @@ fn set_rows(input: &mut PromptInput, rows: &[Value], budget: &Budget) -> Result<
 }
 
 /// The records as the stage reads them, from a conversation `history` the store read.
-fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Result<Records, StageError> {
+fn records(snapshot: PreparationSnapshot, total: usize, budget: &Budget) -> Result<Records, StageError> { let _span = risunest_ir::span!("input.records");
     let history = &snapshot.history;
     let mut conversation = ir(&history.conversation, budget)?;
     conversation.define(Text::from_str("message", budget)?, ir(&Value::Array(history.messages.clone()), budget)?, budget)?;
@@ -549,7 +549,7 @@ const HISTORY_BYTES: (usize, usize) = (COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES
 
 /// Only the explicit option selects a token window. Ordinary input uses the pinned conversation directly.
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, (complete_bytes, max_bytes): (usize, usize), budget: &Budget)
-    -> Result<Records, ReadError> {
+    -> Result<Records, ReadError> { let _span = risunest_ir::span!("input.read_records");
     let records_at_lease = store.generation_root_at_lease(false, lease)?;
     let (root, mut assets) = (records_at_lease.root, records_at_lease.assets);
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
@@ -669,7 +669,7 @@ impl InputLua {
 
 /// One request through admission, the run and the commit, with the stage's clock, `Math.random()` and message IDs.
 fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String, budget: &Budget, running: &mut Running, lua: &mut InputLua) -> StoreResult<InputReply> {
+    new_id: &mut dyn FnMut() -> String, budget: &Budget, running: &mut Running, lua: &mut InputLua) -> StoreResult<InputReply> { let _span = risunest_ir::span!("input.run_request");
     // Without every plugin the text could miss a handler. The WebView waits for them before the call.
     if request.initial() && !request.host.plugins.settled { return Ok(failed("plugins-starting")); }
     // Handlers may return empty text. Only the original composer determines the path.
@@ -758,7 +758,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
 }
 
 fn resolve(running: &mut Running, pending: Box<Pending>, issue: impl FnOnce(&FrozenAttempt) -> StoreResult<Resolution>)
-    -> StoreResult<InputReply> {
+    -> StoreResult<InputReply> { let _span = risunest_ir::span!("input.resolve");
     running.state = Some(State::Unresolved(pending));
     let Some(State::Unresolved(pending)) = &mut running.state else { unreachable!() };
     let reply = match issue(&pending.attempt) {
@@ -844,7 +844,7 @@ impl Drop for Running<'_> {
 
 /// `native_script_input` over an admitted store: the reply of the request id's first call, or a new run.
 pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String, cancel: Arc<AtomicBool>) -> StoreResult<InputReply> {
+    new_id: &mut dyn FnMut() -> String, cancel: Arc<AtomicBool>) -> StoreResult<InputReply> { let _span = risunest_ir::span!("input.input_in");
     if request.resolve_only && (request.library_identity != store.library_identity()? || request.binding_authority != store.lww_binding_authority()?) {
         return Ok(stale("stale-authority"));
     }
@@ -883,7 +883,7 @@ pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, req
 }
 
 #[tauri::command(async)]
-pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -> StoreResult<InputReply> {
+pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -> StoreResult<InputReply> { let _command = risunest_ir::wait_span!("cmd:native_script_input");
     if request.phase == InputPhase::Handlers {
         if request.resolve_only { return Ok(failed("invalid.phase")); }
         return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await);
@@ -891,7 +891,9 @@ pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
     let cancel = Arc::new(AtomicBool::new(false));
     app.state::<PersistentStoreState>().cancel_on_device_maintenance(&cancel)?;
+    let queued = std::time::Instant::now();
     let joined = tauri::async_runtime::spawn_blocking(move || {
+        drop(risunest_ir::spans::Wait::since("queue", queued));
         let state = app.state::<PersistentStoreState>();
         let mut store = state.open_admitted_native_job_store(&permit)?;
         store.waiting_for_admission(|store| input_in(store, &request, OsEntropy, Arc::new(System),

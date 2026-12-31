@@ -25,6 +25,14 @@ async function putSound(sessionId, size, seed) {
     return invoke('asset_cas_job_upload_finish', { uploadId, probe: 'app-run' })
 }
 
+/** Runs in the page: one file of any size, sent to the store in parts as the app does. */
+async function putLarge(sessionId, base64) {
+    const { invoke } = globalThis.__TAURI_INTERNALS__, uploadId = crypto.randomUUID(), part = 64 * 1024, data = Uint8Array.from(atob(base64), char => char.charCodeAt(0))
+    await invoke('asset_cas_job_upload_open', { uploadId, sessionId, role: 'direct-object', totalBytes: data.length, binary: false, document: null, probe: 'app-run' })
+    for (let offset = 0; offset < data.length; offset += part) await invoke('asset_cas_job_upload_chunk', { uploadId, offset, data: Array.from(data.subarray(offset, offset + part)), probe: 'app-run' })
+    return invoke('asset_cas_job_upload_finish', { uploadId, probe: 'app-run' })
+}
+
 /** Puts pictures and sounds into the store with a library that names them by their keys. */
 async function putFiles(app, stagingId, files) {
     const sessionId = await app.invoke('asset_cas_job_begin', { kind: 'direct-asset-or-inlay-write' })
@@ -37,7 +45,9 @@ async function putFiles(app, stagingId, files) {
             aliases.push({ key, objectHash: contentHash, kind: 'inlay', inlayType: 'audio', size: byteSize, mime: 'audio/wav', name: `${key}.wav`, ext: 'wav' })
             continue
         }
-        const { contentHash, byteSize } = await app.invoke('asset_cas_job_prepare', { sessionId, role: 'direct-object', data: [...Buffer.from(data, 'base64')] })
+        const bytes = Buffer.from(data, 'base64')
+        // The core takes no more than this in one call.
+        const { contentHash, byteSize } = bytes.length > 64 * 1024 ? await app.evaluate(putLarge, sessionId, data) : await app.invoke('asset_cas_job_prepare', { sessionId, role: 'direct-object', data: [...bytes] })
         aliases.push({ key, objectHash: contentHash, kind: 'asset', size: byteSize, mime: 'image/png', name: key.split('/').at(-1), ext: 'png' })
     }
     await app.invoke('asset_cas_job_seal', { sessionId })

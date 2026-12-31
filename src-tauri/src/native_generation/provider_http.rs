@@ -114,7 +114,7 @@ fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -
     Ok(headers)
 }
 
-pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits, budget: &Budget) -> Result<(reqwest::Request, Charge), Failure> {
+pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits, budget: &Budget) -> Result<(reqwest::Request, Charge), Failure> { let _span = risunest_ir::span!("http.prepare_request");
     limits.validate()?;
     budget.check().map_err(|error| transport::at(Stage::Request, error))?;
     if !matches!(request.response, ResponseKind::Buffered | ResponseKind::Sse) {
@@ -171,7 +171,7 @@ async fn exchange_with_idle(request: HttpRequestSpec, limits: TransportLimits, c
 }
 
 pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportLimits, context: &TransportContext, source: &str,
-    stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> {
+    stream_idle: Option<Duration>) -> Result<OpenResponse, Failure> { let _span = risunest_ir::wait_span!("http.exchange");
     if wire.url().scheme() == "data" { return data_response(wire.url()); }
     #[cfg(test)]
     crate::platform_tls::loopback::assert_local(wire.url());
@@ -215,10 +215,12 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
                 .map_err(|error| if error.is_timeout() { header_timeout() } else { network_failure(Stage::Headers) })
         } else { response.await.map_err(|_| network_failure(Stage::Headers)) }
     };
+    let sending = risunest_ir::wait_span!("http.send");
     let response = tokio::select! { biased;
         _ = cancel.cancelled() => return Err(Failure::Cancelled),
         result = execute => result?,
     };
+    drop(sending);
     let status = response.status().as_u16();
     if !(200..=599).contains(&status) { return Err(network_failure(Stage::Headers)); }
     let mut bytes = 0usize;
@@ -335,7 +337,7 @@ pub(super) async fn intercept_tool_round(request: &mut HttpRequestSpec, label: &
 }
 
 async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyForm, retain_body: bool,
-    context: &TransportContext) -> Result<Option<Value>, Failure> {
+    context: &TransportContext) -> Result<Option<Value>, Failure> { let _span = risunest_ir::wait_span!("provider_http.intercept_request");
     let Some(port) = &context.interceptors else { return Ok(None) };
     let budget = &context.budget;
     let at = |error| transport::at(Stage::Request, error);

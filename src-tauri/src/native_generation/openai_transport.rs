@@ -308,7 +308,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget:
     build_formatted(messages, config, prompt, budget).map_err(|error| build_failure(error, config, budget))
 }
 
-fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: Option<Text>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: Option<Text>, budget: &Budget) -> Result<BuiltRequest, BuildError> { let _span = risunest_ir::span!("http.openai-build");
     let projected = &config.projected;
     let tools = tool_driver::copy_tools(&config.offered, budget)?;
     let call = ProviderCall {
@@ -382,7 +382,7 @@ fn first_spec(request: &mut BuiltRequest) -> HttpRequestSpec {
 }
 
 async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
-    context: &TransportContext) -> Result<Finished, Failure> {
+    context: &TransportContext) -> Result<Finished, Failure> { let _span = risunest_ir::wait_span!("http.openai");
     let budget = &context.budget;
     // Even without offers, a provider may ask for tools. Only listed names can run.
     let mut built = build_for_send(messages, config, budget)?;
@@ -718,7 +718,7 @@ async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &m
 }
 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
-    context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
+    context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> { let _span = risunest_ir::wait_span!("http.openai-streamed");
     let budget = &context.budget;
     let mut built = build_for_send(messages, config, budget)?;
     let fetch_error = built.fetch_error;

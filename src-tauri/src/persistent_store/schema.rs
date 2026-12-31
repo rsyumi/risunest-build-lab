@@ -308,7 +308,7 @@ pub(super) fn require_empty(connection: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
-pub(super) fn initialize(connection: &mut Connection) -> StoreResult<()> {
+pub(super) fn initialize(connection: &mut Connection) -> StoreResult<()> { let _span = risunest_ir::span!("schema.initialize");
     connection.execute_batch(
         "
         PRAGMA journal_mode = WAL;

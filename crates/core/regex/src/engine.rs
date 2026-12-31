@@ -178,7 +178,7 @@ impl CompiledPattern {
     }
 
     /// [`Self::compile`] within `limits`: the pattern length is checked first and the compiled size after.
-    pub fn compile_bounded(pattern: &[u16], flags: &str, limits: CompileLimits) -> Result<Self, CompileError> {
+    pub fn compile_bounded(pattern: &[u16], flags: &str, limits: CompileLimits) -> Result<Self, CompileError> { let _span = risunest_ir::hot!("regex.compile");
         if pattern.len() > limits.max_pattern_units { return Err(CompileError::Unsupported("regex-pattern-units")); }
         if alternation_depth(pattern) > limits.max_alternation_depth { return Err(CompileError::Unsupported("regex-alternation-depth")); }
         let mut compiled = Self::compile(pattern, flags)?;
@@ -209,7 +209,7 @@ impl CompiledPattern {
 
     /// `RegExpBuiltinExec` with `lastIndex` = `last_index`. JavaScript ignores it unless the pattern is global or sticky,
     /// so a caller that steps through the input with another pattern would never end: that is an error here.
-    pub fn exec(&self, input: &[u16], last_index: usize, limits: MatchLimits, budget: &Budget) -> Result<Option<Groups>, StageError> {
+    pub fn exec(&self, input: &[u16], last_index: usize, limits: MatchLimits, budget: &Budget) -> Result<Option<Groups>, StageError> { let _span = risunest_ir::hot!("regex.exec");
         self.search(input, last_index, limits, Instant::now(), budget)
     }
 
@@ -295,7 +295,7 @@ impl CompiledPattern {
     }
 
     /// `regex.test(input)` on a fresh RegExp.
-    pub fn test(&self, input: &[u16], limits: MatchLimits, budget: &Budget) -> Result<bool, StageError> {
+    pub fn test(&self, input: &[u16], limits: MatchLimits, budget: &Budget) -> Result<bool, StageError> { let _span = risunest_ir::hot!("regex.test");
         Ok(self.exec(input, 0, limits, budget)?.is_some())
     }
 
@@ -335,7 +335,7 @@ impl CompiledPattern {
     }
 
     /// [`Self::replace`] by the plan of the pattern.
-    pub fn replace_text(&self, input: &Text, template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Replaced, StageError> {
+    pub fn replace_text(&self, input: &Text, template: &[u16], limits: MatchLimits, budget: &Budget) -> Result<Replaced, StageError> { let _span = risunest_ir::hot!("regex.replace");
         let Some((safe, view)) = self.safe_for(input) else { return Ok(Replaced::Declined) };
         safe.replace(view, || tokenize(template, self.captures(), !self.names.is_empty()), &self.names, limits.time, budget)
     }

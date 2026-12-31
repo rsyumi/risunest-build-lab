@@ -931,7 +931,7 @@ pub(crate) async fn native_media_encode_inlay_image(
     name: String,
     options: Option<InlayEncodeOptions>,
     document: Option<String>,
-) -> Result<ipc::EncodedInlayIpcResult, String> {
+) -> Result<ipc::EncodedInlayIpcResult, String> { let _command = risunest_ir::wait_span!("cmd:native_media_encode_inlay_image");
     logged("native_media_encode_inlay_image", async move {
         if data.len() > ipc::NATIVE_MEDIA_IPC_CHUNK_BYTES {
             return Err("native Inlay direct encoder input exceeds one IPC chunk".to_owned());

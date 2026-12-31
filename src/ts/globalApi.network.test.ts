@@ -43,7 +43,6 @@ vi.mock('@tauri-apps/plugin-http', async () => (await import('./globalApi.testSu
 import { fetch as pluginFetch } from '@tauri-apps/plugin-http'
 import { invoke } from '@tauri-apps/api/core'
 import { addFetchLog, fetchNative, getFetchLogs, globalFetch } from './globalApi.svelte'
-import { requestsForGeneration } from './network/generationRequests'
 
 describe('network requests without application URL restrictions', () => {
     test.each([
@@ -261,16 +260,6 @@ describe('Tauri route request bodies', () => {
 })
 
 describe('request log of the web build', () => {
-    test('batch status updates do not duplicate the request or count identical new sends as updates', () => {
-        const chatId = crypto.randomUUID()
-        const body = { requests: [{params:{messages:[]}}] }
-        const request = { chatId, body, url: 'https://api.example.invalid/batches', success: true }
-        addFetchLog({ ...request, response: 'pending' })
-        addFetchLog({ ...request, response: 'done' })
-        addFetchLog({ ...request, body: { ...body }, response: 'another' })
-        expect(requestsForGeneration(chatId).map(log => log.native?.deref()?.response)).toEqual(['done', 'another'])
-    })
-
     test('keeps the latest requests in the log, and fewer of them when they are large', () => {
         const log = (url: string, body: string) => addFetchLog({ url, body, response: 'Streaming', success: true })
         const urls = () => getFetchLogs().map(({ url }) => url)

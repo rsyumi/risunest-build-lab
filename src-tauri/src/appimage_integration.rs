@@ -92,7 +92,7 @@ mod linux {
 }
 
 #[tauri::command]
-pub(crate) async fn appimage_integration_state(_app: AppHandle) -> Result<IntegrationState, String> {
+pub(crate) async fn appimage_integration_state(_app: AppHandle) -> Result<IntegrationState, String> { let _command = risunest_ir::wait_span!("cmd:appimage_integration_state");
     let unavailable = IntegrationState { available: false, registered: false, replaces_existing: false, token: String::new(), error: None };
     #[cfg(target_os = "linux")]
     if linux::available(&_app) {
@@ -206,7 +206,7 @@ pub(crate) fn remove_owned(
 }
 
 #[tauri::command]
-pub(crate) async fn appimage_integration_register(_app: AppHandle, token: String, replace_existing: bool) -> Result<(), String> {
+pub(crate) async fn appimage_integration_register(_app: AppHandle, token: String, replace_existing: bool) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:appimage_integration_register");
     crate::native_log::logged_without_detail("appimage_integration_register", async {
         #[cfg(target_os = "linux")]
         return tauri::async_runtime::spawn_blocking(move || linux::register(&_app, &token, replace_existing))

@@ -218,7 +218,7 @@ pub(crate) async fn native_log_file_read(
     file: Option<LogFile>,
     before: Option<u64>,
     generation: Option<u64>,
-) -> Result<FilePage, String> {
+) -> Result<FilePage, String> { let _command = risunest_ir::wait_span!("cmd:native_log_file_read");
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         read_page_for_command(&state, file.unwrap_or_default(), before, generation)

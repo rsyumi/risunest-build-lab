@@ -108,8 +108,6 @@ export async function expandColdPayloads(
             const payload = await load(characterKey)
             const restored = payloadCharacter(payload)
             if (restored) {
-                if (current.trashTime === undefined) delete restored.trashTime
-                else restored.trashTime = current.trashTime
                 characters[index] = restored as ColdCharacter
                 current = characters[index]
                 expandedKeys.push(characterKey)

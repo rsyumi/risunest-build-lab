@@ -315,24 +315,24 @@ type ImageResponse = ServiceResponse<WireOutput>;
 
 #[tauri::command]
 pub(crate) async fn native_image_start(state: State<'_, ImageState>, request: ImageRequest, on_started: tauri::ipc::Channel<u32>)
-    -> Result<ImageResponse, String> {
+    -> Result<ImageResponse, String> { let _command = risunest_ir::wait_span!("cmd:native_image_start");
     let run = state.0.start_observed(move |budget| request.machine(budget), |id| { let _ = on_started.send(id); });
     Ok(Box::pin(run).await.respond(generated).logged("native_image_start"))
 }
 
 #[tauri::command]
-pub(crate) async fn native_image_resume(state: State<'_, ImageState>, session: u32, reply: WireReply) -> Result<ImageResponse, String> {
+pub(crate) async fn native_image_resume(state: State<'_, ImageState>, session: u32, reply: WireReply) -> Result<ImageResponse, String> { let _command = risunest_ir::wait_span!("cmd:native_image_resume");
     Ok(Box::pin(state.0.resume(session, reply)).await.respond(generated).logged("native_image_resume"))
 }
 
 #[tauri::command]
-pub(crate) async fn native_image_resume_raw(state: State<'_, ImageState>, request: tauri::ipc::Request<'_>) -> Result<ImageResponse, RawUnavailable> {
+pub(crate) async fn native_image_resume_raw(state: State<'_, ImageState>, request: tauri::ipc::Request<'_>) -> Result<ImageResponse, RawUnavailable> { let _command = risunest_ir::wait_span!("cmd:native_image_resume_raw");
     let frame = raw_frame(request.body())?;
     Ok(Box::pin(state.0.resume_raw(frame)).await.respond(generated).logged("native_image_resume_raw"))
 }
 
 #[tauri::command]
-pub(crate) async fn native_image_cancel(state: State<'_, ImageState>, session: u32) -> Result<(), String> {
+pub(crate) async fn native_image_cancel(state: State<'_, ImageState>, session: u32) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:native_image_cancel");
     state.0.cancel(session);
     Ok(())
 }

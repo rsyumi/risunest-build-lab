@@ -85,7 +85,7 @@ pub(super) fn ordered_targets<'a>(fallback: &'a [Value], single: Option<&'a str>
     std::iter::once(single.or_else(|| ids.next().flatten())).chain(ids.filter(Option::is_some))
 }
 
-pub(super) fn send_targets(snapshot: &PreparationSnapshot) -> Result<Vec<SendTarget<'_>>, PreparationError> {
+pub(super) fn send_targets(snapshot: &PreparationSnapshot) -> Result<Vec<SendTarget<'_>>, PreparationError> { let _span = risunest_ir::span!("profile.send_targets");
     targets_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref(), snapshot.mode, snapshot.raw_streaming())
 }
 
@@ -564,7 +564,7 @@ pub(super) fn resolve_counter(tokenizer: SelectedTokenizer) -> Result<Generation
 
 pub(super) fn snapshot_counter(snapshot: &PreparationSnapshot, budget: &Budget)
     -> Result<GenerationCounter, PreparationError>
-{
+{ let _span = risunest_ir::span!("profile.snapshot_counter");
     resolve_counter(snapshot_tokenizer(snapshot, budget)?)
 }
 

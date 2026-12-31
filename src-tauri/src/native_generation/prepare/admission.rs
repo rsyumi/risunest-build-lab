@@ -57,7 +57,7 @@ impl AdmissionStage {
 
 // Returns the `editprocess` scripts, delivery mode and banned scripts.
 pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, targets: &[SendTarget<'_>], stage: AdmissionStage)
-    -> Result<(Vec<&'a Value>, bool, BannedScripts), PreparationError> {
+    -> Result<(Vec<&'a Value>, bool, BannedScripts), PreparationError> { let _span = risunest_ir::span!("prep.admit");
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());
@@ -117,7 +117,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     admit_route(snapshot, AdmissionStage::Reservation)
 }
 
-pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
+pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> { let _span = risunest_ir::span!("admission.admit_route");
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
     let (scripts, streaming, _) = admit(snapshot, &db, &targets, stage)?;

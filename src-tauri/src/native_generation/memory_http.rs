@@ -467,7 +467,7 @@ pub(super) fn plugin_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 pub(super) fn plugin_client_with_redirects(idle: Option<std::time::Duration>, redirects: reqwest::redirect::Policy)
-    -> Result<reqwest::Client, reqwest::Error> {
+    -> Result<reqwest::Client, reqwest::Error> { let _span = risunest_ir::span!("http.client-build");
     let client = crate::platform_tls::client_builder().no_gzip().no_brotli().no_deflate().no_zstd()
         .redirect(redirects).retry(reqwest::retry::never());
     match idle { Some(idle) => client.read_timeout(idle), None => client }.build()

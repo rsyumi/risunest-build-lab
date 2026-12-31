@@ -207,7 +207,7 @@ pub(crate) fn native_official_asset_publication_settled(
     job_id: String,
     offset: usize,
     limit: usize,
-) -> Result<PublicationPage, NativeJobError> {
+) -> Result<PublicationPage, NativeJobError> { let _command = risunest_ir::wait_span!("cmd:native_official_asset_publication_settled");
     logged("native_official_asset_publication_settled", settled_page(&state, &job_id, offset, limit))
 }
 

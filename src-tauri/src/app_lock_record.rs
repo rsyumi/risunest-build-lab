@@ -26,7 +26,7 @@ async fn record_operation<T: Send + 'static>(operation: impl FnOnce() -> Result<
 }
 
 #[tauri::command]
-pub(crate) async fn app_lock_read_record(app: AppHandle) -> Result<Option<String>, String> {
+pub(crate) async fn app_lock_read_record(app: AppHandle) -> Result<Option<String>, String> { let _command = risunest_ir::wait_span!("cmd:app_lock_read_record");
     record_operation(move || {
         let state = app.state::<PersistentStoreState>();
         let _guard = state.admit_renderer_operation().map_err(|error| error.to_string())?;
@@ -35,7 +35,7 @@ pub(crate) async fn app_lock_read_record(app: AppHandle) -> Result<Option<String
 }
 
 #[tauri::command]
-pub(crate) async fn app_lock_write_record(app: AppHandle, record: String) -> Result<(), String> {
+pub(crate) async fn app_lock_write_record(app: AppHandle, record: String) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:app_lock_write_record");
     record_operation(move || {
         let state = app.state::<PersistentStoreState>();
         let _guard = state.admit_renderer_operation().map_err(|error| error.to_string())?;

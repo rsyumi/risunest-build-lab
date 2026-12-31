@@ -59,7 +59,7 @@ fn slot(
 pub(crate) fn account_credential_read(
     app: AppHandle,
     entry: Option<CredentialEntry>,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, String> { let _command = risunest_ir::wait_span!("cmd:account_credential_read");
     crate::native_log::logged_without_detail("account_credential_read", (|| {
         let root = app_paths::data_entry(&app)?;
         let Some(bytes) = read_entry(&root, entry.unwrap_or_default())? else {
@@ -200,7 +200,7 @@ pub(crate) fn account_credential_write(
     app: AppHandle,
     credential: Value,
     entry: Option<CredentialEntry>,
-) -> Result<(), String> {
+) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:account_credential_write");
     crate::native_log::logged_without_detail("account_credential_write", (|| {
         let serialized =
             serde_json::to_vec(&credential).map_err(|_| "account credential is invalid".to_owned())?;
@@ -211,7 +211,7 @@ pub(crate) fn account_credential_write(
 }
 
 #[tauri::command(async)]
-pub(crate) fn account_credential_clear(app: AppHandle, entry: Option<CredentialEntry>) -> Result<(), String> {
+pub(crate) fn account_credential_clear(app: AppHandle, entry: Option<CredentialEntry>) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:account_credential_clear");
     crate::native_log::logged_without_detail("account_credential_clear", (|| {
         slot(&app, entry)?
             .remove()

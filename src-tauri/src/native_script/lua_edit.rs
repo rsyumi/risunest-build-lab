@@ -970,7 +970,7 @@ fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Bin
 
 // The selector uses the invocation's live CBS overlay. Only token counts cross the owner channel.
 fn load_lore(current: &Binding, reserve: &GateArgument, bridge: &Rc<RefCell<Option<Bridge>>>,
-    journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>) -> Result<Text, String> {
+    journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>) -> Result<Text, String> { let _span = risunest_ir::span!("lua.load_lore");
     let budget = &current.budget;
     let source = &current.source;
     let ir = |error: IrError| format!("ir: {error:?}");
@@ -2164,7 +2164,7 @@ impl LuaHost {
     pub(super) fn cached(&self) -> bool { !self.engines.is_empty() }
 
     /// `deadlines` bound the top-level code and each call; `capacity` is the `scriptingEngineCacheEntries` budget.
-    pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> {
+    pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> { let _span = risunest_ir::span!("lua.host-new");
         Ok(Self { engines: HashMap::new(), memory_budget: None, uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
     }
 
@@ -2178,7 +2178,7 @@ impl LuaHost {
 
     /// Runs the wrapper and the code once for an engine the cache does not hold.
     fn initialize(&mut self, key: &EngineKey, source: &Rc<dyn Conversation>, cancellation: &Cancellation,
-        edits: &mut Vec<Edit>, journal: &Rc<RefCell<Journal>>) -> Result<Init, String> {
+        edits: &mut Vec<Edit>, journal: &Rc<RefCell<Journal>>) -> Result<Init, String> { let _span = risunest_ir::span!("lua.initialize");
         if self.engines.contains_key(key) { return Ok(Init::Ready); }
         let code = &key.2;
         let text = format!("{}{code}{}", self.wrapper.0, self.wrapper.1);
@@ -2215,7 +2215,7 @@ impl LuaHost {
         })
     }
 
-    fn engine(&mut self, key: &EngineKey) -> Result<&mut Engine, String> {
+    fn engine(&mut self, key: &EngineKey) -> Result<&mut Engine, String> { let _span = risunest_ir::span!("lua.engine");
         let (engine, used) = self.engines.get_mut(key).ok_or("initialized engine is missing")?;
         self.uses += 1;
         *used = self.uses;
@@ -2236,7 +2236,7 @@ impl LuaHost {
 
     /// None means that all supplied listeners ran and the batch can continue on another engine.
     pub(super) fn run_listeners(&mut self, batch: &Batch<'_>, notice: Option<&RequestListenerNoticeSink>,
-        output_waits: bool, listeners: &mut Listeners) -> Result<Option<Status>, String> {
+        output_waits: bool, listeners: &mut Listeners) -> Result<Option<Status>, String> { let _span = risunest_ir::span!("lua.run_listeners");
         let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
         journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);

@@ -164,17 +164,21 @@ fn page_calls(snapshot: &PreparationSnapshot) -> bool {
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
 fn start_owned_with(snapshot: &PreparationSnapshot, stage: AdmissionStage, draws: &Draws, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
-    evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
+    evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> { let _span = risunest_ir::span!("prep.start_owned");
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
+    let _part = risunest_ir::span!("prep.admit-records");
     let (scripts, _, banned) = admit(snapshot, &db, &targets, stage)?;
+    drop(_part);
     let (budget, mut evaluation) = evaluation()?;
+    let _part = risunest_ir::span!("prep.names-tools");
     let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, stage, &budget)?;
     let names = names(snapshot, &db, &budget)?;
     if stage.has_reply() { admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?; }
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,
         request_triggers: super::request_triggers::active(snapshot, &evaluation),
         lua_edit_output: has_output_listener(snapshot, &evaluation), dynamic_assets: evaluation.dynamic_assets, ..names };
+    drop(_part);
     let progress = match build_machine(snapshot, &db, &scripts, evaluation, &budget, draws, None, paid, cache, emotions) {
         Ok(core) => core.start(&budget), Err(raw) => CoreYield::Done(raw),
     };
@@ -216,7 +220,7 @@ pub(super) fn uses_local_stop_strings(targets: &[SendTarget<'_>]) -> bool {
 // `db.localStopStrings.map((v) => risuChatParser(v.replace(/\\n/g, "\n")))`, which `requestOoba` and `requestOobaLegacy`
 // send in place of `getStopStrings` when the stored list is truthy, evaluated with the run's CBS.
 fn local_stop_strings(snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>], text: Option<SharedText>, budget: &Budget)
-    -> Result<Option<Vec<Text>>, PreparationError> {
+    -> Result<Option<Vec<Text>>, PreparationError> { let _span = risunest_ir::span!("prepare.local_stop_strings");
     if !uses_local_stop_strings(targets) {
         return Ok(None);
     }
@@ -244,7 +248,7 @@ fn prepare_bias<T: Default>(result: Result<T, GenerationCountError>, defer: bool
 
 fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
     budget: &Budget, preview_history: Option<&mut Option<risunest_ir::history::HistoryRef>>) -> Result<PreparedSend, PreparationError>
-{
+{ let _span = risunest_ir::span!("prep.finish_preparation");
     let (mut plan, conversion) = preparation_variables_with_view(snapshot, &machine.effects, budget, preview_history);
     plan.note_times(&machine.effects, &machine.made);
     *variables = plan;

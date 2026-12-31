@@ -11,6 +11,7 @@ pub mod ordering;
 pub mod profile;
 pub mod provider;
 pub mod rng;
+pub mod spans;
 pub mod stage;
 pub mod text;
 pub mod thoughts;

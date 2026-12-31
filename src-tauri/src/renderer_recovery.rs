@@ -154,7 +154,7 @@ pub(crate) fn on_main_close_requested(app: &tauri::AppHandle, api: &tauri::Close
 pub(crate) fn desktop_close_ack(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, RendererRecovery>,
-) -> Result<(), String> {
+) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:desktop_close_ack");
     if window.label() != "main" {
         return Err("Close requests belong to the main window".into());
     }
@@ -167,7 +167,7 @@ pub(crate) fn desktop_close_ack(
 pub(crate) fn renderer_recovery_take(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, RendererRecovery>,
-) -> Result<bool, String> {
+) -> Result<bool, String> { let _command = risunest_ir::wait_span!("cmd:renderer_recovery_take");
     if window.label() != "main" {
         return Err("Renderer recovery belongs to the main window".into());
     }

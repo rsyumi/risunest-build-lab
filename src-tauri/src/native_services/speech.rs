@@ -240,28 +240,28 @@ pub async fn speech_start(
     state: tauri::State<'_, SpeechState>,
     translation: tauri::State<'_, TranslationState>,
     request: SpeechRequest,
-) -> Result<SpeechResponse, String> {
+) -> Result<SpeechResponse, String> { let _command = risunest_ir::wait_span!("cmd:speech_start");
     Ok(Box::pin(state.start(&translation, request)).await.logged("speech_start"))
 }
 
 #[tauri::command]
-pub async fn speech_resume(state: tauri::State<'_, SpeechState>, session: u32, reply: WireReply) -> Result<SpeechResponse, String> {
+pub async fn speech_resume(state: tauri::State<'_, SpeechState>, session: u32, reply: WireReply) -> Result<SpeechResponse, String> { let _command = risunest_ir::wait_span!("cmd:speech_resume");
     Ok(response(Box::pin(state.driver.resume(session, reply)).await).logged("speech_resume"))
 }
 
 #[tauri::command]
-pub async fn speech_resume_raw(state: tauri::State<'_, SpeechState>, request: tauri::ipc::Request<'_>) -> Result<SpeechResponse, RawUnavailable> {
+pub async fn speech_resume_raw(state: tauri::State<'_, SpeechState>, request: tauri::ipc::Request<'_>) -> Result<SpeechResponse, RawUnavailable> { let _command = risunest_ir::wait_span!("cmd:speech_resume_raw");
     let frame = raw_frame(request.body())?;
     Ok(response(Box::pin(state.driver.resume_raw(frame)).await).logged("speech_resume_raw"))
 }
 
 #[tauri::command]
-pub async fn speech_take(state: tauri::State<'_, SpeechState>, session: u32) -> Result<tauri::ipc::Response, String> {
+pub async fn speech_take(state: tauri::State<'_, SpeechState>, session: u32) -> Result<tauri::ipc::Response, String> { let _command = risunest_ir::wait_span!("cmd:speech_take");
     state.driver.take(session).map(tauri::ipc::Response::new).ok_or_else(|| "services-session".to_owned())
 }
 
 #[tauri::command]
-pub async fn speech_cancel(state: tauri::State<'_, SpeechState>, session: u32) -> Result<(), String> {
+pub async fn speech_cancel(state: tauri::State<'_, SpeechState>, session: u32) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:speech_cancel");
     state.driver.cancel(session);
     Ok(())
 }

@@ -307,7 +307,7 @@ fn lua_memory_reports_the_effective_platform_limit_and_rejects_invalid_changes()
 }
 
 #[tauri::command]
-pub(crate) async fn native_lua_memory(limit_mi_b: Option<u32>, clear_idle: Option<bool>) -> Result<Usage, String> {
+pub(crate) async fn native_lua_memory(limit_mi_b: Option<u32>, clear_idle: Option<bool>) -> Result<Usage, String> { let _command = risunest_ir::wait_span!("cmd:native_lua_memory");
     if limit_mi_b.is_none() && !clear_idle.unwrap_or_default() { return Ok(shared().usage()); }
     tauri::async_runtime::spawn_blocking(move || configure(shared(), limit_mi_b, clear_idle.unwrap_or_default()))
         .await.map_err(|_| "lua-memory-worker".to_owned())?

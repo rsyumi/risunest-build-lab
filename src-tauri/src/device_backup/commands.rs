@@ -98,7 +98,7 @@ pub(super) fn release_native_restore_pins_for_test(
 pub(crate) fn native_device_backup_bootstrap(
     app: AppHandle,
     state: State<'_, DeviceBackupState>,
-) -> Result<BootstrapDecision> {
+) -> Result<BootstrapDecision> { let _command = risunest_ir::wait_span!("cmd:native_device_backup_bootstrap");
     logged("native_device_backup_bootstrap", (|| {
         if state.is_blocking()? {
             require(
@@ -153,7 +153,7 @@ pub(crate) fn native_device_backup_recovery_complete<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: State<'_, DeviceBackupState>,
     session_id: String,
-) -> Result<()> {
+) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:native_device_backup_recovery_complete");
     logged("native_device_backup_recovery_complete", (|| {
         complete_native_recovery(&state, &session_id)?;
         sweep_settled_cas_jobs(&app);

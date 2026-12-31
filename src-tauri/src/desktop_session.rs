@@ -56,7 +56,7 @@ pub(crate) fn request_flush(app: &tauri::AppHandle, exit_when_settled: bool) -> 
 }
 
 #[tauri::command]
-pub(crate) fn desktop_flush_complete(window: tauri::WebviewWindow, token: String) -> Result<(), String> {
+pub(crate) fn desktop_flush_complete(window: tauri::WebviewWindow, token: String) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:desktop_flush_complete");
     if window.label() != "main" { return Err("Lifecycle belongs to the main window".into()); }
     let exit = window.state::<SessionState>().0.lock().map_err(|_| "Session state unavailable")?.acknowledge(&token);
     if exit { window.app_handle().exit(0); }

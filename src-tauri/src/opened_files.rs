@@ -64,7 +64,7 @@ where I: IntoIterator<Item = S>, S: AsRef<OsStr> {
 }
 
 #[tauri::command]
-pub(crate) fn desktop_relaunch(window: tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn desktop_relaunch(window: tauri::WebviewWindow) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:desktop_relaunch");
     crate::native_log::logged_without_detail("desktop_relaunch", (|| {
         if window.label() != "main" { return Err("Restart belongs to the main window".into()); }
         let app = window.app_handle();
@@ -125,7 +125,7 @@ fn deliver_files(app: &AppHandle, files: Vec<PathBuf>) {
 
 /// Drains the pending opened files, granting each one read access before handing it over.
 #[tauri::command]
-pub(crate) fn opened_files_take(app: AppHandle) -> Vec<String> {
+pub(crate) fn opened_files_take(app: AppHandle) -> Vec<String> { let _command = risunest_ir::wait_span!("cmd:opened_files_take");
     let files = app.state::<OpenedFilesState>().take();
     let mut allowed = Vec::with_capacity(files.len());
     for file in files {

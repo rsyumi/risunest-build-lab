@@ -76,7 +76,7 @@
     import ChatScreenshotDialog from './ChatScreenshotDialog.svelte'
     import ChatScreenshotCaptureSurface from './ChatScreenshotCaptureSurface.svelte';
     import {
-        snapshotChatParserDatabase,
+        snapshotChatScreenshotCharacter,
         type ChatScreenshotDialogSnapshot,
         type ChatScreenshotRenderContext,
     } from 'src/ts/chatScreenshotRange';
@@ -1430,8 +1430,34 @@
         source: character,
         chat: ChatRecord,
     ) {
-        const database = snapshotChatParserDatabase(DBState.db, source, chat)
-        const character = database.characters[0]
+        const character = snapshotChatScreenshotCharacter(source, chat, DBState.db.authorNotePresets)
+        const database = {
+            characters: [character],
+            mainPrompt: DBState.db.mainPrompt,
+            jailbreak: DBState.db.jailbreak,
+            globalNote: DBState.db.globalNote,
+            jailbreakToggle: DBState.db.jailbreakToggle,
+            maxContext: DBState.db.maxContext,
+            aiModel: DBState.db.aiModel,
+            subModel: DBState.db.subModel,
+            language: DBState.db.language,
+            promptTemplate: DBState.db.promptTemplate,
+            templateDefaultVariables: DBState.db.templateDefaultVariables,
+            translatorType: DBState.db.translatorType,
+            translator: DBState.db.translator,
+            translatorInputLanguage: DBState.db.translatorInputLanguage,
+            translatorPrompt: DBState.db.translatorPrompt,
+            translatorMaxResponse: DBState.db.translatorMaxResponse,
+            translatorPresets: DBState.db.translatorPresets,
+            translatorPresetId: DBState.db.translatorPresetId,
+            htmlTranslation: DBState.db.htmlTranslation,
+            combineTranslation: DBState.db.combineTranslation,
+            playMessageOnTranslateEnd: DBState.db.playMessageOnTranslateEnd,
+            useExperimentalGoogleTranslator: DBState.db.useExperimentalGoogleTranslator,
+            noWaitForTranslate: DBState.db.noWaitForTranslate,
+            deeplOptions: DBState.db.deeplOptions,
+            deeplXOptions: DBState.db.deeplXOptions,
+        } as Database
         const globalChatVariables = { ...(DBState.db.globalChatVariables ?? {}) }
         for (const [key, value] of Object.entries(chat.GLGlobalVariables ?? {})) {
             if (value && value !== 'null') globalChatVariables[key] = value

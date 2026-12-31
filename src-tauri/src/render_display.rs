@@ -306,7 +306,7 @@ pub enum RenderDisplayReply {
 }
 
 impl RenderDisplayReply {
-    fn reply(&self, scripts: &mut Scripts, budget: &Budget) -> Result<DisplayReply, StageError> {
+    fn reply(&self, scripts: &mut Scripts, budget: &Budget) -> Result<DisplayReply, StageError> { let _span = risunest_ir::span!("display.wire-reply");
         Ok(match self {
             RenderDisplayReply::RunScripts { .. } | RenderDisplayReply::ScriptReply { .. } => {
                 return Err(wrong_reply());
@@ -506,7 +506,7 @@ impl Entry {
         self.session.is_none() || matches!(self.scripts, Scripts::Native { awaiting_host: true, .. })
     }
 
-    fn advance(&mut self, mut step: DisplayStep) -> Result<WireStep, StageError> {
+    fn advance(&mut self, mut step: DisplayStep) -> Result<WireStep, StageError> { let _span = risunest_ir::span!("display.advance");
         while let DisplayStep::AssetLookups { lookups, .. } = &step {
             let assets = match &mut self.assets {
                 Some(assets) => assets,
@@ -782,7 +782,7 @@ impl RenderDisplaySessions {
         self.start_with(request, |context, budget| context.read(store, budget))
     }
 
-    pub(crate) fn load(&self, context: &DisplayContext, store: &StoreAccess, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
+    pub(crate) fn load(&self, context: &DisplayContext, store: &StoreAccess, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> { let _span = risunest_ir::span!("display.load");
         context.load(store, &self.0.conversations, budget)
     }
 
@@ -792,7 +792,7 @@ impl RenderDisplaySessions {
     }
 
     fn prepare_with(&self, request: RenderDisplayPrepareRequest,
-        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse {
+        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse { let _span = risunest_ir::span!("display.prepare");
         let (_run, budget) = match self.begin_at(Some(request.epoch)) {
             Ok(start) => start,
             Err(response) => return response,
@@ -815,7 +815,7 @@ impl RenderDisplaySessions {
     }
 
     fn start_with(&self, request: RenderDisplayRequest,
-        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse {
+        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse { let _span = risunest_ir::span!("display.start");
         let (run, budget) = match self.begin_at(request.epoch) {
             Ok(start) => start,
             Err(response) => return response,
@@ -845,7 +845,7 @@ impl RenderDisplaySessions {
 
     fn session_styles_with(&self, id: u32, payloads: &[WireText], return_css_error: bool,
         read: impl FnOnce(&StyleTarget, &Budget) -> Result<(Vec<risunest_ir::Value>, DisplayPrepared), DisplayReadError>)
-        -> Option<WireStyleBatch> {
+        -> Option<WireStyleBatch> { let _span = risunest_ir::span!("display.session_styles");
         let (_run, mut entry) = self.take(id).ok()?;
         if entry.session.is_some() { return None; }
         let Scripts::Native { pass, awaiting_host: false, .. } = &mut entry.scripts else { return None };
@@ -872,7 +872,7 @@ impl RenderDisplaySessions {
     }
 
     fn render_start(&self, run: Run, budget: Budget, request: RenderDisplayRequest, stored: Option<(DisplayRecords, DisplayRow)>)
-        -> RenderDisplayResponse {
+        -> RenderDisplayResponse { let _span = risunest_ir::span!("display.render_start");
         let started = request.request(stored.as_ref().map(|(_, row)| row), &budget)
             .and_then(|request| DisplaySession::start(request, &budget));
         let style_target = request.context.as_deref().and_then(DisplayContext::style_target);
@@ -989,7 +989,7 @@ async fn on_render_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + '
 }
 
 #[tauri::command]
-pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u32 {
+pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u32 { let _command = risunest_ir::wait_span!("cmd:render_display_epoch");
     state.epoch()
 }
 
@@ -999,7 +999,7 @@ pub(crate) fn store_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Store
 
 #[tauri::command]
 pub async fn render_display_prepare(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayPrepareRequest)
-    -> Result<RenderDisplayResponse, String> {
+    -> Result<RenderDisplayResponse, String> { let _command = risunest_ir::wait_span!("cmd:render_display_prepare");
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_prepare", on_render_thread(move || {
         sessions.prepare_with(request, |context, budget| sessions.load(context, &store_access(app), budget))
@@ -1008,7 +1008,7 @@ pub async fn render_display_prepare(app: tauri::AppHandle, state: tauri::State<'
 
 #[tauri::command]
 pub async fn render_display_start(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayRequest)
-    -> Result<RenderDisplayResponse, String> {
+    -> Result<RenderDisplayResponse, String> { let _command = risunest_ir::wait_span!("cmd:render_display_start");
     if request.epoch.is_none() { return Ok(STALE); }
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_start", on_render_thread(move || {
@@ -1018,7 +1018,7 @@ pub async fn render_display_start(app: tauri::AppHandle, state: tauri::State<'_,
 
 #[tauri::command]
 pub async fn render_display_resume(state: tauri::State<'_, RenderDisplaySessions>, session: u32, reply: RenderDisplayReply)
-    -> Result<RenderDisplayResponse, String> {
+    -> Result<RenderDisplayResponse, String> { let _command = risunest_ir::wait_span!("cmd:render_display_resume");
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_resume", on_render_thread(move || sessions.resume(session, reply)).await)
 }
@@ -1026,7 +1026,7 @@ pub async fn render_display_resume(state: tauri::State<'_, RenderDisplaySessions
 #[tauri::command]
 pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, session: Option<u32>,
     payloads: Vec<WireText>, return_css_error: bool, prepared: Option<Vec<usize>>, searches: Option<Vec<String>>,
-    complete: Option<bool>) -> Result<Option<WireStyleBatch>, String> {
+    complete: Option<bool>) -> Result<Option<WireStyleBatch>, String> { let _command = risunest_ir::wait_span!("cmd:render_display_styles");
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || match session {
         Some(id) if prepared.is_some() || complete == Some(true) => {
@@ -1042,7 +1042,7 @@ pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_
 }
 
 #[tauri::command]
-pub async fn render_display_cancel(state: tauri::State<'_, RenderDisplaySessions>, session: u32) -> Result<(), String> {
+pub async fn render_display_cancel(state: tauri::State<'_, RenderDisplaySessions>, session: u32) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:render_display_cancel");
     state.cancel(session);
     Ok(())
 }

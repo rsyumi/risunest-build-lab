@@ -114,7 +114,7 @@ pub(crate) fn configure<'a>(
 pub(crate) fn desktop_cache_appearance(
     window: tauri::WebviewWindow,
     appearance: Appearance,
-) -> Result<(), String> {
+) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:desktop_cache_appearance");
     crate::native_log::logged_without_detail(
         "desktop_cache_appearance",
         (|| {

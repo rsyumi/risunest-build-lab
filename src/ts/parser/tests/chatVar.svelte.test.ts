@@ -26,27 +26,29 @@ vi.mock(import('../../globalApi.svelte'), () => ({
 }))
 
 vi.mock(import('../../stores.svelte'), () => {
-  const DBState = $state({
-    db: {
-      characters: [
-        {
-          chatPage: 0,
-          chats: [
-            {
-              scriptstate: {},
-            },
-          ],
-          defaultVariables: '',
-        },
-      ],
-      globalChatVariables: {},
-      templateDefaultVariables: '',
+  return {
+    DBState: {
+      db: {
+        characters: [
+          {
+            chatPage: 0,
+            chats: [
+              {
+                scriptstate: {},
+              },
+            ],
+            defaultVariables: '',
+          },
+        ],
+        globalChatVariables: {},
+        templateDefaultVariables: '',
+      },
     },
-  })
-  const selectedCharID = writable(0)
-  const selIdState = $state({ selId: 0 })
-  selectedCharID.subscribe(id => { selIdState.selId = id })
-  return { DBState, selIdState, selectedCharID } as typeof import('../../stores.svelte')
+    selIdState: {
+      selId: 0,
+    },
+    selectedCharID: writable(0),
+  } as typeof import('../../stores.svelte')
 })
 
 //#endregion
@@ -131,60 +133,6 @@ test('returns "null" for undefined variables', () => {
       expect(getGlobalChatVar(`toggle_${key}`)).toBe('null')
     })
   )
-})
-
-test('defaults only unset switches and selects to zero and follows definition changes', () => {
-  const db = DBState.db
-  db.customPromptTemplateToggle = 'flag=Flag\nmode=Mode=select=A,B,C\ntitle=Title=text\nbody=Body=textarea'
-  try {
-    expect(['flag', 'mode', 'title', 'body', 'unknown'].map(key => getGlobalChatVar('toggle_' + key)))
-      .toEqual(['0', '0', 'null', 'null', 'null'])
-    expect(db.globalChatVariables).toEqual({})
-    db.globalChatVariables.toggle_flag = '1'
-    db.globalChatVariables.toggle_mode = '2'
-    expect(getGlobalChatVar('toggle_flag')).toBe('1')
-    expect(getGlobalChatVar('toggle_mode')).toBe('2')
-    db.customPromptTemplateToggle = 'body=Body'
-    expect(getGlobalChatVar('toggle_body')).toBe('0')
-    db.customPromptTemplateToggle = 'body=Body=text'
-    expect(getGlobalChatVar('toggle_body')).toBe('null')
-  } finally {
-    db.customPromptTemplateToggle = ''
-  }
-})
-
-test('keeps character toggle defaults separate when switching characters or reading a captured chat', () => {
-  const db = DBState.db
-  db.characters.push({ ...db.characters[0], customModuleToggle: 'own=Own' })
-  try {
-    expect(getGlobalChatVar('toggle_own')).toBe('null')
-    selectedCharID.set(1)
-    expect(risuChatParser('{{getglobalvar::toggle_own}}')).toBe('0')
-    expect(getGlobalChatVar('toggle_own', { db, globalChatVariables: {}, selectedCharID: 0 })).toBe('null')
-    selectedCharID.set(0)
-    expect(getGlobalChatVar('toggle_own')).toBe('null')
-  } finally {
-    selectedCharID.set(0)
-    db.characters.pop()
-  }
-})
-
-test('tracks changes to enabled modules and their definitions for unset toggles', () => {
-  const db = DBState.db
-  db.modules = [{ id: 'm', name: 'Module', description: '', namespace: 'active', customModuleToggle: 'enabled=Enabled' }]
-  db.enabledModules = ['active']
-  try {
-    expect(getGlobalChatVar('toggle_enabled')).toBe('0')
-    db.modules[0].namespace = 'inactive'
-    expect(getGlobalChatVar('toggle_enabled')).toBe('null')
-    db.enabledModules[0] = 'm'
-    expect(getGlobalChatVar('toggle_enabled')).toBe('0')
-    db.modules[0].customModuleToggle = 'enabled=Enabled=text'
-    expect(getGlobalChatVar('toggle_enabled')).toBe('null')
-  } finally {
-    db.modules = []
-    db.enabledModules = []
-  }
 })
 
 test('reads defaults without mutating a fresh reactive conversation', () => {

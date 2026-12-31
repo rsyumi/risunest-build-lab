@@ -10,7 +10,7 @@ struct RestartGuard {
 }
 
 #[tauri::command(async)]
-pub(crate) fn ios_prepare_restart(app: AppHandle) -> Result<(), String> {
+pub(crate) fn ios_prepare_restart(app: AppHandle) -> Result<(), String> { let _command = risunest_ir::wait_span!("cmd:ios_prepare_restart");
     crate::native_log::logged_without_detail("ios_prepare_restart", (|| {
         let state = app.state::<RestartState>();
         let mut pending = state.0.lock().map_err(|_| "restart-state-unavailable")?;

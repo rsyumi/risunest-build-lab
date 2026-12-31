@@ -29,7 +29,7 @@ impl ServerSyncCommandState {
     }
 }
 #[tauri::command]
-pub(crate) fn server_sync_claim_offline_notice(state: tauri::State<'_, ServerSyncCommandState>) -> bool {
+pub(crate) fn server_sync_claim_offline_notice(state: tauri::State<'_, ServerSyncCommandState>) -> bool { let _command = risunest_ir::wait_span!("cmd:server_sync_claim_offline_notice");
     state.claim_offline_notice()
 }
 struct AssetOperationSlot {
@@ -298,12 +298,12 @@ fn recorded<T>(stage: &str, result: Result<T>) -> Result<T> {
 pub(crate) async fn server_sync_asset_status(
     app: AppHandle,
     target: Option<crate::persistent_store::asset_residency::PreviousStorageTarget>,
-) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
+) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> { let _command = risunest_ir::wait_span!("cmd:server_sync_asset_status");
     logged_blocking("asset-status", move || with_status_store(&app, |store| store.asset_residency_status_for_target(target.as_ref()))).await
 }
 /// How many files only one external storage connection holds, as the status counts them.
 #[tauri::command]
-pub(crate) async fn asset_residency_connection_objects(app: AppHandle, connection_id: String) -> Result<u64> {
+pub(crate) async fn asset_residency_connection_objects(app: AppHandle, connection_id: String) -> Result<u64> { let _command = risunest_ir::wait_span!("cmd:asset_residency_connection_objects");
     logged_blocking("asset-status", move || with_status_store(&app, |store| store.asset_residency_connection_objects(&connection_id))).await
 }
 #[tauri::command]
@@ -311,7 +311,7 @@ pub(crate) async fn server_sync_asset_policy(
     app: AppHandle,
     policy: super::residency::AssetPolicy,
     selected_character_id: Option<String>,
-) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
+) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> { let _command = risunest_ir::wait_span!("cmd:server_sync_asset_policy");
     logged_blocking("asset-policy", move || within(&LANES.assets, || server_sync_asset_policy_operation(&app, policy, selected_character_id.as_deref()))).await
 }
 
@@ -328,7 +328,7 @@ fn server_sync_asset_policy_operation<R: tauri::Runtime>(app: &AppHandle<R>, pol
     })
 }
 #[tauri::command]
-pub(crate) fn asset_residency_prepare_download(app: AppHandle, operation_id: String) -> Result<()> {
+pub(crate) fn asset_residency_prepare_download(app: AppHandle, operation_id: String) -> Result<()> { let _command = risunest_ir::wait_span!("cmd:asset_residency_prepare_download");
     recorded("asset-prepare", app.state::<ServerSyncCommandState>().prepare_asset_operation(operation_id))
 }
 #[tauri::command]
@@ -341,7 +341,7 @@ pub(crate) async fn asset_residency_download_remote(
     webview: tauri::Webview, progress: Option<tauri::ipc::JavaScriptChannelId>,
     transfer_progress: Option<tauri::ipc::JavaScriptChannelId>,
     icon_priority: Option<crate::persistent_store::asset_residency::RepresentativeImagePriority>,
-) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
+) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> { let _command = risunest_ir::wait_span!("cmd:asset_residency_download_remote");
     let operation = recorded("asset-download", app.state::<ServerSyncCommandState>().claim_asset_operation(operation_id))?;
     logged_blocking("asset-download", move || within(&LANES.assets, || {
         let _operation = operation;
@@ -373,7 +373,7 @@ pub(crate) async fn server_sync_asset_evict(
     operation_id: String,
     webview: tauri::Webview,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
-) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> {
+) -> Result<crate::persistent_store::asset_residency::ResidencyStatus> { let _command = risunest_ir::wait_span!("cmd:server_sync_asset_evict");
     let operation = recorded("asset-evict", app.state::<ServerSyncCommandState>().claim_asset_operation(operation_id))?;
     let channel = progress.map(|channel| channel.channel_on(webview));
     logged_blocking("asset-evict", move || within(&LANES.assets, || {
@@ -402,13 +402,13 @@ fn server_sync_asset_evict_operation<R: tauri::Runtime>(app: &AppHandle<R>, oper
 #[tauri::command]
 pub(crate) async fn server_sync_cache_usage(
     app: AppHandle,
-) -> Result<super::management::CacheUsage> {
+) -> Result<super::management::CacheUsage> { let _command = risunest_ir::wait_span!("cmd:server_sync_cache_usage");
     logged_blocking("cache-usage", move || manage_cache(&app, false)).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_cache_cleanup(
     app: AppHandle,
-) -> Result<super::management::CacheUsage> {
+) -> Result<super::management::CacheUsage> { let _command = risunest_ir::wait_span!("cmd:server_sync_cache_cleanup");
     logged_blocking("cache-cleanup", move || manage_cache(&app, true)).await
 }
 fn manage_cache(app: &AppHandle, clean: bool) -> Result<super::management::CacheUsage> {
@@ -441,11 +441,11 @@ pub(super) fn with_lww_client<T>(store:&mut PersistentStore,cancelled:Option<Arc
     result
 }
 #[tauri::command]
-pub(crate) async fn server_sync_status(app:AppHandle)->Result<LwwStatus> {
+pub(crate) async fn server_sync_status(app:AppHandle)->Result<LwwStatus> { let _command = risunest_ir::wait_span!("cmd:server_sync_status");
     logged_blocking("status",move||with_status_store(&app, lww_status)).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::ServerConfig)->Result<()> {
+pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::ServerConfig)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_configure");
     receive_command(app, "configure", move |app, store, renderer| {
         let cancelled = super::binding::maintenance_flag(renderer)?;
         let _permit = claim_library(app, || cancelled.load(Ordering::Acquire))?;
@@ -453,7 +453,7 @@ pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::Se
     }).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_push(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<Option<risunest_sync_wire::lww::PushReceipt>> {
+pub(crate) async fn server_sync_lww_push(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<Option<risunest_sync_wire::lww::PushReceipt>> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_push");
     logged_blocking("push",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.push(store,&request,&generating))})).await
 }
 fn receive_job<R: tauri::Runtime, T>(app: &AppHandle<R>, epoch: u64, run: impl FnOnce(Arc<AtomicBool>) -> Result<T>) -> Result<T> {
@@ -502,7 +502,7 @@ fn check_receive(cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_pull(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<super::lww_client::ReceiveDescriptor> {
+pub(crate) async fn server_sync_lww_pull(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<super::lww_client::ReceiveDescriptor> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_pull");
     let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
     receive_command(app, "pull", move |app, store, _| receive_job(app, epoch, |cancelled| {
         let result = with_lww_client(store, Some(cancelled.clone()), |core, store| {
@@ -523,7 +523,7 @@ pub(crate) async fn server_sync_lww_pull(app:AppHandle,request:crate::persistent
     })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::persistent_store::lww::Header,offline:Option<bool>)->Result<()> {
+pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::persistent_store::lww::Header,offline:Option<bool>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_stage_receive");
     let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
     receive_command(app, "stage-receive", move |app, store, _| receive_job(app, epoch, |cancelled| {
         let log = super::lww_client::OperationLog::open(store.repository_root())?;
@@ -533,11 +533,11 @@ pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::p
     })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_ack(app:AppHandle,request:crate::persistent_store::lww::Header,capability:Capability)->Result<()> {
+pub(crate) async fn server_sync_lww_ack(app:AppHandle,request:crate::persistent_store::lww::Header,capability:Capability)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_ack");
     receive_client_command(app, "ack", move |core,store| core.finish_registered_receive(store, &request, &capability)).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>,transport_only:Option<bool>)->Result<()> {
+pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>,transport_only:Option<bool>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_cancel");
     let state = app.state::<ServerSyncCommandState>();
     recorded("cancel", match operation_id {
         Some(id) => state.cancel_asset_operation(&id),
@@ -546,7 +546,7 @@ pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>
     })
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_fence(app:AppHandle,new_device:bool)->Result<()> {
+pub(crate) async fn server_sync_lww_fence(app:AppHandle,new_device:bool)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_fence");
     receive_command(app, "fence", move |app, store, renderer| {
         if !app.state::<ServerSyncCommandState>().cleanup_drained()? { return Err(SyncError::new("server-sync-busy",409)); }
         super::binding::fence_stored_with_cancellation(store, new_device, Some(super::binding::maintenance_flag(renderer)?))
@@ -554,22 +554,22 @@ pub(crate) async fn server_sync_lww_fence(app:AppHandle,new_device:bool)->Result
 }
 
 #[tauri::command]
-pub(crate) async fn server_sync_lww_activate(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<()> {
+pub(crate) async fn server_sync_lww_activate(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_activate");
     receive_command(app,"activate",move|_,store,renderer| within(&LANES.binding,||
         super::binding::activate_with_retry(store,&request,None,!startup.unwrap_or(false),Some(renderer)))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_pending_binding(app:AppHandle)->Result<Option<super::binding::PendingBinding>> {
+pub(crate) async fn server_sync_lww_pending_binding(app:AppHandle)->Result<Option<super::binding::PendingBinding>> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_pending_binding");
     receive_command(app, "pending-binding", |_, store, renderer|
         super::binding::pending_binding_with_cancellation(store, Some(super::binding::maintenance_flag(renderer)?))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_inspect(app:AppHandle,request:crate::persistent_store::lww::Header,new_device:bool)->Result<super::binding::Inspection> {
+pub(crate) async fn server_sync_lww_inspect(app:AppHandle,request:crate::persistent_store::lww::Header,new_device:bool)->Result<super::binding::Inspection> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_inspect");
     receive_command(app, "inspect", move |_, store, renderer| within(&LANES.binding, ||
         super::binding::inspect_with_cancellation(store, &request, new_device, Some(super::binding::maintenance_flag(renderer)?)))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<super::binding::StagedTarget> {
+pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<super::binding::StagedTarget> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_stage_target");
     receive_command(app, "stage-target", move |app, store, renderer| within(&LANES.binding, || {
         // A sync cancel does not stop the stage, and so not its wait either.
         let reloaded = super::binding::maintenance_flag(renderer)?;
@@ -581,42 +581,42 @@ pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::pe
     })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_prepare_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,staging_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-new-device",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_new_device(&mut job_store(&app)?,&request,&staging_id)})).await}
+pub(crate) async fn server_sync_lww_prepare_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,staging_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_prepare_new_device");logged_blocking("prepare-new-device",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_new_device(&mut job_store(&app)?,&request,&staging_id)})).await}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_prepare_fresh_writer(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-fresh-writer",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_fresh_writer(&mut job_store(&app)?,&request,&inspection_id)})).await}
+pub(crate) async fn server_sync_lww_prepare_fresh_writer(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_prepare_fresh_writer");logged_blocking("prepare-fresh-writer",move||within(&LANES.binding,|| {let _permit=claim_library(&app,||false)?;super::binding::prepare_fresh_writer(&mut job_store(&app)?,&request,&inspection_id)})).await}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,authorization_id:String,writer_id:String)->Result<()> {
+pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,authorization_id:String,writer_id:String)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_activate_new_device");
     receive_command(app,"activate-new-device",move|_,store,renderer| within(&LANES.binding,||
         super::binding::activate_with_retry(store,&request,Some((&authorization_id,&writer_id)),true,Some(renderer)))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_retry(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {logged_blocking("retry",move||retry_unpublished(&app,request)).await}
+pub(crate) async fn server_sync_lww_retry(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_retry");logged_blocking("retry",move||retry_unpublished(&app,request)).await}
 fn retry_unpublished<R: tauri::Runtime>(app:&AppHandle<R>,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {
     // A manual sync waits on this check, so a stopped server fails it at once instead of after the retry budget.
     within(&LANES.send,|| {let _permit=claim_library(app,app.state::<ServerSyncCommandState>().stops())?;let mut store=job_store(app)?;with_lww_client(&mut store,None,|core,store|{core.client.retry_transient=false;core.retry_unpublished(store,&request)})})
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_check_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
+pub(crate) async fn server_sync_lww_check_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_check_format");
     logged_blocking("check-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,false))})).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_switch_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
+pub(crate) async fn server_sync_lww_switch_format(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_switch_format");
     logged_blocking("switch-format",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.check_library_format(store,&request,true))})).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_drain(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<()> {
+pub(crate) async fn server_sync_lww_drain(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_drain");
     logged_blocking("drain",move||within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=transport_store(&app,&cancelled)?;with_lww_client(&mut store,Some(cancelled),|core,store| {let mut next=request;while core.push(store,&next,&generating)?.is_some(){next.request_id=uuid::Uuid::new_v4().to_string();}if !store.lww_read_outbox(next.binding_authority,1)?.entries.is_empty(){return Err(SyncError::new("generation-active",409));}Ok(())})})).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_hydrate(app:AppHandle,request:crate::persistent_store::lww::Header,selected_character_id:Option<String>,representatives_only:Option<bool>,icon_priority:Option<crate::persistent_store::asset_residency::RepresentativeImagePriority>)->Result<()> {
+pub(crate) async fn server_sync_lww_hydrate(app:AppHandle,request:crate::persistent_store::lww::Header,selected_character_id:Option<String>,representatives_only:Option<bool>,icon_priority:Option<crate::persistent_store::asset_residency::RepresentativeImagePriority>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_hydrate");
     logged_blocking("hydrate",move|| within(&LANES.hydrate,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"hydrate")?;let store=transport_store(&app,&cancelled)?;if representatives_only.unwrap_or(false) && store.server_asset_policy()?==super::residency::AssetPolicy::Full{return Ok(());}hydrate_binding_assets_ordered(&store,&request,cancelled,selected_character_id.as_deref(),icon_priority.as_ref(),||{})})).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_pending_count(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<u64> {
+pub(crate) async fn server_sync_lww_pending_count(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<u64> { let _command = risunest_ir::wait_span!("cmd:server_sync_lww_pending_count");
     logged_blocking("pending-count",move||with_status_store(&app,|store|Ok(store.lww_outbox_count(request.binding_authority)?))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_progress()->Vec<super::progress::LaneSnapshot> {LANES.snapshot()}
+pub(crate) async fn server_sync_progress()->Vec<super::progress::LaneSnapshot> { let _command = risunest_ir::wait_span!("cmd:server_sync_progress");LANES.snapshot()}
 pub(crate) fn hydrate_binding_assets(store:&crate::persistent_store::PersistentStore,request:&crate::persistent_store::lww::Header,cancelled:Arc<AtomicBool>,selected_character_id:Option<&str>,on_object_done:impl Fn())->Result<()> {
     hydrate_binding_assets_ordered(store,request,cancelled,selected_character_id,None,on_object_done)
 }
@@ -635,14 +635,14 @@ pub(crate) fn hydrate_binding_assets_ordered(store:&crate::persistent_store::Per
 }
 
 #[tauri::command]
-pub(crate) async fn server_sync_notify_stop(app:AppHandle)->Result<()> {recorded("notify-stop",stop_notification_job(&app).await)}
+pub(crate) async fn server_sync_notify_stop(app:AppHandle)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_notify_stop");recorded("notify-stop",stop_notification_job(&app).await)}
 async fn stop_notification_job<R: tauri::Runtime>(app:&AppHandle<R>)->Result<()> {
     let job=app.state::<ServerSyncCommandState>().stop_notification()?;
     if let Some(job)=job {job.abort();let _=job.await;}
     Ok(())
 }
 #[tauri::command]
-pub(crate) async fn server_sync_notify_start(app:AppHandle,request:crate::persistent_store::lww::Header,operation_id:Option<uuid::Uuid>)->Result<()> {recorded("notify-start",start_notification_job(app,request,operation_id).await)}
+pub(crate) async fn server_sync_notify_start(app:AppHandle,request:crate::persistent_store::lww::Header,operation_id:Option<uuid::Uuid>)->Result<()> { let _command = risunest_ir::wait_span!("cmd:server_sync_notify_start");recorded("notify-start",start_notification_job(app,request,operation_id).await)}
 async fn start_notification_job<R: tauri::Runtime>(app:AppHandle<R>,request:crate::persistent_store::lww::Header,operation_id:Option<uuid::Uuid>)->Result<()> {
     stop_notification_job(&app).await?;
     if app.state::<ServerSyncCommandState>().cleanup_closed.load(Ordering::Acquire){return Err(SyncError::new("cleanup-pending",409));}

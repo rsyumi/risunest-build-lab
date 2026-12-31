@@ -5,14 +5,29 @@ use rusqlite::{Connection, OpenFlags, Result, Transaction, TransactionBehavior};
 use std::path::Path;
 
 pub(crate) fn open(path: impl AsRef<Path>) -> Result<Connection> {
+    let _span = risunest_ir::span!("sqlite.open");
     let connection = Connection::open(sqlite_path(path.as_ref()))?;
+    record_statements(&connection);
     #[cfg(test)]
     crate::test_process::watch_commits(&connection);
     Ok(connection)
 }
 
 pub(crate) fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection> {
-    Connection::open_with_flags(sqlite_path(path.as_ref()), flags)
+    let _span = risunest_ir::span!("sqlite.open");
+    let connection = Connection::open_with_flags(sqlite_path(path.as_ref()), flags)?;
+    record_statements(&connection);
+    Ok(connection)
+}
+
+fn record_statements(connection: &Connection) {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    if !risunest_ir::spans::enabled() { return; }
+    connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE, Some(|event| match event {
+        TraceEvent::Stmt(_, sql) if !sql.starts_with("--") => risunest_ir::spans::statement_begins(),
+        TraceEvent::Profile(statement, _) => risunest_ir::spans::statement_ends(&statement.sql()),
+        _ => {}
+    }));
 }
 
 /// A transaction that reads before it writes. It takes the write lock at its start: a transaction that has read

@@ -35,7 +35,7 @@ impl Patterns {
 }
 
 impl PatternEngine for Patterns {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
+    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> { let _span = risunest_ir::hot!("triggers.compile-pattern");
         match self.engine.compile(source, flags, budget) {
             Ok(pattern) => Ok(Box::new(LimitedPattern::new(pattern, source, flags, self.limits.clone(), self.untold.clone()))),
             Err(StageError::Unsupported(_)) => {
@@ -95,7 +95,7 @@ fn trigger_root(input: &PromptInput, budget: &Budget) -> Result<Value, StageErro
     Ok(root)
 }
 
-pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<TriggerInput, StageError> {
+pub(super) fn input(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<TriggerInput, StageError> { let _span = risunest_ir::span!("triggers.input");
     conversation_input(input, &input.character, &input.conversation, Some(modules), budget)
 }
 

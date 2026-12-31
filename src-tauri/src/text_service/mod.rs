@@ -135,7 +135,7 @@ async fn on_text_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, Text
 }
 
 #[tauri::command]
-pub async fn text_cbs(app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) -> Result<cbs::TextCbsReply, TextFailure> {
+pub async fn text_cbs(app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) -> Result<cbs::TextCbsReply, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_cbs");
     logged_without_detail("text_cbs", on_text_thread(move || {
         let store = store_access(app);
         attempt(request.target.revision.is_some(), |budget| cbs::evaluate(&store, &request, OsEntropy, budget))
@@ -144,7 +144,7 @@ pub async fn text_cbs(app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) 
 
 /// The `editprocess` scripts of the character, the preset and the selected modules.
 #[tauri::command]
-pub async fn text_scripts(app: tauri::AppHandle, request: Box<scripts::TextScriptsRequest>) -> Result<scripts::TextScriptsReply, TextFailure> {
+pub async fn text_scripts(app: tauri::AppHandle, request: Box<scripts::TextScriptsRequest>) -> Result<scripts::TextScriptsReply, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_scripts");
     logged_without_detail("text_scripts", on_text_thread(move || {
         let store = store_access(app);
         attempt(request.target.revision.is_some(), |budget| scripts::run(&store, &request, OsEntropy, budget))
@@ -155,7 +155,7 @@ pub async fn text_scripts(app: tauri::AppHandle, request: Box<scripts::TextScrip
 /// `text_display_resume`.
 #[tauri::command]
 pub async fn text_display(app: tauri::AppHandle, sessions: tauri::State<'_, RenderDisplaySessions>, request: Box<display::TextDisplayRequest>)
-    -> Result<display::TextDisplayStep, TextFailure> {
+    -> Result<display::TextDisplayStep, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_display");
     let sessions = sessions.inner().clone();
     logged_without_detail("text_display", on_text_thread(move || {
         Ok(display::start(&sessions, &store_access(app), &request)?)
@@ -164,13 +164,13 @@ pub async fn text_display(app: tauri::AppHandle, sessions: tauri::State<'_, Rend
 
 #[tauri::command]
 pub async fn text_display_resume(sessions: tauri::State<'_, RenderDisplaySessions>, session: u32, reply: WireScriptReply)
-    -> Result<display::TextDisplayStep, TextFailure> {
+    -> Result<display::TextDisplayStep, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_display_resume");
     let sessions = sessions.inner().clone();
     logged_without_detail("text_display_resume", on_text_thread(move || Ok(display::resume(&sessions, session, reply)?)).await)
 }
 
 #[tauri::command]
-pub async fn text_lore(app: tauri::AppHandle, request: Box<lore::TextLoreRequest>) -> Result<lore::TextLoreReply, TextFailure> {
+pub async fn text_lore(app: tauri::AppHandle, request: Box<lore::TextLoreRequest>) -> Result<lore::TextLoreReply, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_lore");
     logged_without_detail("text_lore", on_text_thread(move || {
         let store = store_access(app);
         attempt(request.target.revision.is_some(), |budget| lore::run(&store, &request, OsEntropy, budget))
@@ -178,7 +178,7 @@ pub async fn text_lore(app: tauri::AppHandle, request: Box<lore::TextLoreRequest
 }
 
 #[tauri::command]
-pub async fn text_chat_template(request: Box<chat_template::TextChatTemplateRequest>) -> Result<WireText, TextFailure> {
+pub async fn text_chat_template(request: Box<chat_template::TextChatTemplateRequest>) -> Result<WireText, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_chat_template");
     logged_without_detail("text_chat_template", on_text_thread(move || {
         let budget = Budget::new(limits(), Arc::new(AtomicBool::new(false))).map_err(|error| DisplayReadError::from(StageError::from(error)))?;
         chat_template::render(&request, &budget)
@@ -193,7 +193,7 @@ fn markdown_of(request: &markdown::TextMarkdownRequest) -> Result<Vec<markdown::
 }
 
 #[tauri::command]
-pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> {
+pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> { let _command = risunest_ir::wait_span!("cmd:text_markdown");
     logged_without_detail("text_markdown", on_text_thread(move || markdown_of(&request)).await)
 }
 

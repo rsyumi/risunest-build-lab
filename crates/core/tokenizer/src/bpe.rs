@@ -12,11 +12,11 @@ struct Part { before: usize, end: usize, joined: u32 }
 type Queue = BinaryHeap<Reverse<(u32, usize)>>;
 
 impl Bpe {
-    pub(crate) fn new(layout: &'static [u8], count: usize, pattern: &str) -> Self {
+    pub(crate) fn new(layout: &'static [u8], count: usize, pattern: &str) -> Self { let _span = risunest_ir::span!("tokens.load");
         Self { vocabulary: Vocabulary::new(layout, count), pattern: Regex::new(pattern).expect("a constant pattern") }
     }
 
-    pub(crate) fn encode(&self, text: &str) -> Vec<u32> {
+    pub(crate) fn encode(&self, text: &str) -> Vec<u32> { let _span = risunest_ir::hot!("tokens.encode");
         let (mut ids, mut parts, mut queue) = (Vec::new(), Vec::new(), Queue::new());
         for piece in self.pattern.find_iter(text) {
             let piece = piece.expect("the text has no run past the bound").as_str().as_bytes();

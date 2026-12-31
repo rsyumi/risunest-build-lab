@@ -256,7 +256,7 @@ pub(crate) async fn screen_capture_snapshot(
     app: AppHandle,
     region: Option<CaptureRegion>,
     pixel_ratio: f64,
-) -> Result<tauri::ipc::Response, String> {
+) -> Result<tauri::ipc::Response, String> { let _command = risunest_ir::wait_span!("cmd:screen_capture_snapshot");
     let region = region.map(|region| validate_region(region, pixel_ratio)).transpose().map_err(str::to_owned)?;
     Box::pin(platform::snapshot(&app, region, pixel_ratio)).await.map(tauri::ipc::Response::new)
 }
