@@ -4,14 +4,14 @@
   "fixtureSha256": "3d029f75d79015d1877e36d26396b7f47909b3756a8205dc9f9eb56049d48889",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
-    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/process/scripts.ts": "192bd76698c7e69a0727bafb458daac308164472919f0266a12df85998add8e9",
+    "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
     "src/ts/selectedConversationLiveParserProjection.ts": "18602604d8e41686329bb45017a05fa0098a112c5fa1e6c20df56b643d3f494b",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/lib/ChatScreens/DefaultChatScreen.svelte": "dfd699fc66a8697df5da0805cffb397cdbc0a8bd2f929553347396fc5d04bec1",
-    "src/ts/chatScreenshotRange.ts": "07dcb240b93cfdc886dd6d16879bd41311a684d4007aa116587f77e341a54b7c",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "20b03b204e8ef49d204e0aef84a2aadf527522beb70befd83c9204b78564a376",
+    "src/ts/chatScreenshotRange.ts": "17950f216d03405ab18bf0926a41d7782ac0ca71561b7e7fef5d6b326ad03828",
     "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7"
   },
   "node": "v24.12.0",

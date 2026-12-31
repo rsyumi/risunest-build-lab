@@ -5,11 +5,10 @@
 // RUST_CORE_ORACLE_WRITE=1.
 //
 // A case is { id, index, text, root?, preset?, character?, conversation?, messages?, viewport?, now?, timeZone?,
-// random?, rustDecline? }. Each record override is merged over the base record field by field; `messages` replaces
+// random? }. Each record override is merged over the base record field by field; `messages` replaces
 // the base messages. `text` becomes the `data` of message `index`, or for `index: -1` the greeting the conversation's
 // `fmIndex` selects. `viewport` is `[innerWidth, innerHeight]`, `now` the clock, `timeZone` the zone of `Date` and
 // `Intl`, each defaulting to the file's `defaults`; `random` holds the `Math.random()` values the parse may draw.
-// `rustDecline` names the `Unsupported` the Rust pass answers instead of a result.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -77,7 +76,8 @@ function c(id, index, text, options = {}) {
     ids.add(id)
     cases.push({ id, index, text, ...options })
 }
-const pure = (css) => `<style>{{#pure}}${css}{{/pure}}</style>`
+// Each pass over the text takes one wrapper off, so the CSS keeps its CBS for the pass of the style element.
+const pure = (css, wrappers = 5) => `<style>${'{{#pure}}'.repeat(wrappers)}${css}${'{{/pure}}'.repeat(wrappers)}</style>`
 
 // --- identity, persona and character fields ---
 c('names-char-row', 1, '{{user}}|{{char}}|{{bot}}|<user>|<char>')
@@ -101,7 +101,7 @@ c('metadata-platform', 1, '{{metadata::version}}|{{metadata::major}}|{{metadata:
 c('metadata-language-unset', 1, '[{{metadata::lang}}]', { root: { language: '' } })
 c('model-ollama-hosted', 1, '{{metadata::modelname}}|{{prefill_supported}}', { preset: { aiModel: 'ollama-hosted' } })
 c('model-gpt', 1, '{{prefillsupported}}|{{metadata::modelshortname}}|{{model}}', { preset: { aiModel: 'gpt-5.5' } })
-c('model-unknown-read', 1, '{{prefillsupported}}', { preset: { aiModel: 'synthetic-unknown-model' }, rustDecline: 'model-info' })
+c('model-unknown-read', 1, '{{prefillsupported}}', { preset: { aiModel: 'synthetic-unknown-model' } })
 c('model-unknown-unread', 1, '{{model}}|{{axmodel}}', { preset: { aiModel: 'synthetic-unknown-model' } })
 
 // --- variables ---
@@ -166,11 +166,29 @@ c('modules-enabled', 1, '{{module_enabled::alpha}}|{{module_enabled::beta}}|{{mo
 c('modules-chat', 1, '{{module_enabled::alpha}}|{{module_enabled::beta}}', { conversation: { modules: ['module-b'] } })
 c('modules-none', 1, '{{module_enabled::alpha}}', { root: { enabledModules: [] } })
 c('modules-toggle-variable', 1, '{{getglobalvar::toggle_flavor}}|{{module_enabled::alpha}}')
+// A switch and a select that nobody set read `0`, wherever they are defined. A text field reads `null`.
+const toggles = 'flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nhead=Head=group\n=Line=divider\n=End=groupEnd'
+const readToggles = (...names) => names.map((name) => `{{getglobalvar::toggle_${name}}}`).join('|')
+c('toggle-unset-of-preset', 1, `${readToggles('flag', 'mode', 'name', 'area', 'head', 'absent')}|{{getglobalvar::flag}}`,
+    { preset: { customPromptTemplateToggle: toggles } })
+c('toggle-unset-of-module', 1, readToggles('flavor', 'depth', 'scent'), { root: { globalChatVariables: {}, modules: [
+    base.root.modules[0], { ...base.root.modules[1], customModuleToggle: 'depth=Depth=select=A,B' },
+    { id: 'module-c', name: 'Gamma', description: '', customModuleToggle: 'scent=Scent' }] }, conversation: { modules: ['module-b'] } })
+c('toggle-unset-of-character', 1, readToggles('own', 'kind', 'title'), { character: { customModuleToggle: 'own=Own\nkind=Kind=select=A,B\ntitle=Title=text' } })
+c('toggle-value-order', 1, readToggles('kept', 'empty', 'nulled', 'shared', 'blank'), {
+    preset: { customPromptTemplateToggle: 'kept=Kept\nempty=Empty\nnulled=Nulled\nshared=Shared\nblank=Blank' },
+    root: { globalChatVariables: { toggle_kept: '1', toggle_empty: '1', toggle_shared: '1', toggle_blank: '' } },
+    conversation: { GLGlobalVariables: { toggle_kept: '2', toggle_empty: '', toggle_nulled: 'null' } } })
+c('toggle-unset-conditions', 1, '{{#when::toggle::flag}}on{{:else}}off{{/when}}|{{#when::flag::tis::0}}zero{{:else}}other{{/when}}|'
+    + '{{#when::name::tis::null}}null{{:else}}other{{/when}}|{{#if {{getglobalvar::toggle_mode}}}}yes{{/if}}|{{? @toggle_mode+1}}|{{? @toggle_name+1}}',
+    { preset: { customPromptTemplateToggle: toggles } })
 c('lorebook', 1, '{{lorebook}}')
+c('lorebook-read-again', 1, '{{lorebook}}', { character: { globalLore: [{ ...lore('same', 'Global {{user}}'), bookVersion: 2 }] } })
 
 // --- <risu-style> ---
 c('style-plain', 1, 'before<style>.a{color:red}</style>after')
 c('style-pure-user', 1, pure('.x::after{content:"{{user}}"}') + 'text')
+c('style-read-again', 1, pure('.x::after{content:"{{user}}"}', 1) + pure('.x::after{content:"{{char}}"}', 4))
 c('style-braces-char', 1, '<style>.x::after{content:"{{bo}}char{{bc}}"}</style>')
 c('style-variable', 1, pure('.x{color:{{getvar::color}}}'))
 c('style-role', 1, pure('.x::after{content:"{{role}}|{{isfirstmsg}}|{{chatindex}}"}'))
@@ -184,7 +202,7 @@ c('style-writes-stay-text', 1, pure('.w::after{content:"{{setvar::mood::styled}}
 // Each element runs its own pass in document order; two of one payload that draw different values cannot share an outcome.
 c('style-duplicate-random-same', 1, pure('.r::after{content:"{{random}}"}') + 'mid' + pure('.r::after{content:"{{random}}"}'), { random: [0.5, 0.5] })
 c('style-duplicate-random', 1, pure('.r::after{content:"{{random}}"}') + 'mid' + pure('.r::after{content:"{{random}}"}'),
-    { random: [0.1, 0.9], rustDecline: 'style-duplicate' })
+    { random: [0.1, 0.9] })
 c('style-order-random', 1, pure('.a::after{content:"{{random}}"}') + pure('.b::after{content:"{{random}}"}') + pure('.a::after{content:"{{random}}"}'),
     { random: [0.25, 0.5, 0.25] })
 c('style-mixed', 1, '<style>.a{color:red}</style>' + pure('.b::after{content:"{{char}}"}'))

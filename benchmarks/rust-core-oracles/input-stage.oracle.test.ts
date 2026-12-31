@@ -59,7 +59,7 @@ type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; co
 type Case = {
     id: string
     text: string
-    root?: RecordValue; preset?: RecordValue; character?: RecordValue; messages?: Message[]
+    root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
     startupExclusions?: RecoveryExclusion[]
     // The history window of a send with the loading limit on; without it the stage reads the complete conversation.
     window?: { multiplier: number }
@@ -75,7 +75,7 @@ const base = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base })
 const now = 1_765_000_000_123
 
 function databaseFor(entry: Case): Database {
-    const conversation = { ...base.conversation, message: entry.messages ?? base.messages }
+    const conversation = { ...base.conversation, ...entry.conversation, message: entry.messages ?? base.messages }
     const character = { ...base.character, ...entry.character, chats: [conversation] }
     return structuredClone({ ...base.root, ...entry.root, botPresets: [{ ...base.preset, ...entry.preset }], characters: [character] }) as unknown as Database
 }
@@ -366,6 +366,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/pluginDatabaseAccess.ts',
             'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
             'src/ts/process/scriptConversationAccess.ts', 'public/lua/json.lua',
+            'src/ts/parser/cbsSyntax.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/toggleDefinitions.ts',
         ],
     })).toMatch(/written|matched/)
 }, 600_000)

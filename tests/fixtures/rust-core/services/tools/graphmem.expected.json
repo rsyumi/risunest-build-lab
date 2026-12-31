@@ -6,7 +6,7 @@
     "src/ts/process/mcp/graphmem.ts": "33b33ed7a38cb062b4577ee6a46ef913699bc725081bd7697d349be2ae771c63",
     "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
     "src/ts/process/memory/hypamemory.ts": "d57402e49605655f28f77b3b0acfd9ce0936b72f01436c56794d5482bfa58443",
-    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
   },
   "node": "v24.12.0",

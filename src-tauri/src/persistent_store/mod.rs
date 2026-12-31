@@ -70,7 +70,6 @@ mod snapshot_archive;
 mod stale_owner_heads;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
-pub(crate) mod takeover;
 mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
@@ -566,7 +565,7 @@ pub(crate) struct PluginStorageValuePage {
 
 /// Parts of the root one read names: whole fields, the member names of a collection or map,
 /// and members by name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RootSelection {
     #[serde(default)]
@@ -2364,10 +2363,6 @@ impl PersistentStore {
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
         self.read_at(lease, |connection, target| query::read_character(connection, id, target))
-    }
-
-    fn read_character_fields(&self, id: &str, fields: &[String], lease: Option<&str>) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_character_fields(connection, id, fields, target))
     }
 
     pub(crate) fn read_character_summary(

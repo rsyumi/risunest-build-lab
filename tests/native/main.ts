@@ -64,7 +64,7 @@ try {
     }
     if (isGenerationPhase(phase.phase)) {
         // A phase that a later document finishes leaves this one waiting for its loss.
-        if (await runGenerationPhase(phase, store, cases)) await new Promise<never>(() => {})
+        if (await runGenerationPhase(phase, store.lastOpenResult?.revision, cases)) await new Promise<never>(() => {})
     } else if (phase.phase === 'official-account-benchmark') {
         const { runOfficialAccountMeasurements } = await import('../../benchmarks/official-account/suite')
         measurements = await runOfficialAccountMeasurements(store, phase.accountOrigin ?? '')

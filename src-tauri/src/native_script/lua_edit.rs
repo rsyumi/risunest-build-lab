@@ -1395,6 +1395,7 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
             "getAuthorsNote" => Some(author_note(&**source, &budget)?),
             "getGlobalVar" => {
                 let key = property_key(args.get(1), &budget)?;
+                let is_text = args.get(1).is_some_and(|key| key.text_units().is_some());
                 Some(with_records(&**source, &budget, |records| {
                     let local = records.field("conversation", "GLGlobalVariables")?;
                     if let Some(value) = local.as_ref().map(|values| property(values, &key, &budget)).transpose()?.flatten()
@@ -1407,7 +1408,12 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                         .ok_or("lua-script-error:global variables are nullish")?;
                     match property(&values, &key, &budget)?.filter(|value| !matches!(value, Value::Null | Value::Undefined)) {
                         Some(value) => copy_value(value, &budget).map_err(|error| format!("ir: {error:?}")),
-                        None => Ok(Value::Text(Text::from_str("null", &budget).map_err(|error| format!("ir: {error:?}"))?)),
+                        None => {
+                            // JavaScript asks the key for `startsWith`.
+                            if !is_text { return Err("lua-script-error:the key of a global variable is not text".into()); }
+                            let default = if records.zero_toggle(&key) { "0" } else { "null" };
+                            Ok(Value::Text(Text::from_str(default, &budget).map_err(|error| format!("ir: {error:?}"))?))
+                        }
                     }
                 })?)
             }
