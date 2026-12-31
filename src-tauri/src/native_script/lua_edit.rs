@@ -1407,7 +1407,10 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
                         .ok_or("lua-script-error:global variables are nullish")?;
                     match property(&values, &key, &budget)?.filter(|value| !matches!(value, Value::Null | Value::Undefined)) {
                         Some(value) => copy_value(value, &budget).map_err(|error| format!("ir: {error:?}")),
-                        None => Ok(Value::Text(Text::from_str("null", &budget).map_err(|error| format!("ir: {error:?}"))?)),
+                        None => {
+                            let default = if records.zero_toggle(&key) { "0" } else { "null" };
+                            Ok(Value::Text(Text::from_str(default, &budget).map_err(|error| format!("ir: {error:?}"))?))
+                        }
                     }
                 })?)
             }

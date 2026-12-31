@@ -27,7 +27,7 @@ add('select-and-text', {
     root: variables({ toggle_mode: '1', toggle_name: '0', toggle_area: '1', toggle_bare: '0' }),
 })
 // Selected through the global list, the character, the preset's integration by namespace and the bound persona, in root
-// order with the persona's module last; the unselected module and the character's own toggles add nothing.
+// order with the persona's module last, then the character's own toggles; the unselected module adds nothing.
 add('module-toggles', {
     presets: [preset('p_flag=P flag', { moduleIntergration: 'ns.c' })],
     root: {
@@ -97,6 +97,29 @@ add('syntax-edges', {
         toggle_k: '1' }),
 })
 add('unnamed-preset', { presets: [preset('flag=Flag', { name: null })], root: variables({ toggle_flag: '1' }) })
+
+// A switch and a select without a value read `0`, wherever they are defined; a text field without one adds nothing.
+add('unset-toggles', {
+    presets: [preset('flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nempty=Empty=select=')],
+    root: {
+        modules: [{ id: 'module-a', name: 'Module A', customModuleToggle: 'a_mode=A mode=select=One,Two\na_flag=A flag' }],
+        enabledModules: ['module-a'],
+    },
+    character: { customModuleToggle: 'own_mode=Own mode=select=First,Second\nown_flag=Own flag' },
+})
+// The conversation's own value comes first unless it is empty or `null`, then the global one, then the default.
+add('conversation-values', {
+    presets: [preset(['kept', 'empty', 'nulled', 'unset', 'only'].map((key) => `${key}=${key}=select=A,B,C`).join('\n') + '\nflag=Flag')],
+    root: variables({ toggle_kept: '1', toggle_empty: '1', toggle_nulled: '1', toggle_flag: '0' }),
+    conversation: { GLGlobalVariables: { toggle_kept: '2', toggle_empty: '', toggle_nulled: 'null', toggle_unset: 'null', toggle_only: '2',
+        toggle_flag: '1' } },
+})
+// Text fields show what was typed, line breaks and spaces included; an empty one and `null` add nothing.
+add('text-values', {
+    presets: [preset('name=Name=text=Alpha,Beta\narea=Area=textarea\nblank=Blank=text\nempty=Empty=textarea\nnulled=Nulled=text\nzero=Zero=text')],
+    root: variables({ toggle_name: ' Typed name ', toggle_area: 'First line\nSecond {{char}} line', toggle_blank: '  ', toggle_empty: '',
+        toggle_nulled: 'null', toggle_zero: '0' }),
+})
 
 const path = fileURLToPath(new URL('../../tests/fixtures/rust-core/prompt-info/send.cases.json', import.meta.url))
 mkdirSync(dirname(path), { recursive: true })

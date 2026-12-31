@@ -31,7 +31,8 @@ fn database() -> Json {
         "personas": [{"id": "persona", "name": "Mina", "icon": "", "personaPrompt": "Prompt of {{user}}", "note": ""},
             {"id": "bound", "name": "Bound", "icon": "", "personaPrompt": "Bound prompt", "note": ""}],
         "selectedPersona": "persona",
-        "botPresets": [{"id": "preset", "name": "Preset", "mainPrompt": "Main {{char}}", "maxContext": 1234, "aiModel": "gpt-4o"}],
+        "botPresets": [{"id": "preset", "name": "Preset", "mainPrompt": "Main {{char}}", "maxContext": 1234, "aiModel": "gpt-4o",
+            "customPromptTemplateToggle": "b=Unset"}],
         "botPresetsId": "preset",
         "globalChatVariables": {"toggle_a": "on"},
         "modules": [],
@@ -91,6 +92,10 @@ fn a_text_reads_stored_records_and_unsaved_values_replace_them() {
             "character": {"nickname": "Nick"}, "conversation": {"scriptstate": {"$level": 4, "$mood": "loud"}},
         }));
         assert_eq!(strings(run(&store, &request(edited, text.clone()), vec![])), ["Typed|Nick|Edited|9|Prompt of Typed|4|loud|off"]);
+        let toggles = json!([{"text": "{{getglobalvar::toggle_b}}|{{getglobalvar::toggle_c}}|{{getglobalvar::toggle_d}}"}]);
+        assert_eq!(strings(run(&store, &request(target(), toggles.clone()), vec![])), ["0|null|null"]);
+        let defined = unsaved(json!({"settings": {"customPromptTemplateToggle": "c=Typed"}, "character": {"customModuleToggle": "d=Own=select=x,y"}}));
+        assert_eq!(strings(run(&store, &request(defined, toggles), vec![])), ["null|0|0"]);
         // A bound persona wins over the unsaved root name, and a persona the page chose wins over both.
         let bound = json!({"settings": {"username": "Typed"}, "conversation": {"bindedPersona": "bound"}});
         assert_eq!(strings(run(&store, &request(unsaved(bound.clone()), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Bound Bound prompt"]);

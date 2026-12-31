@@ -3391,6 +3391,38 @@
       }
     },
     {
+      "id": "trigger-toggles-unset",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "preset": {
+        "customPromptTemplateToggle": "flag=Flag\nname=Name=text"
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}{{getglobalvar::toggle_own}}"
+              },
+              {
+                "type": "triggerlua",
+                "code": "function press(id) setChatVar(id, 'read', getGlobalVar(id, 'toggle_flag') .. getGlobalVar(id, 'toggle_name') .. cbs('{{getglobalvar::toggle_own}}')) end"
+              }
+            ]
+          }
+        ],
+        "customModuleToggle": "own=Own=select=A,B"
+      }
+    },
+    {
       "id": "input-toggle-wait-loop",
       "action": {
         "kind": "input",

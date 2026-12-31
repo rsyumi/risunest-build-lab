@@ -155,6 +155,27 @@ c('cbs-decline-in-replacement', ROW, TEXT, { preset: { regex: [rule('traveler', 
 c('cbs-decline-in-main-text', ROW, '{{prefillsupported}} Code', character(rule('Code', 'C')),
     { preset: { aiModel: 'synthetic-unknown-model' } })
 
+// --- CBS that a result holds is read again, up to five times, before the next rule ---
+const nested = { conversation: { scriptstate: { $mood: 'scripted mood', $inner: '{{getvar::mood}}', $outer: '{{getvar::inner}}',
+    $loop: 'x{{getvar::loop}}', $rows: '{{lastmessage}}|{{previouschatlog::0}}|{{chat_index}}', $draw: '{{random::a,b,c}}' } } }
+c('again-text-without-rules', ROW, '{{getvar::outer}}', nested)
+c('again-text-limit', ROW, '{{getvar::loop}} end', nested, character(rule('absent', 'A')))
+c('again-replacement', ROW, TEXT, nested, character(rule('traveler', '{{getvar::outer}}'), rule('scripted', 'matched')))
+c('again-replacement-limit', ROW, TEXT, nested, character(rule('traveler', '{{getvar::loop}}'), rule('Code', 'C')))
+c('again-same-replacement', ROW, '{{getvar::loop}} end', nested, character(rule('end', 'end'), rule('(e)nd', '$1nd')))
+c('again-rows', 3, 'Quiet today. Code 9.', nested, character(rule('Quiet', '{{getvar::rows}}')))
+c('again-random', ROW, TEXT, nested, { random: [0.5, 0.1] }, character(rule('Hi', '{{getvar::draw}}'), rule('Code', '{{getvar::draw}}')))
+c('again-not-for-a-pattern', ROW, 'Now {{getvar::outer}}', nested, character(rule('{{getvar::outer}}', 'M', 'g<cbs>'), rule('{{getvar::mood}}', 'N', 'g<cbs>')))
+c('again-move-top', ROW, TEXT, nested, character(rule('traveler', '@@move_top {{getvar::outer}}'), rule('scripted', 'matched')))
+c('again-move-bottom', ROW, TEXT, nested, character(rule('traveler', '@@move_bottom <$&> {{getvar::outer}}')))
+c('again-move-action', ROW, TEXT, nested, character(rule('traveler', '{{getvar::outer}}', 'g<move_top>')))
+c('again-not-after-an-emotion', ROW, '{{getvar::loop}} end', nested, character(rule('end', '@@emo happy')))
+c('again-inject', ROW, '{{getvar::loop}} end', nested, character(rule('end', '@@inject')))
+c('again-repeat-back', 3, 'Quiet today.', nested, { messages: base.messages.map((row) => row.chatId === 'm1' ? { ...row, data: 'Code {{getvar::outer}}.' } : row) },
+    character(rule('Code .+', '@@repeat_back end_nl'), rule('scripted', 'matched')))
+c('again-repeat-back-no-match', 3, '{{getvar::loop}} today.', nested, character(rule('Absent', '@@repeat_back end')))
+c('again-transient', 0, 'Live reply 5.', reply, nested, character(rule('Live', '{{getvar::outer}}'), rule('reply', '@@inject')))
+
 // --- @@emo ---
 c('emo-match', ROW, TEXT, character(rule('traveler', '@@emo happy')))
 c('emo-unknown', ROW, TEXT, character(rule('traveler', '@@emo angry')))

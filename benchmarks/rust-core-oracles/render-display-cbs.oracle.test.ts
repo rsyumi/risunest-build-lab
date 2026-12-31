@@ -17,7 +17,7 @@ import { appVer, deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDat
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { DBState, selectedCharID } from '../../src/ts/stores.svelte'
-import { snapshotChatScreenshotCharacter } from '../../src/ts/chatScreenshotRange'
+import { snapshotChatParserDatabase } from '../../src/ts/chatScreenshotRange'
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModules, getModuleTriggers } from '../../src/ts/process/modules'
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
 import { captureChatParserContextSeed, createChatParserContextSeed, forkChatParserContext } from '../../src/ts/chatParserContextSeed.svelte'
@@ -57,6 +57,7 @@ const tsSources = [
     'src/ts/chatParserContextSeed.svelte.ts', 'src/ts/chatParserHistoryProjection.ts', 'src/ts/chatParserHistory.ts',
     'src/ts/prepareCbsHistory.ts', 'src/ts/selectedConversationLiveParserProjection.ts', 'src/ts/process/scripts.ts',
     'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts',
+    'src/ts/parser/cbsSyntax.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/toggleDefinitions.ts',
 ]
 
 // The records a case stores: the base with the case's fields over each record, and its text in place of the row's or
@@ -141,19 +142,9 @@ function captureVariables(source: character, chat: Chat) {
     return variables
 }
 function createCaptureParserContext(source: character, chat: Chat) {
-    const character = snapshotChatScreenshotCharacter(source, chat, DBState.db.authorNotePresets)
-    const db = DBState.db
-    const database = {
-        characters: [character], mainPrompt: db.mainPrompt, jailbreak: db.jailbreak, globalNote: db.globalNote,
-        jailbreakToggle: db.jailbreakToggle, maxContext: db.maxContext, aiModel: db.aiModel, subModel: db.subModel,
-        language: db.language, promptTemplate: db.promptTemplate, templateDefaultVariables: db.templateDefaultVariables,
-        translatorType: db.translatorType, translator: db.translator, translatorInputLanguage: db.translatorInputLanguage,
-        translatorPrompt: db.translatorPrompt, translatorMaxResponse: db.translatorMaxResponse, translatorPresets: db.translatorPresets,
-        translatorPresetId: db.translatorPresetId, htmlTranslation: db.htmlTranslation, combineTranslation: db.combineTranslation,
-        playMessageOnTranslateEnd: db.playMessageOnTranslateEnd, useExperimentalGoogleTranslator: db.useExperimentalGoogleTranslator,
-        noWaitForTranslate: db.noWaitForTranslate, deeplOptions: db.deeplOptions, deeplXOptions: db.deeplXOptions,
-    } as Database
-    const globalChatVariables = { ...(db.globalChatVariables ?? {}) }
+    const database = snapshotChatParserDatabase(DBState.db, source, chat)
+    const character = database.characters[0]
+    const globalChatVariables = { ...(DBState.db.globalChatVariables ?? {}) }
     for (const [key, value] of Object.entries(chat.GLGlobalVariables ?? {})) {
         if (value && value !== 'null') globalChatVariables[key] = value
     }

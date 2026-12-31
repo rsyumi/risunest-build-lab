@@ -17,18 +17,19 @@ pub(crate) const ROOT_FIELDS: [&str; 17] = ["username", "personaPrompt", "person
     "jailbreakToggle", "language", "customModels", "authorNotePresets", "modules", "enabledModules", "dynamicAssets",
     "dynamicAssetsEditDisplay", "legacyMediaFindings", "assetMaxDifference", "loreBookDepth", "loreBookToken"];
 /// The settings a preset replaces, by their root names.
-pub(crate) const PRESET_SETTINGS: [&str; 12] = ["mainPrompt", "jailbreak", "globalNote", "maxContext", "aiModel", "subModel",
-    "promptTemplate", "templateDefaultVariables", "moduleIntergration", "customFlags", "enableCustomFlags", "presetRegex"];
-pub(crate) const CHARACTER_FIELDS: [&str; 23] = ["type", "chaId", "name", "nickname", "personality", "desc", "scenario",
+pub(crate) const PRESET_SETTINGS: [&str; 13] = ["mainPrompt", "jailbreak", "globalNote", "maxContext", "aiModel", "subModel",
+    "promptTemplate", "templateDefaultVariables", "moduleIntergration", "customPromptTemplateToggle", "customFlags",
+    "enableCustomFlags", "presetRegex"];
+pub(crate) const CHARACTER_FIELDS: [&str; 24] = ["type", "chaId", "name", "nickname", "personality", "desc", "scenario",
     "exampleMessage", "firstMessage", "alternateGreetings", "firstMsgIndex", "defaultVariables", "emotionImages",
     "additionalAssets", "prebuiltAssetCommand", "prebuiltAssetExclude", "globalLore", "loreSettings", "modules",
-    "customscript", "triggerscript", "lowLevelAccess", "replaceGlobalNote"];
+    "customscript", "triggerscript", "lowLevelAccess", "replaceGlobalNote", "customModuleToggle"];
 /// The conversation without its messages and its long-term memory.
 pub(crate) const CONVERSATION_FIELDS: [&str; 9] = ["id", "note", "authorNotePreset", "fmIndex", "scriptstate", "GLGlobalVariables",
     "modules", "bindedPersona", "localLore"];
 
 /// The fields of a module that a display reads.
-const MODULE_FIELDS: [&str; 7] = ["id", "namespace", "lowLevelAccess", "assets", "lorebook", "regex", "trigger"];
+const MODULE_FIELDS: [&str; 8] = ["id", "namespace", "lowLevelAccess", "assets", "lorebook", "regex", "trigger", "customModuleToggle"];
 
 /// The records to read. Without its id a record is empty, and so is a conversation without its character.
 #[derive(Clone, Debug, Default, PartialEq)]
