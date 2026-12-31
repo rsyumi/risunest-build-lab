@@ -12,12 +12,14 @@ import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { rendererDocument } from './rendererDocument'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
 import { RevisionConflictError, SnapshotReleasedError } from './persistentDataStore'
+import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import takeoverReads from './tests/fixtures/takeoverReads.json'
 import { nativeReceiveEvidence } from './nativeReceive.testSupport'
 import { fixtureDatabase, nativeRootPageFrame } from './tests/persistentDataFixtures'
 import { PayloadTooLargeError } from './nativePersistenceValue'
 import { encodeNativeCommit, NativeCommitTransport, STAGED_REQUEST_BYTES } from './nativeCommitTransport'
 import type { botPreset, character, Database, Message } from './database.svelte'
-import type { PluginStorageValue } from './persistentDataStore'
+import type { HeldRevisionQuery, PluginStorageValue } from './persistentDataStore'
 
 describe('SqlitePersistentDataStore', () => {
     it('maps retained history through the native command and forwards the bounded capability through admission', async () => {
@@ -993,6 +995,81 @@ describe('SqlitePersistentDataStore', () => {
         await expect(lease.release()).resolves.toBeUndefined()
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
         expect(releaseCalls).toBe(2)
+    })
+
+    it('answers a read from what a command read on its lease only when every argument is the same', async () => {
+        mocks.invoke.mockReset().mockImplementation(async (command: string) => ({ from: command }))
+        const { heldRevisions } = new SqlitePersistentDataStore()
+        const windowOf = (anchorMessageId: string, before = 0) =>
+            ({ characterId: 'char-a', conversationId: 'chat', anchorMessageId, anchorOccurrence: 'first' as const, before, after: 0 })
+        const request = heldRevisions.request([{ read: 'conversationMetadata', characterId: 'char-a', conversationId: 'chat' }])
+        expect(request).toEqual({ lease: expect.stringMatching(/^snapshot-[0-9a-f-]{36}$/), document: rendererDocument(),
+            reads: [{ read: 'conversationMetadata', characterId: 'char-a', conversationId: 'chat' }] })
+        expect(heldRevisions.request([]).lease).not.toBe(request.lease)
+
+        const lease = heldRevisions.open({ lease: request.lease, revision: 9, libraryIdentity: 'library', reads: [
+            { read: 'conversationMetadata', characterId: 'char-a', conversationId: 'chat', value: { revision: 9, value: { totalMessages: 3 } } },
+            { read: 'conversationMetadata', characterId: 'char-a', conversationId: 'deleted', value: null },
+            { read: 'workingSetChanges', afterRevision: 7, afterKey: null, limit: 512, value: [{ kind: 'root', key1: 'username', key2: '' }] },
+            { read: 'conversationWindow', query: windowOf('found'), value: { revision: 9, value: { messages: ['found'] } } },
+            { read: 'conversationWindow', query: windowOf('large'), leftOut: true },
+            { read: 'rootSelection', selection: { fields: ['username', 'statics'], orders: [], sizes: [], members: {} }, value: { revision: 9, fields: { username: 'held' }, orders: {}, members: {} } },
+            { read: 'characterFields', id: 'char-a', fields: ['lastInteraction', 'desc'], value: { revision: 9, value: { desc: 'held' } } },
+        ] })
+        expect(lease.revision).toBe(9)
+        expect(lease[nativePersistentRevisionLease]).toBe(request.lease)
+        const held = [
+            await lease.readConversationMetadata('char-a', 'chat'), await lease.readConversationMetadata('char-a', 'deleted'),
+            await lease.readWorkingSetChangePage!(7, null, 512), await lease.readConversationWindow(windowOf('found')),
+            await lease.readRootSelection({ fields: ['statics', 'username'] }), await lease.readCharacterFields!('char-a', ['desc', 'lastInteraction']),
+        ]
+        expect(held).toEqual([{ revision: 9, value: { totalMessages: 3 } }, null, [{ kind: 'root', key1: 'username', key2: '' }],
+            { revision: 9, value: { messages: ['found'] } }, { revision: 9, fields: { username: 'held' }, orders: {}, members: {} },
+            { revision: 9, value: { desc: 'held' } }])
+        expect(mocks.invoke).not.toHaveBeenCalled()
+
+        // A caller may change what it read, and the next read still answers what the revision holds.
+        ;(held[0] as { value: { totalMessages: number } }).value.totalMessages = 4
+        await expect(lease.readConversationMetadata('char-a', 'chat')).resolves.toEqual({ revision: 9, value: { totalMessages: 3 } })
+
+        const { lease: name } = request
+        const asked = async (read: () => Promise<unknown>, command: string, input: Record<string, unknown>) => {
+            mocks.invoke.mockClear()
+            await expect(read()).resolves.toEqual({ from: command })
+            expect(mocks.invoke.mock.calls).toEqual([[command, { ...input, lease: name }]])
+        }
+        await asked(() => lease.readConversationWindow(windowOf('large')), 'pds_read_conversation_window', { query: windowOf('large') })
+        await asked(() => lease.readConversationWindow(windowOf('found', 1)), 'pds_read_conversation_window', { query: windowOf('found', 1) })
+        await asked(() => lease.readConversationMetadata('char-b', 'chat'), 'pds_read_conversation_metadata', { characterId: 'char-b', conversationId: 'chat' })
+        await asked(() => lease.readWorkingSetChangePage!(6, null, 512), 'pds_working_set_change_page', { afterRevision: 6, afterKey: null, limit: 512 })
+        await asked(() => lease.readRootSelection({ fields: ['username'] }), 'pds_read_root_selection', { selection: { fields: ['username'] } })
+        await asked(() => lease.readRootSelection({ fields: ['username', 'statics'], orders: ['personas'] }), 'pds_read_root_selection',
+            { selection: { fields: ['username', 'statics'], orders: ['personas'] } })
+        await asked(() => lease.readCharacterFields!('char-a', ['desc']), 'pds_read_character', { id: 'char-a' })
+        await asked(() => lease.readCharacter('char-a'), 'pds_read_character', { id: 'char-a' })
+
+        lease.dropHeldReads!()
+        await asked(() => lease.readConversationMetadata('char-a', 'chat'), 'pds_read_conversation_metadata', { characterId: 'char-a', conversationId: 'chat' })
+        await lease.release()
+        await expect(lease.readConversationMetadata('char-a', 'chat')).rejects.toBeInstanceOf(SnapshotReleasedError)
+        expect(mocks.invoke.mock.calls.at(-1)).toEqual(['pds_release_revision', { lease: name }])
+    })
+})
+
+describe('SqlitePersistentDataStore takeover of changed units', () => {
+    it('applies the units of a commit without a command from the reads that the app core answers for them', async () => {
+        mocks.invoke.mockReset().mockImplementation(async (command: string) => { throw new Error(`Unexpected command ${command}`) })
+        const { units, reads } = takeoverReads as { units: string[]; reads: HeldRevisionQuery[] }
+        const lease = new SqlitePersistentDataStore().heldRevisions.open({ lease: 'snapshot-held', revision: 9, libraryIdentity: 'library',
+            reads: reads.map(query => ({ ...query, value: query.read === 'rootSelection'
+                ? { revision: 9, fields: { username: 'Held name' }, orders: {}, members: {} }
+                : { revision: 9, value: { lastInteraction: 900 } } })) })
+        const database = { username: 'Shown name', botPresets: [], characters: [{ type: 'character', chaId: 'char-a', name: 'Synthetic', desc: 'Kept',
+            lastInteraction: 1, chats: [] }] } as unknown as Database
+        const baseline = captureLwwWorkingSetBaseline(database, new Map(Object.entries({ username: 'Shown name' })), null)
+        await applyLwwWorkingSetUnits(database, baseline, lease, units, undefined, true)
+        expect(database).toMatchObject({ username: 'Held name', characters: [{ desc: 'Kept', lastInteraction: 900 }] })
+        expect(mocks.invoke.mock.calls).toEqual([])
     })
 })
 

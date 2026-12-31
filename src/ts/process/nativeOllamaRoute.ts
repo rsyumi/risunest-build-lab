@@ -8,18 +8,16 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
-import type { PersistentRevisionLease } from '../storage/persistentDataStore'
+import type { TakeoverAsk } from '../storage/commitTakeover'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { isStoreBusy, onceStoreFree } from '../storage/storeBusy'
-import { releasePersistentRevisionLease } from '../storage/persistentRecordIterator'
-import { hasNativePersistentRevisionLease, nativePersistentRevisionLease } from '../storage/nativePersistentExport'
 import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
-    nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCancelUnsent, nativeGenerationCaptureWitness,
+    nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCancelUnsent,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeEnd, retryNativeGenerationRead, observeNativeGenerationStatus,
     nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion, stalledRecoveryMessage,
-    type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
-    type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
+    type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationFailure,
+    type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
@@ -50,10 +48,6 @@ const terminal = (status: NativeGenerationStatus) =>
 const emptyContinueCode = 'continue-empty-conversation'
 const emptyContinueMessage = 'Cannot continue an empty conversation'
 
-function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
-    if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
-    return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
-}
 // A limit that is met while the request is written has no stage, or that of the request triggers.
 const refusalName = (category: string, field: string | null, stage: string | null) =>
     category === 'limit' && field && (!stage || stage === 'request') ? `limit:${field}` : field
@@ -234,8 +228,6 @@ export interface NativeOllamaRouteOptions {
     /** Navigation after dispatch ends patch admission without revoking the executing owner. */
     /** `entering` checks what a try to have the run accepted starts from as well. An accepted run outlives a change of it. */
     isPreparationTargetCurrent(entering?: boolean): boolean
-    /** Reads resident rows only and never materializes history. */
-    residentNullishIndices(): readonly number[]
     onProgress?(completed: number): void
     rerollDeparture?: AbortSignal
     /** A new reservation consumes the previous ticket. Only a pending terminal reply can replace it. */
@@ -337,8 +329,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let status: NativeGenerationStatus | undefined
     let guarded = false
     let releasePrepared: (() => void) | undefined
-    let original: PersistentRevisionLease | undefined
-    let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
     let unwatchBans: (() => void) | undefined
     let preparationOnlyBans = false
@@ -547,16 +537,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         return receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
             previous ? observeNativeGenerationStatus(previous) : undefined)))
     }
-    const proof = async (live?: AbortSignal) => {
+    const readProof = async (ask: TakeoverAsk, live?: AbortSignal): Promise<NativeGenerationProof> => {
         live?.throwIfAborted()
-        if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
-        const current = await store.acquireCurrentRevision()
-        try {
-            return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
-                witness: witness!, original: leaseDto(original!), current: leaseDto(current),
-            }), live)
-        } finally { await releasePersistentRevisionLease(current) }
+        return retryNativeGenerationRead(() => ask(takeover => nativeGenerationProof(ticket!, takeover)), live)
     }
+    /** Hands the ticket's commits so far to `use`, which adopts them or leaves them. */
+    const withProof = <T>(use: (checkpoint: NativeGenerationProof) => Promise<T>, live?: AbortSignal): Promise<T> =>
+        runtime.withNativeGenerationProof(ticket!, ask => readProof(ask, live), use)
     // Status, the next editoutput listener and IGP can all observe the same issued reply.
     let projected: { revision: number; done: Promise<void> } | undefined
     const adopt = (checkpoint: NativeGenerationProof, beforeNewerReply?: () => Promise<void>) => {
@@ -629,10 +616,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (primary || current.messageId !== messageId || current.output !== 'committed' || current.phase !== 'running') {
             throw new PersistentMutationFencedError()
         }
-        const committed = await proof(hostSignal)
-        hostSignal.throwIfAborted()
-        if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
-        await adopt(committed)
+        await withProof(async committed => {
+            hostSignal.throwIfAborted()
+            if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
+            await adopt(committed)
+        }, hostSignal)
         const { row, continuedIndex } = await readOutput(current)
         // Another writer took the row or changed its text. Native ends the send as stale at its next step.
         if (!row) return
@@ -668,13 +656,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const beforeNextChoice = async (text: string | undefined, live: AbortSignal, listenerCommitted: boolean) => {
         try {
             if (listenerCommitted || hookedChoices === 0) {
-                const checkpoint = await proof(live)
-                signal?.throwIfAborted()
-                live.throwIfAborted()
-                if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
-                    throw new Error('Missing native generation checkpoint')
-                }
-                await adopt(checkpoint)
+                await withProof(async checkpoint => {
+                    signal?.throwIfAborted()
+                    live.throwIfAborted()
+                    if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
+                        throw new Error('Missing native generation checkpoint')
+                    }
+                    await adopt(checkpoint)
+                }, live)
             }
             signal?.throwIfAborted()
             live.throwIfAborted()
@@ -783,8 +772,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
             guarded = true
-            original = await store.acquireRevision(token.revision)
-            witness = await nativeGenerationCaptureWitness(ticket, leaseDto(original), options.residentNullishIndices().slice(0, 128))
             const startInference = reservation.localEmbedding || reservation.localSummary
                 ? (await import('./nativePluginHost')).startNativeInferenceHost : undefined
             runtime.assertNativeGenerationPreparationCurrent(token)
@@ -886,18 +873,22 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
+        // The first text is read beside the takeover of what the preparation stored, and shows after it. A reply that
+        // does not stream is followed after the takeover, which places unsaved rows as if there were no reply yet.
+        if (status.streaming) runtime.followNativeGenerationStream(status, receiveStreamEmotions)
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
         }
         // Native closes the embedding port after preparation unless output scripts can still use it.
-        const initialProof = await proof()
-        // A fast tool round may have already committed a reply since the dispatch status.
-        const refreshStatus = async () => {
-            status = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
-        }
-        if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
-        await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
+        await withProof(async initialProof => {
+            // A fast tool round may have already committed a reply since the dispatch status.
+            const refreshStatus = async () => {
+                status = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
+            }
+            if (!terminal(status!) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
+            await adopt(initialProof, terminal(status!) ? undefined : refreshStatus)
+        })
         showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
@@ -923,12 +914,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     && status.output === 'committed' && status.checkpoint === '1' && status.committedRevision !== null
                     && (!projected || status.committedRevision > projected.revision)
                     && (status.cancelDecision === null || status.cancelDecision === 'user') && ownsOutput()) {
-                    const saved = await proof()
-                    // The owner may have settled or begun another write since the status read.
-                    if (saved.at === 'issued' && saved.outputMessageId === status.messageId
-                        && saved.revision >= status.committedRevision && ownsOutput()) {
-                        await adopt(saved)
-                    }
+                    const { messageId, committedRevision } = status
+                    await withProof(async saved => {
+                        // The owner may have settled or begun another write since the status read.
+                        if (saved.at === 'issued' && saved.outputMessageId === messageId
+                            && saved.revision >= committedRevision && ownsOutput()) {
+                            await adopt(saved)
+                        }
+                    })
                 }
                 speakStored(status)
                 showRedraws()
@@ -1071,7 +1064,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         pluginHost?.stop()
         releasePrepared?.()
         signal?.removeEventListener('abort', abort)
-        if (original) await releasePersistentRevisionLease(original)
     }
 }
 

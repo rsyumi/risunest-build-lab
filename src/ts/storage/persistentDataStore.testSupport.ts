@@ -24,6 +24,7 @@ const leaseMembers = {
     readConversationMetadata: 'method',
     readConversationWindow: 'method',
     readConversationMessageMetadataWindow: 'optional',
+    readCharacterFields: 'optional',
     readPluginStorageValues: 'method',
     queryPluginStorage: 'method',
     readPluginStorage: 'method',
@@ -35,12 +36,14 @@ const leaseMembers = {
     readWorkingSetChangePage: 'optional',
     readWorkingSetRootChanges: 'optional',
     release: 'method',
+    dropHeldReads: 'optional',
 } satisfies MemberKind<PersistentRevisionLease>
 
 // Every store member, for the same reason.
 const storeMembers = {
     nativeReceive: 'optional',
     messageMetadataReadMode: 'optional',
+    heldRevisions: 'optional',
     lwwBindingState: 'optional',
     lwwReadOutbox: 'optional',
     lwwCommitReplacement: 'optional',

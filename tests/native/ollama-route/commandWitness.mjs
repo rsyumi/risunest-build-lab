@@ -37,8 +37,7 @@ export function installCommandWitness(internals) {
     const observed = new Set([
         'native_generation_host_init', 'native_generation_reserve_ollama', 'native_generation_execute',
         'native_generation_cancel', 'native_generation_status', 'native_generation_proof',
-        'native_generation_capture_witness', 'native_generation_active', 'native_generation_stream',
-        'native_generation_preview', 'native_generation_finish_reroll',
+        'native_generation_active', 'native_generation_stream', 'native_generation_preview', 'native_generation_finish_reroll',
     ])
     const openedModuleDetail = (command, args, result) => {
         switch (command) {
@@ -228,16 +227,17 @@ export function installCommandWitness(internals) {
             const result = await original(command, args, options)
             event.completionOrder = ++order
             event.state = 'resolved'
-            // Host input, request settings and witness hashes are deliberately omitted.
+            // Host input and request settings are deliberately omitted.
             if (command === 'native_generation_preview') {
                 // A body preview holds the provider key, so only the reply's shape is kept.
                 event.previewReply = Object.keys(result ?? {})[0] ?? null
             } else if (command === 'native_generation_finish_reroll') {
                 event.result = { kind: result?.kind, revision: result?.revision }
-            } else if (command !== 'native_generation_host_init' && command !== 'native_generation_capture_witness') {
+            } else if (command !== 'native_generation_host_init') {
                 event.result = clone(result)
             }
-            const matches = barrier === 'before-execute' && command === 'native_generation_capture_witness'
+            // The reservation is the last command of a Send before its execute.
+            const matches = barrier === 'before-execute' && command === 'native_generation_reserve_ollama' && result?.ticket
                 || barrier === 'terminal-proof' && command === 'native_generation_proof'
                     && result?.at !== 'issued' && result?.receipts?.output
             if (matches) {

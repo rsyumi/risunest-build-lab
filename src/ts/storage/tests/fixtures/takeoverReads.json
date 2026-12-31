@@ -1,0 +1,14 @@
+{
+  "units": [
+    "[\"root\",\"username\"]",
+    "[\"root\",\"absentField\"]",
+    "[\"character\",\"char-a\",\"lastInteraction\"]",
+    "[\"character\",\"char-a\",\"absentField\"]",
+    "[\"character\",\"char-a\",\"lastInteraction\"]",
+    "[\"messages\",\"char-a\",\"conv-long\"]"
+  ],
+  "reads": [
+    { "read": "rootSelection", "selection": { "fields": ["username", "absentField"], "orders": [], "sizes": [], "members": {} } },
+    { "read": "characterFields", "id": "char-a", "fields": ["lastInteraction", "absentField"] }
+  ]
+}
