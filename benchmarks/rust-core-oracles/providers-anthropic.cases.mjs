@@ -388,9 +388,16 @@ function writeStreams() {
     add('thinking-legacy-type', { reply: reply(ev({ type: 'content_block_delta', delta: { type: 'thinking', thinking: 'Old' } }), textDelta('B'), stop) })
     add('thinking-delta-missing-field', { reply: reply(ev({ type: 'content_block_delta', delta: { type: 'thinking_delta' } }), textDelta('B')) })
     add('redacted-thinking', { reply: reply(ev({ type: 'content_block_delta', delta: { type: 'redacted_thinking' } }), textDelta('B'), stop) })
-    add('thinking-open-tag-lost-on-replay', { reply: reply(thinkDelta('A') + thinkDelta('B').trimEnd() + '\n', '\n', textDelta('C')) })
+    add('thinking-chunk-ends-after-data-line', { reply: reply(thinkDelta('A') + thinkDelta('B').trimEnd() + '\n', '\n', textDelta('C')) })
     add('thinking-single-chunk-without-blank-line', { reply: reply(thinkDelta('A').trimEnd() + '\n') })
     add('thinking-only-then-more-chunks', { reply: reply(thinkDelta('A'), thinkDelta('B'), thinkDelta('C')) })
+    // The network may cut the reply after any byte; `cuts` holds the texts that all those cuts end with.
+    const redacted = ev({ type: 'content_block_delta', delta: { type: 'redacted_thinking', data: 'x' } })
+    const failed = ev({ type: 'error', error: { type: 'api_error', message: 'Boom.' } })
+    add('thinking-cut-at-every-byte', {
+        cutEverywhere: true,
+        reply: reply((start + thinkDelta('가 plan') + redacted + textDelta('é😀') + textDelta(' B') + redacted + failed + textDelta('C') + thinkDelta('D')).trimEnd() + '\n'),
+    })
 
     // Errors inside the stream.
     const err = error => ev({ type: 'error', error })

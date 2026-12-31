@@ -3,7 +3,7 @@
 use super::*;
 
 pub(in crate::native_generation) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_request::Request) -> StoreResult<aux_request::Response> {
-    let registration = aux_request::Registration::start(&request.request_id, request.page_serves)?;
+    let registration = aux_request::Registration::start(&request.request_id, request.needs_host())?;
     // The answer belongs to the page that asked. Without it, nothing else would stop a retry that has no limit.
     app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
@@ -52,7 +52,7 @@ pub(crate) async fn native_generation_aux_request(webview: tauri::Webview, reque
 
 async fn auxiliary_with_progress(webview: tauri::Webview, mut request: aux_request::Request,
     progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<aux_request::Response, StoreError> {
-    if request.page_serves && webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
+    if request.needs_host() && webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
     let app = webview.app_handle().clone();
     request.progress = progress.map(|id| {
         let channel: tauri::ipc::Channel<String> = id.channel_on(webview);

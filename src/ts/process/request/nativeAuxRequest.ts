@@ -198,8 +198,7 @@ async function sendNativeAux(
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        // The app core calls this page only for a request that says it is served.
-        const pageServes = !!(arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel)
+        const needsHost = arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
         // A reply in an excluded script is asked again without a limit, by the rules that hold when it is in.
         if (!direct) unwatch = toStore(liveBans).subscribe(() => { void publishBans() })
@@ -208,7 +207,7 @@ async function sendNativeAux(
         for (let tries = 0; ; tries++) {
             requestId = request.requestId = crypto.randomUUID()
             request.options.banCharacterset = sentBans = direct ? [] : liveBans()
-            if (pageServes) {
+            if (needsHost) {
                 pluginHost = startNativeAuxHost(requestId, {
                     streams: !!onText, beforePlugin: arg.pluginDispatch?.beforePlugin, risuAccess: arg.risuAccess, inlayMetadata,
                     ...(moduleTools && { moduleTools, target: characterId && conversationId ? { characterId, conversationId } : undefined }),
@@ -219,7 +218,7 @@ async function sendNativeAux(
                     cancel()
                 })
             }
-            reply = await invoke<Reply>('native_generation_aux_request', { request: { ...request, pageServes }, ...(progress && { progress }) })
+            reply = await invoke<Reply>('native_generation_aux_request', { request, ...(progress && { progress }) })
             requestId = undefined
             if (cancelled) return ended()
             if (tries === STALE_RETRIES || !('stale' in reply)) break

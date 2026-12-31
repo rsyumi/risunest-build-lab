@@ -1,28 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const nativePlatform = vi.hoisted(() => ({ os: undefined as 'android' | 'windows' | undefined }))
-const native = vi.hoisted(() => ({ invoke: vi.fn() }))
-vi.mock('@tauri-apps/api/core', async original => ({
-    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke,
-} satisfies typeof import('@tauri-apps/api/core')))
+const nativePlatform = vi.hoisted(() => ({ android: false }))
+vi.mock('@tauri-apps/api/path', () => ({
+    downloadDir: vi.fn(async () => 'C:\\Users\\me\\Downloads'),
+    join: vi.fn(async (...parts: string[]) => parts.join('\\')),
+}))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() =>
-    nativePlatform.os ? { runtime: 'tauri', os: nativePlatform.os } : { runtime: 'web', os: 'windows' }))
+    nativePlatform.android ? { runtime: 'tauri', os: 'android' } : { runtime: 'web', os: 'windows' }))
 vi.mock('./persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: vi.fn(),
 }))
 
 import { exportNativeDataset } from './nativeDatasetExportRoute'
-import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import type { NativeFileJobResult } from './nativeFileJobs'
 import { get } from 'svelte/store'
 import { doingChat, reserveGeneration } from '../process/generationState'
 import { isLibraryFileOperationReserved } from './libraryFileOperation'
 import { dismissNativeFileOperationOutcome, nativeFileOperationOutcome, runSharedNativeFileOperation } from './nativeFileJobManager'
 
-function dependencies(platform: 'android' | 'ios' | 'web', calls: unknown[]) {
+function dependencies(platform: 'desktop' | 'android' | 'ios' | 'web', calls: unknown[]) {
     let revision = 3
     return {
-        isDesktop: () => false,
+        isDesktop: () => platform === 'desktop',
         isAndroid: () => platform === 'android',
         isIOS: () => platform === 'ios',
         runtime: () => ({
@@ -36,7 +35,10 @@ function dependencies(platform: 'android' | 'ios' | 'web', calls: unknown[]) {
             calls.push(['reserve', suggestedName])
             return { requestId: 'synthetic-request', bind: async () => undefined, release: async () => { calls.push(['release']) } }
         },
-        desktopDestination: async () => null,
+        desktopDestination: async (fileName: string) => {
+            calls.push(['desktopDestination', fileName])
+            return `C:\\Users\\me\\Downloads\\${fileName}`
+        },
         runExport: async (input: unknown) => {
             calls.push(['runExport', input])
             return { revision: 4 } as NativeFileJobResult
@@ -46,7 +48,7 @@ function dependencies(platform: 'android' | 'ios' | 'web', calls: unknown[]) {
 
 /** Runs the background holds as the Android app does, recording when native begins and ends each one. */
 function holdOnAndroid(calls: unknown[]) {
-    nativePlatform.os = 'android'
+    nativePlatform.android = true
     window.RisuBackgroundTasks = {
         begin: async (_id, kind, deferred, userInitiated) => {
             calls.push(['hold', kind, deferred, userInitiated])
@@ -57,7 +59,7 @@ function holdOnAndroid(calls: unknown[]) {
     }
 }
 afterEach(() => {
-    nativePlatform.os = undefined
+    nativePlatform.android = false
     delete window.RisuBackgroundTasks
 })
 
@@ -119,34 +121,19 @@ describe('native dataset export route', () => {
         expect(get(nativeFileOperationOutcome)).toBeNull()
         expect(isLibraryFileOperationReserved()).toBe(false)
     })
-    it.each(['C:/synthetic/Exports/Renamed.json', null])('asks where to save the desktop dataset (%s)', async chosen => {
+    it('writes the desktop dataset into Downloads after flushing pending edits', async () => {
         const calls: unknown[] = []
-        nativePlatform.os = 'windows'
-        vi.mocked(getPersistentDataRuntime).mockReturnValue(dependencies('web', calls).runtime() as never)
-        native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-            if (command === 'plugin:dialog|save') { calls.push(['dialog', args?.options]); return chosen }
-            if (command === 'native_file_job_start') { calls.push(['start', args?.request]); return { jobId: 'desktop-dataset' } }
-            if (command === 'native_file_job_status') return {
-                jobId: 'desktop-dataset', kind: 'export-dataset', state: 'succeeded', phase: 'complete',
-                progress: { completedBytes: 2, completedItems: 1 }, result: { revision: 4 },
-            }
-            if (command === 'native_file_job_forget') return true
-            throw new Error(command)
-        })
-        vi.stubGlobal('window', Object.assign(new EventTarget(), { __TAURI_INTERNALS__: { invoke: native.invoke } }))
-        dismissNativeFileOperationOutcome()
-        try {
-            const exported = await exportNativeDataset()
-            const dialog = ['dialog', { defaultPath: 'dataset.json', filters: [{ name: 'JSON dataset', extensions: ['json'] }] }]
-            if (chosen === null) {
-                expect(exported).toBeNull()
-                expect(calls).toEqual([dialog])
-                expect(get(nativeFileOperationOutcome)).toBeNull()
-            } else {
-                expect(exported).toMatchObject({ revision: 4 })
-                expect(calls).toEqual([dialog, ['flush', 'native-dataset-export'], ['start', expect.objectContaining({ destination: chosen })]])
-            }
-        } finally { vi.unstubAllGlobals() }
+
+        await expect(exportNativeDataset({}, dependencies('desktop', calls))).resolves.toEqual({ revision: 4 })
+
+        expect(calls).toEqual([
+            ['desktopDestination', 'dataset.json'],
+            ['flush', 'native-dataset-export'],
+            ['runExport', {
+                destination: { type: 'desktopPath', path: 'C:\\Users\\me\\Downloads\\dataset.json' },
+                expectedRevision: 4,
+            }],
+        ])
     })
 
     it.each([
