@@ -1,7 +1,7 @@
 import type { LocalModel } from '../process/memory/localModels'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
-import { RevisionConflictError, type HeldRevision, type HeldRevisionRequest, type WorkingSetCommit } from './persistentDataStore'
+import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
 import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
@@ -347,6 +347,19 @@ export interface NativeGenerationStreamUpdate {
     behind?: boolean
 }
 
+export interface NativeGenerationLease {
+    token: string
+    revision: number
+}
+
+export interface NativeGenerationWitness {
+    ticket: NativeGenerationTicket
+    originalRevision: number
+    originalCount: number
+    rows: { originalIndex: number; rowHash: string; idState: 'missing' | 'null' | 'present' }[]
+    [field: string]: unknown
+}
+
 export interface NativeGenerationProof {
     ticket: NativeGenerationTicket
     revision: number
@@ -357,9 +370,9 @@ export interface NativeGenerationProof {
     outputRecordKeys?: string[]
     outputMessageId: string | null
     receipts: { normalization: unknown | null; effects: unknown[]; output: unknown | null }
+    idDeltas: unknown[] | null
+    mappingUnavailable: boolean
     failedWithOutput: boolean
-    /** The answer to the `takeover` of the read, on a lease that `withCommitTakeover` opens. */
-    takeover?: HeldRevision
 }
 
 export const NATIVE_GENERATION_STATUS_WAIT_CAP_MS = 25_000
@@ -607,12 +620,29 @@ export async function nativeGenerationFinishReroll(
     })
 }
 
+export async function nativeGenerationCaptureWitness(
+    ticket: NativeGenerationTicket,
+    original: NativeGenerationLease,
+    indices: readonly number[],
+): Promise<NativeGenerationWitness> {
+    requireTauri()
+    return invoke<NativeGenerationWitness>('native_generation_capture_witness', {
+        ticket, original, indices: [...indices],
+    })
+}
+
 export async function nativeGenerationProof(
     ticket: NativeGenerationTicket,
-    takeover?: HeldRevisionRequest,
+    normalization?: {
+        witness: NativeGenerationWitness
+        original: NativeGenerationLease
+        current: NativeGenerationLease
+    },
 ): Promise<NativeGenerationProof> {
     requireTauri()
-    return invoke<NativeGenerationProof>('native_generation_proof', { ticket, ...(takeover && { takeover }) })
+    return invoke<NativeGenerationProof>('native_generation_proof', {
+        ticket, normalization: normalization ?? null,
+    })
 }
 
 const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
@@ -708,7 +738,7 @@ export function createNativeGenerationPort(
             return next
         },
         stream: (ticket, have, waitMs, seenEmotions) => result(nativeGenerationStream(ticket, have, waitMs, seenEmotions)),
-        proof: (ticket, takeover) => result(nativeGenerationProof(ticket, takeover)),
+        proof: (ticket) => result(nativeGenerationProof(ticket)),
         finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
         async cancel(ticket, reason, options) {
             const status = await result(nativeGenerationCancel(ticket, reason, options))

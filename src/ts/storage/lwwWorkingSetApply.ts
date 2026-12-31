@@ -288,11 +288,8 @@ export async function applyLwwWorkingSetUnits(
                 const summary = await store.readCharacterSummary(id)
                 details.set(id, summary ? createCatalogCharacterStub(summary) : null)
             } else {
-                // An order of conversations is placed with fields that no key of the character names.
-                const fields = [...new Set(keys.flatMap((key) => key[0] === 'character' && key[1] === id ? [key[2]] : []))]
-                const value = !store.readCharacterFields || keys.some((key) => key[0] === 'order' && key[1] === 'conversations' && key[2] === id)
-                    ? await store.readCharacter(id) : await store.readCharacterFields(id, fields)
-                details.set(id, value ? { ...value.value, chats: [] } as unknown as CompleteCharacter : null)
+                const value = await store.readCharacter(id)
+                details.set(id, value ? { ...value.value, chats: [] } as CompleteCharacter : null)
             }
         }
     }

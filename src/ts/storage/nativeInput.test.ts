@@ -3,13 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
 
-const native = vi.hoisted(() => ({ invoke: vi.fn(), scripts: vi.fn(), usesTypeScript: vi.fn<(declined?: boolean) => boolean>(), runtime: 'web' as 'web' | 'tauri',
-    takeovers: undefined as ReturnType<typeof import('./commitTakeover.testSupport').holdTakeovers> | undefined }))
+const native = vi.hoisted(() => ({ invoke: vi.fn(), scripts: vi.fn(), usesTypeScript: vi.fn<(declined?: boolean) => boolean>(), runtime: 'web' as 'web' | 'tauri' }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: native.runtime, os: 'windows' })))
 vi.mock('../process/inputFallback', () => ({ usesTypeScript: native.usesTypeScript } satisfies Partial<typeof import('../process/inputFallback')>))
-vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(),
-    invoke: (command: string, args?: Record<string, unknown>) => native.takeovers ? native.takeovers.invoke(rest => native.invoke(command, rest), args) : native.invoke(command, args),
-} as typeof import('@tauri-apps/api/core')))
+vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../process/nativeInteraction', () => ({ runInputInteraction: native.scripts } satisfies Partial<typeof import('../process/nativeInteraction')>))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
@@ -21,7 +18,6 @@ import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from 
 import { captureNativeInputHost, hasPendingNativeInput, runNativeInput, submitNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
 import type { CommandGeneration } from '../process/command'
 import { ConversationSessionInactiveError } from './activeConversationSession'
-import { holdTakeovers } from './commitTakeover.testSupport'
 import type { PersistentDataStore } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
@@ -40,11 +36,8 @@ const row = (chatId: string, data = `${chatId} row`): Message => ({ role: 'char'
 
 interface InputRequest { requestId: string; expectedRevision: number; [field: string]: unknown }
 
-afterEach(async () => {
+afterEach(() => {
     vi.restoreAllMocks()
-    // Whatever became of an answer, its lease ends.
-    await vi.waitFor(() => expect(native.takeovers?.open.size ?? 0).toBe(0))
-    native.takeovers = undefined
     native.invoke.mockReset()
     native.scripts.mockReset()
     native.usesTypeScript.mockReset()
@@ -69,7 +62,6 @@ async function inputRuntime(windowed = false) {
     const persistent = store as PersistentDataStore
     persistent.readLibraryIdentity ??= async () => 'synthetic-library'
     persistent.lwwBindingState ??= async () => ({ targetAuthority: 'synthetic-target' })
-    native.takeovers = holdTakeovers(persistent)
     const { revision } = await store.readRoot()
     setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'char-b', revision, new Set(['char-b'])))
     selectedCharID.set(1)
