@@ -242,7 +242,7 @@ class Run {
         const { s, app, scene, result } = this
         if (app.data) assert.ok(!app.profileExists(), 'a fresh profile')
         if (scene.message) this.inParts(scene)
-        await s.start(origin => ({ more: scene.more?.() ?? [], stored: scene.stored?.() ?? [], root: typeof scene.root === 'function' ? scene.root(origin) : scene.root, preset: scene.preset }))
+        await s.start(origin => ({ more: scene.more?.() ?? [], stored: scene.stored?.() ?? [], root: { streamingDisplayOptimizationMode: this.options.display, ...(typeof scene.root === 'function' ? scene.root(origin) : scene.root) }, preset: scene.preset }))
         // Nothing before this line counts: the start before was that of the library.
         await app.evaluate(`(${installScene})()`)
         if (this.options.trace) await app.evaluate(`(${traceCalls})()`)
@@ -488,14 +488,14 @@ const uneven = (runs, name) => judged.some(([read, least]) => {
 
 /**
  * `lines` are `{ name, route, binary }` with the route `typescript` or `native`, `chat` a chat of `baselineScenes.mjs` or one of `start`, `reading` and `acts`. `makeApp({ binary, profile, output, quiet })` gives an app
- * with `usage()`. Two more runs follow if the first ones differ by more than a quarter. Returns the runs and writes them to `results.json` after each.
+ * with `usage()`. `display` is the display optimization while a reply comes: `balanced` is what a new installation gets, `off` what older or imported data without the setting has. Two more runs follow if the first ones differ by more than a quarter. Returns the runs and writes them to `results.json` after each.
  */
 export async function measureBaseline(options) {
-    options = { runs: 3, sends: 10, laterMs: 60_000, more: true, ...options }
+    options = { runs: 3, sends: 10, laterMs: 60_000, more: true, display: 'balanced', ...options }
     const { lines, chat, output } = options, runs = [], retried = []
     assert.ok(chats[chat] ?? tasks[chat], `one of ${Object.keys({ ...chats, ...tasks }).join(', ')}`)
     mkdirSync(output, { recursive: true })
-    const save = () => writeFileSync(join(output, 'results.json'), JSON.stringify({ chat, platform: options.platform ?? process.platform, lines: lines.map(({ name, route }) => ({ name, route })), retried, runs }, null, 1))
+    const save = () => writeFileSync(join(output, 'results.json'), JSON.stringify({ chat, platform: options.platform ?? process.platform, display: options.display, lines: lines.map(({ name, route }) => ({ name, route })), retried, runs }, null, 1))
     const each = async number => {
         for (let turn = 0; turn < lines.length; turn++) {
             const line = lines[number % 2 ? lines.length - 1 - turn : turn]
@@ -521,13 +521,13 @@ export async function measureBaseline(options) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const { values } = parseArgs({ options: {
-        lines: { type: 'string' }, chat: { type: 'string' }, runs: { type: 'string', default: '3' }, sends: { type: 'string', default: '10' }, later: { type: 'string', default: '60' }, output: { type: 'string' }, bridge: { type: 'string' }, trace: { type: 'boolean', default: false },
+        lines: { type: 'string' }, chat: { type: 'string' }, runs: { type: 'string', default: '3' }, sends: { type: 'string', default: '10' }, later: { type: 'string', default: '60' }, output: { type: 'string' }, bridge: { type: 'string' }, trace: { type: 'boolean', default: false }, display: { type: 'string', default: 'balanced' },
     } })
     const DesktopApp = { win32: App, darwin: MacApp, linux: LinuxApp }[process.platform]
     const lines = values.lines.split(',').map(line => { const [name, route, ...binary] = line.split(':'); return { name, route, binary: resolve(binary.join(':')) } })
     let failed = false
     for (const chat of values.chat.split(',')) {
-        const runs = await measureBaseline({ lines, chat, trace: values.trace, runs: Number(values.runs), sends: Number(values.sends), laterMs: Number(values.later) * 1000, output: join(resolve(values.output), chat),
+        const runs = await measureBaseline({ lines, chat, display: values.display, trace: values.trace, runs: Number(values.runs), sends: Number(values.sends), laterMs: Number(values.later) * 1000, output: join(resolve(values.output), chat),
             makeApp: options => new DesktopApp({ ...options, bridge: values.bridge && resolve(values.bridge) }) })
         failed ||= runs.some(({ error }) => error)
     }

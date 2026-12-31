@@ -35847,8 +35847,8 @@
     {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
-      "bytes": 34580,
-      "sha256": "c49e62d0e330bed181155d22ab7d08498eb4d069b09108c5b4a773620b85e88c"
+      "bytes": 34929,
+      "sha256": "c40b3594d781a6fcdfad59d0907116aa7f11f7cf6a97cc0e2256686b181840e8"
     },
     {
       "path": "tests/native/app-run/baselineScenes.mjs",
