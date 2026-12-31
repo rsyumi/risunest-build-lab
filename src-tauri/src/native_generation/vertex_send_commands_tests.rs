@@ -159,7 +159,7 @@ async fn vertex_capture_excludes_credentials_and_auth_echoes_with_masking_off() 
 
 #[tokio::test]
 async fn recorded_requests_carry_the_reply_they_were_sent_for() {
-    use crate::native_generation::{hypa_http_tests::isolate_loopback_test, request_history};
+    use crate::native_generation::hypa_http_tests::isolate_loopback_test;
     use risunest_network_log::{Query, Recorder, Replies, Settings};
 
     if isolate_loopback_test(concat!(module_path!(), "::recorded_requests_carry_the_reply_they_were_sent_for")) { return; }
@@ -193,28 +193,14 @@ async fn recorded_requests_carry_the_reply_they_were_sent_for() {
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         let reply = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
-        let mut found = recorder.list(Query { replies: Replies::All, ..Query::default() }).unwrap().items
-            .into_iter().filter(|item| item.reply_id.as_ref() == Some(&reply)).map(|item| item.source).collect::<Vec<_>>();
+        let mut found = recorder.list(Query { replies: Replies::One(reply.clone()), ..Query::default() }).unwrap().items
+            .into_iter().map(|item| item.source).collect::<Vec<_>>();
         found.sort();
         assert_eq!(found, sources);
         replies.push(reply);
     }
     assert_ne!(replies[0], replies[1]);
-    let requests = server.requests();
-    assert_eq!(requests.len(), 6);
-    // The message view lists every try with its body, but neither the token request nor the error text of Vertex.
-    let ollama = format!("{}/api/chat", server.origin);
-    for (reply, sent) in replies.iter().zip([[(1, &*server.origin, ""), (2, &server.origin, ""), (3, &ollama, "Fallback.")].as_slice(),
-        &[(4, &server.origin, "rollDice"), (5, &server.origin, "Done.")]]) {
-        let shown = request_history::requests(reply);
-        assert_eq!(shown.len(), sent.len());
-        for (shown, &(index, url, response)) in shown.iter().zip(sent) {
-            assert!(shown.body.as_bytes() == requests[index].body && !shown.truncated, "body {index}");
-            assert_eq!(shown.url, url, "{index}");
-            assert_eq!(shown.response.is_empty(), response.is_empty(), "{index}");
-            assert!(shown.response.contains(response), "{index}");
-        }
-    }
+    assert_eq!(server.requests().len(), 6);
     recorder.shutdown();
 }
 

@@ -46,7 +46,7 @@ export interface LogObservation { elapsedMs: number; side: LogSide; offset: numb
 /** `next` is the position the following SSE page passes back as `from`. */
 export interface LogArrivals { times: (number | null)[]; next: number }
 /** `any` lists every request, `all` those sent for chat replies, and `one` those of the reply with that generation ID. */
-export type LogReplies = 'any' | 'all'
+export type LogReplies = 'any' | 'all' | { one: string }
 export type LogOperation =
     | { op: 'settings' }
     | { op: 'configure'; settings: NetworkLogSettings }

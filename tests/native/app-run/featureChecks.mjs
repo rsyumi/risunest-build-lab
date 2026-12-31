@@ -112,66 +112,37 @@ const listed = s => s.app.evaluate(() => __appRun.all('.network-log .request-row
     const [method, url, status] = [...row.querySelectorAll('.row-main > span')].map(__appRun.text)
     return { method, path: new URL(url).pathname, status }
 }))
-/** Opens the requests of the last message from its information, reads the last or the numbered one and closes them again. */
-async function replyRequest(s, question, wanted) {
-    const index = (await s.conversation('second', 'second-c')).message.length - 1
+/** Opens the request log of the last message from its information, reads it and closes it again. */
+async function replyLog(s, { character = 'second', chat = 'second-c', read }) {
+    const index = (await s.conversation(character, chat)).message.length - 1
     const done = s.expect()
     await s.press(index, 'button:has(> svg.lucide-bot)')
     await s.dialog('Input Tokens')
-    await s.choose('Open request log')
-    const shown = await until(() => s.app.evaluate((question, wanted) => {
-        const [dialog] = __appRun.all('.risunest-dialog'), select = dialog?.querySelector('select[aria-label="Request"]')
-        if (!dialog?.querySelector('article')) return
-        if (wanted !== null && select.value !== String(wanted)) {
-            select.value = String(wanted)
-            select.dispatchEvent(new Event('change', { bubbles: true }))
-            return
-        }
-        const details = dialog.querySelector('details')
-        details.open = true
-        const [url, response] = [...details.querySelectorAll('code')].map(element => element.textContent)
-        return response !== undefined && { count: select?.options.length ?? 1, path: new URL(url).pathname, response,
-            asked: [...dialog.querySelectorAll('article')].some(article => article.textContent.includes(question)) }
-    }, question, wanted ?? null), 'the request of the reply')
-    assert.equal(await keyShown(s), false, 'the key is on the screen')
-    await s.do('click', '.risunest-dialog button[aria-label="Close"]')
-    await s.noDialog()
-    await done()
-    return shown
-}
-/** Opens the whole log, reads it and closes it again. */
-async function wholeLog(s, open, read) {
-    await open()
-    await s.dialog('Show Request Logs')
+    await s.choose('Log')
     const result = await read()
     assert.equal(await keyShown(s), false, 'the key is on the screen')
-    await s.do('click', '.risunest-dialog button[aria-label="Close"]')
+    await s.choose('✖')
     await s.noDialog()
+    await done()
     return result
 }
-const pressLogKeys = s => s.app.evaluate(() => {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', ctrlKey: true, bubbles: true, cancelable: true }))
-})
+const showsText = (s, text) => until(() => s.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), text), `the text ${JSON.stringify(text)}`)
+const recordingOff = 'Network recording is off. Turn it on to record new network requests.', nothingRecorded = 'No requests were recorded for this response.'
+const provided = status => ({ method: 'POST', path: '/v1/chat/completions', status })
 
 const requests = [
-    ['17.1 the request of a reply is there while nothing is recorded', async s => {
+    ['17.1 without a recording the log of a reply says so and turns it on', async s => {
         await exchange(s, { character: 'second', chat: 'second-c', question: 'Is this recorded?', label: 'UNRECORDED' })
-        const { response, ...shown } = await replyRequest(s, 'Is this recorded?')
-        assert.deepEqual(shown, { count: 1, path: '/v1/chat/completions', asked: true })
-        assert.ok(response.includes('UNRECORDED'), response.slice(0, 200))
-        const done = s.expect()
-        await wholeLog(s, () => pressLogKeys(s), async () => {
-            await until(() => s.app.evaluate(() => {
-                const recording = document.querySelector('.network-log input[type="checkbox"]')
-                if (recording && !recording.checked && !recording.disabled) recording.click()
-                return !!document.querySelector('.network-log .bg-green-500')
-            }), 'the recording')
+        await replyLog(s, { read: async () => {
+            await showsText(s, recordingOff)
             assert.deepEqual(await listed(s), [])
-        })
-        await done()
-        return shown
+            await s.choose('Turn on recording')
+            await showsText(s, nothingRecorded)
+            assert.ok(!await s.app.evaluate(value => __appRun.modals().some(modal => __appRun.text(modal).includes(value)), recordingOff), 'the notice goes')
+        } })
+        return {}
     }],
-    ['17.2 a reply shows its own requests, also the one that failed', async s => {
+    ['17.2 the log of a reply lists its own requests, also the one that failed', async s => {
         await s.at('second', 'second-c')
         const { message: before } = await s.conversation('second', 'second-c')
         s.plans.push({ status: 500, message: 'Synthetic outage.' }, { parts: words('RETRIEDREPLY', 6) })
@@ -179,31 +150,38 @@ const requests = [
         await s.shown('RETRIEDREPLY')
         await s.idle()
         await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.endsWith('end.'), 'the reply after the retry')
-        for (const [wanted, text] of [[undefined, 'RETRIEDREPLY'], [0, 'Synthetic outage.']]) {
-            const { response, ...shown } = await replyRequest(s, 'Do you hear me?', wanted)
-            assert.deepEqual(shown, { count: 2, path: '/v1/chat/completions', asked: true })
-            assert.ok(response.includes(text), response.slice(0, 200))
-        }
-        await exchange(s, { character: 'second', chat: 'second-c', question: 'Only once?', label: 'SINGLEREQUEST' })
-        assert.equal((await replyRequest(s, 'Only once?')).count, 1)
-        return {}
-    }],
-    ['17.3 the shortcut and the button of the settings show the whole log', async s => {
-        const done = s.expect()
-        const whole = open => wholeLog(s, open, async () => {
-            const rows = await until(async () => (await listed(s)).length >= 3 && listed(s), 'the requests of both replies')
-            assert.deepEqual(rows.filter(({ path }) => path === '/v1/chat/completions').map(({ status }) => status).toSorted(), ['200', '200', '500'])
+        const headers = await replyLog(s, { read: async () => {
+            const rows = await until(async () => (await listed(s)).length > 0 && listed(s), 'the requests of the reply')
+            assert.deepEqual(rows.toSorted((a, b) => a.status - b.status), [provided('200'), provided('500')])
             await s.app.evaluate(() => __appRun.all('.network-log .request-row').at(-1).click())
-            const headers = await until(() => s.app.evaluate(() => {
+            const found = await until(() => s.app.evaluate(() => {
                 const shown = __appRun.all('.network-log .header-row').map(row => [__appRun.text(row.querySelector('dt')).toLowerCase(), __appRun.text(row.querySelector('dd'))])
                 return shown.length > 0 && Object.fromEntries(shown)
             }), 'the headers of a request')
-            assert.ok(headers.authorization, `the masked key is there: ${JSON.stringify(headers)}`)
-            return { rows: rows.length, authorization: headers.authorization }
-        })
-        const shown = [await whole(() => pressLogKeys(s))]
+            assert.ok(found.authorization, `the masked key is there: ${JSON.stringify(found)}`)
+            return found
+        } })
+        await exchange(s, { character: 'second', chat: 'second-c', question: 'Only once?', label: 'SINGLEREQUEST' })
+        await replyLog(s, { read: async () => assert.deepEqual(await until(async () => (await listed(s)).length > 0 && listed(s), 'the request of the next reply'), [provided('200')]) })
+        return { authorization: headers.authorization }
+    }],
+    ['17.3 the shortcut and the button of the settings show the whole log', async s => {
+        const done = s.expect()
+        const whole = async open => {
+            await open()
+            await s.dialog('Show Request Logs')
+            const rows = await until(async () => (await listed(s)).length >= 3 && listed(s), 'the requests of both replies')
+            assert.deepEqual(rows.filter(({ path }) => path === '/v1/chat/completions').map(({ status }) => status).toSorted(), ['200', '200', '500'])
+            assert.equal(await keyShown(s), false, 'the key is on the screen')
+            await s.do('click', '.risunest-dialog button[aria-label="Close"]')
+            await s.noDialog()
+            return rows.length
+        }
+        const rows = [await whole(() => s.app.evaluate(() => {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', ctrlKey: true, bubbles: true, cancelable: true }))
+        }))]
         await openSettings(s, 'Advanced Settings')
-        shown.push(await whole(() => until(() => s.app.evaluate(() => {
+        rows.push(await whole(() => until(() => s.app.evaluate(() => {
             const [button, ...more] = __appRun.all('button').filter(element => __appRun.text(element) === 'Show Request Logs')
             if (more.length) throw new Error('more than one button')
             button?.click()
@@ -211,7 +189,7 @@ const requests = [
         }), 'the button of the log')))
         await closeSettings(s)
         await done()
-        return { shown }
+        return { rows }
     }],
     ['17.4 a plugin reads the log after the question', async s => {
         await s.at('second', 'second-c')

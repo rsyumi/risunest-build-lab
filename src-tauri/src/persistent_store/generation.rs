@@ -594,9 +594,6 @@ pub(crate) struct OutputInfo {
     // `generationInfo.tokenBreakdown`: the input tokens of each part of the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) token_breakdown: Option<serde_json::Value>,
-    // `generationInfo.pluginProvider`, as the page named the plugin that answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) plugin_provider: Option<serde_json::Value>,
     // The stream ended without a value, so a message it continues keeps its own information.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) empty: bool,
@@ -616,7 +613,6 @@ impl OutputInfo {
             "inputTokens": self.input_tokens, "outputTokens": self.output_tokens, "maxContext": self.max_context });
         if let Some(timing) = timing { fields["stageTiming"] = timing; }
         if let Some(tokens) = &self.token_breakdown { fields["tokenBreakdown"] = tokens.clone(); }
-        if let Some(provider) = &self.plugin_provider { fields["pluginProvider"] = provider.clone(); }
         fields
     }
 }
@@ -640,8 +636,6 @@ fn update_output_timings(message: &mut Value, info: &OutputInfo) {
     if let Some(timing) = message.pointer_mut("/generationInfo/stageTiming").filter(|value| value.is_object()) {
         timing["stage3"] = json!(info.stage3);
         timing["stage4"] = json!(info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0));
-        // A plugin can name its model until its reply ends.
-        if let Some(provider) = &info.plugin_provider { message["generationInfo"]["pluginProvider"] = provider.clone(); }
     }
 }
 
