@@ -606,7 +606,7 @@ fn minilm_answer(step: &Value) -> Value {
 }
 
 #[derive(Debug, PartialEq)]
-enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost }
+enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost, Rejected }
 
 /// Lets every timer of the last ten minutes run out while the page is quiet. It needs the current-thread runtime.
 async fn silent_page() {
@@ -626,7 +626,7 @@ async fn a_send_waits_for_a_summary_that_keeps_the_page_silent_until_the_page_is
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_distilbart_matches_supa_send_and_preserves_owned_stops() {
-    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Lost] {
+    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Lost, SummaryRun::Rejected] {
         compare_local_summary("supa-summary-success", run).await;
     }
     compare_local_summary("supa-abort-during-summary", SummaryRun::Stop).await;
@@ -647,7 +647,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let v2 = entry["mode"] == "hypav2";
     let trace = result["trace"].as_array().unwrap();
     let output = &result["output"]["data"];
-    let server = serve("200 OK", &reply(output.clone()), false).await;
+    let server = serve(if run == SummaryRun::Rejected { "400 Bad Request" } else { "200 OK" }, &reply(output.clone()), false).await;
     let mut root = base["root"].clone();
     if let Some(fields) = entry["root"].as_object() { root.as_object_mut().unwrap().extend(fields.clone()); }
     root["ollamaURL"] = json!(server.origin);
@@ -677,6 +677,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
         consumer.clone(), true, holding, answer, wait);
+    let started = std::time::Instant::now();
     let execution = spawn_execute(&harness, &ticket);
     let mut calls = Vec::new();
     if trace[0]["phase"] == "summary" {
@@ -702,8 +703,11 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             }
         }
     }
+    let (mut before_memory, mut held) = (None, Duration::ZERO);
     for (expected, answer) in calls {
         let offered = exchange(None, None, Some(25_000)).await.unwrap();
+        let offered_at = std::time::Instant::now();
+        before_memory.get_or_insert(offered_at - started);
         let HostExchange::Call { id, .. } = offered else { panic!("{case_id} {run:?}: expected inference, got {offered:?}") };
         assert_eq!(serde_json::to_value(&offered).unwrap()["call"], expected, "{case_id} {run:?}");
         assert_eq!(server.requests(), 0);
@@ -723,6 +727,10 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             assert_eq!(status.phase, Phase::Running);
         }
+        if run == SummaryRun::Rejected {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held += offered_at.elapsed();
+        }
         exchange(Some(id), Some(part), None).await.unwrap();
     }
     assert!(matches!(exchange(None, None, Some(25_000)).await.unwrap(), HostExchange::Closed), "{case_id} {run:?}");
@@ -737,6 +745,14 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             assert_eq!(saved.get(field), result["afterReloadStored"][field].get("value"), "{case_id}: {field}");
         }
         assert_eq!(saved["message"].as_array().unwrap().last().unwrap()["data"], *output);
+        return;
+    }
+    if run == SummaryRun::Rejected {
+        assert_eq!((status.phase, status.dispatch, status.output), (Phase::Failed, RouteDispatch::Issued, RouteOutput::None));
+        let (info, before) = (status.error_info.unwrap(), before_memory.unwrap());
+        // The page held the memory, not the preparation around it. Each clock can round one millisecond up.
+        assert!(info.stage1 <= before.as_millis() as u64 + 1, "{info:?} {before:?}");
+        assert!(info.stage2.unwrap() >= held.as_millis() as u64, "{info:?} {held:?}");
         return;
     }
     assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
@@ -3243,6 +3259,10 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!((status.phase, status.dispatch), (Phase::Completed, RouteDispatch::Issued), "{:?}", status.failure);
         assert_eq!(harness.execute(&ticket).await.ticket, ticket);
         assert_eq!((main.requests(), sub.requests()), (2, 1));
+        // The message view lists the request of the reply, not those of its trigger.
+        let reply_id = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+        let shown = commands::requests(harness.handle(), reply_id.clone()).await.unwrap();
+        assert_eq!(shown.iter().map(|request| request.body.as_bytes()).collect::<Vec<_>>(), [&*main.bodies()[1]]);
         let first: Value = serde_json::from_slice(&main.bodies()[0]).unwrap();
         assert_eq!(first["messages"], json!([{"role":"system","content":"Brief"},{"role":"user","content":"Hello"}]));
         assert_eq!(first["stream"], false);
@@ -3258,6 +3278,12 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$first":main_answer,
             "$second":if fail { "null" } else { "Sub answer." }}));
         assert_eq!(harness.messages().last().unwrap()["data"], main_answer);
+        // A reset and a restore close the library, and the requests go with it.
+        let maintenance = if fail { harness.state().acquire_cleanup_maintenance(Duration::from_secs(30)) }
+            else { harness.state().acquire_device_maintenance() }.unwrap();
+        harness.state().reopen_under_maintenance(&maintenance, harness._directory.path()).unwrap();
+        drop(maintenance);
+        assert_eq!(commands::requests(harness.handle(), reply_id).await.unwrap(), []);
     }
 }
 
@@ -6126,7 +6152,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         })], Some(snapshot.history.total())).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
             output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None, resend_chat: false })?;

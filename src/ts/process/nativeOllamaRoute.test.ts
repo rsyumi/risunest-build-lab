@@ -10123,8 +10123,9 @@ describe('failures that a send reports as an error response', () => {
             h.options.failure = reportedReplies[0].failure
         }
         const counts = { model: 'custom-synthetic-model', inputTokens: 45, outputTokens: 64, maxContext: 4096,
-            ...(streaming && { tokenBreakdown: { prompt: 15, chat: 30 } }) }
-        h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, returnedFailure: true }
+            ...(streaming ? { tokenBreakdown: { prompt: 15, chat: 30 } }
+                : { pluginProvider: { name: 'Shown model', plugin: 'Synthetic plugin', reportsRequests: false } }) }
+        h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, stage2: 34, returnedFailure: true }
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: streaming })
         await h.pending()
         await h.finish(true, false)
@@ -10134,7 +10135,7 @@ describe('failures that a send reports as an error response', () => {
         const { language } = await import('../../lang')
         expect(row.data).toBe(fence(streaming ? reportedReplies[0].body : `${language.errors.httpError}Synthetic bad request.`))
         expect(row.generationInfo).toEqual({ ...counts, generationId: 'native-answer',
-            stageTiming: { stage1: 12, stage2: 0, stage3: 0, stage4: 0 } })
+            stageTiming: { stage1: 12, stage2: 34, stage3: 0, stage4: 0 } })
         expect(row.chatId).toBeTruthy()
         expect(row.chatId).not.toBe(row.generationInfo?.generationId)
         expect(row).not.toHaveProperty('promptInfo')

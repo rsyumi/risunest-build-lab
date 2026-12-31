@@ -1,18 +1,20 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
-  "fixtureSha256": "75d11815baf19e0a5385f78e2e7bce333cc7d0713a71e0fc598876bf6513288e",
+  "fixtureSha256": "932c0defd4ef5e0677b6d2cb0a82a8eb6a4512bee9819964596ab73c4042e00d",
   "tsSourceSha256": {
-    "src/ts/text/textService.ts": "5e02ea9e48b8f51fb93ac2dd2c9f90af91ff1180f768c2d35481d57c9b482be4",
+    "src/ts/text/textService.ts": "96cad8bc0568970ddc005a6371b0e7be7bbcf23bffa2e6b50730ddb3e983a014",
     "src/ts/text/webEngine.ts": "aeb64e43d19b154512d9311d0b752c4102fd871d83bbc733dd07d41b6b750718",
-    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
-    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/parser/parser.svelte.ts": "29e827f1c8da4299f058975cc28e07bbaea271e187b6593556b04cbb879cd4af",
+    "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
+    "src/ts/process/scripts.ts": "192bd76698c7e69a0727bafb458daac308164472919f0266a12df85998add8e9",
     "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
-    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
+    "src/ts/process/modules.ts": "0b4b1be44d656788000355f12b6d5369c170f7b54beb48df764d4ab38dad7144",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/storage/databasePreparation.ts": "c9c5d9c73904615bd067f96ae9475729c2cc6b3982020b71736edf89cf00670c"
+    "src/ts/storage/databasePreparation.ts": "a6c0c2d1cf290d9430a6252b9738e33a2496096d0e4257897e33f965c485d302",
+    "src/ts/parser/cbsSyntax.ts": "b9b89da1acbf8d8151bc9eaa1a30bc3cd620ca9e312c1cb35ef8ff5504536b5b",
+    "src/ts/toggleDefinitions.ts": "df6be4832d74e8a8be83b9409498a12d5c9aa57308ba744f6a69e7973dd80bdd"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -109,6 +111,7 @@
             ],
             "templateDefaultVariables": "tmpl=template value\nmood=template mood",
             "moduleIntergration": "",
+            "customPromptTemplateToggle": "",
             "customFlags": [],
             "enableCustomFlags": false,
             "presetRegex": []
@@ -169,7 +172,8 @@
             "loreSettings": null,
             "modules": null,
             "customscript": [],
-            "triggerscript": []
+            "triggerscript": [],
+            "customModuleToggle": null
           },
           "conversation": {
             "GLGlobalVariables": {
@@ -7147,6 +7151,317 @@
       }
     },
     {
+      "id": "display-toggle-unset-of-preset",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_mode}}|{{getglobalvar::toggle_name}}|{{getglobalvar::toggle_area}}|{{getglobalvar::toggle_head}}|{{getglobalvar::toggle_absent}}|{{getglobalvar::flag}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "customPromptTemplateToggle": "flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nhead=Head=group\n=Line=divider\n=End=groupEnd"
+          },
+          "character": {},
+          "conversation": {}
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "0|0|null|null|null|null|null",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-toggle-unset-of-module",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{getglobalvar::toggle_flavor}}|{{getglobalvar::toggle_depth}}|{{getglobalvar::toggle_scent}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "globalChatVariables": {}
+          },
+          "character": {},
+          "conversation": {
+            "modules": [
+              "module-b"
+            ]
+          }
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "0|0|null",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-toggle-unset-of-character",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{getglobalvar::toggle_own}}|{{getglobalvar::toggle_kind}}|{{getglobalvar::toggle_title}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "customModuleToggle": "own=Own\nkind=Kind=select=A,B\ntitle=Title=text"
+          },
+          "conversation": {}
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "0|0|null",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-toggle-value-order",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{getglobalvar::toggle_kept}}|{{getglobalvar::toggle_empty}}|{{getglobalvar::toggle_nulled}}|{{getglobalvar::toggle_shared}}|{{getglobalvar::toggle_blank}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "globalChatVariables": {
+              "toggle_kept": "1",
+              "toggle_empty": "1",
+              "toggle_shared": "1",
+              "toggle_blank": ""
+            },
+            "customPromptTemplateToggle": "kept=Kept\nempty=Empty\nnulled=Nulled\nshared=Shared\nblank=Blank"
+          },
+          "character": {},
+          "conversation": {
+            "GLGlobalVariables": {
+              "toggle_kept": "2",
+              "toggle_empty": "",
+              "toggle_nulled": "null"
+            }
+          }
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "2|1|0|1|",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-toggle-unset-conditions",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{#when::toggle::flag}}on{{:else}}off{{/when}}|{{#when::flag::tis::0}}zero{{:else}}other{{/when}}|{{#when::name::tis::null}}null{{:else}}other{{/when}}|{{#if {{getglobalvar::toggle_mode}}}}yes{{/if}}|{{? @toggle_mode+1}}|{{? @toggle_name+1}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "customPromptTemplateToggle": "flag=Flag\nmode=Mode=select=Low,High\nname=Name=text\narea=Area=textarea\nhead=Head=group\n=Line=divider\n=End=groupEnd"
+          },
+          "character": {},
+          "conversation": {}
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "off|zero|null||1|1",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
       "id": "display-lorebook",
       "result": {
         "request": {
@@ -7196,6 +7511,77 @@
           "texts": [
             {
               "text": "[\"{\\\"key\\\":\\\"harbor\\\",\\\"comment\\\":\\\"harbor\\\",\\\"content\\\":\\\"Harbor lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"alpha\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Alpha lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\"]",
+              "writes": []
+            }
+          ]
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-lorebook-read-again",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "consistentChar": false,
+          "tokenizeAccurate": false,
+          "texts": [
+            {
+              "text": "{{lorebook}}",
+              "index": 1,
+              "role": null,
+              "charaName": null,
+              "runVar": false,
+              "rmVar": false,
+              "visualize": false,
+              "chatRole": null
+            }
+          ],
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "globalLore": [
+              {
+                "key": "same",
+                "comment": "same",
+                "content": "Global {{user}}",
+                "mode": "normal",
+                "insertorder": 100,
+                "alwaysActive": false,
+                "secondkey": "",
+                "selective": false,
+                "bookVersion": 2
+              }
+            ]
+          },
+          "conversation": {}
+        },
+        "result": {
+          "texts": [
+            {
+              "text": "[\"{\\\"key\\\":\\\"same\\\",\\\"comment\\\":\\\"same\\\",\\\"content\\\":\\\"Global {{user}}\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\",\"{\\\"key\\\":\\\"dock\\\",\\\"comment\\\":\\\"dock\\\",\\\"content\\\":\\\"Dock lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false}\",\"{\\\"key\\\":\\\"alpha\\\",\\\"comment\\\":\\\"alpha\\\",\\\"content\\\":\\\"Alpha lore.\\\",\\\"mode\\\":\\\"normal\\\",\\\"insertorder\\\":100,\\\"alwaysActive\\\":false,\\\"secondkey\\\":\\\"\\\",\\\"selective\\\":false,\\\"bookVersion\\\":2}\"]",
               "writes": []
             }
           ]
@@ -8742,6 +9128,320 @@
       }
     },
     {
+      "id": "script-again",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "{{getvar::outer}} a b",
+          "chatRole": null,
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "customscript": [
+              {
+                "comment": "",
+                "in": "a",
+                "out": "{{getvar::outer}}",
+                "type": "editprocess"
+              },
+              {
+                "comment": "",
+                "in": "scripted",
+                "out": "matched",
+                "type": "editprocess"
+              },
+              {
+                "comment": "",
+                "in": "b",
+                "out": "@@move_top {{getvar::outer}}",
+                "type": "editprocess"
+              }
+            ]
+          },
+          "conversation": {
+            "scriptstate": {
+              "$mood": "scripted mood",
+              "$inner": "{{getvar::mood}}",
+              "$outer": "{{getvar::inner}}",
+              "$loop": "x{{getvar::loop}}"
+            }
+          }
+        },
+        "result": {
+          "text": "scripted mood\nmatched mood matched mood ",
+          "edited": [],
+          "emotions": []
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "script-again-limit",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "{{getvar::loop}} a",
+          "chatRole": null,
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "customscript": [
+              {
+                "comment": "",
+                "in": "absent",
+                "out": "A",
+                "type": "editprocess"
+              },
+              {
+                "comment": "",
+                "in": "a",
+                "out": "a",
+                "type": "editprocess"
+              }
+            ]
+          },
+          "conversation": {
+            "scriptstate": {
+              "$mood": "scripted mood",
+              "$inner": "{{getvar::mood}}",
+              "$outer": "{{getvar::inner}}",
+              "$loop": "x{{getvar::loop}}"
+            }
+          }
+        },
+        "result": {
+          "text": "xxxxx{{getvar::loop}} a",
+          "edited": [],
+          "emotions": []
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "script-again-limit-changed",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "{{getvar::loop}} a",
+          "chatRole": null,
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "customscript": [
+              {
+                "comment": "",
+                "in": "a",
+                "out": "A",
+                "type": "editprocess"
+              }
+            ]
+          },
+          "conversation": {
+            "scriptstate": {
+              "$mood": "scripted mood",
+              "$inner": "{{getvar::mood}}",
+              "$outer": "{{getvar::inner}}",
+              "$loop": "x{{getvar::loop}}"
+            }
+          }
+        },
+        "result": {
+          "text": "xxxxxxxxxx{{getvar::loop}} A",
+          "edited": [],
+          "emotions": []
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "script-again-inject",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "{{getvar::loop}} a",
+          "index": 3,
+          "chatRole": null,
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {},
+          "character": {
+            "customscript": [
+              {
+                "comment": "",
+                "in": "a",
+                "out": "@@inject",
+                "type": "editprocess"
+              }
+            ]
+          },
+          "conversation": {
+            "scriptstate": {
+              "$mood": "scripted mood",
+              "$inner": "{{getvar::mood}}",
+              "$outer": "{{getvar::inner}}",
+              "$loop": "x{{getvar::loop}}"
+            }
+          }
+        },
+        "result": {
+          "text": "xxxxx{{getvr::loop}} ",
+          "edited": [
+            [
+              3,
+              "xxxxx{{getvar::loop}} a"
+            ]
+          ],
+          "emotions": []
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "script-toggles",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "a",
+          "chatRole": null,
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "customPromptTemplateToggle": "flag=Flag\nname=Name=text"
+          },
+          "character": {
+            "customscript": [
+              {
+                "comment": "",
+                "in": "a",
+                "out": "{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_name}}|{{#when::toggle::flag}}on{{:else}}off{{/when}}",
+                "type": "editprocess"
+              }
+            ]
+          },
+          "conversation": {}
+        },
+        "result": {
+          "text": "0|null|off",
+          "edited": [],
+          "emotions": []
+        },
+        "draws": 0
+      }
+    },
+    {
       "id": "display-pass-plain",
       "result": {
         "request": {
@@ -8843,6 +9543,66 @@
         },
         "result": {
           "text": "c Ari scripted mood"
+        },
+        "draws": 0
+      }
+    },
+    {
+      "id": "display-pass-again",
+      "result": {
+        "request": {
+          "host": {
+            "viewportWidth": 1024,
+            "viewportHeight": 768,
+            "browserLanguage": "en-US",
+            "appVersion": "2026.1.7",
+            "currentTime": 1768480496789,
+            "timeZone": {
+              "transitions": [
+                [
+                  -31536000000,
+                  0
+                ]
+              ],
+              "end": 1830297600000
+            },
+            "triggerId": null
+          },
+          "text": "{{getglobalvar::nested}} a",
+          "display": "all",
+          "regexExcluded": false,
+          "target": {
+            "characterId": "character",
+            "conversationId": "conversation",
+            "presetId": "preset-a"
+          }
+        },
+        "unsaved": {
+          "settings": {
+            "globalChatVariables": {
+              "nested": "{{getglobalvar::inner}}",
+              "inner": "read"
+            },
+            "presetRegex": [
+              {
+                "comment": "",
+                "in": "a",
+                "out": "{{getglobalvar::nested}}",
+                "type": "editdisplay"
+              },
+              {
+                "comment": "",
+                "in": "read",
+                "out": "<$&>",
+                "type": "editdisplay"
+              }
+            ]
+          },
+          "character": {},
+          "conversation": {}
+        },
+        "result": {
+          "text": "re<read>\nd <read>\n"
         },
         "draws": 0
       }

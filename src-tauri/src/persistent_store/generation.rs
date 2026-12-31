@@ -567,6 +567,27 @@ pub(crate) struct EffectsEvidence {
     pub(crate) receipts: Vec<EffectReceipt>,
 }
 
+/// When the memory of a preparation ran. Only the process that prepared the send knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MemoryTime {
+    #[default]
+    Unknown,
+    Unused,
+    /// In milliseconds, `started_at` since the epoch.
+    Ran { started_at: u64, spent: u64 },
+}
+
+impl MemoryTime {
+    /// Stages 1 and 2 of a preparation that began at `began_at` and took `whole`. Stage 1 ends where the memory begins.
+    pub(crate) fn stages(self, began_at: u64, whole: u64) -> (u64, Option<u64>) {
+        match self {
+            Self::Unknown => (whole, None),
+            Self::Unused => (whole, Some(0)),
+            Self::Ran { started_at, spent } => (started_at.saturating_sub(began_at), Some(spent)),
+        }
+    }
+}
+
 // The send metadata the first output row carries, as TS records it; the store adds the generation ID and stage 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OutputInfo {
@@ -579,6 +600,8 @@ pub(crate) struct OutputInfo {
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
     #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub(crate) memory_time: MemoryTime,
     // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_info: Option<serde_json::Value>,
@@ -591,6 +614,9 @@ pub(crate) struct OutputInfo {
     // `generationInfo.tokenBreakdown`: the input tokens of each part of the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) token_breakdown: Option<serde_json::Value>,
+    // `generationInfo.pluginProvider`, as the page named the plugin that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_provider: Option<serde_json::Value>,
     // The stream ended without a value, so a message it continues keeps its own information.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) empty: bool,
@@ -610,14 +636,19 @@ impl OutputInfo {
             "inputTokens": self.input_tokens, "outputTokens": self.output_tokens, "maxContext": self.max_context });
         if let Some(timing) = timing { fields["stageTiming"] = timing; }
         if let Some(tokens) = &self.token_breakdown { fields["tokenBreakdown"] = tokens.clone(); }
+        if let Some(provider) = &self.plugin_provider { fields["pluginProvider"] = provider.clone(); }
         fields
     }
 }
 
 fn write_output_info(message: &mut Value, record: &Record, info: &OutputInfo) {
-    let stage1 = record.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
-    message["generationInfo"] = info.generation_info(&record.message_id, Some(json!({ "stage1": stage1, "stage2": 0, "stage3": info.stage3,
-        "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) })));
+    let (began_at, ready_at) = record.preparation.as_ref().and_then(|value| Some((value.normalized_at?, value.ready_at?))).unwrap_or_default();
+    let (stage1, stage2) = info.memory_time.stages(began_at, ready_at.saturating_sub(began_at));
+    let mut timing = json!({ "stage1": stage1 });
+    if let Some(stage2) = stage2 { timing["stage2"] = json!(stage2); }
+    timing["stage3"] = json!(info.stage3);
+    timing["stage4"] = json!(info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0));
+    message["generationInfo"] = info.generation_info(&record.message_id, Some(timing));
     message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
 }
 
@@ -633,6 +664,8 @@ fn update_output_timings(message: &mut Value, info: &OutputInfo) {
     if let Some(timing) = message.pointer_mut("/generationInfo/stageTiming").filter(|value| value.is_object()) {
         timing["stage3"] = json!(info.stage3);
         timing["stage4"] = json!(info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0));
+        // A plugin can name its model until its reply ends.
+        if let Some(provider) = &info.plugin_provider { message["generationInfo"]["pluginProvider"] = provider.clone(); }
     }
 }
 

@@ -250,6 +250,8 @@ pub(crate) enum StreamDue {
 pub(crate) trait OutputSink: Send {
     // A successful stream start is final even when the body fails before its first snapshot.
     fn stream_opened(&mut self) {}
+    // The plugin that answers, as the page names it. The end of a stream can add the model.
+    fn plugin_provider(&mut self, _provider: serde_json::Value) {}
     async fn batch_created(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
@@ -391,6 +393,7 @@ impl<'a> Delivery<'a> {
     pub(super) fn finished(&mut self, reasons: Vec<Option<String>>) { self.finish = reasons.into(); }
 
     pub(super) fn stream_opened(&mut self) { self.sink.stream_opened(); }
+    pub(super) fn plugin_provider(&mut self, provider: serde_json::Value) { self.sink.plugin_provider(provider); }
 
     pub(super) async fn batch_created(&mut self) -> Result<(), Failure> {
         self.sink.batch_created().await.map_err(refused)
@@ -1294,9 +1297,11 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
     #[cfg(test)]
     crate::platform_tls::loopback::assert_local(&url);
+    const SOURCE: &str = "native-generation-ollama";
+    let bytes = bytes::Bytes::from(bytes);
+    let listed = interceptors.and_then(|context| context.remember(SOURCE, &url, || Some(bytes.clone().into())));
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
-    const SOURCE: &str = "native-generation-ollama";
     let source = interceptors.map_or(SOURCE.into(), |context| context.log_source(SOURCE));
     let send = async {
         let failed = |_| Failure::Network { stage: Stage::Headers };
@@ -1317,7 +1322,7 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     if cloud.is_some() {
         metadata.reason = text(response.status().canonical_reason().unwrap_or(""), budget, Stage::Headers)?;
     }
-    let body = pipeline(response, limits, budget)?;
+    let body = pipeline(response, limits, budget)?.shown_with(listed);
     if !(200..300).contains(&metadata.status) {
         let failure = http_failure(body, metadata, limits, cancel, budget).await?;
         return Err(redact_failure(failure, secrets.as_ref().map(|secrets| &secrets.diagnostics), budget));
@@ -1397,18 +1402,25 @@ pub(crate) struct TransportContext {
     pub(super) interceptors: Option<std::sync::Arc<super::host_port::HostPort>>,
     // The generation ID of the chat reply these requests are sent for. The network log keeps it with each of them.
     pub(super) reply_id: Option<std::sync::Arc<str>>,
+    // Whether the message view of that reply lists these requests.
+    pub(super) listed: Option<super::request_history::SendRequests>,
 }
 impl TransportContext {
     pub fn new(limits: ir::Limits, cancel: Cancellation) -> Result<Self, Failure> {
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| at(Stage::Request, error))?;
-        Ok(Self { budget, cancel, interceptors: None, reply_id: None })
+        Ok(Self { budget, cancel, interceptors: None, reply_id: None, listed: None })
     }
-    /// A context with its own budget and cancellation for another request of the same reply.
+    /// A context with its own budget and cancellation for a request that accompanies the reply's own and is not listed.
     pub(super) fn detached(&self, cancel: Cancellation) -> Result<Self, Failure> {
         Ok(Self { reply_id: self.reply_id.clone(), ..Self::new(*self.budget.limits(), cancel)? })
     }
     pub(super) fn log_source<'a>(&'a self, name: &'a str) -> risunest_network_log::Source<'a> {
         risunest_network_log::Source { name, reply_id: self.reply_id.as_deref() }
+    }
+    /// Lists a request that is about to be sent for the reply.
+    pub(super) fn remember(&self, source: &str, url: &Url, body: impl FnOnce() -> Option<reqwest::Body>)
+        -> Option<std::sync::Arc<super::request_history::SentRequest>> {
+        self.listed.as_ref()?.remember(self.reply_id.as_ref()?, source, url, body()?)
     }
 }
 pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,
@@ -1444,7 +1456,7 @@ mod tests {
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { lua_edit_output: false, request_triggers: false, messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
             chat_bias: Vec::new(), deferred_chat_bias_error: None, deferred_novelai_bias_error: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, token_breakdown: None, stop_strings: None, schema: None, tools: Default::default(), banned: Default::default() }
+            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, token_breakdown: None, stop_strings: None, schema: None, memory_time: Default::default(), tools: Default::default(), banned: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
     fn string(value: &Value) -> Option<&str> { match value { Value::Text(value) => value.as_unicode(), _ => None } }

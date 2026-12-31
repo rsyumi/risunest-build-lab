@@ -1841,6 +1841,7 @@ pub(super) struct ReplacementProof<'a> {
 
 pub(super) fn replace_commit_lww(
     connection: &mut Connection,
+    requests: &crate::native_generation::request_history::RequestHistory,
     root: &std::path::Path,
     staging_id: &str,
     header: &super::lww::Header,
@@ -1861,11 +1862,13 @@ pub(super) fn replace_commit_lww(
             rows.insert(super::lww::intent_rows::replacement_row(key, value, true)?)?;
         }
     }
-    replace_commit_lww_rows(connection, root, staging_id, header, stamp, digest, &rows, target, received_authority, selection_change, replacement_proof)
+    replace_commit_lww_rows(connection, requests, root, staging_id, header, stamp, digest, &rows, target, received_authority, selection_change, replacement_proof)
 }
 
+/// Every replacement of the library ends here.
 pub(super) fn replace_commit_lww_rows(
     connection: &mut Connection,
+    requests: &crate::native_generation::request_history::RequestHistory,
     root: &std::path::Path,
     staging_id: &str,
     header: &super::lww::Header,
@@ -1940,7 +1943,9 @@ pub(super) fn replace_commit_lww_rows(
     changes.refresh_orders(&transaction,generation)?;
     set_active(&transaction,revision,generation)?;
     transaction.execute("INSERT INTO lww_requests(request_id,digest,revision,activated_generation) VALUES(?1,?2,?3,?4)",params![header.request_id,digest,revision,generation])?;
-    transaction.commit()?;Ok(RevisionResult{revision})
+    transaction.commit()?;
+    requests.library_replaced();
+    Ok(RevisionResult{revision})
 }
 
 pub(super) fn validate_replace_commit(

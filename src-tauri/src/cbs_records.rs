@@ -11,6 +11,7 @@ use risunest_prompt::machine::{pinned_assets, PromptAssetList, PromptInput};
 use std::sync::Arc;
 use risunest_records::modules::{select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::root::{copy, is_text, Root};
+use risunest_records::toggles::LastDefaults;
 use risunest_records::{character::Character, conversation::Conversation, persona, preset::Preset, settings::Settings};
 use std::collections::HashMap;
 
@@ -297,6 +298,8 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
     let model_info = model_info(&settings, model_value)?;
     let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
     let selected = select_conversation_modules_with_integration(&sources, setting("moduleIntergration")?, budget)?;
+    static ZERO_TOGGLES: LastDefaults = LastDefaults::new();
+    let zero_toggles = ZERO_TOGGLES.read(setting("customPromptTemplateToggle")?, selected.iter().copied(), field("customModuleToggle")?, budget)?;
     let module_lorebooks = selected.iter().map(|module| lorebook(module.get(b"lorebook", budget)?)).collect::<Result<_, StageError>>()?;
     let database = Database {
         modules: modules(input, selected, lists, budget)?,
@@ -309,6 +312,7 @@ pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, 
         author_notes,
         template_default_variables: setting_text("templateDefaultVariables")?.unwrap_or_default(),
         global_variables: strings(setting("globalChatVariables")?, budget)?,
+        zero_toggles,
         model,
         sub_model: setting_text("subModel")?,
         jailbreak_toggle: settings.truthy("jailbreakToggle", budget)?,

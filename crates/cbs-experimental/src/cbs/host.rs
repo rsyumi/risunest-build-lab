@@ -97,6 +97,7 @@ struct Data {
     author_notes: Vec<Units>,
     model: Option<Units>,
     sub_model: Option<Units>,
+    zero_toggles: Arc<HashSet<Units>>,
     jailbreak_toggle: bool,
     max_context: f64,
     trigger_id: Option<Units>,
@@ -216,6 +217,11 @@ impl Host {
         if self.unreadable.contains(key) { return Some(&[]); }
         self.variables.get(key).or_else(|| self.defaults.get(key)).map(Vec::as_slice)
     }
+    // getGlobalChatVar(key): the stored value, else what the toggle definitions give a switch or a select.
+    fn global_var(&self, key: &[u16]) -> Option<&[u16]> {
+        const ZERO: &[u16] = &[0x30];
+        self.globals.get(key).map(Vec::as_slice).or_else(|| self.data.zero_toggles.contains(key).then_some(ZERO))
+    }
 }
 
 impl Clock for Host {
@@ -305,7 +311,7 @@ fn parse_key_value(text: &[u16]) -> Vec<(Units, Units)> {
 pub(super) fn host(database: Database, user: Units, consistant_char: bool, declined: Vec<&'static str>, clock: Arc<dyn Clock + Send + Sync>) -> Host {
     let Database {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
-        mut global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
+        mut global_variables, zero_toggles, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
         module_lorebooks, model_info, language, platform, local_time,
     } = database;
     let mut variables = HashMap::new();
@@ -356,7 +362,7 @@ pub(super) fn host(database: Database, user: Units, consistant_char: bool, decli
         .map(|m| Module { namespace: defined(&m.namespace), assets: m.assets.map(Assets::from) })
         .collect();
     let data = Data {
-        character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
+        character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, zero_toggles, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.into_iter().map(Lore::from).collect(),
         model_info, language, platform, local_time,
     };

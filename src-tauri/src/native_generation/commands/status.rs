@@ -273,6 +273,12 @@ pub(super) async fn blocking_renderer<R: Runtime, T: Send + 'static>(app: &AppHa
     tokio::task::spawn_blocking(move || with_renderer_store(&app, work)).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
 }
 
+pub(crate) async fn requests<R: Runtime>(app: AppHandle<R>, generation_id: String) -> StoreResult<Vec<super::super::request_history::ShownRequest>> {
+    let history = blocking_renderer(&app, |store| Ok(store.request_history().clone())).await?;
+    // Long bodies are copied without holding the store.
+    tokio::task::spawn_blocking(move || history.requests(&generation_id)).await.map_err(|_| invalid("worker-stopped"))
+}
+
 fn normalization_receipt_proof(receipt: &NormalizationReceipt) -> NormalizationReceiptProof {
     NormalizationReceiptProof { request_id: receipt.request_id.clone(), intent_digest: receipt.intent_digest.clone(), receipt_revision: receipt.receipt_revision }
 }
