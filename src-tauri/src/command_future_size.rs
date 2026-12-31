@@ -259,8 +259,6 @@ async_commands![
     native_generation::commands::native_generation_request_patch,
     native_generation::commands::native_generation_active,
     native_generation::commands::native_generation_finish_reroll,
-    native_generation::commands::native_generation_requests,
-    native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
     native_script::input::native_script_input,
     native_generation::interaction::native_script_interaction,

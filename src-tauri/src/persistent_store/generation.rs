@@ -2,9 +2,7 @@ use super::{lww::UnitMutation, named_fields::FieldRecord, ConversationMutation, 
     WorkingSetCommit};
 use crate::asset_repository::{job_pins::{CasJobKind, CasJobOwner, CasObjectRole, CasReleaseOutcome, DurableCasJob}, PayloadCas};
 use crate::native_generation::operation::{first_prompt_row, history_id_vacant, runtime_session_id, ActiveGeneration, Checkpoint, FollowUp, Owner, Phase, Start, Status, StoredHistory, StoredWindow, Target, Ticket};
-use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
-    NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
-    ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
+use crate::native_generation::operation::{NormalizationReceipt, NormalizationEvidence, NormalizationResolution};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, settled, PreparedRecord, PreparedVariablePlan, RecordUnit};
 use follow::{reroll_read, Joined, RerollRows, StreamPlace};
@@ -90,7 +88,6 @@ const MAX_PROMPT_INFO_BYTES: usize = crate::native_generation::prepare::PREPARAT
 // JSON can use six bytes to encode a single UTF-16 code unit.
 const MAX_STREAM_PARTIAL_BYTES: usize = 6 * (MAX_OUTPUT_BYTES + MAX_STREAM_MODEL_UNITS) + MAX_PROMPT_INFO_BYTES + 512;
 const MAX_PROTECTION_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
-const MAX_PROJECTION_ROWS: usize = 128;
 // Definite revision conflicts that left the target unchanged; each retry is a new frozen request.
 const MAX_REVISION_RETRIES: usize = 8;
 
@@ -570,27 +567,6 @@ pub(crate) struct EffectsEvidence {
     pub(crate) receipts: Vec<EffectReceipt>,
 }
 
-/// When the memory of a preparation ran. Only the process that prepared the send knows it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum MemoryTime {
-    #[default]
-    Unknown,
-    Unused,
-    /// In milliseconds, `started_at` since the epoch.
-    Ran { started_at: u64, spent: u64 },
-}
-
-impl MemoryTime {
-    /// Stages 1 and 2 of a preparation that began at `began_at` and took `whole`. Stage 1 ends where the memory begins.
-    pub(crate) fn stages(self, began_at: u64, whole: u64) -> (u64, Option<u64>) {
-        match self {
-            Self::Unknown => (whole, None),
-            Self::Unused => (whole, Some(0)),
-            Self::Ran { started_at, spent } => (started_at.saturating_sub(began_at), Some(spent)),
-        }
-    }
-}
-
 // The send metadata the first output row carries, as TS records it; the store adds the generation ID and stage 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct OutputInfo {
@@ -603,8 +579,6 @@ pub(crate) struct OutputInfo {
     // Completion starts after response application and ends at the final ownership check, before the row freezes.
     #[serde(skip)]
     pub(crate) stage4_started: Option<std::time::Instant>,
-    #[serde(skip)]
-    pub(crate) memory_time: MemoryTime,
     // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_info: Option<serde_json::Value>,
@@ -617,9 +591,6 @@ pub(crate) struct OutputInfo {
     // `generationInfo.tokenBreakdown`: the input tokens of each part of the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) token_breakdown: Option<serde_json::Value>,
-    // `generationInfo.pluginProvider`, as the page named the plugin that answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) plugin_provider: Option<serde_json::Value>,
     // The stream ended without a value, so a message it continues keeps its own information.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) empty: bool,
@@ -639,19 +610,14 @@ impl OutputInfo {
             "inputTokens": self.input_tokens, "outputTokens": self.output_tokens, "maxContext": self.max_context });
         if let Some(timing) = timing { fields["stageTiming"] = timing; }
         if let Some(tokens) = &self.token_breakdown { fields["tokenBreakdown"] = tokens.clone(); }
-        if let Some(provider) = &self.plugin_provider { fields["pluginProvider"] = provider.clone(); }
         fields
     }
 }
 
 fn write_output_info(message: &mut Value, record: &Record, info: &OutputInfo) {
-    let (began_at, ready_at) = record.preparation.as_ref().and_then(|value| Some((value.normalized_at?, value.ready_at?))).unwrap_or_default();
-    let (stage1, stage2) = info.memory_time.stages(began_at, ready_at.saturating_sub(began_at));
-    let mut timing = json!({ "stage1": stage1 });
-    if let Some(stage2) = stage2 { timing["stage2"] = json!(stage2); }
-    timing["stage3"] = json!(info.stage3);
-    timing["stage4"] = json!(info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0));
-    message["generationInfo"] = info.generation_info(&record.message_id, Some(timing));
+    let stage1 = record.preparation.as_ref().and_then(|value| Some(value.ready_at?.saturating_sub(value.normalized_at?))).unwrap_or(0);
+    message["generationInfo"] = info.generation_info(&record.message_id, Some(json!({ "stage1": stage1, "stage2": 0, "stage3": info.stage3,
+        "stage4": info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0) })));
     message["promptInfo"] = info.prompt_info.clone().unwrap_or_else(|| json!({}));
 }
 
@@ -667,8 +633,6 @@ fn update_output_timings(message: &mut Value, info: &OutputInfo) {
     if let Some(timing) = message.pointer_mut("/generationInfo/stageTiming").filter(|value| value.is_object()) {
         timing["stage3"] = json!(info.stage3);
         timing["stage4"] = json!(info.stage4_started.map(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)).unwrap_or(0));
-        // A plugin can name its model until its reply ends.
-        if let Some(provider) = &info.plugin_provider { message["generationInfo"]["pluginProvider"] = provider.clone(); }
     }
 }
 
@@ -2154,16 +2118,6 @@ fn normalization_commit(record: &Record, vacant: Vec<(usize, Value)>, known: &BT
     })
 }
 
-fn projection_identity(db: &Connection) -> StoreResult<ProjectionIdentity> {
-    let identity = super::sync_selection::identity(db)?;
-    Ok(ProjectionIdentity { store_id: identity.store_id, library_epoch: identity.library_epoch,
-        generation: identity.generation, selection_epoch: identity.selection_epoch })
-}
-
-fn original_id_state(row: &Value) -> OriginalIdState {
-    match row.get("chatId") { None => OriginalIdState::Missing, Some(Value::Null) => OriginalIdState::Null, _ => OriginalIdState::Present }
-}
-
 fn normalization_evidence(record: &Record) -> StoreResult<NormalizationEvidence> {
     Ok(match &record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?.normalization {
         Normalization::Pending { .. } if record.phase.terminal() && record.attempt.is_none() => NormalizationEvidence::NoIdEffects,
@@ -2192,80 +2146,11 @@ fn receipt_matches(db: &Connection, request_id: &str, hash: &str, revision: i64)
     Ok(read_receipt(db, request_id)?.is_some_and(|(digest, at)| digest == hash && at == revision))
 }
 
-fn projection_count(db: &Connection, target: &Target) -> StoreResult<Option<i64>> {
-    Ok(db.query_row("SELECT message_count FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
-        params![target.library_identity, target.character_id, target.conversation_id], |row| row.get(0)).optional()?)
-}
-
-fn unavailable(reason: ProjectionUnavailable) -> NormalizationMapping { NormalizationMapping::Unavailable(reason) }
-
-#[derive(Clone, Copy)]
-struct ProjectionLimits { history_bytes: usize, resident_rows: usize }
-
-const PROJECTION_LIMITS: ProjectionLimits = ProjectionLimits {
-    history_bytes: RECORDED_HISTORY_BYTES, resident_rows: MAX_PROJECTION_ROWS,
-};
-
 impl PersistentStore {
     fn generation_projection_record(&self, ticket: &Ticket) -> StoreResult<Record> {
         let journal = read_journal(self.device_store()?.connection())?.ok_or_else(|| invalid("expired-ticket"))?;
         validate_protection_journal(&journal)?;
         Ok(journal.record(ticket)?.clone())
-    }
-
-    fn generation_projection_rows(&self, target: &Target, lease: &GenerationLease, start: usize, count: usize,
-        max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
-        if self.read_view(&lease.token)?.1.revision != lease.revision { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
-        let Some(end) = start.checked_add(count) else { return Ok(Err(ProjectionUnavailable::Limit)) };
-        match self.generation_message_range(&target.character_id, &target.conversation_id, &lease.token, start..end, max_bytes) {
-            Ok(rows) => Ok(Ok(rows)),
-            Err(error) if error == invalid("history-limit") => Ok(Err(ProjectionUnavailable::Limit)),
-            Err(error) if error == invalid("history-gap") => Ok(Err(ProjectionUnavailable::HistoryChanged)),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn generation_projection_witness_rows(&self, target: &Target, lease: &GenerationLease, indices: impl IntoIterator<Item = usize>,
-        mut max_bytes: usize) -> StoreResult<Result<Vec<OriginalRowWitness>, ProjectionUnavailable>> {
-        let mut witnesses = Vec::new();
-        for index in indices {
-            let rows = match self.generation_projection_rows(target, lease, index, 1, max_bytes)? {
-                Ok(rows) => rows,
-                Err(reason) => return Ok(Err(reason)),
-            };
-            let row = &rows[0];
-            max_bytes -= serde_json::to_vec(row)?.len();
-            witnesses.push(OriginalRowWitness { original_index: index, row_hash: row_hash(row)?, id_state: original_id_state(row) });
-        }
-        Ok(Ok(witnesses))
-    }
-
-    pub(crate) fn generation_capture_normalization_witness(&self, ticket: &Ticket, original: &GenerationLease, indices: &[usize]) -> StoreResult<NormalizationWitness> {
-        self.generation_capture_normalization_witness_limited(ticket, original, indices, PROJECTION_LIMITS)
-    }
-
-    fn generation_capture_normalization_witness_limited(&self, ticket: &Ticket, original: &GenerationLease, indices: &[usize], limits: ProjectionLimits) -> StoreResult<NormalizationWitness> {
-        let gate = segment_gate(ticket)?;
-        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let record = self.generation_projection_record(ticket)?;
-        if record.preparation.is_none() { return Err(invalid("preparation-required")); }
-        if indices.len() > limits.resident_rows { return Err(invalid("projection-limit")); }
-        if !self.revision_leases.contains_key(&original.token) { return Err(invalid("projection-lease-unavailable")); }
-        let (db, read) = self.read_view(&original.token)?;
-        if read.revision != original.revision || original.revision != record.target.expected_revision { return Err(invalid("projection-stale-lease")); }
-        let identity = projection_identity(db)?;
-        if identity != projection_identity(&self.connection)? || identity.generation != record.target.library_identity
-            || self.lww_binding_authority()? != record.target.binding_authority { return Err(invalid("projection-identity")); }
-        let count = projection_count(db, &record.target)?.ok_or_else(|| invalid("projection-history"))?;
-        if count != record.initial_count || count < 0 { return Err(invalid("projection-history")); }
-        let count = usize::try_from(count).map_err(|_| invalid("projection-limit"))?;
-        if indices.iter().any(|index| *index >= count) || indices.windows(2).any(|pair| pair[0] >= pair[1]) { return Err(invalid("projection-witness")); }
-        let projection_error = |reason| invalid(if reason == ProjectionUnavailable::Limit { "projection-limit" } else { "projection-history" });
-        let rows = self.generation_projection_witness_rows(&record.target, original, indices.iter().copied(), limits.history_bytes)?
-            .map_err(projection_error)?;
-        if identity != projection_identity(&self.connection)? || self.lww_binding_authority()? != record.target.binding_authority { return Err(invalid("projection-identity")); }
-        Ok(NormalizationWitness { ticket: ticket.clone(), target: record.target, identity,
-            original_revision: original.revision, original_count: count, rows })
     }
 
     pub(crate) fn generation_resolve_normalization(&mut self, ticket: &Ticket) -> StoreResult<NormalizationResolution> {
@@ -2292,193 +2177,6 @@ impl PersistentStore {
             evidence = normalization_evidence(&record)?;
         }
         Ok(NormalizationResolution { status: status(ticket, &record), evidence })
-    }
-
-    pub(crate) fn generation_project_normalization(&self, ticket: &Ticket, witness: &NormalizationWitness,
-        original: &GenerationLease, current: &GenerationLease) -> StoreResult<NormalizationProjectionResult> {
-        self.generation_project_normalization_limited(ticket, witness, original, current, PROJECTION_LIMITS)
-    }
-
-    fn generation_project_normalization_limited(&self, ticket: &Ticket, witness: &NormalizationWitness,
-        original: &GenerationLease, current: &GenerationLease, limits: ProjectionLimits) -> StoreResult<NormalizationProjectionResult> {
-        let gate = segment_gate(ticket)?;
-        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let record = match self.generation_projection_record(ticket) {
-            Ok(record) => record,
-            Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket" => return Ok(NormalizationProjectionResult {
-                status: None, evidence: NormalizationEvidence::Unknown, mapping: unavailable(ProjectionUnavailable::ExpiredTicket),
-            }),
-            Err(error) => return Err(error),
-        };
-        let mut evidence = normalization_evidence(&record)?;
-        let mut mapping = self.generation_normalization_mapping(ticket, &record, witness, original, current, limits, &mut evidence)?;
-        if witness.identity != projection_identity(&self.connection)? || self.lww_binding_authority()? != record.target.binding_authority {
-            evidence = normalization_evidence(&record)?;
-            mapping = unavailable(ProjectionUnavailable::IdentityChanged);
-        }
-        Ok(NormalizationProjectionResult { status: Some(status(ticket, &record)), evidence, mapping })
-    }
-
-    fn generation_normalization_mapping(&self, ticket: &Ticket, record: &Record, witness: &NormalizationWitness,
-        original: &GenerationLease, current: &GenerationLease, limits: ProjectionLimits, evidence: &mut NormalizationEvidence) -> StoreResult<NormalizationMapping> {
-        use ProjectionUnavailable as U;
-        if record.attempt.is_some() || matches!(evidence, NormalizationEvidence::Pending) { return Ok(unavailable(U::Pending)); }
-        if witness.ticket != *ticket || witness.target != record.target || witness.original_revision != record.target.expected_revision
-            || i64::try_from(witness.original_count).ok() != Some(record.initial_count) { return Ok(unavailable(U::InvalidWitness)); }
-        if witness.rows.len() > limits.resident_rows { return Ok(unavailable(U::Limit)); }
-        if witness.rows.iter().any(|row| row.original_index >= witness.original_count || !digest(&row.row_hash))
-            || witness.rows.windows(2).any(|pair| pair[0].original_index >= pair[1].original_index) { return Ok(unavailable(U::InvalidWitness)); }
-        if !self.revision_leases.contains_key(&original.token) || !self.revision_leases.contains_key(&current.token) { return Ok(unavailable(U::LeaseUnavailable)); }
-        let (old_db, old_read) = self.read_view(&original.token)?;
-        let (new_db, new_read) = self.read_view(&current.token)?;
-        if old_read.revision != original.revision || original.revision != record.target.expected_revision || new_read.revision != current.revision
-            || current.revision < original.revision { return Ok(unavailable(U::StaleLease)); }
-        let identity = projection_identity(old_db)?;
-        if identity != witness.identity || identity != projection_identity(new_db)? || identity != projection_identity(&self.connection)?
-            || identity.generation != record.target.library_identity || self.lww_binding_authority()? != record.target.binding_authority { return Ok(unavailable(U::IdentityChanged)); }
-        let window = record.preparation.as_ref().and_then(|value| value.window);
-        let start = window.map_or(0, |window| window.start);
-        let Some(loaded_rows) = witness.original_count.checked_sub(start) else { return Ok(unavailable(U::InvalidWitness)); };
-        let prefix_witnesses: Vec<_> = witness.rows.iter().take_while(|row| row.original_index < start).collect();
-        if !prefix_witnesses.is_empty() {
-            let expected = match self.generation_projection_witness_rows(&record.target, original,
-                prefix_witnesses.iter().map(|row| row.original_index), limits.history_bytes)? {
-                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-            };
-            if !prefix_witnesses.into_iter().eq(expected.iter()) { return Ok(unavailable(U::InvalidWitness)); }
-        }
-        let suffix_witnesses = || witness.rows.iter().skip_while(|row| row.original_index < start);
-        let receipt = match evidence {
-            NormalizationEvidence::NoIdEffects => {
-                if window.is_some() {
-                    let Some(count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)); };
-                    if capture_fence(new_db, &record.target, count)? != record.fence { return Ok(unavailable(U::MessageFenceChanged)); }
-                }
-                let expected = match self.generation_projection_witness_rows(&record.target, original,
-                    suffix_witnesses().map(|row| row.original_index), limits.history_bytes)? {
-                    Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-                };
-                if !suffix_witnesses().eq(expected.iter()) { return Ok(unavailable(U::InvalidWitness)); }
-                return Ok(NormalizationMapping::NoIdEffects);
-            }
-            NormalizationEvidence::Recorded(receipt) => receipt.clone(),
-            _ => return Ok(unavailable(U::Pending)),
-        };
-        if current.revision < receipt.receipt_revision { return Ok(unavailable(U::StaleLease)); }
-        if !normalization_receipt_matches(new_db, &receipt)? { return Ok(unavailable(U::ReceiptIntegrity)); }
-        *evidence = NormalizationEvidence::Verified(receipt.clone());
-        // The rows no longer line up with the ones the send read.
-        if record.reply_place.is_some() || record.joined.is_some() { return Ok(unavailable(U::HistoryChanged)); }
-        let count = record.initial_count;
-        let replaced = (record.checkpoint > 0 && continues(record)).then(|| output_index(record));
-        let Some(current_count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)) };
-        if count < 0 || projection_count(old_db, &record.target)? != Some(count) { return Ok(unavailable(U::HistoryChanged)); }
-        let current_fence = capture_fence(new_db, &record.target, current_count)?;
-        if current_fence != record.fence || current_fence.character.is_none() || current_fence.conversation.is_none() { return Ok(unavailable(U::MessageFenceChanged)); }
-        let Some(message_fence) = &current_fence.messages else { return Ok(unavailable(U::MessageFenceChanged)) };
-        for patch in record.request_receipts.values().chain(record.output_record_receipts.values()) {
-            if current.revision < patch.revision { return Ok(unavailable(U::StaleLease)); }
-            if !receipt_matches(new_db, &patch.request_id, &patch.digest, patch.revision)? { return Ok(unavailable(U::ReceiptIntegrity)); }
-        }
-        let message_patch = record.request_receipts.get(&ListenerUnit::Messages);
-        let latest_effect = record.preparation.as_ref().and_then(|preparation| [SendEffect::Variables, SendEffect::Memory].into_iter()
-            .filter_map(|effect| match preparation.effects.get(effect) {
-                EffectState::Settled { receipt: Some((_, _, revision)) } => Some(*revision),
-                _ => None,
-            }).max()).max(record.tool_receipt().map(|receipt| receipt.revision))
-            .max(record.listener_receipts.values().chain(record.request_receipts.values())
-                .chain(record.output_record_receipts.values()).map(|receipt| receipt.revision).max());
-        if record.checkpoint == 0 {
-            let version = message_patch.map_or(&receipt.request_id, |patch| &patch.request_id);
-            if &message_fence.version != version || current_count != count
-                || record.committed_revision != Some(latest_effect.unwrap_or(receipt.receipt_revision)) { return Ok(unavailable(U::MessageFenceChanged)); }
-        } else {
-            let Some(revision) = record.committed_revision else { return Ok(unavailable(U::ReceiptIntegrity)) };
-            if current.revision < revision { return Ok(unavailable(U::StaleLease)); }
-            if current_count != count.checked_add(i64::from(replaced.is_none())).ok_or_else(|| invalid("history-limit"))?
-                || !canonical_uuid(&message_fence.version) || revision <= receipt.receipt_revision { return Ok(unavailable(U::MessageFenceChanged)); }
-            // A streamed Continue may leave the normalized or plugin-patched tail unchanged.
-            let retained = message_fence.version == receipt.request_id
-                || message_patch.is_some_and(|patch| patch.request_id == message_fence.version);
-            if retained && streamed_tail(record).is_none() { return Ok(unavailable(U::MessageFenceChanged)); }
-            let output = record.execution.as_ref().and_then(|run| run.output_receipt.as_ref());
-            let output_wrote_records = output.is_some_and(|receipt| record.output_record_receipts.values()
-                .any(|write| write.request_id == receipt.request_id));
-            let request_id = if retained || record.staged_choices || output_wrote_records {
-                let Some(output) = output else { return Ok(unavailable(U::ReceiptIntegrity)); };
-                &output.request_id
-            } else { &message_fence.version };
-            let Some((hash, actual)) = read_receipt(new_db, request_id)? else { return Ok(unavailable(U::ReceiptIntegrity)); };
-            if !digest(&hash) || output.is_some_and(|output| &output.request_id != request_id
-                || output.intent_digest != hash || output.receipt_revision != actual) {
-                return Ok(unavailable(U::ReceiptIntegrity));
-            }
-            if actual != revision {
-                // A tool that returned after Stop has its own receipt, newer than the frozen message.
-                let Some(tools) = record.tool_receipt().filter(|tools| tools.revision == revision && actual < revision)
-                    else { return Ok(unavailable(U::ReceiptIntegrity)); };
-                if !stopped_stream(record) || output.is_none()
-                    || !receipt_matches(new_db, &tools.request_id, &tools.digest, tools.revision)? {
-                    return Ok(unavailable(U::ReceiptIntegrity));
-                }
-            }
-            let slot = usize::try_from(output_index(record)).map_err(|_| invalid("history-limit"))?;
-            let output = match self.generation_projection_rows(&record.target, current, slot, 1, MAX_OUTPUT_BYTES + 4096)? {
-                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-            };
-            if output[0]["chatId"].as_str() != Some(output_message_id(record))
-                || output[0]["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())) != record.output_hash { return Ok(unavailable(U::HistoryChanged)); }
-        }
-        // A send that read its history in pages compares it in pages.
-        let step = if window.is_none() { MAX_PROJECTION_ROWS } else { loaded_rows.max(1) };
-        let (mut known, mut assigned) = (BTreeSet::new(), BTreeSet::from([record.message_id.clone()]));
-        let (mut assignments, mut vacant) = (Vec::new(), Vec::new());
-        let mut witnesses = suffix_witnesses().peekable();
-        let end = start + loaded_rows;
-        for first in (start..end).step_by(step) {
-            let count = step.min(end - first);
-            let old = match self.generation_projection_rows(&record.target, original, first, count, limits.history_bytes)? {
-                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-            };
-            let new = match self.generation_projection_rows(&record.target, current, first, count, limits.history_bytes)? {
-                Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
-            };
-            while let Some(row) = witnesses.next_if(|row| row.original_index < first + count) {
-                if row.row_hash != row_hash(&old[row.original_index - first])? || row.id_state != original_id_state(&old[row.original_index - first]) { return Ok(unavailable(U::InvalidWitness)); }
-            }
-            known.extend(existing_history_ids(&old));
-            for (index, (old, new)) in old.into_iter().zip(&new).enumerate() {
-                let absolute = first + index;
-                let replaced = replaced == Some(absolute as i64);
-                let mut expected = old.clone();
-                if history_id_vacant(&old, window.is_some()) {
-                    let id = if replaced {
-                        record.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref())
-                    } else { new["chatId"].as_str() };
-                    let Some(id) = id else { return Ok(unavailable(U::HistoryChanged)) };
-                    if !canonical_uuid(id) || !assigned.insert(id.to_owned()) { return Ok(unavailable(U::HistoryChanged)); }
-                    let Some(object) = expected.as_object_mut() else { return Ok(unavailable(U::HistoryChanged)) };
-                    object.insert("chatId".into(), json!(id));
-                    assignments.push(IdAssignment { index: absolute, original_hash: row_hash(&old)?, id: id.into() });
-                    vacant.push((absolute, old));
-                }
-                if !replaced && expected != *new && (message_patch.is_none() || !request_patch::metadata_only(&expected, new)) {
-                    return Ok(unavailable(U::HistoryChanged));
-                }
-            }
-        }
-        if !assigned.is_disjoint(&known) { return Ok(unavailable(U::HistoryChanged)); }
-        if assignments.is_empty() { return Ok(unavailable(U::ReceiptIntegrity)); }
-        let commit = normalization_commit(record, vacant, &known, &assignments, receipt.receipt_revision.checked_sub(1).ok_or_else(|| invalid("receipt-integrity"))?, &receipt.request_id)?;
-        if super::lww::commit_intent_digest(&commit)? != receipt.intent_digest { return Ok(unavailable(U::ReceiptIntegrity)); }
-        let rows = witness.rows.iter().filter(|row| replaced != Some(row.original_index as i64))
-            .filter_map(|row| assignments.binary_search_by_key(&row.original_index, |entry| entry.index).ok().map(|index| {
-                NormalizedResidentRow { original_index: row.original_index, current_index: row.original_index,
-                    original_row_hash: row.row_hash.clone(), original_id_state: row.id_state.clone(), assigned_id: assignments[index].id.clone() }
-            })).collect();
-        Ok(NormalizationMapping::Mapped(NormalizationProjection { baseline_revision: original.revision, receipt_revision: receipt.receipt_revision,
-            projected_revision: current.revision, original_count: count as usize, current_count: current_count as usize,
-            prefix_count: usize::try_from(replaced.unwrap_or(count)).map_err(|_| invalid("history-limit"))?, rows }))
     }
 
     fn generation_record(&self, ticket: &Ticket) -> StoreResult<Record> {

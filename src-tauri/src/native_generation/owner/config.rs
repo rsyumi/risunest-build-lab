@@ -499,7 +499,6 @@ impl ReadyOllama {
         self.response.lua_cache = cache;
         self.response.lua_embedding = embedding;
     }
-    pub(in crate::native_generation) fn memory_time(&self) -> MemoryTime { self.prepared.memory_time }
     pub(in crate::native_generation) fn keeps_embedding_port(&self) -> bool { self.response.lua_embedding.is_some() }
     pub(in crate::native_generation) fn retain_preparation(&mut self, retention: super::preparation_owner::PreparationRetention) {
         self.preparation_retention = Some(retention);
