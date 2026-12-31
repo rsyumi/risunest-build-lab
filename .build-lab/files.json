@@ -35943,14 +35943,14 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 134564,
-      "sha256": "7ab93403d223f9d37c0fe209172b939e358039e75a51f7ea871769e87a8e485d"
+      "bytes": 136644,
+      "sha256": "255da341358fa8f5b29e38c67a23d299501a2c0e13f946d527b91e81675f9fa9"
     },
     {
       "path": "tests/native/app-run/featureChecks.mjs",
       "mode": "100644",
-      "bytes": 40522,
-      "sha256": "163e03c89093a3d5a1fae8b53bc527142fdd7a1eb1ce68529e607dc3026abf15"
+      "bytes": 40651,
+      "sha256": "d7fcc590b7c7cc99e098e9023677f3108163f8e1c8f3eab086f653f17c3a1f1b"
     },
     {
       "path": "tests/native/app-run/files.mjs",

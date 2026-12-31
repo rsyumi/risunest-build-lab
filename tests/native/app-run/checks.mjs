@@ -1749,6 +1749,35 @@ const cards = [
         assert.deepEqual([await s.conversation('pressed', 'pressed-chat'), await s.conversation('second', 'second-c')], before)
         return {}
     }],
+    ['7.8 a button and a form of a reply that is still written', async s => {
+        await s.at('pressed', 'pressed-chat')
+        const { message: before } = await s.conversation('pressed', 'pressed-chat')
+        const question = 'Another card, please.', parts = ['WRITTENCARD ', 'with [[buttons]] ', ...words('and', 6)]
+        const from = s.main().length, mark = s.mark()
+        s.plans.push({ parts, holdAfter: 4 })
+        await s.submit(question)
+        const request = await s.request(from)
+        await until(() => request.held, 'the held stream')
+        const press = (selector, word) => until(() => s.app.evaluate((control, text) => {
+            const [row] = __appRun.all('.chattext').filter(element => element.textContent.includes('WRITTENCARD'))
+            const [found] = row ? __appRun.all(control, row) : []
+            if (found && text) row.querySelector('input[name="word"]').value = text
+            found?.click()
+            return !!found
+        }, selector, word), `the control ${selector} in the reply`)
+        await press('[risu-btn="ring"]')
+        await s.stored('pressed', 'pressed-chat', value => value[0].data === `${before[0].data} (rung)`, 'what the button changed')
+        await press('[risu-form="note"] button', 'lantern')
+        await s.stored('pressed', 'pressed-chat', (_, whole) => whole.scriptstate.$noted === 'note-lantern', 'the variable of the form')
+        assert.ok(request.held && !request.closed, 'the reply is still written')
+        s.provider.release()
+        await s.idle()
+        const { message } = await s.stored('pressed', 'pressed-chat', value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim(), 'the whole reply')
+        unchanged(message.slice(1), [...before.slice(1), { ...message.at(-2), data: question }])
+        assert.equal(message[0].data, `${before[0].data} (rung)`)
+        await until(async () => await s.do('count', 'noted note-lantern') === 2, 'the word of the form on both cards')
+        return { counts: (await s.ranOnRoute(mark)).counts }
+    }],
 ]
 
 const localTools = [

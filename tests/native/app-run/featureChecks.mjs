@@ -374,8 +374,10 @@ const appearances = [
         await s.submit('Framed one.')
         const request = await s.request(from)
         await until(() => request.held, 'the held stream')
-        await s.shown('FRAMEDREPLY')
-        const written = await frames()
+        const written = await until(async () => {
+            const shown = await frames()
+            return shown.some(text => text.includes('FRAMEDREPLY')) && shown
+        }, 'the reply in its frame')
         named(written)
         const reply = written.filter(text => text.includes('FRAMEDREPLY'))
         assert.equal(reply.length, 1)
