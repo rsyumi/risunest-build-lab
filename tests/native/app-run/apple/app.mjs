@@ -4,6 +4,7 @@ import { createWriteStream, mkdirSync, realpathSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { App, holdInPage, startHolds, until } from '../app.mjs'
 import { installPageTools } from '../page.mjs'
@@ -23,11 +24,40 @@ print(json.dumps(found))`
     return JSON.parse(execFileSync('python3', ['-c', read, ...pids.map(String)], { encoding: 'utf8' }))
 }
 
+/** Runs beside the driver, so that a reading does not hold up the provider that answers in the same process. */
+const usageReader = `import ctypes, json, sys, time
+system = ctypes.CDLL(None, use_errno=True)
+system.mach_absolute_time.restype = ctypes.c_uint64
+base = (ctypes.c_uint32 * 2)()
+system.mach_timebase_info(ctypes.byref(base))
+seconds = base[0] / base[1] / 1e9
+for line in sys.stdin:
+    found = {}
+    for pid in line.split():
+        usage = (ctypes.c_uint64 * 64)()
+        if system.proc_pid_rusage(int(pid), 4, ctypes.byref(usage)): continue
+        found[pid] = {'now': usage[9], 'peak': usage[30], 'cpuMs': (usage[2] + usage[3]) * seconds * 1000, 'written': usage[29], 'toDisk': usage[19],
+            'startedAt': (time.time() - (system.mach_absolute_time() - usage[10]) * seconds) * 1000}
+    print(json.dumps(found), flush=True)`
+
+let reader
+async function readUsage(pids) {
+    if (!reader) {
+        const child = spawn('python3', ['-c', usageReader], { stdio: ['pipe', 'pipe', 'inherit'] }), waiting = []
+        for (const part of [child, child.stdin, child.stdout]) part.unref()
+        createInterface({ input: child.stdout }).on('line', line => waiting.shift()(JSON.parse(line)))
+        reader = { child, waiting }
+    }
+    return new Promise(accept => { reader.waiting.push(accept); reader.child.stdin.write(`${pids.join(' ')}\n`) })
+}
+
 /** An agent app whose page is a WKWebView, driven through the library that `bridge.m` makes. */
 export class AppleApp extends App {
     constructor({ bridge, data, ...options }) {
         super({ ...options, data })
         this.bridge = bridge
+        /** Leaves the calls of commands out, so that a measured page does nothing for the driver. */
+        this.quiet = !!options.quiet
     }
 
     /** Starts the process with the variables of the bridge and returns its id. */
@@ -38,6 +68,7 @@ export class AppleApp extends App {
         const server = createServer()
         await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
         const connected = new Promise(accept => server.once('connection', accept))
+        this.launchedAt = Date.now()
         this.child = this.spawn({ RUST_BACKTRACE: '1', RISUNEST_APP_RUN_PORT: String(server.address().port), DYLD_INSERT_LIBRARIES: this.bridge })
         const { child } = this
         this.exited = this.ended(child).then(result => { this.exits.push(result); this.child = undefined; return result })
@@ -142,6 +173,17 @@ export class AppleApp extends App {
             .map(([name, pid]) => { const { now, peak } = memoryOf([pid])[pid]; return [name, { mb: Math.round(now / 1e6), peakMb: Math.round(peak / 1e6) }] }))
     }
 
+    /**
+     * What the processes of the app use now: `mb` of physical footprint and the most it ever was, `cpuMs` since each began, and `writtenMb`, which the
+     * app gave to files. `rest` are the processes of WebKit that draw and load for the page.
+     */
+    async usage() {
+        const { app, page, gpu, network } = await this.act('info')
+        const found = await readUsage([app, page, gpu, network].filter(pid => pid > 0))
+        const sum = pids => pids.reduce((sum, pid) => { const { now = 0, peak = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + now / 1e6, peakMb: sum.peakMb + peak / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, peakMb: 0, cpuMs: 0 })
+        return { app: { ...sum([app]), writtenMb: found[app].written / 1e6, toDiskMb: found[app].toDisk / 1e6 }, page: { ...sum([page]), pid: page }, rest: sum([gpu, network]) }
+    }
+
     /** The wrapper of the page's calls holds the answer back, which on Windows the debugging port does. */
     async endAt(command, answered) {
         const call = new Promise(accept => { this.reachedEnd = accept })
@@ -162,7 +204,15 @@ export class AppleApp extends App {
     async placed() {}
 }
 
+/** Tells the pages of WebKit that memory is low, after which they collect and drop what they keep for later. This is more than a collection. */
+async function lowMemory(command, ...before) {
+    execFileSync(command, [...before, ...before.length ? ['notifyutil'] : [], '-p', 'org.WebKit.lowMemory'])
+    await delay(8_000)
+}
+
 export class MacApp extends AppleApp {
+    collectGarbage = () => lowMemory('notifyutil')
+
     constructor(options) {
         super({ ...options, data: join(homedir(), 'Library/Application Support/RisuNestProfiles-agent', options.profile, 'data') })
     }
@@ -204,9 +254,13 @@ export class MacApp extends AppleApp {
 const callLimitMs = 300_000
 
 export class SimulatorApp extends AppleApp {
+    collectGarbage = () => lowMemory('xcrun', 'simctl', 'spawn', this.device)
+
     constructor(options) {
         super({ ...options, data: '' })
         this.device = options.device
+        /** The folder of the app, which is then installed anew without the data of the one before. Without it the app is there already. */
+        this.bundle = options.bundle
         // The simulator ends the app, so the time until then says nothing about the app.
         this.endedFromOutside = true
     }
@@ -227,8 +281,20 @@ export class SimulatorApp extends AppleApp {
         return { pid: Number(output.trim().split(':').at(-1)) }
     }
 
-    /** The simulator takes no finger from outside, so the page is told of one and the list moves. */
+    /** The simulator takes its time before it starts the process, which is no time of the app. */
+    async launch() {
+        if (this.bundle && !this.launches) {
+            spawnSync('xcrun', ['simctl', 'uninstall', this.device, this.binary], { timeout: callLimitMs })
+            this.simctl('install', this.device, this.bundle)
+        }
+        await super.launch()
+        const { pid } = this.child
+        this.launchedAt = (await readUsage([pid]))[pid].startedAt
+    }
+
+    /** The simulator takes no finger and no key from outside, so the page is told of one and the list moves, or gets the text as an edit. */
     send(method, params) {
+        if (method === 'Input.insertText') return this.evaluate(text => document.execCommand('insertText', false, text), params.text)
         if (method !== 'Input.dispatchMouseEvent') return super.send(method, params)
         return this.evaluate(top => {
             const list = document.querySelector('.default-chat-screen')
