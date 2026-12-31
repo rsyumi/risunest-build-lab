@@ -199,7 +199,7 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     let request = serde_json::from_value(json!({
         "requestId":request_id, "expectedRevision":harness.revision(), "mode":"submodel", "options":{},
         "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
-        "messages":[{"role":"user","content":"Suggest a reply."}], "host":host
+        "messages":[{"role":"user","content":"Suggest a reply."}], "host":host, "pageServes":true
     })).unwrap();
     let exchange = |holding, answer, wait| commands::auxiliary_host_exchange(
         request_id.clone(), consumer.clone(), true, holding, answer, Some(wait));
@@ -226,6 +226,35 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
     assert!(matches!(exchange(Some(id), Some(answer), 0).await.unwrap(), HostExchange::Closed));
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn an_auxiliary_request_that_the_page_does_not_serve_ends_without_it() {
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let server = serve("200 OK", &json!({"candidates":[{"content":{"role":"model","parts":[
+        {"text":"Low tide."},{"inlineData":{"mimeType":"image/png","data":image}}]}}]}).to_string(), false).await;
+    let harness = setup(&server.origin, json!({"subModel":"xcustom:::drawing","requestRetrys":0,"customModels":[{"id":"xcustom:::drawing",
+        "internalId":"drawing","format":5,"url":format!("{}/drawing", server.origin),"key":"synthetic-key","flags":[1]}]}), None);
+    // The base model is one of a plugin, which this request does not ask.
+    let mut host = page_host(false);
+    host["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":0,
+        "bodyIntercepters":0,"chatOutput":0,"provider":{"name":"base","registered":true,"model":{"id":"pluginmodel:::base","flags":[]}}});
+    let call = |model: &str| {
+        let request = serde_json::from_value(json!({
+            "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
+            "options":{"direct":true,"staticModel":model,"genTime":1}, "characterId":"character", "conversationId":"conversation",
+            "effectivePresetId":"preset-a", "messages":[{"role":"user","content":"Paint."}], "host":host.clone()
+        })).unwrap();
+        bounded(commands::auxiliary(harness.handle(), request))
+    };
+    let answer = json!(call("xcustom:::drawing").await.unwrap());
+    let [drawn] = answer["images"].as_array().map_or(&[][..], Vec::as_slice) else { panic!("no image: {answer}") };
+    assert_eq!(drawn["data"], image);
+    assert_eq!(answer["result"], format!("Low tide.\n\n{{{{inlayeddata::{}}}}}", drawn["key"].as_str().unwrap()));
+    // A model that only the page can ask is refused at once.
+    let refused = call("pluginmodel:::base").await.unwrap();
+    assert_eq!(json!(refused), json!({"type":"fail","thrown":true,"result":"Plugin sandbox terminated"}));
+    assert_eq!(server.requests(), 1);
 }
 
 #[tokio::test]

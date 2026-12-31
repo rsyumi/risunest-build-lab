@@ -100,14 +100,8 @@ impl Run<'_> {
         }
     }
 
-    // One message a text names.
     fn read(&mut self, at: usize, projection: Projection) -> Option<Value> {
-        if let Some(access) = self.access() { access.note(HistoryRead::Rows(at..at.saturating_add(1))); }
-        self.stored(at, projection)
-    }
-
-    fn stored(&mut self, at: usize, projection: Projection) -> Option<Value> {
-        let history = self.host.logical()?;
+        let history = self.host.logical.as_ref()?;
         if self.failure.is_some() || !(history.floor()..history.len()).contains(&at) { return None; }
         // A script may catch invalid matchers and thrown callbacks, but cannot recover a missing page.
         self.checked(history.row(at, projection, self.budget).map_err(|error| match error {
@@ -158,7 +152,7 @@ impl Run<'_> {
 
     // The absolute index of the first row the history holds.
     fn start(&self, data: &Data) -> usize {
-        if let Some(history) = self.host.logical() { return history.floor(); }
+        if let Some(history) = &self.host.logical { return history.floor(); }
         if self.access().is_some_and(|access| access.absolute) { 0 } else { window_start(data.character.as_ref()) }
     }
     fn row<T>(&mut self, at: usize, read: impl FnOnce(&Row) -> Option<T>) -> Option<T> {
@@ -170,7 +164,7 @@ impl Run<'_> {
         read(self.ok(row)??)
     }
     fn row_text(&mut self, key: ListContext, at: usize) -> Option<&JsStr> {
-        if self.host.logical().is_some() { return self.logical_text(key, at); }
+        if self.host.logical.is_some() { return self.logical_text(key, at); }
         if !self.rows.contains_key(&(key, at)) {
             let text = self.row(at, |row| match key {
                 ListContext::MessageTexts => match &row.data {
@@ -453,11 +447,7 @@ impl rcbs::Context for Run<'_> {
         match key {
             ListContext::Messages | ListContext::MessageTexts | ListContext::MessageRoles => {
                 let data = self.data()?;
-                if let Some(history) = self.host.logical() {
-                    let length = history.len();
-                    self.counted = self.access().is_some();
-                    return Some(length);
-                }
+                if let Some(history) = &self.host.logical { return Some(history.len()); }
                 match self.access() {
                     Some(access) => {
                         self.counted = true;
@@ -523,20 +513,14 @@ impl rcbs::Context for Run<'_> {
         if self.host.index >= 0 { self.counted = false; } else { self.note_count(); }
         let start = self.start(&data);
         let role = role.to_utf16();
-        let access = self.access();
-        if let Some(length) = self.host.logical().map(|history| history.len()) {
-            let mut found = None;
-            for at in (start..end.min(length)).rev() {
-                let value = self.stored(at, Projection::Field("role"))?;
-                if matches!(value, Value::Text(text) if text.units().eq(role.iter().copied())) {
-                    found = Some(at);
-                    break;
-                }
+        if let Some(history) = &self.host.logical {
+            for at in (start..end.min(history.len())).rev() {
+                let value = self.read(at, Projection::Field("role"))?;
+                if matches!(value, Value::Text(text) if text.units().eq(role.iter().copied())) { return Some(at); }
             }
-            // A message before the one it finds does not change the answer.
-            if let Some(access) = access.filter(|_| end > 0) { access.note(HistoryRead::Rows(found.unwrap_or(0)..end)); }
-            return found;
+            return None;
         }
+        let access = self.access();
         let rows = match &access {
             Some(access) => {
                 if end == 0 { return None; }
@@ -558,7 +542,7 @@ impl rcbs::Context for Run<'_> {
     }
 
     fn get_msg_time(&mut self, at: usize) -> Option<Option<f64>> {
-        if self.host.logical().is_some() {
+        if self.host.logical.is_some() {
             let time = self.read(at, Projection::Field("time"))?;
             return self.checked(time.stored_number(self.budget));
         }
@@ -569,7 +553,7 @@ impl rcbs::Context for Run<'_> {
     fn clamps_search(&mut self) -> bool { self.host.call.access.is_some() }
 
     fn push_msg_time(&mut self, at: usize, out: &mut JsString) -> Option<()> {
-        if self.host.logical().is_some() {
+        if self.host.logical.is_some() {
             let time = self.read(at, Projection::Field("time"))?;
             if matches!(time, Value::Null | Value::Undefined) {
                 out.push_str("0");
@@ -599,7 +583,7 @@ impl rcbs::Context for Run<'_> {
             // Only the functions that read every message ask for the first one.
             self.counted = false;
             access.note(HistoryRead::All);
-            if access.source.is_none() && access.complete.is_none() { self.fail("history-unprepared"); }
+            if access.complete.is_none() { self.fail("history-unprepared"); }
         }
         self.start(&data)
     }

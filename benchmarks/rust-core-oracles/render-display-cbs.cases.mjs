@@ -126,18 +126,6 @@ c('index-alternate-greeting', 2, '{{firstmsgindex}}', { conversation: { fmIndex:
 c('previous-rows', 3, '{{previouscharchat}}|{{previoususerchat}}|{{lastcharmessage}}|{{lastusermessage}}')
 c('previous-rows-first', 0, '[{{previouscharchat}}]|[{{previoususerchat}}]')
 c('previous-chat-log', 3, '{{previouschatlog::1}}|{{previouschatlog::0}}|{{previouschatlog::9}}')
-c('previous-chat-log-edges', 4, '{{previouschatlog::3}}|{{previouschatlog::-1}}|{{previouschatlog::5}}|{{previouschatlog::1.5}}|{{previouschatlog::}}|{{previouschatlog::x}}')
-c('previous-rows-unmatched-user', 3, '[{{previoususerchat}}]|{{previouscharchat}}', {
-    messages: base.messages.map((row) => ({ ...row, role: 'char' })),
-})
-c('previous-rows-unmatched-char', 4, '[{{previouscharchat}}]|{{previoususerchat}}|{{messageidleduration}}', {
-    messages: base.messages.map((row) => ({ ...row, role: 'user' })),
-})
-// The rows it names are pages apart.
-c('previous-rows-far', 69, '{{previouscharchat}}|{{previouschatlog::40}}|{{previouschatlog::0}}|{{messageidleduration}}|{{lastmessageid}}', {
-    messages: Array.from({ length: 70 }, (_, row) => message(row === 2 ? 'char' : row === 1 || row === 69 ? 'user' : 'system',
-        `Row ${row}.`, `far${row}`, 100 - row)),
-})
 c('idle-durations', 4, '{{idleduration}}|{{messageidleduration}}')
 c('idle-without-times', 4, '{{idleduration}}|{{messageidleduration}}', {
     messages: base.messages.map(({ time: _time, ...row }) => row),

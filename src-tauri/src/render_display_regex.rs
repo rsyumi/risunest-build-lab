@@ -390,7 +390,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
         let history = records.history.clone();
         let dynamic_assets = history.is_some() && without_other_engine(&mut config);
         let mut cbs = DisplayCbs::new(records, host, rng, budget)?;
-        if let Some(history) = &history { cbs.set_history(history.clone()); }
+        if let Some(history) = &history { cbs.set_history(history.clone(), None); }
         let text = DisplayText { cbs, messages, prepared, lazy: history.is_some(), index: None, role: None, first_message: false };
         let mut runner = Runner::new(config, text, ResultLimits::NORMAL);
         runner.set_output_limits(display_limits());
@@ -422,7 +422,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
             processor.index = index;
             processor.role = role;
             processor.first_message = index.is_none();
-            processor.cbs.set_history(history);
+            processor.cbs.set_history(history, index);
             return self.pass(index.map_or(-1, |index| index as i64), text, budget);
         }
         // Keep the reply through its style pass, and drop it before rendering another row.
@@ -639,7 +639,7 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         let mut cbs = DisplayCbs::live(&input, lists.as_ref(), host, rng, previous_id.as_ref(), budget)?;
         let reads = Arc::default();
         DisplayReads::observe(&reads, &mut cbs);
-        if let Some(history) = history { cbs.set_history(history); }
+        if let Some(history) = history { cbs.set_history(history, None); }
         let text = LiveText { input, modules, previous_id, cbs, latest: None, skipped: Vec::new(), untold: Untold::default(), reads };
         // A trigger starting with triggerlua or triggercode can have display effects even under another event.
         let mut runner = Runner::new(config, text, ResultLimits::NORMAL).with_display_trigger(LiveText::trigger);
@@ -672,7 +672,7 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         };
         let chat_index = index.map_or(-1, |index| index as i64);
         if let Some(history) = history {
-            live.cbs.set_history(history);
+            live.cbs.set_history(history, index);
             live.latest = Some(text.copy(budget)?);
         }
         if !self.runner.set_message_count(Some(count)) { return Err(StageError::Invalid("script-runner-busy".into())); }
@@ -931,7 +931,7 @@ pub(crate) fn prepare_display(mut records: DisplayRecords, host: &DisplayHost, r
     DisplayReads::observe(&reads, &mut cbs);
     let (index, role, history) = if let Some(mut rows) = records.history.take() {
         let (index, role) = place(&mut rows, row, budget)?;
-        cbs.set_history(rows);
+        cbs.set_history(rows, index);
         (index, role, None)
     } else {
         let DisplayScriptRow::Transient(message) = row else { return Err(StageError::Unsupported("display-history".into())) };
@@ -978,7 +978,7 @@ impl DetachedTrigger {
         let mut trigger = crate::native_generation::trigger_input(input, &modules, budget)?;
         if let Some(history) = history {
             load_trigger(&mut trigger, input, &modules, &history, reads, budget)?;
-            cbs.set_history(history);
+            cbs.set_history(history, None);
         }
         // Both the trigger and its CBS already have a detached full history including the reply.
         trigger.transient_display = true;

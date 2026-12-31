@@ -31,7 +31,7 @@ pub(crate) use lua_history::{RowReads, ROW_READS};
 
 mod partial_rows;
 pub(super) use partial_rows::complete_rows;
-pub(crate) use partial_rows::{is_partial, move_partial_row, projected_fields, remove_field};
+pub(crate) use partial_rows::{is_partial, move_partial_row, remove_field};
 #[cfg(test)]
 pub(crate) use partial_rows::test_rows;
 mod request_patch;

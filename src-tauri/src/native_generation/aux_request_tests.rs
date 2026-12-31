@@ -345,7 +345,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         if let (true, Some(plugins)) = (request.options.direct, &mut request.host.plugins) {
             plugins.request_provider = plugins.aux_providers.pop();
         }
-        let registration = super::Registration::start(id, request.needs_host() || case["images"].is_array()).unwrap();
+        let serves = request.host.plugins.is_some() || request.options.risu_access || case["images"].is_array();
+        let registration = super::Registration::start(id, serves).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
@@ -601,7 +602,6 @@ async fn a_request_that_ran_a_tool_is_not_sent_again() {
         }).await;
         let request = page_request("tool-once", intent.target.expected_revision, "otherAx", &json!([{"role":"user","content":"Hi"}]),
             &json!({"noMultiGen":true,"risuAccess":true}));
-        assert!(request.needs_host());
         let port = HostPort::default().with_mcp();
         let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("tool request");
         for target in &mut prepared.plan.targets {
@@ -714,7 +714,6 @@ async fn module_tools_go_with_a_page_request_that_asks_for_them() {
         let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({"risunestMcpScript":false})))));
         let options = if offered { json!({"mcpTools":true}) } else { json!({}) };
         let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &options);
-        assert_eq!(request.needs_host(), offered);
         let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
         let server = tool_server(offered).await;
         point(prepared.plan.provider_mut().unwrap(), &server.origin);
@@ -785,7 +784,7 @@ async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_im
     let mut request = page_request("invalid-prompt", intent.target.expected_revision, "submodel", &case["messages"], &case["options"]);
     request.options.has_current_char = true;
     request.host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..Default::default() });
-    let registration = super::Registration::start("invalid-prompt", request.needs_host()).unwrap();
+    let registration = super::Registration::start("invalid-prompt", true).unwrap();
     let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("image-prompt admission");
     let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
         vec![serde_json::to_vec(&case["replies"][0]["body"]).unwrap()], End::Finish)]).await;
@@ -836,7 +835,7 @@ async fn system_only_format_throw_stops_aux_before_dispatch_or_fallback() {
             }
             _ => None,
         };
-        let registration = super::Registration::start("system-only", request.needs_host()).unwrap();
+        let registration = super::Registration::start("system-only", request.host.plugins.is_some()).unwrap();
         let mut prepared = request.capture(&mut store, AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{model}: {}", json!(refusal)));
         if model == "mistral-small-latest" { point(prepared.plan.provider_mut().unwrap(), &server.origin); }
@@ -866,7 +865,7 @@ async fn a_plugin_failure_that_refuses_a_retry_is_returned_from_the_first_call()
         capture.replacer_before_request = 0;
         capture.replacer_after_request = 0;
         request.host.plugins = Some(capture);
-        let registration = super::Registration::start("refused", request.needs_host()).unwrap();
+        let registration = super::Registration::start("refused", true).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap().ok().unwrap();
         let port = registration.plugin_port.as_ref().unwrap();
         let answers = async {
@@ -903,7 +902,7 @@ async fn web_requests_block_plugin_models_without_offering_the_call() {
     capture.replacer_before_request = 0;
     capture.replacer_after_request = 0;
     request.host.plugins = Some(capture);
-    let registration = super::Registration::start("blocked", request.needs_host()).unwrap();
+    let registration = super::Registration::start("blocked", true).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("blocked model must return a caller-visible failure");
     let port = registration.plugin_port.as_ref().unwrap();
     let result = tokio::select! {
@@ -1215,7 +1214,7 @@ async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
     assert_eq!(unknown.capture(&mut store, AGENT).unwrap().err().map(|failure| json!(failure)), Some(json!({"type":"fail","thrown":true,
         "result":r"Invalid regular expression: /\p{Script=NotAScript}/gu: Invalid property name"})));
     let request = page_request(id, intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul"]}));
-    let registration = super::Registration::start(id, request.needs_host()).unwrap();
+    let registration = super::Registration::start(id, false).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap()
         .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
     let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
@@ -1417,7 +1416,7 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
         let mut request = page_request("cloud-summary", intent.target.expected_revision, "memory",
             &json!([{"role":"system","content":"Brief"},{"role":"user","content":"Summarize the tide."}]), &json!({}));
         request.host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
-        let registration = super::Registration::start("cloud-summary", request.needs_host()).unwrap();
+        let registration = super::Registration::start("cloud-summary", true).unwrap();
         let mut prepared = request.capture(&mut store, AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
         let super::Attempt::Ollama(target) = &mut prepared.plan.targets[0].attempt else { panic!("expected Cloud") };
