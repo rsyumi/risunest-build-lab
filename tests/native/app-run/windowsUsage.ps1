@@ -13,7 +13,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $word, $ids = $line.Trim() -split ' '
     if ($word -eq 'family') {
         $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CommandLine
-        $family = [Collections.Generic.List[int]]@([int]$ids)
+        $family = New-Object 'Collections.Generic.List[int]'
+        $family.Add([int]@($ids)[0])
         for ($at = 0; $at -lt $family.Count; $at++) { foreach ($entry in $all) { if ($entry.ParentProcessId -eq $family[$at] -and -not $family.Contains([int]$entry.ProcessId)) { $family.Add([int]$entry.ProcessId) } } }
         $page = @($all | Where-Object { $family.Contains([int]$_.ProcessId) -and $_.CommandLine -like '*--type=renderer*' } | ForEach-Object { [int]$_.ProcessId })
         $answer = @{ app = $family[0]; page = $page; rest = @($family | Select-Object -Skip 1 | Where-Object { $page -notcontains $_ }) }

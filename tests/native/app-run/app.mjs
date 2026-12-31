@@ -99,9 +99,13 @@ class WindowsMeter {
     constructor() {
         const child = this.child = spawn('powershell', ['-NoProfile', '-File', fileURLToPath(new URL('./windowsUsage.ps1', import.meta.url))], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
         this.answers = []
-        createInterface({ input: child.stdout }).on('line', line => this.answers.shift()?.(JSON.parse(line)))
+        createInterface({ input: child.stdout }).on('line', line => this.answers.shift()?.accept(JSON.parse(line)))
+        child.once('exit', code => { for (const { reject } of this.answers.splice(0)) reject(new Error(`the reader of the counters ended with ${code}`)) })
     }
-    ask(line) { return new Promise(accept => { this.answers.push(accept); this.child.stdin.write(`${line}\n`) }) }
+    ask(line) {
+        if (this.child.exitCode !== null) throw new Error(`the reader of the counters ended with ${this.child.exitCode}`)
+        return new Promise((accept, reject) => { this.answers.push({ accept, reject }); this.child.stdin.write(`${line}\n`) })
+    }
 }
 
 export async function freePort() {
@@ -412,6 +416,9 @@ export class App {
         const sum = pids => pids.reduce((sum, pid) => { const { privateBytes = 0, cpuMs = 0 } = found[pid] ?? {}; return { mb: sum.mb + privateBytes / 1e6, cpuMs: sum.cpuMs + cpuMs } }, { mb: 0, cpuMs: 0 })
         return { app: { ...sum([app]), writtenMb: (found[app]?.written ?? 0) / 1e6 }, page: sum(page), rest: sum(rest) }
     }
+
+    /** Ends what this run started for the app. */
+    done() { this.meter?.child.kill() }
 
     async collectGarbage() { for (const step of ['enable', 'collectGarbage', 'disable']) await this.send(`HeapProfiler.${step}`) }
 

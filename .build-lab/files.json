@@ -35805,8 +35805,8 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 22538,
-      "sha256": "63ac41376a5658c81964d3314b6dff72a127bb5cc5dea78ee82a2e77516aa364"
+      "bytes": 22948,
+      "sha256": "d6114c45de545617d5b4d3df561680a58a1ffb9457b4d15302a6026fd80e70d3"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
@@ -35949,8 +35949,8 @@
     {
       "path": "tests/native/app-run/windowsUsage.ps1",
       "mode": "100644",
-      "bytes": 1995,
-      "sha256": "f7ac70d56f60ec09bd9151b6deff7ebb38622190a2ba2735aab3d14d8ecd3e43"
+      "bytes": 2031,
+      "sha256": "932b7aa25112898d39290c37f552b2da1f4710e493e5aa648f55b68fcb2737df"
     },
     {
       "path": "tests/native/appLockFrames.ps1",
