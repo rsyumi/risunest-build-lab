@@ -3,11 +3,10 @@ import { mount, tick, unmount } from 'svelte'
 import { writable } from 'svelte/store'
 import { language } from 'src/lang'
 import type { Database, botPreset } from 'src/ts/storage/database.svelte'
-import { DBState, popUpEditorStore, ScriptDisplayRefreshPointer } from 'src/ts/stores.svelte'
+import { DBState, ScriptDisplayRefreshPointer } from 'src/ts/stores.svelte'
 import { observeEffectivePresetDerive, presetMirrorMap, setEffectivePresetBinding } from 'src/ts/storage/effectiveIdentityState'
 import { flushPresetEditorEdits, syncPresetEditorTarget } from 'src/ts/storage/presetEditor.svelte'
 import { encodeWithTokenizer } from 'src/ts/tokenizer'
-import PopupEditor from './PopupEditor.svelte'
 import TextEditorPreview from './TextEditorPreview.svelte'
 
 type Answer = { text: string, database: string, answer(text: string): Promise<void>, fail(): Promise<void> }
@@ -30,9 +29,8 @@ vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSuppor
 // The settings window shows.
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} as Database })
-    const popUpEditorStore = $state({ open: true, value: '', mode: 'default' as const, language: 'markdown' })
     return {
-        DBState, popUpEditorStore, selIdState: { selId: 0 }, selectedCharID: writable(0), settingsOpen: writable(true),
+        DBState, selIdState: { selId: 0 }, selectedCharID: writable(0), settingsOpen: writable(true),
         ScriptDisplayRefreshPointer: writable(0), CurrentTriggerIdStore: writable(null), MobileGUI: writable(false), MobileGUIStack: writable(0), MobileSideBar: writable(0),
     } satisfies Partial<typeof import('src/ts/stores.svelte')>
 })
@@ -46,7 +44,6 @@ vi.mock('src/ts/storage/database.svelte', async () => {
 vi.mock('src/ts/globalApi.svelte', () => ({ aiWatermarkingLawApplies: () => false, getFileSrc: async () => '', globalFetch: vi.fn() }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { providerOptions: new Map() } }))
 const toggles = vi.hoisted(() => ({ props: undefined as { presetDatabase?: Database, editorPreview?: boolean } | undefined }))
-vi.mock('./MonacoEditor.svelte', () => ({ default: () => {} }))
 // The toggle list is covered by Toggles.svelte.test.ts; here it exposes the preset it receives.
 vi.mock('../SideBars/Toggles.svelte', () => ({ default: (_anchor: unknown, props: typeof toggles.props) => { toggles.props = props } }))
 
@@ -163,38 +160,6 @@ it('keeps the last text until the app core answers for the newest one, and offer
         await asked(6)
         await last().answer('again')
         expect(shown()).toBe('again')
-    } finally {
-        app.runtime = 'web'
-    }
-})
-
-it.each([
-    ['the text preview', () => mount(TextEditorPreview, { target: document.body, props: { value: '{{toggle}}' } })],
-    ['the popup editor', () => {
-        const editor = mount(PopupEditor, { target: document.body })
-        ;[...document.querySelectorAll('button')].find(button => button.textContent?.trim() === language.preview)!.click()
-        return editor
-    }],
-])('evaluates %s again when a toggle gets a definition or a value of the chat', async (_name, open) => {
-    app.runtime = 'tauri'
-    app.answers.length = 0
-    popUpEditorStore.value = '{{toggle}}'
-    DBState.db = {
-        botPresetsId: 0, botPresets: [{ id: 'preset', name: 'Preset' }], modules: [], customTokenizer: 'tik',
-        characters: [{ chaId: 'synthetic', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [], scriptstate: {} }] }],
-        globalChatVariables: {},
-    } as unknown as Database
-    const evaluated = async (count: number) => {
-        await vi.waitFor(() => expect(app.answers).toHaveLength(count))
-        await app.answers.at(-1)!.answer(`${count}`)
-    }
-    try {
-        instance = open()
-        await evaluated(1)
-        DBState.db.customPromptTemplateToggle = 'flag=Flag'
-        await evaluated(2)
-        DBState.db.characters[0].chats[0].GLGlobalVariables = { toggle_flag: '1' }
-        await evaluated(3)
     } finally {
         app.runtime = 'web'
     }

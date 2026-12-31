@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/interaction.oracle.test.ts",
-  "fixtureSha256": "e9c302dbc68b9788616a08bf288be34b5d32a5934736d4a4c2ce63d2f0a729ad",
+  "fixtureSha256": "4dac2eabc9ef26a5511c927e61fb017825567ab7a1b2d45448a35c31540778a3",
   "tsSourceSha256": {
     "src/ts/selectedConversationOperations.ts": "b40e3a84b168f8db8aa7ea5e29a89e2cb3736dfb9be2df95bef0b63e23577b95",
     "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
@@ -9,19 +9,16 @@
     "src/ts/process/conversationUserTrigger.ts": "e5f1dac860768646989eedf15ec56a1374f573243fcd14078529ebba606d92d2",
     "src/ts/process/scriptConversationAccess.ts": "6d00d004af84c76c5660a1db4582426dfb3242f53e1af6e7bed58e415c222507",
     "src/ts/storage/messageFollowEdits.ts": "81ba19279e5fe941363cf106e78482ad0c9e6b6ca196b1207b6ecc3b75d9f404",
-    "src/ts/storage/activeConversationSession.ts": "9ad40ecbee0f471f9db7a3efeeb7cdfd1ed5c566deaedfc397db489a02f3db93",
-    "src/ts/alertQueue.ts": "6b65c2532c89722efefcb95a607f69521b9cb5b82203feb603ec6bb65fdde661",
-    "src/ts/alert.ts": "dd8fd6e8d6dd8c4b97bbbac180d83ce228e335879d90030c22232dd452f7f8fd",
+    "src/ts/storage/activeConversationSession.ts": "0ebae0038328936a26c53f7793a10d9809040c2577814e12b2baecbae1326e1c",
+    "src/ts/alertQueue.ts": "c96eaf37d968e9c2aef010742057ab515f8ce5c8d54dd3497fb3481e963f6db0",
+    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
-    "src/ts/process/scripts.ts": "192bd76698c7e69a0727bafb458daac308164472919f0266a12df85998add8e9",
-    "src/ts/parser/parser.svelte.ts": "29e827f1c8da4299f058975cc28e07bbaea271e187b6593556b04cbb879cd4af",
+    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
+    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/process/luaCodeWrapper.ts": "baeefbfc6ada088cfe8309c6c8dfcd642ce923f62cd2e47b2f5489d74c73f3bc",
+    "src/ts/process/luaCodeWrapper.ts": "8f7c4ca98bf5c790f316987413d2e0aa06da093f0691801327714e910acf30a8",
     "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
-    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
-    "src/ts/parser/cbsSyntax.ts": "b9b89da1acbf8d8151bc9eaa1a30bc3cd620ca9e312c1cb35ef8ff5504536b5b",
-    "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
-    "src/ts/toggleDefinitions.ts": "f6e9485e20e2c85599fa6bb6aa65f18c561a6122e280eb37f798dca3d9ba0e64"
+    "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -18872,208 +18869,6 @@
           "$shared": "theirs",
           "$other": "1",
           "$seen": "1"
-        },
-        "note": "",
-        "notePreset": null,
-        "localLore": [],
-        "records": {
-          "name": "Synthetic character",
-          "desc": "Stored description.",
-          "firstMessage": "Synthetic greeting.",
-          "backgroundHTML": "",
-          "replaceGlobalNote": "",
-          "globalLore": [],
-          "personaPrompt": "Synthetic persona."
-        }
-      }
-    },
-    {
-      "id": "trigger-toggles-unset",
-      "result": {
-        "database": {
-          "preset": {
-            "id": "preset-a",
-            "name": "Synthetic preset",
-            "aiModel": "ollama-hosted",
-            "mainPrompt": "",
-            "jailbreak": "",
-            "globalNote": "",
-            "maxContext": 4000,
-            "maxResponse": 64,
-            "regex": [],
-            "customPromptTemplateToggle": "flag=Flag\nname=Name=text",
-            "localNetworkMode": false,
-            "localNetworkTimeoutSec": 600
-          },
-          "character": {
-            "type": "character",
-            "chaId": "character",
-            "name": "Synthetic character",
-            "chatPage": 0,
-            "desc": "Stored description.",
-            "firstMessage": "Synthetic greeting.",
-            "alternateGreetings": [],
-            "bias": [],
-            "globalLore": [],
-            "customscript": [],
-            "triggerscript": [
-              {
-                "comment": "press",
-                "type": "manual",
-                "conditions": [],
-                "effect": [
-                  {
-                    "type": "setvar",
-                    "operator": "=",
-                    "var": "seen",
-                    "value": "{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}{{getglobalvar::toggle_own}}"
-                  },
-                  {
-                    "type": "triggerlua",
-                    "code": "function press(id) setChatVar(id, 'read', getGlobalVar(id, 'toggle_flag') .. getGlobalVar(id, 'toggle_name') .. cbs('{{getglobalvar::toggle_own}}')) end"
-                  }
-                ]
-              }
-            ],
-            "emotionImages": [],
-            "lowLevelAccess": false,
-            "replaceGlobalNote": "",
-            "backgroundHTML": "",
-            "customModuleToggle": "own=Own=select=A,B",
-            "sdData": [
-              [
-                "always",
-                "solo, 1girl"
-              ],
-              [
-                "negative",
-                ""
-              ],
-              [
-                "|character's appearance",
-                ""
-              ],
-              [
-                "current situation",
-                ""
-              ],
-              [
-                "$character's pose",
-                ""
-              ],
-              [
-                "$character's emotion",
-                ""
-              ],
-              [
-                "current location",
-                ""
-              ]
-            ],
-            "utilityBot": false,
-            "exampleMessage": "",
-            "creatorNotes": "",
-            "systemPrompt": "",
-            "tags": [],
-            "creator": "",
-            "characterVersion": "",
-            "personality": "",
-            "scenario": "",
-            "firstMsgIndex": -1,
-            "additionalData": {
-              "tag": [],
-              "creator": "",
-              "character_version": ""
-            },
-            "voicevoxConfig": {
-              "SPEED_SCALE": 1,
-              "PITCH_SCALE": 0,
-              "INTONATION_SCALE": 1,
-              "VOLUME_SCALE": 1
-            },
-            "additionalText": "",
-            "depth_prompt": {
-              "depth": 0,
-              "prompt": ""
-            },
-            "hfTTS": {
-              "model": "",
-              "language": "en"
-            },
-            "backgroundCSS": "",
-            "creation_date": 1767225600000,
-            "viewScreen": "none",
-            "newGenData": {
-              "prompt": "",
-              "negative": "",
-              "instructions": "",
-              "emotionInstructions": ""
-            },
-            "ttsMode": "",
-            "lastInteraction": 1767225600000
-          },
-          "conversation": {
-            "id": "conversation",
-            "name": "Synthetic conversation",
-            "note": "",
-            "fmIndex": -1,
-            "localLore": [],
-            "scriptstate": {
-              "$kept": "stored"
-            },
-            "isStreaming": false,
-            "message": [
-              {
-                "role": "user",
-                "data": "First question.",
-                "chatId": "message-a"
-              },
-              {
-                "role": "char",
-                "data": "First answer.",
-                "chatId": "message-b"
-              },
-              {
-                "role": "user",
-                "data": "Second question.",
-                "chatId": "message-c"
-              }
-            ]
-          },
-          "rootChanges": {
-            "set": {
-              "customPromptTemplateToggle": "flag=Flag\nname=Name=text"
-            },
-            "removed": []
-          }
-        },
-        "outcome": "ran",
-        "events": [],
-        "redraw": {
-          "all": false,
-          "rows": []
-        },
-        "rows": [
-          {
-            "role": "user",
-            "data": "First question.",
-            "chatId": "message-a"
-          },
-          {
-            "role": "char",
-            "data": "First answer.",
-            "chatId": "message-b"
-          },
-          {
-            "role": "user",
-            "data": "Second question.",
-            "chatId": "message-c"
-          }
-        ],
-        "scriptstate": {
-          "$kept": "stored",
-          "$seen": "0null0",
-          "$read": "0null0"
         },
         "note": "",
         "notePreset": null,

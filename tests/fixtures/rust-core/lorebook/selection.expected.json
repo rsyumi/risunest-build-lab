@@ -6,10 +6,10 @@
     "src/ts/process/lorebook.svelte.ts": "e59debdc5afb09c76c9244a8dc406c72eadea05111c3caad4eabab9375136fda",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
-    "src/ts/process/modules.ts": "0b4b1be44d656788000355f12b6d5369c170f7b54beb48df764d4ab38dad7144",
-    "src/ts/process/moduleSelection.ts": "61ce4fa5bd7cac6b3726a1cee0adfa90041a3289178664d7f31f9cc33971d1a2",
+    "src/ts/process/modules.ts": "cce2091ddc9ef7acefd335da8f08148d68095abcba65cbd6ce99eaf415e89306",
+    "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded",
-    "src/ts/parser/chatVar.svelte.ts": "6353c7bf7be04595d04dbc7626d2ce13d1204f7def1745eecae305ca6fa5f0e2",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
     "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286"
   },

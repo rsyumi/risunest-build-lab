@@ -564,9 +564,7 @@ fn the_macro_and_a_listener_get_the_entries_of_long_lorebooks() {
                 if entry["comment"] == "same" { entry["activationPercent"] = Value::Null; }
                 entry
             };
-            // The rule's result is read again, so the macro's entries show their own CBS resolved.
-            let entries: Vec<_> = global.iter().chain(&local).cloned().chain(module.iter().map(loaded))
-                .map(|entry| entry.to_string().replace("{{user}}", "Rin")).collect();
+            let entries: Vec<_> = global.iter().chain(&local).cloned().chain(module.iter().map(loaded)).map(|entry| entry.to_string()).collect();
             let case = json!({"index":1, "text":"Hi.", "character":{"globalLore":global, "customscript":[rule("^Hi", "{{lorebook}}")]},
                 "conversation":{"localLore":local}, "lua":[]});
             let shown = Page::new(RenderDisplaySessions::default(), &file, &case).show(1, &case["text"]).value;

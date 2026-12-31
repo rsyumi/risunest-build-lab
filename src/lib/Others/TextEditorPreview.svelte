@@ -7,7 +7,6 @@
     import { latestEvaluation } from 'src/ts/text/latestEvaluation'
     import { evaluateText, selectedTextTarget } from 'src/ts/text/textService'
     import { risuChatParser } from 'src/ts/text/webParser'
-    import { trackToggleValues } from 'src/ts/toggleDefinitions'
     import { tokenize } from 'src/ts/tokenizer'
     import { getPersonaPrompt } from 'src/ts/util'
     import { windowedEditorHistory } from '../SideBars/characterEditor'
@@ -29,6 +28,13 @@
     const history = createEditorHistory(() => isTauri || presetEditor ? null
         : windowedEditorHistory(database, $selectedCharID, value, getPersonaPrompt, 'editor-preview'))
 
+    // Toggles change global chat variables, so the preview follows them.
+    function followToggles() {
+        try {
+            $state.snapshot(DBState.db.globalChatVariables)
+        } catch {}
+    }
+
     let evaluated = $state('')
     let failed = $state(false)
     let retries = $state(0)
@@ -36,7 +42,7 @@
     onDestroy(evaluate.cancel)
     $effect(() => {
         if (!isTauri) return
-        trackToggleValues(database)
+        followToggles()
         $ScriptDisplayRefreshPointer
         $selectedCharID
         retries
@@ -52,7 +58,7 @@
     const parsed = $derived.by(() => {
         if (isTauri) return failed ? null : evaluated
         if (history.pending) return null
-        trackToggleValues(database)
+        followToggles()
         return risuChatParser(value, { db: database, historyAccess: history.access })
     })
 

@@ -6405,7 +6405,7 @@ async fn prompt_info_inside_chat_stores_the_prompt_info_the_send_started_with() 
         let mut harness = setup(&server.origin, json!({
             "promptInfoInsideChat": enabled,
             "explicitGlobalChatVariables": {"toggle_flag": "1", "toggle_mode": "1"},
-            "modules": [{"id": "toggles", "name": "Synthetic toggles", "customModuleToggle": "flag=Flag\nmode=Mode=select=Low,High\nunset=Unset=select=First,Second"}],
+            "modules": [{"id": "toggles", "name": "Synthetic toggles", "customModuleToggle": "flag=Flag\nmode=Mode=select=Low,High"}],
             "enabledModules": ["toggles"],
         }), None);
         let ready = harness.ready().await;
@@ -6420,8 +6420,7 @@ async fn prompt_info_inside_chat_stores_the_prompt_info_the_send_started_with() 
         assert_eq!(phase(&execution), Phase::Completed);
         let row = harness.messages().last().unwrap().clone();
         assert_eq!(row["data"], "Reply with prompt info.");
-        let started = json!({"promptName": "Synthetic preset", "promptToggles": [{"key": "Flag", "value": "ON"}, {"key": "Mode", "value": "High"},
-            {"key": "Unset", "value": "First"}]});
+        let started = json!({"promptName": "Synthetic preset", "promptToggles": [{"key": "Flag", "value": "ON"}, {"key": "Mode", "value": "High"}]});
         assert_eq!(row["promptInfo"], if enabled { started } else { json!({}) }, "enabled at start: {enabled}");
         assert_eq!(server.requests().len(), 1);
     }

@@ -73,7 +73,7 @@ fn replays_the_prompt_info_oracle() {
     let digest: String = Sha256::digest(CASES).iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(expected["fixtureSha256"], digest, "regenerate the expected file");
     let (cases, recorded) = (cases["cases"].as_array().unwrap(), expected["cases"].as_array().unwrap());
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), 15);
     assert_eq!(recorded.len(), cases.len());
     let mut failures = Vec::new();
     let mut switched = 0;

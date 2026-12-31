@@ -181,7 +181,7 @@ const tsSources = [
     'src/ts/process/currentChatParserPass.ts', 'src/ts/process/inlayScreen.ts', 'src/ts/process/triggers.ts',
     'src/ts/process/generationConversationOperation.ts', 'src/ts/responseVariants.ts', 'src/ts/util.ts',
     'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/process/request/request.ts',
-    'src/ts/process/request/openAI/requests.ts', 'src/ts/parser/cbsSyntax.ts',
+    'src/ts/process/request/openAI/requests.ts',
 ]
 
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T

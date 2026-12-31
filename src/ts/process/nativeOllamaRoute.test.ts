@@ -1888,17 +1888,23 @@ describe('ordinary native Send', () => {
         let releaseProof!: () => void
         const heldProof = new Promise<void>(resolve => { releaseProof = resolve })
         let terminalProof = false
+        const takingOver = deferred<void>()
+        h.options.onProof = () => takingOver.promise
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await h.pending()
+            // The text arrives while the page still takes over what the send stored before its request.
+            const first = await read(0)
+            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
+            await new Promise(resolve => setTimeout(resolve, 20))
             expect(preview()).toMatchObject({ sequence: '0', messageId: 'native-answer', mode: 'balanced', deferDisplay: true })
             h.database.streamingDeferDisplayProcessing = false
             expect(h.current.selected().chats[0].isStreaming).not.toBe(true)
             expect(await h.storedReply()).toBeUndefined()
             expect(getNativeLiveReply('other-character', conversationId)).toBeUndefined()
-            const first = await read(0)
             const firstAppliedAt = Date.now()
-            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
+            h.options.onProof = undefined
+            takingOver.resolve()
+            await h.pending()
             await vi.waitFor(() => expect(preview()?.text).toBe('A😀'))
             // Model a bounded display projection that takes longer than the pacing interval.
             const waitingForDisplay = performance.now()
@@ -1972,6 +1978,7 @@ describe('ordinary native Send', () => {
             expect(preview()).toBeUndefined()
             expect(h.cancelReasons).toEqual([])
         } finally {
+            takingOver.resolve()
             releaseImages.resolve()
             shellHidden(false)
             if (reads.length > 0) reads.at(-1)!.resolve({ sequence: '0', keep: 0, append: '', closed: true })
