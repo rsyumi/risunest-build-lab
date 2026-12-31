@@ -110,7 +110,7 @@ fn mixed_delivery_with_bans(origin: &str, streamed_first: bool, bans: &[&str]) -
         else { json!({"model":["",streamed]}) };
     preset["fallbackWhenBlankResponse"] = json!(true);
     cohere_harness(preset, json!({
-        "requestRetrys":0,"useStreaming":true,"banCharacterset":bans,"customTokenizer":"cohere","openAIKey":"synthetic-unused-key",
+        "requestRetrys":u32::from(!bans.is_empty()),"useStreaming":true,"banCharacterset":bans,"customTokenizer":"cohere","openAIKey":"synthetic-unused-key",
         "customModels":[{"id":streamed,"name":"Chosen","internalId":"synthetic-target","format":0,
             "url":format!("{origin}/v1/chat/completions"),"flags":[6,8,14],"key":KEY,"params":""}]
     }), None)
@@ -150,22 +150,19 @@ async fn fallback_switches_wire_mode_and_credentials_before_persisting_the_winne
 
 #[tokio::test]
 async fn fallback_retries_a_banned_buffered_reply_after_a_rejected_stream() {
-    let server = loopback::serve(vec![
-        reply(400, r#"{"error":{"message":"Rejected stream"}}"#),
-        answer("안녕"), answer("Accepted."),
-    ]).await;
+    let rejected = || reply(400, r#"{"error":{"message":"Rejected stream"}}"#);
+    let server = loopback::serve(vec![rejected(), rejected(), answer("안녕"), answer("Accepted.")]).await;
     let mut harness = mixed_delivery_with_bans(&server.origin, true, &["Hang"]);
     let before = harness.messages();
-    let (ticket, _, _, _, _, preparation_only_bans, bans) =
+    let (ticket, .., bans) =
         service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None).unwrap();
-    assert!(!preparation_only_bans);
     assert_eq!(bans, ["Hang"]);
     let ready = harness.ready_for(&ticket, super::RegistryLimits::PRODUCTION).await;
     let execution = finish(harness.execute(ready)).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let requests = server.requests();
     assert_eq!(requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
-        ["/v1/chat/completions", "/v1/chat", "/v1/chat"]);
+        ["/v1/chat/completions", "/v1/chat/completions", "/v1/chat", "/v1/chat"]);
     let rows = harness.messages();
     let (row, earlier) = rows.split_last().unwrap();
     assert_eq!(earlier, before);

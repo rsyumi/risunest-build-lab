@@ -225,7 +225,8 @@ describe('runChatInteraction', () => {
         await vi.waitFor(() => expect(get(ScriptDisplayRebuildPointer)).toBe(before.all + 1))
         const starts = run.requests.filter(request => request.step.kind === 'start')
         expect(starts[0]).toMatchObject({ ...TARGET, expectedRevision: before.revision, step: {
-            action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' } } } })
+            action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' },
+                bannedText: { text: language.bannedCharacterset('{0}'), names: { Hang: 'Hangul' } } } } })
         expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
     })
 

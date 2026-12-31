@@ -343,11 +343,11 @@ export async function loadData() {
         // Loading the working set can take over a generation native still runs, which needs the hold too.
         if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         configurePersistentDataRuntime({
-            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
+            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal) => {
                 const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
                 if (!signal.aborted) serveNativeMcpPage()
                 const { handoffNativePluginHost } = await import('./process/nativePluginHost')
-                await handoffNativePluginHost(ticket, signal, onProviderStart)
+                await handoffNativePluginHost(ticket, signal)
             }, alertError) : null,
         })
         const runtime = getPersistentDataRuntime()

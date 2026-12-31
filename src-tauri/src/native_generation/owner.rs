@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
-    aux_request::{BannedScripts, BufferedAttempts},
+    aux_request::{Bans, BufferedAttempts},
     cohere_transport::{self, CohereConfig},
     plugin_transport::{self, PluginConfig},
     gemini_transport::{self, GeminiConfig},
@@ -36,7 +36,7 @@ use risunest_providers::common::attempts::Next;
 use risunest_regex::runner::OutputLimits;
 use std::{cell::Cell, sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
-use super::{aux_request, cbs, commands, emotion, gemini_images, igp, inputs, output_count, preparation_effects, preparation_owner, prepare, provider_http, request_triggers, rng, tool_driver, tool_entries, triggers};
+use super::{aux_request, cbs, commands, emotion, gemini_images, igp, inputs, output_count, preparation_effects, preparation_owner, provider_http, request_triggers, rng, tool_driver, tool_entries, triggers};
 #[cfg(test)]
 use super::horde_transport;
 
@@ -253,12 +253,14 @@ pub(crate) struct ReadyOllamaConfig {
     model_label: String,
     additional: Option<ir::Value>,
     user_agent: Arc<str>,
+    /// The further attempts after a banned reply.
+    retries: u32,
 }
 
 impl ReadyOllamaConfig {
     pub(super) fn new(host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String,
-        additional: Option<ir::Value>, owner: &OwnerHost) -> Self {
-        Self { host, cloud, model, streaming, think, model_label, additional, user_agent: owner.user_agent.clone() }
+        additional: Option<ir::Value>, retries: u32, owner: &OwnerHost) -> Self {
+        Self { host, cloud, model, streaming, think, model_label, additional, user_agent: owner.user_agent.clone(), retries }
     }
     pub(crate) fn model_label(&self) -> &str { &self.model_label }
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
@@ -433,7 +435,6 @@ struct Entry {
     reason: Option<CancelReason>,
     phase: LifecyclePhase,
     output_lua: bool,
-    watch_bans: bool,
     stream: Option<Arc<LiveOutput>>,
     stream_pending: bool,
     // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
@@ -563,7 +564,7 @@ impl Lifecycle {
         let hard_cancel = Cancellation::new();
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
-            cancel: cancel.clone(), hard_cancel: hard_cancel.clone(), reason: None, phase, output_lua: false, watch_bans: true,
+            cancel: cancel.clone(), hard_cancel: hard_cancel.clone(), reason: None, phase, output_lua: false,
             stream: None, stream_pending: false, tool_calls: None, paid_memory: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel, hard_cancel })
     }
@@ -599,9 +600,6 @@ impl Lifecycle {
     }
     fn retained_tool_calls(&self) -> Option<Arc<ToolCallRecords>> {
         registry().entries.iter().find(|entry| self.owns(entry)).and_then(|entry| entry.tool_calls.clone())
-    }
-    fn stop_watching_bans(&self) {
-        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.watch_bans = false; }
     }
     fn start_stream(&self, info: OutputInfo, pending: bool, prepared_inlays: Option<Arc<[String]>>) -> Arc<LiveOutput> {
         let mut registry = registry();
@@ -679,15 +677,6 @@ pub(crate) fn signal(scope: &str, ticket: &Ticket, reason: CancelReason) -> Pres
 
 pub(super) fn signal_with_output(scope: &str, ticket: &Ticket, reason: CancelReason) -> (Presence, Option<(Owner, StreamClosing)>) {
     signal_from(registry().entry(scope, ticket), reason, SignalTarget::Any)
-}
-
-// An edit can arrive after a reply is accepted or the last eligible model is exhausted.
-// Decide under the same lock as acceptance so a late watcher also skips the durable Stop.
-pub(super) fn signal_before_reply(scope: &str, ticket: &Ticket) -> Option<(Presence, Option<(Owner, StreamClosing)>)> {
-    let mut registry = registry();
-    let entry = registry.entry(scope, ticket);
-    if entry.as_ref().is_some_and(|entry| !entry.watch_bans) { return None; }
-    Some(signal_from(entry, CancelReason::User, SignalTarget::Any))
 }
 
 // Signals only a lifecycle its driver still holds. A dropped one is left to its recovery, which a stop it never heard

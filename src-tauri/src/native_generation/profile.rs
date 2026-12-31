@@ -281,7 +281,7 @@ impl SendTarget<'_> {
         -> Result<Option<CapturedProvider>, PreparationError> {
         if self.blocked_plugin {
             // Keep this attempt in order, including its request hooks, without requiring a registered provider.
-            let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+            let retries = request_retries(&snapshot.root);
             return Ok(Some(CapturedProvider { provider: CompatibleProvider::BlockedPlugin(retries), base_label: None, first_system: false }));
         }
         let provider_fields;
@@ -369,7 +369,7 @@ impl SendTarget<'_> {
             }
             Profile::Mistral => {
                 let projected = mistral::project(&source, &budget)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let retry_count = request_retries(&snapshot.root);
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records())))
             }
             Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {
@@ -396,6 +396,9 @@ impl SendTarget<'_> {
         Ok(Some(CapturedProvider { provider, base_label, first_system }))
     }
 }
+
+/// How many further attempts `requestRetrys` allows a model after its first one.
+pub(super) fn request_retries(root: &Value) -> u32 { root["requestRetrys"].as_f64().unwrap_or(2.0) as u32 }
 
 /// Initial generation metadata, also used when a final blank or exhausted failure names no model.
 pub(super) fn base_label(snapshot: &PreparationSnapshot) -> Result<String, PreparationError> {
@@ -451,7 +454,7 @@ pub(super) fn novellist_config(source: &dyn Source, snapshot: &PreparationSnapsh
 fn novellist_config_for(source: &dyn Source, snapshot: &PreparationSnapshot, continuing: bool, budget: &Budget)
     -> Result<CompatibleProvider, PreparationError> {
     let projected = novellist::project(source, budget).map_err(build_error)?;
-    let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    let retry_count = request_retries(&snapshot.root);
     // requestNovelList uses the selected character and persona even when the caller supplies no currentChar.
     let names = text_names(snapshot, budget)?;
     let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name, continuing);
@@ -469,7 +472,7 @@ pub(super) fn text_config_in_mode(profile: Profile, source: &dyn Source, snapsho
 
 fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnapshot, options: TextOptions,
     names: Option<super::prepare::Names>, budget: &Budget) -> Result<CompatibleProvider, BuildError> {
-    let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    let retry_count = request_retries(&snapshot.root);
     Ok(match profile {
         Profile::TextTemplate(model) => {
             let family = match model {
@@ -1215,7 +1218,7 @@ pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Va
     } else {
         openai::project(source, model, &model_mode, budget)?
     };
-    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    let retry_count = request_retries(raw_root);
     Ok(OpenAiConfig::new(projected, retry_count).with_mode(mode, no_multi_gen))
 }
 

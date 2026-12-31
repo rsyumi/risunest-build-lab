@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { get } from 'svelte/store'
 import { afterAll, expect, it, vi } from 'vitest'
+import { language } from '../../src/lang'
 import { getCurrentCharacter, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
@@ -87,6 +88,8 @@ const defaults = {
 const answer = (content: string, reason?: string): Reply => ({ status: 200, body: { choices: [
     { message: { role: 'assistant', content }, ...(reason && { finish_reason: reason }) },
 ] } })
+/** A reply in a character set that the case excludes. */
+const banned = answer('안녕')
 const stream = (...frames: unknown[]): Reply => ({ status: 200, frames })
 const openaiFrame = (content: string) => ({ choices: [{ index: 0, delta: { content } }] })
 const geminiFrame = (text: string) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] } }] })
@@ -265,7 +268,14 @@ const cases: Case[] = [
         {}, [answer(' \n'), answer('Second model')]),
     row('blank-accepted', 'memory', { fallbackModels: fallback('gpt4o', 'gpt41-nano') }, {}, [answer('')]),
     row('blank-exhausted', 'memory', { fallbackWhenBlankResponse: true, fallbackModels: fallback('gpt4o') }, {}, [answer('')]),
-    row('banned-script', 'submodel', { banCharacterset: ['Hangul'] }, {}, [answer('안녕'), answer('Hello')]),
+    row('banned-script', 'submodel', { banCharacterset: ['Hang'] }, {}, [banned]),
+    { ...row('banned-accepted', 'submodel', { banCharacterset: ['Thai', 'Hang'], requestRetrys: 2 }, {}, [banned, answer('Hello')]),
+        context: requestContext },
+    { ...row('banned-exhausted', 'translate', { banCharacterset: ['Hang'], requestRetrys: 1,
+        fallbackModels: { ...fallback(), translate: ['gpt4o', 'gpt41-nano'] } }, {}, [banned, banned, banned, banned]),
+        context: requestContext, plugin: 'replacers' },
+    row('banned-after-overload', 'submodel', { subModel: 'claude-sonnet-4-6', antiServerOverloads: true, requestRetrys: 1, banCharacterset: ['Hang'] },
+        {}, [overload, { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: '안녕' }] } }]),
     row('overload-recovery', 'submodel', { subModel: 'claude-sonnet-4-6', antiServerOverloads: true, requestRetrys: 1 },
         {}, [overload, overload, recovered]),
     row('overload-failure', 'submodel', { subModel: 'claude-sonnet-4-6' }, {}, [overload]),
@@ -339,6 +349,9 @@ const cases: Case[] = [
         modules: [{ id: 'synthetic-module', name: 'Synthetic', description: '', mcp: { url: 'internal:dice' } }], enabledModules: ['synthetic-module'],
     }), withoutTools: true },
     iris('chat', { subModel: 'gpt4om' }, [chatCall, answer('Synthetic Character.')]),
+    iris('chat-banned', { subModel: 'gpt4om', banCharacterset: ['Hang'], requestRetrys: 1 }, [chatCall, banned, chatCall, answer('Synthetic Character.')]),
+    iris('chat-banned-fallback', { banCharacterset: ['Hang'], fallbackModels: { ...fallback(), otherAx: ['gpt4om', 'gpt4o'] } },
+        [chatCall, banned, chatCall, answer('Synthetic Character.')]),
     iris('chat-follow-up-fails', { subModel: 'gpt4om' }, [chatCall, failure]),
     iris('claude', { subModel: 'claude-sonnet-4-6' }, [
         { ...recovered, body: { ...recovered.body, stop_reason: 'tool_use', content: [
@@ -378,6 +391,7 @@ const cases: Case[] = [
     toolCall('undeclared-claude-retry', { subModel: 'claude-sonnet-4-6', requestRetrys: 1 }, [claudeUnknown, failure, recovered]),
     toolCall('responses-search', { subModel: 'gpt4o-response-api', modelTools: ['search'] }, [{ status: 200, body: { output_text: 'Low tide.' } }]),
     profile('echo', 'echo_model', { echoMessage: 'Echo summary.', echoDelay: 0 }, []),
+    profile('echo-banned', 'echo_model', { echoMessage: '안녕', echoDelay: 0, banCharacterset: ['Hang'], requestRetrys: 1 }, []),
     profile('novelai', 'novelai_kayra', { novelai: { token: 'synthetic-novelai', model: 'kayra-v1' }, NAIappendName: true },
         [{ status: 200, body: { output: 'NovelAI summary.' } }]),
     profile('instruct', 'instructgpt35', {}, [{ status: 200, body: { choices: [{ text: '##\nInstruct summary.' }] } }]),
@@ -400,6 +414,9 @@ const cases: Case[] = [
     }, [{ status: 200, body: { choices: [{ text: '##\nOoba summary.' }] } }]),
     profile('template-missing', 'kobold', { ...kobold, seperateParametersByModel: true }, []),
     cloud('native', 15, { status: 200, body: { message: { role: 'assistant', content: 'Ollama summary.' }, done: true } }),
+    profile('cloud-banned', 'ollama-cloud', {
+        ollamaRequestFormat: 15, ollamaApiKey: 'synthetic-ollama', ollamaCloudModel: 'synthetic-cloud:latest', banCharacterset: ['Hang'], requestRetrys: 1,
+    }, Array(2).fill({ status: 200, body: { message: { role: 'assistant', content: '안녕' }, done: true } })),
     cloud('chat', 0, answer('Chat summary.')),
     cloud('responses', 18, { status: 200, body: { output_text: 'Responses summary.' } }),
     cloud('anthropic', 2, recovered),
@@ -410,6 +427,8 @@ const cases: Case[] = [
     { ...row('pp3-translate-provider', 'translate', { ...separate, seperateModels: {
         ...defaults.seperateModels, translate: 'pluginmodel:::synthetic',
     } }, { maxTokens: 70 }, []), plugin: 'provider' },
+    { ...row('banned-plugin-model', 'translate', { ...separate, banCharacterset: ['Latn'], requestRetrys: 1,
+        fallbackModels: { ...fallback(), translate: ['pluginmodel:::synthetic', 'gpt4o'] } }, { maxTokens: 70 }, []), plugin: 'provider' },
 ]
 
 const choices: Reply = { status: 200, body: { choices: ['First tide.', 'Second tide.'].map(content => ({ message: { role: 'assistant', content }, finish_reason: 'stop' })) } }
@@ -660,10 +679,25 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id === 'trigger-retry-reset') {
             expect(requests.map(request => request.body)).toMatchObject([
                 { model: 'gpt-4o', messages: [{ content: '{hello}! high0' }] },
-                { model: 'gpt-4o', messages: [{ content: '{hello}! high0! high0' }] },
+                { model: 'gpt-4o', messages: [{ content: '{hello}! high0' }] },
                 { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! high0' }] },
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
+        }
+        const rejection = { type: 'fail', result: language.bannedCharacterset('Hangul') }
+        if (entry.id === 'banned-script' || entry.id === 'profile-echo-banned') expect(outcome).toEqual({ result: rejection })
+        if (entry.id === 'banned-accepted') {
+            expect(requests.map(request => request.body)).toMatchObject(Array(2).fill({ messages: [{ content: 'The tide rose. high0' }] }))
+            expect(outcome).toMatchObject({ result: { type: 'success', result: 'Hello' } })
+        }
+        if (entry.id === 'banned-exhausted') {
+            expect(requests.map(request => request.body)).toMatchObject(['gpt-4o', 'gpt-4o', 'gpt-4.1-nano', 'gpt-4.1-nano']
+                .map(model => ({ model, messages: [{ content: 'The tide rose.! high0' }] })))
+            expect(outcome).toEqual({ result: rejection })
+        }
+        if (entry.id === 'profile-cloud-banned') expect(outcome).toEqual({ result: { ...rejection, model: 'ollama-cloud' } })
+        if (entry.id === 'banned-plugin-model') {
+            expect(outcome).toEqual({ result: { type: 'fail', result: language.bannedCharacterset('Latin'), model: 'pluginmodel:::synthetic' } })
         }
         if (entry.id === 'request-listener') expect(requests[0].body).toMatchObject({ messages: [{ content: 'The tide rose.' }] })
         if (entry.id === 'image-translation-auto') {
@@ -708,7 +742,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id === 'direct-novellist-error') expect(outcome).toEqual({ result: { type: 'fail', result: 'Invalid api key' } })
         if (entry.id === 'direct-novellist-401') expect(outcome).toEqual({ result: { type: 'fail', result: { error: 'Invalid token' } } })
         if (entry.plugin === 'throw') expect(outcome).toEqual({ thrown: 'Synthetic before failure' })
-        if (entry.plugin === 'provider') {
+        if (entry.plugin === 'provider' && entry.id !== 'banned-plugin-model') {
             expect(outcome).toMatchObject({ result: { type: 'success', result: entry.direct ? 'Synthetic summary A.' : 'Synthetic summary A.!' } })
         }
         if (entry.id === 'stream-subtitle') {
@@ -723,9 +757,10 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id.startsWith('tools-declared-')) for (const { body } of requests) expect(body).toHaveProperty('tools')
         if (entry.id === 'risu-access-not-offered') expect(requests[0].body).not.toHaveProperty('tools')
         else if (entry.risuAccess) {
-            expect(toolCalls).toEqual([{ name: lookup.name, arguments: lookup.input, result: [
+            // Another attempt starts over and calls the tool again.
+            expect(toolCalls).toEqual(Array(entry.id.startsWith('risu-access-chat-banned') ? 2 : 1).fill({ name: lookup.name, arguments: lookup.input, result: [
                 { type: 'text', text: expect.stringContaining('Synthetic Character') },
-            ] }])
+            ] }))
             expect(outcome).toMatchObject({ result: { type: 'success' } })
         }
         if (entry.id === 'risu-access-chat-follow-up-fails') {

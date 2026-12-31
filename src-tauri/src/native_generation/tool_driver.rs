@@ -63,7 +63,7 @@ pub(super) trait FollowUpSend<M: ToolLoop + ?Sized>: Send {
 #[derive(Debug, Default)]
 pub(crate) struct ToolCallRecords {
     state: Mutex<ToolState>,
-    // A failed or unrecorded invocation also prevents transfer to a fallback model.
+    // Whether the current attempt ran a tool. A failed or unrecorded invocation also prevents another request.
     attempted: AtomicBool,
 }
 
@@ -171,6 +171,9 @@ impl ToolSession {
     }
 
     pub(super) fn tools_ran(&self) -> bool { self.records.tools_ran() }
+
+    /// Starts over after a rejected reply, whose tools the next attempt may run again. Their records stay.
+    pub(super) fn begin_attempt(&mut self) { self.records.attempted.store(false, Ordering::Relaxed); }
 
     pub(super) fn has_selected_entries(&self) -> bool { self.tools.has_selected_entries() }
 

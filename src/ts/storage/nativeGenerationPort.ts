@@ -1,4 +1,3 @@
-import { toStore } from 'svelte/store'
 import type {
     NativeGenerationDecimal, NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult,
     NativeGenerationStreamUpdate,
@@ -85,25 +84,8 @@ export function nativeGenerationPreparationGuardKeys(target: NativeGenerationGua
 /** A stored ticket can also name `edit` or `plugin`, which an earlier version sent. */
 export type NativeGenerationCancelReason = 'user' | 'authority' | 'lifecycle' | 'edit' | 'plugin'
 export interface NativeGenerationCancelOptions {
-    /** Leaves a send alone whose reply was accepted. */
-    beforeReply?: true
     /** Whether a Stop was pressed in the chat of the reply. It keeps the text shown there, elsewhere all that was received. */
     onScreen?: boolean
-}
-
-/** Buffered retries use the reservation's list, even when an edit predates this subscription. */
-export function watchNativeGenerationBans(bans: readonly string[], read: () => { banCharacterset?: readonly string[] } | null | undefined, stop: () => void) {
-    const changed = () => {
-        const database = read()
-        if (!database) return false
-        const current = database.banCharacterset ?? []
-        return current.length !== bans.length || bans.some((set, i) => set !== current[i])
-    }
-    if (changed()) {
-        stop()
-        return
-    }
-    return toStore(changed).subscribe(different => { if (different) stop() })
 }
 
 /** The longest `native_generation_status` wait native accepts. */
@@ -121,7 +103,7 @@ export interface NativeGenerationPort {
     /** `native_generation_active`: Running or unresolved tickets of the active library. */
     active(): Promise<readonly NativeGenerationRouteStatus[]>
     /** Lets a new document supersede the previous plugin consumer before serving any work. */
-    handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal, onProviderStart?: () => (streaming: boolean) => void): Promise<void>
+    handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal): Promise<void>
     /** Surfaces the live plugin failure of a current, newly followed ticket after adoption. */
     reportRestoredHostFailure?(status: NativeGenerationRouteStatus): void
     reportRestoredToolAlert?(message: string): void

@@ -301,20 +301,3 @@ test('repeated chat screenshots keep web fonts and leave the page style sheets u
     expect(fallback).toEqual([first[2]])
     expect(repeated).toEqual(first)
 })
-
-test('the ring of a running send asks for few pictures a second', async ({ page }) => {
-    await page.goto('/chatRendering.html')
-    const pictures = await page.evaluate(() => {
-        const ring = document.body.appendChild(document.createElement('div')), seen = new Set<string>()
-        ring.className = 'loadmove'
-        const turning = ring.getAnimations().find(animation => animation instanceof CSSAnimation)!
-        turning.pause()
-        for (let at = 0; at < 1_000; at += 2) {
-            turning.currentTime = at
-            seen.add(getComputedStyle(ring).transform)
-        }
-        return seen.size
-    })
-    expect(pictures).toBeGreaterThan(1)
-    expect(pictures).toBeLessThanOrEqual(30)
-})

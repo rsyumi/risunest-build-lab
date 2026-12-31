@@ -181,8 +181,6 @@ describe('native generation facade', () => {
             expect(await port.proof(ticket)).toBe(proof)
             await port.cancel(ticket, 'user', { onScreen: false })
             expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason: 'user', onScreen: false })
-            await port.cancel(ticket, 'user', { beforeReply: true })
-            expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason: 'user', beforeReply: true })
             for (const reason of ['user', 'edit', 'plugin', 'authority', 'lifecycle'] as const) {
                 expect(await port.cancel(ticket, reason)).toMatchObject({ ticket, cancelDecision: reason })
                 expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason })
@@ -369,6 +367,19 @@ describe('native generation facade', () => {
             await changeLanguage('ko')
             expect(language.errors[key]).not.toBe(english)
             expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
+        } finally {
+            await changeLanguage('en')
+        }
+    })
+
+    it('names the character set of a rejected reply in the app language', async () => {
+        const failure = (field: string) => ({ category: 'banned', field, stage: 'offer', httpStatus: null, sdkMessage: null }) as const
+        expect(nativeGenerationFailureMessage(failure('Hang'))).toBe(language.bannedCharacterset('Hangul'))
+        try {
+            await changeLanguage('ko')
+            expect(nativeGenerationFailureMessage(failure('Hang'))).toBe(language.bannedCharacterset('한글'))
+            // An imported setting can hold a name that is no script code.
+            expect(nativeGenerationFailureMessage(failure('Hangul'))).toBe(language.bannedCharacterset('Hangul'))
         } finally {
             await changeLanguage('en')
         }

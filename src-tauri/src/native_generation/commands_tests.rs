@@ -259,10 +259,10 @@ async fn an_auxiliary_request_that_the_page_does_not_serve_ends_without_it() {
 
 #[tokio::test]
 async fn auxiliary_retries_end_with_the_page_that_asked() {
-    // A reply in an excluded script is asked again without a limit. The second attempt gets no reply.
+    // A reply in an excluded script is asked for again. The second attempt gets no reply.
     let server = serve("200 OK", &reply(json!("Latin")), true).await;
     server.release_through(1);
-    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","banCharacterset":["Latin"]}), None);
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","requestRetrys":1,"banCharacterset":["Latin"]}), None);
     let request = serde_json::from_value(json!({
         "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
         "options":{"banCharacterset":["Latin"]},
@@ -283,7 +283,7 @@ async fn auxiliary_retries_end_with_the_page_that_asked() {
 #[tokio::test]
 async fn auxiliary_replies_are_held_against_the_live_excluded_scripts() {
     let server = serve("200 OK", &reply(json!("Latin")), true).await;
-    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted"}), None);
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","requestRetrys":1}), None);
     let id = uuid::Uuid::new_v4().to_string();
     let request = serde_json::from_value(json!({
         "requestId":id, "expectedRevision":harness.revision(), "mode":"submodel", "options":{},
@@ -1175,53 +1175,74 @@ async fn charset_clear_acknowledged_at_promotion_reaches_the_buffered_reply() {
     joined.release.notify_one();
 
     server.requested(1).await;
-    let listed = commands::active(harness.handle()).await.unwrap();
-    assert_eq!(listed[0].ticket, ticket);
-    assert!(listed[0].ban_characterset.is_empty(), "a restored page must not revive the cleared list");
     server.release_through(1);
-    let status = tokio::select! {
-        status = async { bounded(execute).await.unwrap().unwrap(); harness.settled(&ticket).await } => status,
-        _ = server.requested(2) => panic!("the acknowledged clear was lost at promotion and retried the main request"),
-    };
-    assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+    bounded(execute).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "the acknowledged clear was lost at promotion: {:?}", status.failure);
     let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
     assert_eq!(request["stream"], false);
     assert_eq!(harness.messages().last().unwrap()["data"], "안녕");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
-    let server = serve("200 OK", &reply(json!("123")), true).await;
-    for (streaming, escape, bans) in [
-        (false, false, json!(["Hang", "Latin"])),
-        (true, true, json!(["Latin"])),
-        (true, false, json!(["Hang"])),
-        (true, false, json!([])),
-        (false, false, json!([])),
-    ] {
-        let harness = setup_character(&server.origin, json!({"useStreaming": streaming, "banCharacterset": bans}),
-            None, json!({"escapeOutput": escape}));
-        let reservation = harness.reservation().await;
-        let value = serde_json::to_value(&reservation).unwrap();
-        assert!(value.get("ticket").is_some(), "{reservation:?}");
-        assert_eq!(value.get("preparationOnlyBans").cloned(), (streaming && !escape).then_some(json!(true)), "{value}");
-        if !bans.as_array().unwrap().is_empty() {
-            assert_eq!(value.get("banCharacterset"), Some(&bans), "the page needs the reserved list even for buffered preparation alone");
-            if !streaming {
-                let Reservation::Ticket { ticket, .. } = reservation else { unreachable!() };
-                harness.execute(&ticket).await;
-                server.requested(1).await;
-                let listed = commands::active(harness.handle()).await.unwrap();
-                let restored = serde_json::to_value(&listed[0]).unwrap();
-                assert_eq!(restored.get("banCharacterset"), Some(&bans), "restored buffered retry rules");
-                let polled = serde_json::to_value(harness.status(&ticket).await).unwrap();
-                assert!(polled.get("banCharacterset").is_none(), "ordinary polls omit retry rules");
-                server.release();
-                assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+async fn charset_edits_during_a_send_apply_to_its_next_reply() {
+    use super::host_port::HostExchange;
+    for outcome in ["kept", "cleared", "stopped", "unread"] {
+        let server = serve("200 OK", &reply(json!("안녕")), true).await;
+        let harness = setup(&server.origin, json!({"useStreaming":false,"requestRetrys":1}), None);
+        let before = harness.messages();
+        let ticket = harness.reserve().await;
+        harness.execute(&ticket).await;
+        server.requested(1).await;
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let update = |bans: Vec<String>| commands::update_preparation_bans(harness.handle(), ticket.clone(), consumer.clone(), bans);
+        assert!(matches!(update(vec!["Thai".into(), "Hang".into()]).await.unwrap(), HostExchange::Idle), "the request is already sent");
+        server.release_through(1);
+        server.requested(2).await;
+        assert_eq!(server.bodies()[1], server.bodies()[0]);
+        match outcome {
+            "cleared" => { update(vec![]).await.unwrap(); }
+            "stopped" => {
+                commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                server.closed_by_client(1).await;
             }
-        } else {
-            assert!(value.get("banCharacterset").is_none(), "{value}");
+            // A page that can publish no further edit leaves its last list in force.
+            "unread" => {
+                let released = commands::release_ban_updates(harness.handle(), ticket.clone(), consumer.clone()).await.unwrap();
+                assert!(matches!(released, HostExchange::Closed));
+                assert!(matches!(update(vec![]).await.unwrap(), HostExchange::Closed));
+            }
+            _ => {}
         }
+        server.release();
+        let status = harness.settled(&ticket).await;
+        assert_eq!(server.requests(), 2, "{outcome}: a rejected reply counts under requestRetrys");
+        match outcome {
+            "cleared" => {
+                assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+                assert_eq!(harness.messages().last().unwrap()["data"], "안녕");
+                continue;
+            }
+            "stopped" => assert_eq!((status.phase, status.cancel_decision), (Phase::Cancelled, Some(CancelReason::User))),
+            _ => {
+                assert_eq!((status.phase, status.dispatch), (Phase::Failed, RouteDispatch::Issued), "{outcome}");
+                let failure = status.failure.unwrap();
+                assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.sdk_message), ("banned", Some("Hang"), None), "{outcome}");
+                assert!(status.error_info.unwrap().returned_failure, "{outcome}: the page writes no error row");
+            }
+        }
+        assert_eq!(harness.messages(), before, "{outcome}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn charset_reservation_exposes_its_initial_list() {
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    for bans in [Some(json!(["Hang", "Latin"])), None] {
+        let harness = setup(&server.origin, json!({"banCharacterset":bans.clone().unwrap_or(json!([]))}), None);
+        let value = serde_json::to_value(harness.reservation().await).unwrap();
+        assert!(value.get("ticket").is_some(), "{value}");
+        assert_eq!(value.get("banCharacterset"), bans.as_ref(), "{value}");
     }
 }
 
@@ -2783,9 +2804,6 @@ async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_coun
         for outcome in ["unchanged", "thrown", "lost", "released", "result", "stop"] {
             assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
-        if paid != 0 {
-            assert_request_hook_outcome(stage, capture_field, kind, paid, "ban-change").await;
-        }
     }
 }
 
@@ -2981,8 +2999,7 @@ async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchang
 
 async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &str, paid: usize, outcome: &str) {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let settings = if outcome == "ban-change" { json!({"banCharacterset":["Latin"]}) } else { json!({}) };
-    let harness = setup(&server.origin, settings, None);
+    let harness = setup(&server.origin, json!({}), None);
     let before = harness.messages();
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
         "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
@@ -3017,11 +3034,6 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             let released = commands::release_host(harness.handle(), ticket.clone()).await.unwrap();
             assert!(matches!(released, super::host_port::HostExchange::Closed), "{stage}: a stopped reply lost nothing");
         }
-        "ban-change" => {
-            // The pending replacer can still leave a banned reply and trigger another paid attempt.
-            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
-            assert_eq!(status.cancel_decision, Some(CancelReason::User));
-        }
         _ => {
             let text = match outcome {
                 "unchanged" => r#"{"ok":true}"#,
@@ -3050,7 +3062,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
         }
         assert_eq!(messages, before, "{stage}: {outcome}");
         assert_eq!(server.requests(), paid, "{stage}: {outcome}");
-        if matches!(outcome, "stop" | "ban-change") {
+        if outcome == "stop" {
             assert_eq!(status.phase, Phase::Cancelled);
             assert!(status.failure.is_none());
         } else {
@@ -3158,9 +3170,7 @@ async fn editoutput_calls_cross_the_host_port_after_the_reply() {
 async fn assert_editoutput_outcome(outcome: &str) {
     use super::host_port::HostExchange;
     let server = serve("200 OK", &reply(json!("  Synthetic response.  ")), false).await;
-    let watching = matches!(outcome, "edited" | "stop");
-    let settings = if watching { json!({"banCharacterset":["Hang"]}) } else { json!({}) };
-    let harness = setup(&server.origin, settings, None);
+    let harness = setup(&server.origin, json!({}), None);
     let before = harness.messages();
     let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
         "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 2,
@@ -3174,10 +3184,10 @@ async fn assert_editoutput_outcome(outcome: &str) {
     assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({ "kind": "script", "mode": "editoutput", "text": "Synthetic response." }));
     assert_eq!((server.requests(), harness.status(&ticket).await.dispatch), (1, RouteDispatch::Issued), "{outcome}");
     assert_eq!(harness.messages(), before, "{outcome}: the reply was stored before its handlers ran");
-    if watching {
-        let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
-        assert_eq!((status.phase, status.cancel_decision), (Phase::Running, None), "{outcome}: accepted reply");
-    }
+    // The reply is accepted, so a later list does not reject it.
+    let updates = uuid::Uuid::new_v4().to_string();
+    let update = commands::update_preparation_bans(harness.handle(), ticket.clone(), updates, vec!["Latin".into()]).await.unwrap();
+    assert!(matches!(update, HostExchange::Idle), "{outcome}: {update:?}");
     match outcome {
         "lost" => {
             let replacement = uuid::Uuid::new_v4().to_string();
@@ -3451,7 +3461,7 @@ async fn start_trigger_llm_live_bans_after_stop() {
             {"type":"runLLM","value":"First","inputVar":"answer"},
             {"type":"v2RunLLM","model":"model","value":"answer","valueType":"var","outputVar":"follow","indent":0}
         ]));
-        let harness = setup_character(&server.origin, json!({"useStreaming":true,"banCharacterset":[]}), None, card);
+        let harness = setup_character(&server.origin, json!({"useStreaming":true,"requestRetrys":1,"banCharacterset":[]}), None, card);
         let messages = harness.messages();
         let ticket = harness.reserve().await;
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -4066,8 +4076,7 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
             assert_eq!(server.requests().len(), 1, "charset rejection replayed a published image");
             assert_eq!((status.phase, status.output), (Phase::Failed, RouteOutput::None));
             let failure = status.failure.unwrap();
-            assert_eq!((failure.category.as_str(), failure.field.as_deref()), ("inlay", Some("banned-after-image")));
-            assert_eq!(failure.sdk_message.as_deref(), Some("The reply contains banned characters. The generated image was saved to the Gallery."));
+            assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.sdk_message), ("banned", Some("Latn"), None));
             assert_eq!(harness.messages(), before, "banned marker reached the conversation");
             gallery_marker(&harness, &png);
         } else {
@@ -5730,17 +5739,12 @@ async fn cana_cancel_during_the_provider_wait_records_each_reason() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canb_cancel_before_execute_sends_no_request() {
     let stop = json!({"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"v2StopPromptSending","indent":0}]}]});
-    for (stopped, watching) in [(false, false), (false, true), (true, false)] {
+    for stopped in [false, true] {
         let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
-        let settings = if watching { json!({"banCharacterset":["Hang"]}) } else { json!({}) };
-        let harness = setup_character(&server.origin, settings, None, if stopped { stop.clone() } else { json!({}) });
+        let harness = setup_character(&server.origin, json!({}), None, if stopped { stop.clone() } else { json!({}) });
         let ticket = harness.reserve().await;
         if !stopped {
-            let cancelled = if watching {
-                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap()
-            } else {
-                commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap()
-            };
+            let cancelled = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             assert_eq!((cancelled.phase, cancelled.stopped), (Phase::Cancelled, false));
         }
         let executed = harness.execute(&ticket).await;

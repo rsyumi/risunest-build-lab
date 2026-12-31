@@ -63,9 +63,8 @@ async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
         let scope = owner::scope(store)?;
         let library = store.library_identity()?;
         let status = store.generation_status(&ticket)?;
-        if status.phase.terminal() || status.preparation_ready { return Ok(HostExchange::Closed); }
-        let compiled = bans.map(|names| aux_request::BannedScripts::from_names(&names).map(|patterns| (names, patterns)))
-            .transpose().map_err(|_| invalid("banCharacterset"))?;
+        if status.phase.terminal() { return Ok(HostExchange::Closed); }
+        let banned = bans.map(|names| aux_request::BannedScripts::from_names(&names)).transpose().map_err(|_| invalid("banCharacterset"))?;
         #[cfg(test)]
         super::commands_tests::ban_edit_pause(&ticket);
         let mut registry = registry();
@@ -78,10 +77,9 @@ async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
             slot.updates = None;
             return Ok(HostExchange::Closed);
         }
-        if let Some((names, compiled)) = compiled {
+        if let Some(banned) = banned {
             if slot.renderer_reset.load(Ordering::Acquire) { return Ok(HostExchange::Closed); }
-            if let Some(active) = &mut operation.active_bans { *active = names; }
-            updates.send_replace(Some(Arc::new(compiled)));
+            updates.send_replace(Some(Arc::new(banned)));
             return Ok(HostExchange::Idle);
         }
         if status.phase == Phase::Reserved {
