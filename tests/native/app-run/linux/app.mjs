@@ -170,13 +170,13 @@ export class LinuxApp extends AppleApp {
 
     askToClose() { for (const id of this.windows()) spawnSync('wmctrl', ['-i', '-c', id]) }
 
-    /** Presses Return in the dialog that asks for a file, once it takes keys, or Escape to cancel it. */
-    async saveDialog({ cancel = false } = {}) {
+    /** Presses Return in the dialog that asks for a file, once it takes keys. */
+    async saveDialog() {
         const dialog = await until(() => { const [, ...others] = this.windows(); return others.at(-1) }, 'the save dialog')
         await delay(1_000)
         execFileSync('wmctrl', ['-i', '-a', dialog])
         await delay(500)
-        this.xdotool('key', '--clearmodifiers', cancel ? 'Escape' : 'Return')
+        this.xdotool('key', '--clearmodifiers', 'Return')
         await until(() => !this.windows().includes(dialog), 'the end of the save dialog')
     }
 
