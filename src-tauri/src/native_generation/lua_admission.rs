@@ -509,7 +509,6 @@ impl LuaRecords {
             records.model_texts = super::aux_request::dynamic_texts(snapshot, budget).map_err(|_| StageError::Limit("lua-model-texts".into()))?;
             records.module_lore = seed.module_lore.clone();
             records.lore_rng = seed.lore_rng.clone();
-            records.zero_toggles = seed.zero_toggles.clone();
         }
         Ok((records, charge))
     }

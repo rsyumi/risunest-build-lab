@@ -536,7 +536,6 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         author_notes,
         template_default_variables: optional_text(field(db, "templateDefaultVariables")).unwrap_or_default(),
         global_variables: strings(field(db, "globalChatVariables")),
-        zero_toggles: Default::default(),
         model: optional_text(field(db, "aiModel")),
         sub_model: optional_text(field(db, "subModel")),
         jailbreak_toggle: matches!(field(db, "jailbreakToggle"), Some(Json::Bool(true))),
