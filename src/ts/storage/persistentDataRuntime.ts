@@ -410,7 +410,7 @@ export interface PersistentDataRuntimeDependencies {
     diagnostics?: SaveCoordinatorDependencies['diagnostics']
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
-    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler, ready?: Promise<void>): () => void
+    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
     isNativeLiveReplyOnScreen?(target: { characterId: string; conversationId: string }): boolean
     /** The page state of a send that outlived the page which started it; `stop` cancels it as Stop does. */
     restoreGeneration?(stop: () => void): RestoredGeneration
@@ -669,7 +669,7 @@ export interface PersistentDataRuntime {
     assertNativeGenerationPreparationCurrent(token: PersistentMutationToken): void
     installNativeGenerationGuard(ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget, effectKeys?: readonly string[]): void
     setNativeGenerationEffectKeys(ticket: NativeGenerationGuardTicket, effectKeys: readonly string[]): boolean
-    /** Starts the display reader. The text it reads shows once the working set holds the Issued commit. */
+    /** Starts the display reader after the local route projects the Issued commit. */
     followNativeGenerationStream(status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler): void
     /** Brings in what native stored up to `revision` for a send that still runs. */
     followNativeGenerationCommit(ticket: NativeGenerationGuardTicket, revision: DataRevision): void
@@ -853,14 +853,10 @@ export function createPersistentDataRuntime(
         /** Whether the reply is still to be added below the last row. A streamed one has its place from its first text. */
         reply?: 'awaited' | 'placed'
         restored?: 'following' | 'reroll'
-        /** Whether the working set of a reload was read before the Issued commit of a ticket it follows. */
-        awaitsIssue?: boolean
         pin: Promise<PersistentRevisionLease | null> | null
         /** The windowed baseline revision `pin` leases, or null while the target is not the windowed selection. */
         pinRevision: DataRevision | null
         releaseLiveReply?: () => void
-        /** Shows the text of a live reply whose reader started before the Issued commit was projected. */
-        showLiveReply?: () => void
         unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
@@ -1412,7 +1408,6 @@ export function createPersistentDataRuntime(
             // Preparation is complete, but output scripts may still write records.
             nativeGuard.setEffectKeys(proof.ticket, nativeGenerationRecordGuardKeys(proof.outputRecordKeys))
             record.issued = true
-            record.showLiveReply?.()
         }
         nativeGuard.releaseAdoptedConflicts(proof.ticket, coordinator.revision)
         if (proof.at === 'issued') reportNativeGeneration({ revision: coordinator.revision, at: 'issued' })
@@ -1513,9 +1508,6 @@ export function createPersistentDataRuntime(
             || coordinator.storageAuthorityEpoch !== record.authorityEpoch) return
         const port = dependencies.getNativeGenerationPort?.()
         if (!port) return
-        // The reply stands below the rows this commit left, so its text waits for them.
-        const ready = !record.issued && (!record.restored || record.awaitsIssue)
-            ? new Promise<void>(resolve => { record.showLiveReply = resolve }) : undefined
         record.releaseLiveReply = dependencies.startNativeLiveReply?.({
             ...record.target, ticket: status.ticket, messageId: status.messageId,
             ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
@@ -1523,7 +1515,7 @@ export function createPersistentDataRuntime(
             ...(status.generationInfo && { generationInfo: status.generationInfo }),
             deferDisplay: status.deferStreamingDisplay === true,
         },
-            (...args) => port.stream(...args), onEmotions, ready)
+            (...args) => port.stream(...args), onEmotions)
     }
     const settleNativeGeneration = (status: NativeGenerationRouteStatus) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
@@ -1693,7 +1685,6 @@ export function createPersistentDataRuntime(
             coordinator.pendingWorkingSetRefreshRevision === null
         const missedIssue = missedCommit && initial.phase === 'running' && initial.dispatch === 'issued'
         const followIssue = missedIssue || (newlyFollowed && initial.dispatch === 'none')
-        if (newlyFollowed) record.awaitsIssue = followIssue
         let readyForDrain: (() => void) | undefined
         const startup = (missedIssue && !initial.pendingCommit) || ((missedCommit || initial.rerollPending) && settledNativeStatus(initial))
             ? new Promise<void>(resolve => { readyForDrain = resolve }) : undefined
