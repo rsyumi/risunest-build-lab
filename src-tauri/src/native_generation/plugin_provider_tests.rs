@@ -164,9 +164,10 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
     let execute = spawn_execute(&harness, &ticket);
     let mut next = exchange(None, None).await.unwrap();
     let mut reply_id = None;
+    let mut original = None;
     for attempt in 0..2 {
         let (id, before) = call(next, "replacerBeforeRequest");
-        if attempt == 1 { assert_eq!(before["messages"][0]["content"], "attempt 0"); }
+        assert_eq!(&before["messages"], original.get_or_insert(before["messages"].clone()), "every attempt starts from the original prompt");
         let prompt = json!([{"role":"user","content":format!("attempt {attempt}")}]);
         let (id, request) = call(exchange(Some(id), Some(answer(id, 0, false, prompt.clone()))).await.unwrap(), "provider");
         assert_eq!(request["name"], "answer");
@@ -202,14 +203,21 @@ async fn plugin_exhaustion_ends_the_send_before_the_next_target() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_whose_replies_are_banned_ends_the_send_before_the_next_target() {
+    let banned = json!({"kind":"success","value":"안녕","provider":named(None)});
+    check_plugin_failures(&[banned.clone(), banned]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_failure_that_refuses_a_retry_ends_the_send_at_once() {
     check_plugin_failures(&[json!({"kind":"fail","value":"invalid request","noRetry":true,"provider":named(None)})]).await;
 }
 
 async fn check_plugin_failures(answers: &[Value]) {
     let target = "pluginmodel:::answer";
-    let (harness, mut host) = setup_plugin(false, json!({"fallbackModels":{"model":[target,"pluginmodel:::fixture"]}}));
+    let (harness, mut host) = setup_plugin(false, json!({"banCharacterset":["Hang"],"fallbackModels":{"model":[target,"pluginmodel:::fixture"]}}));
     host["plugins"]["fallbackProviders"] = json!([{"name":"answer","registered":true,"model":{"id":target,"flags":[6]}}]);
+    host["plugins"]["replacerAfterRequest"] = json!(0);
     let before = harness.messages();
     let ticket = reserve(&harness, host).await;
     let consumer = uuid::Uuid::new_v4().to_string();
@@ -225,7 +233,10 @@ async fn check_plugin_failures(answers: &[Value]) {
     bounded(execute).await.unwrap().unwrap();
     let status = harness.settled(&ticket).await;
     assert_eq!(status.phase, Phase::Failed);
-    assert_eq!(status.failure.unwrap().sdk_message.as_deref(), answers.last().unwrap()["value"].as_str());
+    let failure = status.failure.unwrap();
+    if answers[0]["kind"] == "success" {
+        assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.sdk_message), ("banned", Some("Hang"), None));
+    } else { assert_eq!(failure.sdk_message.as_deref(), answers.last().unwrap()["value"].as_str()); }
     let info = status.error_info.unwrap();
     assert!(info.returned_failure);
     assert_eq!(info.model, target);

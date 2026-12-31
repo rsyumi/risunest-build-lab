@@ -453,8 +453,8 @@
     {
       "path": "benchmarks/generation-send/plugin-provider-oracle.test.ts",
       "mode": "100644",
-      "bytes": 12950,
-      "sha256": "fcc6ad1aa2b92e4805e7528ec484bf78f364bd71cb09798cc6e813f5f5508322"
+      "bytes": 12982,
+      "sha256": "72d6ae0b05fcba1d6e12efe247cdc0a095c9c36180ab5f514831c0719e2f7c20"
     },
     {
       "path": "benchmarks/generation-send/pluginOracleSupport.ts",
@@ -16203,8 +16203,8 @@
     {
       "path": "src-tauri/src/native_generation/plugin_provider_tests.rs",
       "mode": "100644",
-      "bytes": 53754,
-      "sha256": "ed0a1e828ee41c236289b973cb34a04080e741ce69072d62053b506405bbe541"
+      "bytes": 54419,
+      "sha256": "edc970dcfaf4770ceb8cf6f1d1d01710693ca3a807f531aa5bd8edbb148a07b6"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_transport.rs",
@@ -27405,8 +27405,8 @@
     {
       "path": "src/ts/process/nativeInteraction.test.ts",
       "mode": "100644",
-      "bytes": 38668,
-      "sha256": "dd9c33fd2d2cdc5eb5661112e9e2bb43f37cd8e30b8b49a5b147f4cab5ef253d"
+      "bytes": 38769,
+      "sha256": "2273d1d24caaa9ec44c9737d929d194719727a4896ba09abbb0cf316e167e462"
     },
     {
       "path": "src/ts/process/nativeInteraction.ts",
@@ -27435,8 +27435,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 606919,
-      "sha256": "2c7235f24fa13d77624fae7a404f4fbd70e04b4a001ad85e45310b4713894a6e"
+      "bytes": 607063,
+      "sha256": "effaf3de44babf2867c969958ef6cb59b7bcdbe96bf3609557b60830c0210be6"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",

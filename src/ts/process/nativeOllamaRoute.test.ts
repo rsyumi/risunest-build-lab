@@ -430,6 +430,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     return { state: 'idle' }
                 }
                 if (!options.onHostExchange) {
+                    // A page that is lost gives up its ban updates.
+                    if (args.releaseBanUpdates) return { state: 'closed' }
                     refusedExchanges++
                     throw new Error('Unexpected host exchange with no sampled hook')
                 }
