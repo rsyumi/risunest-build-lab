@@ -24,7 +24,6 @@ import { ConversationJournalConflictError, type ConversationHistoryMapping } fro
 import type { NativeGenerationFinishRerollRequest } from './nativeGeneration'
 import type { NativeGenerationGuardPhase, NativeGenerationGuardTicket } from './nativeGenerationGuard'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
-import { holdTakeovers } from './commitTakeover.testSupport'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
 import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
 import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
@@ -75,7 +74,7 @@ const proofAt = (revision: DataRevision, at: NativeGenerationProof['at'] = 'comp
     ({ ticket: ticket(), revision, at, affectedUnitKeys })
 
 /** The native generation commands as the invoke boundary answers them. */
-function createNativePort(active: readonly NativeGenerationRouteStatus[], takeovers?: ReturnType<typeof holdTakeovers>) {
+function createNativePort(active: readonly NativeGenerationRouteStatus[]) {
     const cancels: string[] = []
     const proofs = new Map<string, NativeGenerationProof>()
     const statuses = new Map(active.map((status) => [status.ticket.sequence, status]))
@@ -98,10 +97,10 @@ function createNativePort(active: readonly NativeGenerationRouteStatus[], takeov
         async stream() {
             throw new Error('Unexpected native stream read')
         },
-        async proof(value, takeover) {
+        async proof(value) {
             const proof = proofs.get(value.sequence)
             if (!proof) throw new Error('Synthetic lost proof response')
-            return { ...proof, ...await takeovers?.answer(takeover, proof.revision) }
+            return proof
         },
         async cancel(value, reason, options) {
             cancels.push(`${value.sequence}:${reason}${options?.beforeReply ? ':beforeReply' : ''}${options?.onScreen ? ':onScreen' : ''}`)
@@ -214,9 +213,7 @@ async function nativeRuntime(options: {
     const selected = options.initialSelection ?? true
     setDatabaseLite(projectCompleteScalableWorkingSet(initial, selected ? 'char-b' : null, revision, new Set(selected ? ['char-b'] : [])))
     selectedCharID.set(selected ? 1 : -1)
-    // A store of the app core has its own.
-    const takeovers = store.heldRevisions ? undefined : holdTakeovers(store)
-    const native = createNativePort(options.active ?? [], takeovers)
+    const native = createNativePort(options.active ?? [])
     options.prepare?.(native)
     const early = options.boundBeforeLoad ? observeSync() : undefined
     if (early) {
@@ -248,7 +245,7 @@ async function nativeRuntime(options: {
         onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         onBackgroundError: (error) => backgroundErrors.push(error),
         getNativeGenerationPort: () => native.port,
-        startNativeLiveReply: (status, read, onEmotions, ready) => startNativeLiveReply(status, 'off', read, onEmotions, ready),
+        startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
         isNativeLiveReplyOnScreen,
         restoreGeneration: options.page ? (stop) => restoreGeneration(runtime.store, stop) : undefined,
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
@@ -263,7 +260,7 @@ async function nativeRuntime(options: {
     expect(runtime.getSelectedConversationMode()).toBe(selected ? (windowed ? 'windowed' : 'complete') : null)
     const sync = early ?? observeSync()
     if (options.sync && !early) sync.bind(store)
-    return { store, runtime, native, sync, saveFailures, backgroundErrors, takeovers }
+    return { store, runtime, native, sync, saveFailures, backgroundErrors }
 }
 
 const rows = (messages: readonly Message[]) => messages.map((message) => [message.chatId, message.data])
@@ -941,7 +938,7 @@ describe('native generation guard in the save path', () => {
             { windowed: false, streaming: false }, { windowed: false, streaming: true },
             { windowed: true, streaming: false }, { windowed: true, streaming: true },
         ])('keeps unsaved messages at their place by the reply over each commit of the send (windowed=$windowed, streaming=$streaming)', async ({ windowed, streaming }) => {
-            const { store, runtime, native, saveFailures, backgroundErrors, takeovers } = await nativeRuntime({ windowed })
+            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
             native.port.stream = () => new Promise(() => {})
             const changes = indexChanges(store)
             runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -983,10 +980,6 @@ describe('native generation guard in the save path', () => {
             expect(await storedRows(store)).toEqual([...expected, ['p3', 'last row']])
             expect(await selectedRows(runtime)).toEqual([...expected, ['p3', 'last row']])
             expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
-            // A window finds its own rows and the awaited reply in the answer. Only the merge of another writer's commit reads more.
-            if (windowed) expect(takeovers!.reads.filter(read => read.read === 'conversationWindow').length).toBeGreaterThan(0)
-            expect(takeovers!.missed.filter(read => read.read === 'conversationWindow')).toEqual([])
-            expect(takeovers!.open.size).toBe(0)
             expect(native.cancels).toEqual([])
             expect(saveFailures).toEqual([])
             expect(backgroundErrors).toEqual([])
@@ -3682,56 +3675,6 @@ describe('native generation guard in the save path', () => {
             expect(native.cancels).toEqual([])
         })
 
-        it.each([
-            { sent: 'here', windowed: false }, { sent: 'here', windowed: true }, { sent: 'before a reload', windowed: false },
-        ] as const)('reads the text of a reply at once and shows it below the rows that its request left (sent $sent, windowed=$windowed)', async ({ sent, windowed }) => {
-            const here = sent === 'here'
-            const preparing: NativeGenerationRouteStatus = { ...routeStatus('running', 'none'), dispatch: 'none' }
-            const { runtime, native, store, backgroundErrors } = await nativeRuntime({ windowed, active: here ? [] : [preparing] })
-            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-            const reads: (string | undefined)[] = []
-            native.port.stream = (_ticket, have) => {
-                reads.push(have)
-                return have ? new Promise(() => {}) : Promise.resolve({ sequence: '1', keep: 0, append: 'Streamed', closed: false })
-            }
-            const takeOver = deferred<void>()
-            native.port.proof = async value => {
-                await takeOver.promise
-                return native.proofs.get(value.sequence)!
-            }
-            if (here) runtime.installNativeGenerationGuard(ticket(), TARGET)
-            const unwatch = watchNativeLiveReplyTarget(TARGET.characterId, TARGET.conversationId)
-            const reply = () => getNativeLiveReply(TARGET.characterId, TARGET.conversationId)
-            const shown = await selectedRows(runtime)
-            const { revision } = await store.commit({ expectedRevision: (await store.readRoot()).revision,
-                conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [row('trigger-row')] }] })
-            native.proofs.set('1', proofAt(revision, 'issued'))
-            const running: NativeGenerationRouteStatus = { ...routeStatus('running', 'none', revision), dispatch: 'issued', streaming: true, messageId: NATIVE_ROW.chatId }
-            try {
-                const adopted = here ? native.port.proof(ticket()).then(proof => runtime.adoptNativeGenerationCommit(proof)) : undefined
-                if (here) runtime.followNativeGenerationStream(running)
-                else native.publish(running)
-                await vi.waitFor(() => expect(reads).toEqual([undefined]))
-                await new Promise(resolve => setTimeout(resolve, 20))
-                expect(await selectedRows(runtime)).toEqual(shown)
-                expect(reply()).toMatchObject({ sequence: '0', text: '' })
-
-                takeOver.resolve()
-                await adopted
-                await vi.waitFor(() => expect(reply()).toMatchObject({ sequence: '1', text: 'Streamed' }))
-                expect(await selectedRows(runtime)).toEqual([...shown, ['trigger-row', 'trigger-row row']])
-            } finally {
-                takeOver.resolve()
-                unwatch()
-                native.proofs.set('1', proofAt(revision, 'cancelled', []))
-                if (here) await runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))
-                else native.publish(routeStatus('cancelled', 'none', revision))
-                await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            }
-            expect(reply()).toBeUndefined()
-            expect(backgroundErrors).toEqual([])
-        })
-
         it.each(['replacement', 'activation', 'external refresh'] as const)('drops the old preview on library %s with the same conversation IDs', async operation => {
             const first = await nativeRuntime()
             let library = 'synthetic-native-library'
@@ -4511,213 +4454,6 @@ describe('native script commit adoption', () => {
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
-    })
-
-    /** Runs a script command that answers its commit with the reads of its adoption, as the native commands do. */
-    const runAnswered = ({ store, runtime, takeovers }: Awaited<ReturnType<typeof scriptRuntime>>, options: {
-        rows?: Message[]
-        variables?: Record<string, unknown>
-        /** Runs between the commit and the answer. */
-        committed?(): Promise<void>
-        /** Runs once the answer arrived, before its adoption. */
-        answered?(): Promise<void>
-    } = {}) => runNativeScriptCommand(runtime, TARGET, async (call, ask) => {
-        const reply = await ask(async (takeover) => {
-            const committed = await commitScript(store, call, options.variables, options.rows)
-            await options.committed?.()
-            return { ...committed, ...await takeovers!.answer(takeover, committed.revision) }
-        })
-        await options.answered?.()
-        return reply
-    })
-
-    it.each([false, true])('takes a commit over with one command, which has every read of the adoption (windowed=%s)', async (windowed) => {
-        const harness = await scriptRuntime({ windowed })
-        const { store, runtime, saveFailures, backgroundErrors } = harness
-        const takeovers = harness.takeovers!
-        const changes = indexChanges(store)
-        // The place of an unsaved row is looked up by its ID.
-        const edit = windowed ? await openWindowedEdit(runtime) : null
-        const commands: string[] = []
-        const { reply, adoption } = await runAnswered(harness, {
-            async committed() {
-                changes.push({ revision: await storedRevision(store), key: { kind: 'conversation', key1: TARGET.characterId, key2: TARGET.conversationId } })
-            },
-            async answered() {
-                edit?.()
-                for (const command of ['acquireCurrentRevision', 'acquireRevision', 'readLibraryIdentity'] as const) {
-                    vi.spyOn(store, command).mockImplementation(async () => { commands.push(command); throw new Error('Synthetic command failure') })
-                }
-            },
-        })
-        vi.restoreAllMocks()
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        expect(commands).toEqual([])
-        expect(await selectedRows(runtime)).toEqual(windowed ? EDITED_SCRIPT_ROWS : SCRIPT_ROWS)
-        expect(readVariable(runtime, 'mood')).toBe('bright')
-        if (windowed) {
-            // A summary, the changes and the rows of an open window: none is read by a command of its own.
-            expect(takeovers.reads.map((read) => read.read)).toEqual(expect.arrayContaining(['workingSetChanges', 'conversationMetadata', 'conversationWindow']))
-            expect(takeovers.missed).toEqual([])
-        }
-        expect(takeovers.open.size).toBe(0)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('shows and saves while the cursor and the release behind a takeover wait, and the cursor only goes on', async () => {
-        const harness = await scriptRuntime({ windowed: true })
-        const { store, runtime, saveFailures, backgroundErrors } = harness
-        const takeovers = harness.takeovers!
-        const cursors: DataRevision[] = []
-        const [slow, again] = [deferred<void>(), deferred<void>()]
-        const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
-        store.commitWorkingSetChangeCursor = async (revision) => {
-            cursors.push(revision)
-            if (cursors.length === 1) await slow.promise
-            if (cursors.length === 3) await again.promise
-        }
-        const releases: string[] = []
-        const { heldRevisions } = store
-        vi.spyOn(heldRevisions!, 'open').mockImplementation((answer) => ({ ...takeovers.open.get(answer.lease)!, release: async () => {
-            releases.push(answer.lease)
-        } }))
-
-        const first = await runAnswered(harness)
-        const second = await runAnswered(harness, { variables: { $mood: 'calm' }, rows: [row('script-2', 'second')] })
-        const third = await runAnswered(harness, { variables: { $mood: 'late' }, rows: [row('script-3', 'third')] })
-        expect([first, second, third].map(({ adoption }) => adoption?.kind)).toEqual(['adopted', 'adopted', 'adopted'])
-        const expected = [...SCRIPT_ROWS, ['script-2', 'second'], ['script-3', 'third']]
-        expect(await selectedRows(runtime)).toEqual(expected)
-        // Hiding or closing the app saves what is pending without them.
-        ;(await openWindowedEdit(runtime))()
-        await runtime.flushPendingDataLocally('hide')
-        expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ...expected.slice(1)])
-        expect(cursors).toEqual([first.reply.revision])
-        // The release can hold up what the display asks the store for, so it goes last.
-        expect(releases).toEqual([])
-
-        // A refused one is behind the next at worst.
-        slow.reject(new Error('Synthetic cursor failure'))
-        await vi.waitFor(() => expect(releases).toEqual(takeovers.requests.map(({ lease }) => lease)))
-        expect(cursors).toEqual([first.reply.revision, third.reply.revision])
-        const next = await runAnswered(harness, { variables: { $mood: 'next' }, rows: [] })
-        await vi.waitFor(() => expect(cursors.at(-1)).toBe(next.reply.revision))
-        // A save commits the cursor itself, above the one that a takeover left waiting.
-        await runAnswered(harness, { variables: { $mood: 'passed' }, rows: [] })
-        await runtime.commitPersistentUnitIntent('direct-cursor', [{ type: 'set', key: JSON.stringify(['root', 'customCSS']), value: '.synthetic {}' }])
-        const saved = runtime.revision
-        again.resolve()
-        const last = await runAnswered(harness, { variables: { $mood: 'last' }, rows: [] })
-        await vi.waitFor(() => expect(cursors.at(-1)).toBe(last.reply.revision))
-        expect(cursors).toEqual([first, third, next].map(({ reply }) => reply.revision).concat(saved, last.reply.revision))
-        expect(warned).toHaveBeenCalledOnce()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each([false, true])('takes a proof over from the current revision when a save passed its answer in the queue (windowed=%s)', async (windowed) => {
-        const { store, runtime, native, takeovers, saveFailures, backgroundErrors } = await scriptRuntime({ windowed })
-        const changes = indexChanges(store)
-        runtime.installNativeGenerationGuard(ticket(), TARGET)
-        const issued = await commitNativeRow(store)
-        changes.push({ revision: issued, key: { kind: 'conversation', key1: TARGET.characterId, key2: TARGET.conversationId } })
-        native.proofs.set('1', proofAt(issued, 'issued'))
-        const css = '.synthetic { color: red; }'
-        await runtime.withNativeGenerationProof(ticket(), (ask) => ask((takeover) => native.port.proof(ticket(), takeover)), async (proof) => {
-            getDatabase().customCSS = css
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('before-adoption')
-            const saved = await storedRevision(store)
-            expect(saved).toBeGreaterThan(issued)
-            await runtime.adoptNativeGenerationCommit(proof)
-            expect(runtime.revision).toBe(saved)
-        })
-        expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
-        expect(getDatabase().customCSS).toBe(css)
-        expect(takeovers!.open.size).toBe(0)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('takes a commit over from the current revision when the working set passed the answer of its command', async () => {
-        const harness = await scriptRuntime({ windowed: true })
-        const { store, runtime, saveFailures, backgroundErrors } = harness
-        const edit = await openWindowedEdit(runtime)
-        // The save between the two attempts stores the edit above the commit.
-        refuseAdoptions(runtime, 1)
-        const { reply, adoption } = await runAnswered(harness, { answered: async () => edit() })
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(adoption).toEqual({ kind: 'adopted', revision: await storedRevision(store) })
-        expect(runtime.revision).toBeGreaterThan(reply.revision)
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(harness.takeovers!.open.size).toBe(0)
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it('merges what another writer committed after the answer of a command, as after a commit behind the adoption', async () => {
-        const harness = await scriptRuntime({ windowed: true })
-        const { store, runtime, saveFailures, backgroundErrors } = harness
-        const changes = indexChanges(store)
-        const note = 'Note another writer committed'
-        const change = async (conversationId: string) =>
-            changes.push({ revision: await storedRevision(store), key: { kind: 'conversation', key1: TARGET.characterId, key2: conversationId } })
-        const { reply, adoption } = await runAnswered(harness, {
-            committed: async () => { await change('b-chat-1') },
-            async answered() {
-                await store.commit({ expectedRevision: await storedRevision(store),
-                    unitMutations: [{ type: 'set', key: JSON.stringify(['conversation', 'char-b', 'b-chat-2', 'note']), value: note }] })
-                await change('b-chat-2')
-            },
-        })
-        expect(adoption).toEqual({ kind: 'adopted', revision: reply.revision })
-        ;(await openWindowedEdit(runtime))()
-        await runtime.flushPendingDataLocally('after-foreign-commit')
-        expect(await storedRows(store)).toEqual(EDITED_SCRIPT_ROWS)
-        expect(await selectedRows(runtime)).toEqual(EDITED_SCRIPT_ROWS)
-        expect((await store.readConversation('char-b', 'b-chat-2'))!.value.note).toBe(note)
-        expect(runtime.revision).toBe(await storedRevision(store))
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
-    })
-
-    it.each(['the command rejects after its commit', 'the adoption is refused', 'the open chat changes',
-        'the answer has no reads'] as const)('ends the lease of a takeover when %s', async (event) => {
-        const harness = await scriptRuntime({ windowed: true })
-        const { store, runtime } = harness
-        const takeovers = harness.takeovers!
-        const refused = new Error('Synthetic refusal')
-        if (event === 'the adoption is refused') vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue').mockRejectedValue(refused)
-        let sent = 0
-        const result = runNativeScriptCommand(runtime, TARGET, async (call, ask) => {
-            let committed: NativeScriptCommitted | undefined
-            const send = () => ask(async (takeover) => {
-                sent++
-                committed ??= await commitScript(store, call)
-                const answer = await takeovers.answer(takeover, committed.revision)
-                if (event === 'the command rejects after its commit' && sent === 1) throw refused
-                if (event === 'the answer has no reads') return { ...committed }
-                return { ...committed, ...answer }
-            })
-            const reply = await send().catch(send)
-            if (event === 'the open chat changes') void runtime.activateConversation('b-chat-2')
-            return reply
-        })
-        const { reply, adoption } = await result
-        expect(adoption).toMatchObject({ kind: event === 'the adoption is refused' ? 'refresh-required' : 'adopted' })
-        expect(sent).toBe(event === 'the command rejects after its commit' ? 2 : 1)
-        // Each try has a lease of its own name, so a late one cannot end up under the name in use.
-        expect(new Set(takeovers.requests.map(({ lease }) => lease)).size).toBe(sent)
-        await vi.waitFor(() => expect(takeovers.open.size).toBe(0))
-        if (event === 'the adoption is refused') return
-        expect(await storedRows(store)).toEqual(SCRIPT_ROWS)
-        expect(runtime.revision).toBeGreaterThanOrEqual(reply.revision)
-        if (event === 'the open chat changes') {
-            await vi.waitFor(() => expect(getDatabase().characters[1].chatPage).toBe(1))
-            await runtime.activateConversation('b-chat-1')
-        }
-        expect(await selectedRows(runtime)).toEqual(SCRIPT_ROWS)
     })
 
     it('returns any other reply unchanged, adopting nothing', async () => {

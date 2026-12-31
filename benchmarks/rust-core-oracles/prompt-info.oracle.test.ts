@@ -68,7 +68,7 @@ const textSet = readOracleCases<Case>('prompt-info', 'text')
 const base = JSON.parse(readFileSync(resolve(set.root, 'tests/fixtures/native-generation/ollama-text.json'), 'utf8')) as Base
 const tsSources = [
     'src/ts/process/index.svelte.ts', 'src/ts/util.ts', 'src/ts/process/modules.ts', 'src/ts/process/moduleSelection.ts',
-    'src/ts/storage/effectiveIdentityState.ts', 'src/ts/storage/database.svelte.ts', 'src/ts/toggleDefinitions.ts',
+    'src/ts/storage/effectiveIdentityState.ts', 'src/ts/storage/database.svelte.ts',
 ]
 const fallbackModels = { model: [], memory: [], emotion: [], translate: [], otherAx: [] }
 

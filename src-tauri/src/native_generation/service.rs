@@ -1,5 +1,5 @@
 use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
-use super::operation::{NormalizationResolution, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
+use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::{CapturedProvider, Profile, SendTarget};
 use crate::persistent_store::{generation::{CancelReason, StreamClosing, TerminalDecision}, PersistentStore, StoreError, StoreResult};
@@ -411,15 +411,13 @@ pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result
     let chat = &snapshot.history.conversation;
     let (_, bound) = super::inputs::selected_persona(&db, chat);
     let settings = ["mainPrompt", "additionalPrompt", "globalNote", "jailbreak", "promptTemplate", "messageNameTemplate",
-        "promptSettings", "personaPrompt", "globalChatVariables", "customPromptTemplateToggle", "authorNotePresets", "promptPreprocess", "descriptionPrefix",
+        "promptSettings", "personaPrompt", "globalChatVariables", "authorNotePresets", "promptPreprocess", "descriptionPrefix",
         "bias", "igpPrompt", "aiModel", "hypaV3PresetId", "hypaV3Presets", "hypaV3Settings", "supaMemoryPrompt"]
         .map(|name| &db[name]);
     let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
-        "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias", "customModuleToggle"].map(|name| &snapshot.history.character[name]);
-    let modules = super::inputs::conversation_modules(snapshot).map_err(super::inputs::budget_error)?;
-    let toggles: Vec<_> = modules.into_iter().map(|module| &module["customModuleToggle"]).filter(|toggles| super::inputs::truth(toggles)).collect();
+        "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
     let provider = super::cbs::PluginProvider::current_name(&snapshot.preset);
-    let sources = (settings, provider, character, toggles, chat, bound.map(|persona| &persona["personaPrompt"]));
+    let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
     let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
     Ok(risunest_sync_wire::hash(&bytes))
 }
@@ -588,8 +586,16 @@ pub(crate) fn owner_status(store: &PersistentStore, ticket: &Ticket) -> StoreRes
     Ok(OwnerStatus { status, owned: true, dispatch, output, cancel_decision: execution.cancel, failure })
 }
 
+pub(crate) fn capture_normalization_witness(store: &PersistentStore, ticket: &Ticket, original: &GenerationLease, indices: &[usize]) -> StoreResult<NormalizationWitness> {
+    store.generation_capture_normalization_witness(ticket, original, indices)
+}
+
 pub(crate) fn resolve_normalization(store: &mut PersistentStore, ticket: &Ticket) -> StoreResult<NormalizationResolution> {
     store.generation_resolve_normalization(ticket)
+}
+
+pub(crate) fn project_normalization(store: &PersistentStore, ticket: &Ticket, witness: &NormalizationWitness, original: &GenerationLease, current: &GenerationLease) -> StoreResult<NormalizationProjectionResult> {
+    store.generation_project_normalization(ticket, witness, original, current)
 }
 
 #[cfg(test)]

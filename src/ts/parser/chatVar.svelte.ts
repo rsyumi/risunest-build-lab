@@ -1,12 +1,10 @@
 import { get } from 'svelte/store'
-import { DBState, selectedCharID, selIdState } from '../stores.svelte'
+import { DBState, selectedCharID } from '../stores.svelte'
 import { parseKeyValue } from '../util'
 import { getCurrentChat } from '../storage/database.svelte'
 import type { Chat, Database } from '../storage/database.svelte'
 import { noteChatVariableRead, noteUntrackedVariableRead } from '../process/scriptVariableReads'
 import { findCharacterById } from '../process/scriptCharacterLookup'
-import { currentToggleDefinitions, defaultToggleValue } from '../toggleDefinitions'
-import type { matcherArg } from '../cbs'
 
 export function getChatVarFromConversation(
     database: Database,
@@ -59,6 +57,7 @@ export function setChatVar(key:string, value:string): boolean {
 }
 
 export function getGLChatVar(key:string): string {
+    console.log('getGLChatVar', key)
     const chat = getCurrentChat()
     return chat?.GLGlobalVariables?.[key]
 }
@@ -73,28 +72,13 @@ export function setGLChatVar(key:string, value:string) {
     }
 }
 
-const liveToggleDefinitions = $derived(currentToggleDefinitions(DBState.db, selIdState.selId))
-
-export function getGlobalChatVar(key: string, context?: Pick<matcherArg, 'db' | 'selectedCharID' | 'modules' | 'globalChatVariables'>): string {
+export function getGlobalChatVar(key:string): string {
     noteUntrackedVariableRead()
-    const snapshot = context?.globalChatVariables
-    if (!snapshot) {
-        const local = getGLChatVar(key)
-        if (local && local !== 'null') return local
+    const vt = getGLChatVar(key)
+    if(vt !== 'null' && vt){
+        return vt
     }
-    const value = (snapshot ?? DBState.db.globalChatVariables)[key]
-    if (value != null) return value
-    if (!key.startsWith('toggle_')) return 'null'
-    if (!snapshot && !context?.modules && (!context?.db || context.db === DBState.db)
-        && (context?.selectedCharID === undefined || context.selectedCharID === selIdState.selId)) {
-        return defaultToggleValue(key, liveToggleDefinitions)
-    }
-    const definitions = currentToggleDefinitions(
-        context?.db,
-        context?.selectedCharID ?? (snapshot ? 0 : undefined),
-        context?.modules ?? (snapshot ? [] : undefined),
-    )
-    return defaultToggleValue(key, definitions)
+    return DBState.db.globalChatVariables[key] ?? 'null'
 }
 
 export function setGlobalChatVar(key:string, value:string) {

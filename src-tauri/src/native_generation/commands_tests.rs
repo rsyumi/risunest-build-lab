@@ -1,5 +1,5 @@
 use super::{
-    commands::{self, Reservation, RouteDispatch, RouteOutput, RouteStatus},
+    commands::{self, NormalizationInput, Reservation, RouteDispatch, RouteOutput, RouteStatus},
     ollama_decode::Cancellation,
     operation::{Phase, Ticket},
     owner,
@@ -350,6 +350,9 @@ impl Harness {
     fn conversation(&self) -> Value {
         with_store(self.state(), |store| store.read_conversation("character", "conversation", None)).unwrap().unwrap().value
     }
+    fn lease(&self, revision: i64) -> Value {
+        json!({ "token": with_store_mut(self.state(), |store| store.acquire_revision(revision)).unwrap().lease, "revision": revision })
+    }
     fn reserve_request(&self) -> Value {
         let (revision, library, authority) = with_store(self.state(), |store| Ok((store.revision()?, store.library_identity()?, store.lww_binding_authority()?))).unwrap();
         // The request crosses IPC as the J1 facade writes it.
@@ -520,11 +523,12 @@ async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_l
     assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
     assert_eq!(server.requests(), 1, "no new summary or repeated primary request");
     assert_eq!(server.bodies()[0], main["body"].as_str().unwrap().as_bytes());
-    let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
     let mut affected = effect_keys();
     affected.push(r#"["conversation","character","conversation","hypaV3Data"]"#.into());
     affected.push(messages_key());
     assert_eq!(proof.affected_unit_keys, affected);
+    assert_eq!(proof.id_deltas, Some(Vec::new()));
     assert_effect_receipts(&proof);
 
     let reopened = PersistentStore::open(harness._directory.path()).unwrap();
@@ -606,7 +610,7 @@ fn minilm_answer(step: &Value) -> Value {
 }
 
 #[derive(Debug, PartialEq)]
-enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost, Rejected }
+enum SummaryRun { Success, Failure, Stop, StopContinue, Lost, Silent, SilentLost }
 
 /// Lets every timer of the last ten minutes run out while the page is quiet. It needs the current-thread runtime.
 async fn silent_page() {
@@ -626,7 +630,7 @@ async fn a_send_waits_for_a_summary_that_keeps_the_page_silent_until_the_page_is
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_distilbart_matches_supa_send_and_preserves_owned_stops() {
-    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Lost, SummaryRun::Rejected] {
+    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Lost] {
         compare_local_summary("supa-summary-success", run).await;
     }
     compare_local_summary("supa-abort-during-summary", SummaryRun::Stop).await;
@@ -647,7 +651,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let v2 = entry["mode"] == "hypav2";
     let trace = result["trace"].as_array().unwrap();
     let output = &result["output"]["data"];
-    let server = serve(if run == SummaryRun::Rejected { "400 Bad Request" } else { "200 OK" }, &reply(output.clone()), false).await;
+    let server = serve("200 OK", &reply(output.clone()), false).await;
     let mut root = base["root"].clone();
     if let Some(fields) = entry["root"].as_object() { root.as_object_mut().unwrap().extend(fields.clone()); }
     root["ollamaURL"] = json!(server.origin);
@@ -677,7 +681,6 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
         consumer.clone(), true, holding, answer, wait);
-    let started = std::time::Instant::now();
     let execution = spawn_execute(&harness, &ticket);
     let mut calls = Vec::new();
     if trace[0]["phase"] == "summary" {
@@ -703,11 +706,8 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             }
         }
     }
-    let (mut before_memory, mut held) = (None, Duration::ZERO);
     for (expected, answer) in calls {
         let offered = exchange(None, None, Some(25_000)).await.unwrap();
-        let offered_at = std::time::Instant::now();
-        before_memory.get_or_insert(offered_at - started);
         let HostExchange::Call { id, .. } = offered else { panic!("{case_id} {run:?}: expected inference, got {offered:?}") };
         assert_eq!(serde_json::to_value(&offered).unwrap()["call"], expected, "{case_id} {run:?}");
         assert_eq!(server.requests(), 0);
@@ -727,10 +727,6 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             assert_eq!(status.phase, Phase::Running);
         }
-        if run == SummaryRun::Rejected {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            held += offered_at.elapsed();
-        }
         exchange(Some(id), Some(part), None).await.unwrap();
     }
     assert!(matches!(exchange(None, None, Some(25_000)).await.unwrap(), HostExchange::Closed), "{case_id} {run:?}");
@@ -745,14 +741,6 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
             assert_eq!(saved.get(field), result["afterReloadStored"][field].get("value"), "{case_id}: {field}");
         }
         assert_eq!(saved["message"].as_array().unwrap().last().unwrap()["data"], *output);
-        return;
-    }
-    if run == SummaryRun::Rejected {
-        assert_eq!((status.phase, status.dispatch, status.output), (Phase::Failed, RouteDispatch::Issued, RouteOutput::None));
-        let (info, before) = (status.error_info.unwrap(), before_memory.unwrap());
-        // The page held the memory, not the preparation around it. Each clock can round one millisecond up.
-        assert!(info.stage1 <= before.as_millis() as u64 + 1, "{info:?} {before:?}");
-        assert!(info.stage2.unwrap() >= held.as_millis() as u64, "{info:?} {held:?}");
         return;
     }
     assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
@@ -1106,14 +1094,15 @@ async fn assert_committed_reply_shape(windowed: bool) {
     assert!(value["ticket"]["epoch"].is_string() && value["ticket"]["sequence"].is_string() && value["checkpoint"] == "1");
     assert_eq!((&value["phase"], &value["dispatch"], &value["output"]), (&json!("completed"), &json!("issued"), &json!("committed")));
 
-    let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((proof.at, proof.affected_unit_keys.clone(), proof.output_message_id.clone()), ("completed", affected_keys(), Some(status.message_id.clone())));
     assert!(proof.receipts.output.is_some() && proof.receipts.normalization.is_none());
     assert_effect_receipts(&proof);
-    assert!(!proof.failed_with_output);
+    assert_eq!((proof.id_deltas.clone(), proof.mapping_unavailable, proof.failed_with_output), (Some(Vec::new()), false, false));
     assert_eq!(proof.revision, harness.revision());
     let value = serde_json::to_value(&proof).unwrap();
-    assert_eq!(keys(&value), BTreeSet::from(["ticket", "revision", "at", "affectedUnitKeys", "outputMessageId", "receipts", "failedWithOutput"]));
+    assert_eq!(keys(&value), BTreeSet::from(["ticket", "revision", "at", "affectedUnitKeys", "outputMessageId", "receipts", "idDeltas",
+        "mappingUnavailable", "failedWithOutput"]));
     assert!(value["receipts"]["output"]["sourceSequence"].is_string());
     assert!(harness.active().await.is_empty());
 }
@@ -1507,7 +1496,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
         } else { server.release(); }
         let settled = harness.settled(&ticket).await;
         let rows = harness.messages();
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(settled.continued_message_id, issued.continued_message_id);
         assert_eq!(server.requests(), 1);
         if stop {
@@ -1597,7 +1586,7 @@ async fn custom_api_streamed_continue_keeps_the_user_target_across_an_automatic_
         assert_eq!(status.phase, Phase::Completed, "round {index}: {status:?}");
         assert_eq!(status.message_id, "target");
         assert_eq!(status.continued_message_id.as_deref(), Some("target"));
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(proof.output_message_id.as_deref(), Some("target"));
         let messages = harness.messages();
         assert!(messages[0]["generationInfo"]["generationId"].is_string() && messages[0]["generationInfo"]["generationId"] != "target");
@@ -1660,7 +1649,7 @@ async fn manual_compatible_continue_matches_the_ts_wire_and_reopened_storage() {
         let settled = harness.settled(&ticket).await;
         assert_eq!(settled.phase, if stop { Phase::Cancelled } else { Phase::Completed }, "{id}");
         assert_eq!(server.requests(), 1, "{id}");
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.receipts.output.is_some(), !stop, "{id}");
         let Harness { app, _directory } = harness;
         drop(app);
@@ -1887,7 +1876,7 @@ async fn assert_second_choice(outcome: Phase) {
     let second = exchange(Some(id), Some(answer(id, json!({"ok":true}))), Some(25_000)).await.unwrap();
     let HostExchange::Call { id, .. } = second else { panic!("expected second hook, got {second:?}") };
     let call = &serde_json::to_value(&second).unwrap()["call"];
-    let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     let checkpoint = harness.messages();
     let prefix = harness.conversation()["scriptstate"]["$ownedPrefix"].clone();
     if outcome == Phase::Cancelled {
@@ -1915,7 +1904,7 @@ async fn assert_second_choice(outcome: Phase) {
     assert_eq!(status.phase, outcome, "{status:?}");
     assert_eq!(status.output, RouteOutput::Committed);
     assert_eq!(server.requests(), 1);
-    let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_eq!(proof.output_message_id, issued.output_message_id);
     let saved = harness.conversation();
     assert_eq!(saved["scriptstate"]["$ownedPrefix"], "kept");
@@ -2024,7 +2013,7 @@ async fn assert_inline_images(streamed: bool, outcome: Phase) {
             assert_eq!(held["scriptstate"]["$ownedPrefix"], "kept");
         }
         if key == "sun" && outcome != Phase::Completed {
-            receipt = commands::proof(harness.handle(), ticket.clone()).await.unwrap().receipts.output;
+            receipt = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().receipts.output;
             assert!(receipt.is_some(), "missing checkpoint before second image");
         }
         if key == "sun" && outcome == Phase::Cancelled {
@@ -2059,7 +2048,7 @@ async fn assert_inline_images(streamed: bool, outcome: Phase) {
         assert_eq!(status.output, RouteOutput::Committed);
     }
     if outcome != Phase::Completed {
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.receipts.output, receipt, "unfinished image advanced the output receipt");
         assert_eq!(saved, held, "Stop or a deleted image must leave the paid reply intact");
     } else if streamed {
@@ -2160,7 +2149,7 @@ async fn igp_publishes_the_committed_primary_before_dispatch_and_does_not_replay
             "outputHash":risunest_sync_wire::hash(primary.as_bytes())}));
         if continuing {
             assert_eq!(first.message_id, "target");
-            let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
             assert_eq!(proof.output_message_id.as_deref(), Some("target"));
         }
         assert_eq!(serde_json::to_value(&first.speech).unwrap(), json!([{"text":response,"streamed":streamed}]));
@@ -3259,10 +3248,6 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!((status.phase, status.dispatch), (Phase::Completed, RouteDispatch::Issued), "{:?}", status.failure);
         assert_eq!(harness.execute(&ticket).await.ticket, ticket);
         assert_eq!((main.requests(), sub.requests()), (2, 1));
-        // The message view lists the request of the reply, not those of its trigger.
-        let reply_id = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
-        let shown = commands::requests(harness.handle(), reply_id.clone()).await.unwrap();
-        assert_eq!(shown.iter().map(|request| request.body.as_bytes()).collect::<Vec<_>>(), [&*main.bodies()[1]]);
         let first: Value = serde_json::from_slice(&main.bodies()[0]).unwrap();
         assert_eq!(first["messages"], json!([{"role":"system","content":"Brief"},{"role":"user","content":"Hello"}]));
         assert_eq!(first["stream"], false);
@@ -3278,12 +3263,6 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$first":main_answer,
             "$second":if fail { "null" } else { "Sub answer." }}));
         assert_eq!(harness.messages().last().unwrap()["data"], main_answer);
-        // A reset and a restore close the library, and the requests go with it.
-        let maintenance = if fail { harness.state().acquire_cleanup_maintenance(Duration::from_secs(30)) }
-            else { harness.state().acquire_device_maintenance() }.unwrap();
-        harness.state().reopen_under_maintenance(&maintenance, harness._directory.path()).unwrap();
-        drop(maintenance);
-        assert_eq!(commands::requests(harness.handle(), reply_id).await.unwrap(), []);
     }
 }
 
@@ -3824,7 +3803,7 @@ async fn gemini_image_deletion_fences_the_output_wait_and_final_commit() {
             let dialog = exchange(Some(id), Some(answer(id, json!({"ok":true})))).await.unwrap();
             let HostExchange::Call { id, .. } = dialog else { panic!("expected output dialog: {dialog:?}") };
             assert_eq!(serde_json::to_value(&dialog).unwrap()["call"]["kind"], "dialog");
-            let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
             assert_eq!(serde_json::to_value(&proof).unwrap()["receipts"]["output"]["sourceSequence"], "1");
             saved = harness.messages();
             assert_eq!(saved.last().unwrap()["data"], marker);
@@ -3843,7 +3822,7 @@ async fn gemini_image_deletion_fences_the_output_wait_and_final_commit() {
         if listener {
             assert_eq!(status.failure.unwrap().field.as_deref(), Some("listener-commit"));
         }
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.receipts.output, receipt, "deleted image advanced the output receipt");
         assert_eq!(harness.messages(), saved);
         assert!(harness.conversation()["scriptstate"].get("$name").is_none());
@@ -4563,7 +4542,7 @@ async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() 
         assert_eq!(server.requests(), 1);
         if let Some((saved, receipt)) = checkpoint {
             assert_eq!((status.phase, status.output), (Phase::Failed, RouteOutput::Committed));
-            assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().receipts.output, Some(receipt));
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, Some(receipt));
             assert_eq!(harness.conversation(), saved);
         } else {
             assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
@@ -4574,7 +4553,7 @@ async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() 
 
 async fn delete_output_image(harness: &Harness, ticket: &Ticket, key: &str) -> (Value, commands::OutputReceiptProof) {
     let saved = harness.conversation();
-    let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     let receipt = proof.receipts.output.expect("reply must be committed before the image wait");
     with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", key, store.revision()?)).unwrap();
     (saved, receipt)
@@ -4642,7 +4621,7 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
         if matches!(source, "stop-dsl-image" | "stop-lua-image") {
             let HostExchange::Call { id, .. } = next else { panic!("{source}: expected image, got {next:?}"); };
             let checkpoint = harness.conversation();
-            let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
             commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             let seen = exchange(Some(id), None, Some(25_000)).await.unwrap();
             let released = matches!(seen, HostExchange::Cancelled { id: cancelled } if cancelled == id);
@@ -4659,7 +4638,7 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
             let row = checkpoint["message"].as_array().unwrap().last().unwrap();
             assert_eq!(row["data"], "Synthetic response.", "{source}");
             assert_eq!(issued.output_message_id.as_deref(), row["chatId"].as_str(), "{source}");
-            assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().receipts.output, issued.receipts.output, "{source}");
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, issued.receipts.output, "{source}");
             assert_eq!(harness.conversation(), checkpoint, "{source}");
             continue;
         }
@@ -4707,7 +4686,7 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
         } else if let Some((saved, receipt)) = deleted {
             assert_eq!((status.phase, status.output, server.requests()), (Phase::Failed, RouteOutput::Committed, if igp { 2 } else { 1 }), "{source}");
             if igp { assert_eq!(status.failure.unwrap().field.as_deref(), Some("igp-append")); }
-            assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().receipts.output, Some(receipt), "{source}");
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, Some(receipt), "{source}");
             assert_eq!(harness.conversation(), saved, "{source}");
         } else {
             assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{source}");
@@ -4947,14 +4926,14 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
         assert_eq!(server.requests(), sent, "{message}");
         lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
         if matches!(message, "reply" | "suffix") {
-            let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
             assert!(issued.output_message_id.is_none() && issued.receipts.output.is_none());
             assert_eq!(harness.messages(), before, "editOutput has not returned");
             let character = with_store(harness.state(), |store| store.read_character("character", None)).unwrap().unwrap().value;
             listener_waits.push((message, character["desc"].clone(), issued));
         }
         if kind == "confirm" {
-            let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
             assert_eq!(issued.output_message_id, Some(edited_reply_id()));
             assert_eq!(serde_json::to_value(&issued).unwrap()["receipts"]["output"]["sourceSequence"], "1");
             let pending = harness.conversation();
@@ -4994,7 +4973,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let _ = bounded(execute).await.unwrap();
     assert!(matches!(next, HostExchange::Closed), "unexpected call after output dialog (stop_at={stop_at:?}): {next:?}");
     let status = harness.settled(&ticket).await;
-    let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
     for (message, description, issued) in &listener_waits {
         assert_eq!(description, if *message == "reply" { "Before reply." } else { "Synthetic response. Edited" });
         assert!(issued.affected_unit_keys.iter().any(|key| key == r#"["character","character","desc"]"#));
@@ -5344,7 +5323,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
         assert_eq!((duplicate.phase, duplicate.dispatch), (Phase::Running, dispatch), "{outcome}");
     }
     let checkpoint = if output {
-        let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         let rows = harness.messages();
         assert_eq!(rows.len(), before.len() + 1, "{outcome}");
         assert_eq!(&rows[..before.len()], before.as_slice());
@@ -5417,7 +5396,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     }
     if let Some((issued, checkpoint)) = checkpoint {
         assert_eq!((status.dispatch, status.output, server.requests()), (RouteDispatch::Issued, RouteOutput::Committed, 1), "{outcome}");
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.output_message_id, issued.output_message_id);
         let rows = saved["message"].as_array().unwrap();
         if outcome == "answered" {
@@ -5568,7 +5547,7 @@ async fn perr_failures_carry_the_text_the_typescript_route_shows() {
     let failure = status.failure.clone().unwrap();
     assert_eq!((status.phase.clone(), status.output), (Phase::Failed, RouteOutput::Committed));
     assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), failure.sdk_message), ("type", Some("trim"), Some("output"), Some("data.trim is not a function".into())));
-    let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_eq!((proof.at, proof.failed_with_output, proof.output_message_id), ("failed", true, Some(status.message_id)));
     assert_eq!(harness.messages().last().unwrap()["data"], "alpha ,,7,nested,tail");
 }
@@ -5653,7 +5632,7 @@ async fn retained_terminal_ticket_is_readable_without_the_host_registry() {
         assert!(status.resend_chat && status.follow_up.is_none());
         assert_eq!((status.character_id.as_str(), status.conversation_id.as_str(), status.phase),
             ("character", "conversation", Phase::Completed));
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(proof.output_message_id, Some(completed.message_id));
         assert_eq!(harness.execute(&ticket).await.phase, Phase::Completed);
         assert_eq!(server.requests(), 1);
@@ -5781,7 +5760,7 @@ async fn reroll_recovers_once_only_after_the_initiating_document_is_replaced() {
         let paid = &before["message"][3];
         assert_eq!(paid["data"], "Delivered after reset.");
         assert_eq!(paid["chatId"], status.message_id);
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert!(proof.receipts.output.is_some());
         let revision = harness.revision();
         if scenario == "stop" {
@@ -5834,7 +5813,7 @@ async fn reroll_recovers_once_only_after_the_initiating_document_is_replaced() {
         assert_eq!(finish_reroll(&harness, &ticket, "recover", "2-reopened").await.unwrap(), result);
         assert_eq!(harness.revision(), revision + 1);
         assert!(harness.active().await.is_empty());
-        let after = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let after = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(after.output_message_id.as_deref(), Some(status.message_id.as_str()));
         assert_eq!(after.receipts, proof.receipts);
         assert_eq!(server.requests(), 1);
@@ -5922,47 +5901,30 @@ async fn proof_at_issued_names_only_the_pre_dispatch_units() {
     messages[2].as_object_mut().unwrap().remove("chatId");
     let server = serve("200 OK", &reply(json!("After the proof.")), true).await;
     let harness = setup(&server.origin, json!({}), Some(messages));
+    let original = harness.lease(harness.revision());
     let ticket = harness.reserve().await;
+    let witness = commands::capture_witness(harness.handle(), ticket.clone(), serde_json::from_value(original.clone()).unwrap(), vec![2]).await.unwrap();
+    let witness = serde_json::to_value(&witness).unwrap();
+    assert_eq!(witness["rows"], json!([{ "originalIndex": 2, "rowHash": witness["rows"][0]["rowHash"], "idState": "missing" }]));
     harness.execute(&ticket).await;
     server.requested(1).await;
     assert_eq!(harness.issued(&ticket).await.phase, Phase::Running);
-    let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let current = harness.lease(harness.revision());
+    // The witness and both leases cross IPC back unchanged.
+    let input: NormalizationInput = serde_json::from_value(json!({ "witness": witness, "original": original, "current": current })).unwrap();
+    let proof = commands::proof(harness.handle(), ticket.clone(), Some(input)).await.unwrap();
     assert_eq!((proof.at, proof.affected_unit_keys.clone(), proof.output_message_id.clone()), ("issued", affected_keys(), None));
-    assert!(proof.receipts.normalization.is_some() && proof.receipts.output.is_none() && !proof.failed_with_output);
+    assert!(proof.receipts.normalization.is_some() && proof.receipts.output.is_none() && !proof.mapping_unavailable && !proof.failed_with_output);
     assert_effect_receipts(&proof);
-    let rows = harness.messages();
-    assert!(uuid::Uuid::parse_str(rows[2]["chatId"].as_str().unwrap()).is_ok());
-
-    let metadata = json!({ "read": "conversationMetadata", "characterId": "character", "conversationId": "conversation" });
-    let window = json!({ "read": "conversationWindow", "query": { "characterId": "character", "conversationId": "conversation",
-        "anchorMessageId": rows[1]["chatId"], "anchorOccurrence": "first", "before": 0, "after": 1 } });
-    let take_over = |document: &str| {
-        let request = json!({ "lease": format!("snapshot-{}", uuid::Uuid::new_v4()), "document": document, "reads": [metadata, window] });
-        let (request, lease) = (serde_json::from_value(request.clone()).unwrap(), request["lease"].as_str().unwrap().to_owned());
-        let answer = commands::proof_for_takeover(harness.handle(), ticket.clone(), Some(request));
-        async move { (json!(answer.await.unwrap()), lease) }
-    };
-    let leased = |lease: &str| with_store(harness.state(), |store| Ok(store.has_revision_lease(lease))).unwrap();
-    harness.state().claim_renderer_document("page").unwrap();
-    let (answer, lease) = take_over("page").await;
-    assert_eq!((&answer["at"], &answer["affectedUnitKeys"]), (&json!("issued"), &json!(affected_keys())));
-    let takeover = &answer["takeover"];
-    assert_eq!((&takeover["lease"], &takeover["revision"]), (&json!(lease), &json!(harness.revision())));
-    let reads: Vec<_> = takeover["reads"].as_array().unwrap().iter().map(|read| read["read"].as_str().unwrap()).collect();
-    assert_eq!(reads, ["conversationMetadata", "conversationWindow", "rootSelection", "characterFields"]);
-    assert_eq!(takeover["reads"][0]["value"]["value"]["totalMessages"], 3);
-    // The question with the ID that the send assigned.
-    assert_eq!(takeover["reads"][1]["value"]["value"]["messages"], json!(rows[1..3]));
-    assert!(leased(&lease));
-    // The page was replaced while its request ran. The proof still answers and leaves no lease.
-    harness.state().claim_renderer_document("next").unwrap();
-    let (answer, lease) = take_over("page").await;
-    assert_eq!((&answer["at"], answer.get("takeover")), (&json!("issued"), None));
-    assert!(!leased(&lease));
+    let deltas = serde_json::to_value(proof.id_deltas.clone().unwrap()).unwrap();
+    let assigned = harness.messages()[2]["chatId"].as_str().unwrap().to_owned();
+    assert_eq!(deltas, json!([{ "originalIndex": 2, "currentIndex": 2, "originalRowHash": deltas[0]["originalRowHash"], "originalIdState": "missing", "assignedId": assigned }]));
+    let unmapped = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    assert_eq!((unmapped.id_deltas, unmapped.mapping_unavailable), (None, true));
 
     server.release();
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
-    let terminal = commands::proof(harness.handle(), ticket).await.unwrap();
+    let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_effect_receipts(&terminal);
     assert_eq!((terminal.at, terminal.affected_unit_keys), ("completed", affected_keys()));
     assert!(terminal.receipts.output.is_some() && terminal.output_message_id.is_some());
@@ -5975,14 +5937,14 @@ async fn a_proof_before_dispatch_names_the_units_stored_so_far() {
     use crate::persistent_store::generation::{DispatchClaim, TerminalDecision};
     let harness = setup("http://localhost", json!({}), None);
     let ticket = harness.reserve().await;
-    let reserved = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let reserved = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((reserved.at, reserved.revision, reserved.receipts.effects.len()), ("preparing", harness.revision(), 0));
     let owner = with_store_mut(harness.state(), |store| {
         let Start::Started { owner, .. } = store.generation_start_preparation(&ticket)? else { panic!("not started") };
         store.generation_ensure_history_ids(&owner).unwrap();
         Ok(owner)
     }).unwrap();
-    let started = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let started = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((started.at, started.revision, started.receipts.effects.len()), ("preparing", harness.revision(), 1));
     assert!(started.affected_unit_keys.iter().any(|key| key == r#"["character","character","lastInteraction"]"#));
     let variables = r#"["conversation","character","conversation","scriptstate"]"#;
@@ -5994,7 +5956,7 @@ async fn a_proof_before_dispatch_names_the_units_stored_so_far() {
         store.generation_mark_ready_owned(&owner, &lifecycle)?;
         store.generation_send_variables(&owner, &lifecycle, &plan)
     }).unwrap();
-    let written = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let written = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((written.at, written.revision, written.receipts.effects.len()), ("preparing", harness.revision(), 2));
     assert!(written.revision > started.revision && written.affected_unit_keys.iter().any(|key| key == variables));
     assert!(written.output_message_id.is_none() && written.receipts.output.is_none() && !written.failed_with_output);
@@ -6004,9 +5966,9 @@ async fn a_proof_before_dispatch_names_the_units_stored_so_far() {
         assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
         Ok(())
     }).unwrap();
-    assert_eq!(commands::proof(harness.handle(), ticket.clone()).await.unwrap().at, "issued");
+    assert_eq!(commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().at, "issued");
     with_store_mut(harness.state(), |store| store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User })).unwrap();
-    assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().at, "cancelled");
+    assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().at, "cancelled");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6024,7 +5986,11 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
             let mut messages = fixture()["messages"].clone();
             messages[2].as_object_mut().unwrap().remove("chatId");
             let harness = setup("http://localhost", json!({}), Some(messages));
+            let original = harness.lease(harness.revision());
             let ticket = harness.reserve().await;
+            let witness = commands::capture_witness(harness.handle(), ticket.clone(),
+                serde_json::from_value(original.clone()).unwrap(), vec![2]).await.unwrap();
+            let witness = serde_json::to_value(witness).unwrap();
             let (mut expected_keys, expected_receipts, variable_receipt) = with_store_mut(harness.state(), |store| {
                 let owner = match store.generation_start_preparation(&ticket)? {
                     Start::Started { owner, .. } => owner,
@@ -6087,9 +6053,12 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
                 Ok((expected_keys, expected_receipts, variable_receipt))
             }).unwrap();
             let revision = harness.revision();
-            let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+            let current = harness.lease(revision);
+            let input = serde_json::from_value(json!({ "witness": witness, "original": original, "current": current })).unwrap();
+            let proof = commands::proof(harness.handle(), ticket.clone(), Some(input)).await.unwrap();
             expected_keys.push(messages_key());
-            assert!(proof.receipts.normalization.is_some());
+            assert!(!proof.mapping_unavailable);
+            assert_eq!(proof.id_deltas.as_ref().unwrap().len(), 1);
             assert_eq!((proof.at, proof.affected_unit_keys.clone(), proof.receipts.effects.len()),
                 (disposition, expected_keys, expected_receipts));
             assert!(proof.receipts.output.is_none() && proof.output_message_id.is_none());
@@ -6097,7 +6066,7 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
                 assert_eq!(proof.receipts.effects[1], receipt);
             }
             assert_effect_receipts(&proof);
-            let repeated = commands::proof(harness.handle(), ticket).await.unwrap();
+            let repeated = commands::proof(harness.handle(), ticket, None).await.unwrap();
             assert_eq!(repeated.receipts.effects, proof.receipts.effects);
             assert_eq!(harness.revision(), revision);
         }
@@ -6134,7 +6103,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
         Ok(())
     }).unwrap();
-    let issued = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     let variables = r#"["conversation","character","conversation","scriptstate"]"#;
     let note = r#"["conversation","character","conversation","note"]"#;
     assert_eq!(issued.at, "issued");
@@ -6152,13 +6121,13 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         })], Some(snapshot.history.total())).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
             output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None, resend_chat: false })?;
         store.revision()
     }).unwrap();
-    let terminal = commands::proof(harness.handle(), ticket).await.unwrap();
+    let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_eq!((terminal.at, terminal.revision), ("completed", revision));
     assert!(terminal.output_record_keys.is_empty());
     assert!(terminal.affected_unit_keys.contains(&messages_key()));
@@ -6217,7 +6186,7 @@ async fn command_restart_after_issued_reports_interrupted_and_never_redispatches
             (Phase::Interrupted, RouteDispatch::Uncertain, "character", "conversation"));
         assert!(!status.diagnostics_available);
         assert!(commands::active(app.handle().clone()).await.unwrap().is_empty());
-        let proof = commands::proof(app.handle().clone(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(app.handle().clone(), ticket.clone(), None).await.unwrap();
         assert_eq!((proof.at, proof.affected_unit_keys.clone(), proof.output_message_id.clone()), ("interrupted", effect_keys(), None));
         assert_effect_receipts(&proof);
         assert_eq!(commands::execute(app.handle().clone(), ticket,).await.unwrap().phase, Phase::Interrupted);
@@ -6311,7 +6280,7 @@ async fn the_archive_ends_the_waiting_send(harness: &Harness, ticket: &Ticket, s
     let status = harness.status(ticket).await;
     assert_eq!((status.phase, status.pending_commit, status.recovering), (Phase::Interrupted, false, false));
     assert!(commands::active(harness.handle()).await.unwrap().is_empty());
-    assert_eq!(commands::proof(harness.handle(), ticket.clone()).await.unwrap().at, "interrupted");
+    assert_eq!(commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().at, "interrupted");
     with_store_mut(harness.state(), |store| store.restore_character("character", store.revision()?)).unwrap();
     assert_eq!(harness.messages().last().unwrap()["data"], last);
 }
@@ -6327,7 +6296,7 @@ async fn a_preparation_that_cannot_be_stored_holds_only_its_own_chat_while_the_p
     let status = harness.wait_until(&ticket, |status| status.recovering).await;
     assert_eq!((&status.phase, status.dispatch, status.pending_commit, status.reply_kept), (&Phase::Running, RouteDispatch::None, true, false));
     assert_eq!(server.requests(), 0);
-    let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((proof.at, proof.output_message_id.clone()), ("preparing", None));
     only_the_first_chat_waits(&harness, &ticket).await;
     the_archive_ends_the_waiting_send(&harness, &ticket, false, &last).await;
@@ -6375,7 +6344,7 @@ async fn a_reply_that_cannot_be_stored_holds_only_its_own_chat_while_the_process
         }
         assert!(commands::active(harness.handle()).await.unwrap()[0].recovering, "{streaming}");
         // The page takes what the send stored before.
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!((proof.at, proof.output_message_id.clone()), ("issued", None), "{streaming}");
         assert_effect_receipts(&proof);
         only_the_first_chat_waits(&harness, &ticket).await;
@@ -6418,7 +6387,7 @@ async fn active_listing_does_not_retarget_an_old_ticket_to_a_replacement_library
     assert_eq!(with_store(harness.state(), |store| store.generation_target(&ticket)).unwrap(), original);
     server.release();
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Stale);
-    assert!(commands::proof(harness.handle(), ticket).await.is_err());
+    assert!(commands::proof(harness.handle(), ticket, None).await.is_err());
     assert_eq!((server.requests(), harness.messages().len()), (1, 3));
 }
 
@@ -6589,7 +6558,7 @@ async fn abandoning_execute_during_preparation_hard_stops_it_without_dispatch() 
         assert_eq!((status.phase.clone(), status.cancel_decision, status.dispatch, status.preparation_ready),
             (Phase::Cancelled, Some(CancelReason::Lifecycle), RouteDispatch::None, false), "{cut}");
         assert_eq!(prefixed(&harness), cut == "prefix", "{cut}");
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!((proof.at, proof.affected_unit_keys.clone()), ("cancelled", if cut == "prefix" { effect_keys() } else { interaction_keys() }), "{cut}");
         assert_effect_receipts(&proof);
         assert_eq!(server.requests(), 0, "{cut}");
@@ -6762,7 +6731,7 @@ async fn the_ready_offer_dispatches_only_after_the_caller_accepts_it() {
         let expected = if accepted { (Phase::Completed, None, RouteDispatch::Issued, 1) } else { (Phase::Cancelled, Some(CancelReason::Lifecycle), RouteDispatch::None, 0) };
         assert_eq!((status.phase.clone(), status.cancel_decision, status.dispatch, server.requests()), expected, "accepted={accepted}");
         assert!(status.preparation_ready);
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!(proof.affected_unit_keys, if accepted { affected_keys() } else { effect_keys() });
         assert_effect_receipts(&proof);
     }
@@ -6815,7 +6784,7 @@ async fn a_first_user_cancel_during_preparation_is_soft_and_a_later_hard_reason_
         let status = bounded(execute).await.unwrap().unwrap();
         assert_eq!((status.phase.clone(), status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(CancelReason::User), RouteDispatch::None), "{hard:?}");
         assert_eq!(prefixed(&harness), hard.is_none(), "{hard:?}");
-        let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
         assert_eq!((proof.at, proof.affected_unit_keys.clone()), ("cancelled", if hard.is_none() { effect_keys() } else { interaction_keys() }), "{hard:?}");
         assert_effect_receipts(&proof);
         assert_eq!(server.requests(), 0);
@@ -6962,10 +6931,10 @@ async fn lost_preparation_acknowledgements_keep_the_owner_for_recovery() {
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase.clone(), status.dispatch, status.preparation_ready), (phase.clone(), RouteDispatch::None, segment == 3), "{segment}");
         assert_eq!(prefixed(&harness), segment != 0, "{segment}");
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         if segment != 0 { assert_effect_receipts(&proof); }
         assert_eq!(harness.execute(&ticket).await.phase, phase, "{segment}");
-        assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().receipts, proof.receipts, "{segment}");
+        assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts, proof.receipts, "{segment}");
         assert_eq!(server.requests(), 0, "{segment}");
     }
 }
@@ -7026,7 +6995,7 @@ async fn live_memory_failure_survives_a_lost_prefix_acknowledgement_without_repe
         assert_eq!(harness.conversation()["scriptstate"]["$ownedPrefix"], "kept");
         assert_eq!(harness.conversation()["lastMemory"], "prior-memory-marker");
         assert!(harness.conversation().get("supaMemoryData").is_none());
-        let proof = commands::proof(harness.handle(), ticket.clone()).await.unwrap();
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
         assert_eq!(proof.at, "failed");
         bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
         commands::forget_host(&ticket);
@@ -7035,7 +7004,7 @@ async fn live_memory_failure_survives_a_lost_prefix_acknowledgement_without_repe
         let failure = reopened.failure.unwrap();
         assert_eq!((failure.category.as_str(), failure.sdk_message), ("memory", None));
         assert_eq!(harness.execute(&ticket).await.phase, Phase::Failed);
-        assert_eq!(commands::proof(harness.handle(), ticket).await.unwrap().receipts, proof.receipts);
+        assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts, proof.receipts);
         assert_eq!(server.requests(), 1);
     }
 }
@@ -7086,7 +7055,7 @@ async fn abandoning_execute_during_a_start_trigger_lua_call_stops_the_wait() {
         .expect("the preparation waited for its Lua call after a hard stop");
     assert_eq!((status.phase.clone(), status.cancel_decision, status.dispatch, status.preparation_ready),
         (Phase::Cancelled, Some(CancelReason::Lifecycle), RouteDispatch::None, false));
-    let proof = commands::proof(harness.handle(), ticket).await.unwrap();
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_eq!((proof.at, proof.affected_unit_keys.clone()), ("cancelled", interaction_keys()));
     assert_effect_receipts(&proof);
     assert_eq!(server.requests(), 0);

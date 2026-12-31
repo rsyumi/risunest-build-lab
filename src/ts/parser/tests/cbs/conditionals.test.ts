@@ -560,7 +560,8 @@ test('compiled Worker checkpoints preserve the original parser outputs and rando
     ...['hello {{unknownmacro}}', '```\n{{ x }}\n```', 'hello <user>'].map(input => ({
       input, variables: { value: 'unused' },
       rules: [['missing', '{{getvar::value}}'], ...Array.from({ length: 7 }, () => ['absent', 'unused'])] as [string, string][],
-      hostParses: 0, requests: 1, expectedData: input,
+      hostParses: input.includes('<user>') ? 1 : 8, requests: 2,
+      expectedData: input.includes('<user>') ? 'hello Synthetic' : input,
     })),
     { input: 'x', variables: { value: '{{random::left::right}}', finish: 'done' },
       rules: [['x', '{{getvar::value}}'], ['absent', 'unused'], ['left|right', '{{getvar::finish}}']] },

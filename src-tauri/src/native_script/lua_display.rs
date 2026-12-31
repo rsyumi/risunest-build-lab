@@ -298,7 +298,6 @@ impl RecordValues for ObservedRecords<'_> {
         if record == "root" && field == "globalChatVariables" { (self.observe)(None); }
         self.records.field(record, field)
     }
-    fn zero_toggle(&self, key: &Text) -> bool { self.records.zero_toggle(key) }
 }
 
 impl DisplaySource {

@@ -22,7 +22,6 @@ use crate::native_generation::service::{history_window_selector, GenerationError
 use crate::native_tokenizer::GenerationCounter;
 use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
-use crate::persistent_store::takeover::{TakeoverRequest, WithTakeover};
 use crate::persistent_store::script_access::{FrozenAttempt, RecoveryIssue, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use crate::render_display_regex::run_limits;
@@ -180,13 +179,6 @@ pub(crate) enum InputReply {
     Chained { text: String },
     /// The send stopped: this call wrote nothing. `emotions` are as in `Committed`.
     Cancelled { emotions: Vec<(String, String)> },
-}
-
-impl InputReply {
-    /// The revision and the units of a commit.
-    fn committed(&self) -> Option<(i64, &[String])> {
-        match self { Self::Committed { revision, affected_unit_keys, .. } => Some((*revision, affected_unit_keys)), _ => None }
-    }
 }
 
 fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_owned(), lua: InputLua::default() } }
@@ -891,11 +883,10 @@ pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, req
 }
 
 #[tauri::command(async)]
-pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest, takeover: Option<TakeoverRequest>)
-    -> StoreResult<WithTakeover<InputReply>> {
+pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -> StoreResult<InputReply> {
     if request.phase == InputPhase::Handlers {
-        if request.resolve_only { return Ok(WithTakeover::none(failed("invalid.phase"))); }
-        return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await.map(WithTakeover::none));
+        if request.resolve_only { return Ok(failed("invalid.phase")); }
+        return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await);
     }
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -903,10 +894,8 @@ pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest, t
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PersistentStoreState>();
         let mut store = state.open_admitted_native_job_store(&permit)?;
-        let reply = store.waiting_for_admission(|store| input_in(store, &request, OsEntropy, Arc::new(System),
-            &mut || uuid::Uuid::new_v4().to_string(), cancel))?;
-        drop(store);
-        Ok(WithTakeover::new(&state, &permit, takeover, reply, InputReply::committed))
+        store.waiting_for_admission(|store| input_in(store, &request, OsEntropy, Arc::new(System),
+            &mut || uuid::Uuid::new_v4().to_string(), cancel))
     }).await;
     crate::native_log::logged("native_script_input", joined.unwrap_or_else(|_| Err(StoreError::Store {
         message: "native script input worker stopped".to_owned(),

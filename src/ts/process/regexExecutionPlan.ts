@@ -40,10 +40,11 @@ export interface RegexExecutionError {
 export interface RegexExecutionResult {
     data: string
     errors: RegexExecutionError[]
-    needsParse?: boolean
+    steps?: { index: number, matched: boolean }[]
     nextIndex?: number
     cbsReads?: string[]
     checkpointInput?: string
+    unchangedCbsFallback?: boolean
 }
 
 function getPlanCacheByteBudget(): number {
@@ -241,8 +242,15 @@ export function executeRegexPlanSync(
 
             const regex = regexForEntry(entry, parse)
             regex.lastIndex = 0
-            const replaced = data.replace(regex, entry.replacement)
-            if (replaced !== data) data = parse(replaced)
+            if (entry.actions.length > 0) {
+                if (regex.test(data)) {
+                    regex.lastIndex = 0
+                    data = parse(data.replace(regex, entry.replacement))
+                }
+            }
+            else {
+                data = parse(data.replace(regex, entry.replacement))
+            }
         }
         catch (error) {
             errors.push({ sourceIndex: entry.sourceIndex, error })

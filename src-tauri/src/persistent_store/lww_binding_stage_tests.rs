@@ -333,24 +333,6 @@ fn staging_database_lives_in_app_scratch_beside_a_crash_leftover_and_is_removed(
     assert_eq!(std::fs::read_dir(&scratch_root).unwrap().count(),1);
 }
 
-/// The log of a stage can hold a whole library, and every command of the page waits behind hide.
-#[test]
-fn hide_does_not_wait_for_the_checkpoint_of_a_stage() {
-    use crate::persistent_store::{later_checkpoint::Pace, CheckpointMode};
-    let dir = tempfile::tempdir().unwrap(); let mut store = PersistentStore::open(dir.path()).unwrap();
-    let hour = std::time::Duration::from_secs(3600);
-    store.run_checkpoints_later(Box::new(|| Some(Box::new(()))), Pace { pause: hour, longest: hour, again: hour });
-    let (header, inspection) = context(&store);
-    let mut job = store.open_native_job_store().unwrap();
-    let (hidden, answered) = std::sync::mpsc::channel();
-    DURING_STAGE_CHECKPOINT.with(|during| during.replace(Some(Box::new(move || {
-        std::thread::spawn(move || { let _ = hidden.send(store.checkpoint_or_passive(CheckpointMode::Truncate)); });
-        answered.recv_timeout(std::time::Duration::from_secs(30)).expect("hide waited for the stage").unwrap();
-    }))));
-    job.lww_stage_binding_units(&header, &inspection, &[change(&["root","language"], json!("remote"))], 7.into()).unwrap();
-    assert!(DURING_STAGE_CHECKPOINT.with(|during| during.take()).is_none());
-}
-
 #[test]
 fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
@@ -501,7 +483,7 @@ fn uncertain_target_activation_replays_device_intent_without_replacing_later_edi
     let rows=super::super::intent_rows::write(&mut store.device_store_mut().unwrap().connection,&activation.request_id,"target",source.iter().map(super::super::intent_rows::target_row)).unwrap();
     let intent=super::super::Intent::Target{device_revision: super::super::device_revision(store.device_store().unwrap().connection()).unwrap(),staging_id:stage.staging_id.clone(),changes:rows};
     let (stamp,digest)=store.reserve_intent(&activation,&intent).unwrap();
-    let result=commit::replace_commit_lww(&mut store.connection,&store.request_history,&store.repository_root,&stage.staging_id,&activation,&stamp,&digest,&[],true,&source,None,None,None).unwrap();
+    let result=commit::replace_commit_lww(&mut store.connection,&store.repository_root,&stage.staging_id,&activation,&stamp,&digest,&[],true,&source,None,None,None).unwrap();
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     assert_eq!(store.revision().unwrap(),result.revision);
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status='held'",[],|r|r.get::<_,i64>(0)).unwrap(),1);

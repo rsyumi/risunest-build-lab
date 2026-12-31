@@ -4,7 +4,7 @@ use super::inputs::{array, effective_settings, selected_persona, truth, LocalEmb
 use super::preparation_effects::{preparation_variables_with_view, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, paid_memory::PaidMemory, rng::Dependency};
-use crate::persistent_store::{commands::hypa::native_cache::NativeCache, generation::MemoryTime};
+use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile, SendTarget};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use super::scripts::{edit_output_scripts, edit_process_scripts, ProcessEmotions, RouteScripts, SharedText};
@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 use super::{cbs, emotion, igp, lore, lua_admission, lua_models, memory, request_triggers, rng, scripts, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
@@ -115,8 +115,6 @@ pub(crate) struct PreparedOllamaTurn {
     pub(super) stop_strings: Option<Vec<Text>>,
     #[serde(skip)]
     pub(super) schema: Option<RequestSchema>,
-    #[serde(skip)]
-    pub(super) memory_time: MemoryTime,
     #[serde(skip)]
     pub(super) lua_edit_output: bool,
     /// The selection the send's tool owner lists from.
@@ -282,7 +280,6 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
                 }
             }
             turn.stop_strings = stop_strings;
-            turn.memory_time = machine.memory_time;
             turn.schema = machine.schema.map(|schema| schema.for_turn(snapshot, &targets, budget)).transpose()?;
             Ok(PreparedSend::Turn(turn))
         }
@@ -314,7 +311,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects, made: Vec::new(), text: None, bias_counter: None, schema: None, memory_time: Default::default() },
+    let result = finish_preparation(snapshot, Machine { outcome, effects, made: Vec::new(), text: None, bias_counter: None, schema: None },
         names, &mut variables, &budget, None);
     PreparationAttempt { result, variables, preview_history: None, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false }
 }

@@ -57,8 +57,7 @@ import type {
     PersistentConversationMetadata,
     PluginStorageMutation,
 } from './persistentDataStore'
-import { CONTENT_CHANGE_PAGE_LIMIT, readCurrentRevision, RevisionConflictError, type HeldRevisionQuery } from './persistentDataStore'
-import { withCommitTakeover, type CommitTakeover, type TakeoverAsk } from './commitTakeover'
+import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
 import { readRootSelection, type ScopedRevisionReader } from './storeSelectors'
 import type { PresetBodyScope } from './presetMutationScope'
 import {
@@ -411,7 +410,7 @@ export interface PersistentDataRuntimeDependencies {
     diagnostics?: SaveCoordinatorDependencies['diagnostics']
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
-    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler, ready?: Promise<void>): () => void
+    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
     isNativeLiveReplyOnScreen?(target: { characterId: string; conversationId: string }): boolean
     /** The page state of a send that outlived the page which started it; `stop` cancels it as Stop does. */
     restoreGeneration?(stop: () => void): RestoredGeneration
@@ -670,7 +669,7 @@ export interface PersistentDataRuntime {
     assertNativeGenerationPreparationCurrent(token: PersistentMutationToken): void
     installNativeGenerationGuard(ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget, effectKeys?: readonly string[]): void
     setNativeGenerationEffectKeys(ticket: NativeGenerationGuardTicket, effectKeys: readonly string[]): boolean
-    /** Starts the display reader. The text it reads shows once the working set holds the Issued commit. */
+    /** Starts the display reader after the local route projects the Issued commit. */
     followNativeGenerationStream(status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler): void
     /** Brings in what native stored up to `revision` for a send that still runs. */
     followNativeGenerationCommit(ticket: NativeGenerationGuardTicket, revision: DataRevision): void
@@ -683,14 +682,6 @@ export interface PersistentDataRuntime {
     followStalledNativeGeneration(status: NativeGenerationRouteStatus): void
     /** A detached page gets pending only before dispatch, so it can resume outside the save queue. */
     finishNativeReroll(request: NativeGenerationFinishRerollRequest, authorityEpoch: number, isCurrent: () => boolean | 'detached'): Promise<NativeGenerationFinishRerollResult>
-    /**
-     * Reads a proof through `ask` and hands it to `use`. An adoption in there finds what it reads in the answer, whose
-     * lease does not outlast `use`.
-     */
-    withNativeGenerationProof<Proof extends NativeGenerationProof, T>(ticket: NativeGenerationGuardTicket,
-        read: (ask: TakeoverAsk) => Promise<Proof>, use: (proof: Proof) => Promise<T>): Promise<T>
-    /** What the adoption of a commit to `target` reads, as far as the page can tell before the commit. */
-    captureTakeoverReads(target: NativeGenerationGuardTarget): HeldRevisionQuery[]
     /** Projects a proof's units into the working set in the save queue, without flushing first. */
     adoptNativeGenerationCommit(proof: NativeGenerationProof, beforeNewerReply?: () => Promise<void>): Promise<void>
     /** The same adoption from inside the paused-writes callback that owns the token. */
@@ -740,12 +731,7 @@ export interface NativeScriptCommit {
     readonly revision: DataRevision
     readonly affectedUnitKeys: readonly string[]
     readonly appended?: ConversationRowAppend
-    /** What the command answered for the adoption. */
-    readonly takeover?: CommitTakeover
 }
-
-/** The most rows, each named by its ID, that a command reads for the adoption of its commit. */
-const MAX_TAKEOVER_ROWS = 32
 
 /** Why a native generation's committed state could not be adopted into the working set. */
 export class NativeGenerationAdoptionError extends Error {
@@ -866,16 +852,11 @@ export function createPersistentDataRuntime(
         readonly owed: Set<string>
         /** Whether the reply is still to be added below the last row. A streamed one has its place from its first text. */
         reply?: 'awaited' | 'placed'
-        replyId?: string
         restored?: 'following' | 'reroll'
-        /** Whether the working set of a reload was read before the Issued commit of a ticket it follows. */
-        awaitsIssue?: boolean
         pin: Promise<PersistentRevisionLease | null> | null
         /** The windowed baseline revision `pin` leases, or null while the target is not the windowed selection. */
         pinRevision: DataRevision | null
         releaseLiveReply?: () => void
-        /** Shows the text of a live reply whose reader started before the Issued commit was projected. */
-        showLiveReply?: () => void
         unwatchBans?: () => void
         page?: RestoredGeneration
         /** Set for a send that no longer runs and that native has not settled yet. */
@@ -1040,14 +1021,13 @@ export function createPersistentDataRuntime(
             if (status.rerollPending && record?.restored) record.restored = 'reroll'
             // Nothing of the send is in the library the working set shows now, and native proves nothing for it.
             if (record?.stalled?.replaced) return recordNativeSettlement(status, false)
-            await withPortProof(status.ticket, async (proof) => {
-                if (nativeTicketId(proof.ticket) !== nativeTicketId(status.ticket) || !endedNativeProof(proof) ||
-                    (status.committedRevision != null && proof.revision < status.committedRevision)) {
-                    throw new NativeGenerationAdoptionError('proof-mismatch')
-                }
-                if (owner) await adoptNativeCommit(proof, { owner })
-                else await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
-            })
+            const proof = await requireNativePort().proof(status.ticket)
+            if (nativeTicketId(proof.ticket) !== nativeTicketId(status.ticket) || !endedNativeProof(proof) ||
+                (status.committedRevision != null && proof.revision < status.committedRevision)) {
+                throw new NativeGenerationAdoptionError('proof-mismatch')
+            }
+            if (owner) await adoptNativeCommit(proof, { owner })
+            else await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
             recordNativeSettlement(status, status.output === 'committed')
         },
         catchUp: (ticket, revision) => catchUpNativeGeneration(ticket, revision),
@@ -1083,14 +1063,11 @@ export function createPersistentDataRuntime(
                     if (nativeGuard.snapshot().find((entry) => nativeTicketId(entry.ticket) === id)?.state !== 'holding') return
                     if (record.adopted >= met.through) return nativeGuard.releaseAdoptedConflicts(ticket, record.adopted)
                     try {
-                        const ended = await withPortProof(ticket, async (proof) => {
-                            if (nativeTicketId(proof.ticket) !== id) throw new NativeGenerationAdoptionError('proof-mismatch')
-                            if (endedNativeProof(proof)) return true
-                            await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, { foreign: true }))
-                            return false
-                        })
+                        const proof = await requireNativePort().proof(ticket)
+                        if (nativeTicketId(proof.ticket) !== id) throw new NativeGenerationAdoptionError('proof-mismatch')
                         // The settlement of an ended ticket adopts it and then releases these writes.
-                        if (ended) return
+                        if (endedNativeProof(proof)) return
+                        await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, { foreign: true }))
                         failures = 0
                     } catch (error) {
                         if (++failures >= nativeRetryAttempts) throw error
@@ -1107,49 +1084,6 @@ export function createPersistentDataRuntime(
         for (const record of nativeTickets.values()) {
             if (record.target.characterId === event.characterId && record.target.conversationId === event.conversationId) pinNativeBaseline(record)
         }
-    }
-    /** What the command that answered a proof read for its adoption. */
-    const proofTakeovers = new WeakMap<NativeGenerationProof, CommitTakeover>()
-    const withNativeGenerationProof: PersistentDataRuntime['withNativeGenerationProof'] = async (ticket, read, use) => {
-        const record = nativeTickets.get(nativeTicketId(ticket))
-        if (!record) return use(await read(invoke => invoke()))
-        return withCommitTakeover(dependencies.store,
-            () => captureTakeoverReads(record.target, record.reply === 'awaited' ? record.replyId : undefined), async (ask, answered) => {
-                const proof = await read(ask)
-                const takeover = answered()
-                if (takeover) proofTakeovers.set(proof, takeover)
-                return use(proof)
-            })
-    }
-    const withPortProof = <T>(ticket: NativeGenerationGuardTicket, use: (proof: NativeGenerationProof) => Promise<T>) =>
-        withNativeGenerationProof(ticket, (ask) => ask((takeover) => requireNativePort().proof(ticket, takeover)), use)
-    const captureTakeoverReads = ({ characterId, conversationId }: NativeGenerationGuardTarget, replyId?: string): HeldRevisionQuery[] => {
-        const overlay = workingSet.captureSelectedConversationAuthority()?.overlay
-        const shown = overlay?.characterId === characterId && overlay.conversationId === conversationId
-        const reads: HeldRevisionQuery[] = []
-        const database = dependencies.state.captureWorkingSetDatabase?.()
-        if (!shown && database && findTargetSummary(database, { characterId, conversationId })) {
-            reads.push({ read: 'conversationMetadata', characterId, conversationId })
-        }
-        if (!overlay) return reads
-        reads.push({ read: 'workingSetChanges', afterRevision: overlay.revision, afterKey: null, limit: CONTENT_CHANGE_PAGE_LIMIT },
-            { read: 'conversationMetadata', characterId: overlay.characterId, conversationId: overlay.conversationId })
-        // A commit to another chat leaves the rows of this one where they are.
-        const ids = shown ? [...new Set([...overlay.rowIds(), ...(replyId ? [replyId] : [])])].slice(-MAX_TAKEOVER_ROWS) : []
-        for (const anchorMessageId of ids) for (const anchorOccurrence of ['first', 'last'] as const) {
-            reads.push({ read: 'conversationWindow', query: {
-                characterId, conversationId, anchorMessageId, anchorOccurrence, before: 0, after: 0,
-            } })
-        }
-        return reads
-    }
-    /**
-     * The takeover, if the adoption can read through its lease. After an earlier attempt took it, or once the working set
-     * passed its revision while the adoption waited for its turn, a lease of the current revision takes its place.
-     */
-    const openTakeover = (takeover: CommitTakeover | undefined, minimum: DataRevision): CommitTakeover | undefined => {
-        const shown = Math.max(minimum, coordinator.revision, workingSet.captureSelectedConversationAuthority()?.overlay?.revision ?? 0)
-        return takeover && !takeover.taken && takeover.revision >= shown ? takeover : undefined
     }
     const acquireNativeAdoptionLease = async (minimum: DataRevision): Promise<PersistentRevisionLease> => {
         const lease = await dependencies.store.acquireCurrentRevision()
@@ -1189,16 +1123,15 @@ export function createPersistentDataRuntime(
             afterProjection() {},
         }
     }
-    const findTargetSummary = (database: Database, target: NativeGenerationGuardTarget) => {
-        const owner = database.characters.find((value) => value.chaId === target.characterId)
-        if (!owner || isWorkingSetCharacterStub(owner)) return null
-        const index = owner.chats.findIndex((value) => value.id === target.conversationId)
-        const summary = index < 0 ? null : getConversationSummaryStub(owner.chats[index])
-        return summary ? { owner, index, summary } : null
-    }
     /** A summary stub of the target keeps no rows to patch, so it takes the committed count instead. */
     const planTargetSummaryRefresh = async (database: Database, reader: PersistentRevisionReader, target: NativeGenerationGuardTarget) => {
-        const findStub = () => findTargetSummary(database, target)
+        const findStub = () => {
+            const owner = database.characters.find((value) => value.chaId === target.characterId)
+            if (!owner || isWorkingSetCharacterStub(owner)) return null
+            const index = owner.chats.findIndex((value) => value.id === target.conversationId)
+            const summary = index < 0 ? null : getConversationSummaryStub(owner.chats[index])
+            return summary ? { owner, index, summary } : null
+        }
         if (!findStub()) return null
         const metadata = await reader.readConversationMetadata(target.characterId, target.conversationId)
         if (!metadata) return null
@@ -1214,20 +1147,19 @@ export function createPersistentDataRuntime(
      * known, is the revision the commit was built on, and `commit.foreign` asks for the units other writers
      * stored below it. `commit.owed` keeps those units until a projection takes them. `retainLease` may keep
      * the lease it is given and then returns true. A `commit.lease` at or above the revision stays with the caller.
-     * Of a `commit.takeover` the first projection takes the lease.
      */
     const projectNativeCommit = async (
         commit: {
             readonly revision: DataRevision; readonly affectedUnitKeys: readonly string[]; readonly base?: DataRevision
             readonly foreign?: boolean; readonly owed?: Set<string>; readonly replyId?: string; beforeNewerReply?: () => Promise<void>
-            readonly lease?: PersistentRevisionLease; readonly takeover?: CommitTakeover; readonly afterPause?: (open: () => void) => void
+            readonly lease?: PersistentRevisionLease; readonly afterPause?: (open: () => void) => void
             readonly variableReaders?: ConversationViewportSource
             readonly appended?: ConversationRowAppend
         },
         target: NativeGenerationGuardTarget, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol,
         retainLease?: (lease: PersistentRevisionLease) => boolean,
     ) => {
-        const lease = commit.lease ?? openTakeover(commit.takeover, commit.revision)?.take() ?? await acquireNativeAdoptionLease(commit.revision)
+        const lease = commit.lease ?? await acquireNativeAdoptionLease(commit.revision)
         let leaseKept = lease === commit.lease
         try {
             assertCurrent()
@@ -1304,7 +1236,7 @@ export function createPersistentDataRuntime(
             try {
                 await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys] }, working?.baseline, false,
                     observer, { owner, lease, baselineLease, allowLocalFields: true, residency, rebased, afterPause: commit.afterPause,
-                        variableReaders: commit.variableReaders, cursorFollows: !commit.lease })
+                        variableReaders: commit.variableReaders })
                 owed.clear()
                 coordinator.refreshPendingConversationMetadata(characterId, conversationId)
             } finally {
@@ -1312,8 +1244,7 @@ export function createPersistentDataRuntime(
             }
             leaseKept ||= retainLease?.(lease) === true
         } finally {
-            if (leaseKept) lease.dropHeldReads?.()
-            else void cursorFollowed.then(() => releaseLease(lease))
+            if (!leaseKept) await releasePersistentRevisionLease(lease)
         }
     }
     /** Runs a projection again when an edit changed the journal while it was planned. */
@@ -1327,10 +1258,9 @@ export function createPersistentDataRuntime(
             }
         }
     }
-    /** `present` is the library of a lease the caller reads through, which needs no read of its own. */
-    const nativeLibraryReplaced = async (record: NativeTicketRecord, present?: string) => {
+    const nativeLibraryReplaced = async (record: NativeTicketRecord) => {
         const library = await record.library
-        return library !== undefined && (present ?? await dependencies.store.readLibraryIdentity?.()) !== library
+        return library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library
     }
     /** Without an answer the ticket ends as one of the present library. */
     const settledNativeLibraryReplaced = async (record: NativeTicketRecord) => {
@@ -1341,8 +1271,8 @@ export function createPersistentDataRuntime(
         }
         return false
     }
-    const assertNativeLibrary = async (record: NativeTicketRecord, present?: string) => {
-        if (await nativeLibraryReplaced(record, present) ||
+    const assertNativeLibrary = async (record: NativeTicketRecord) => {
+        if (await nativeLibraryReplaced(record) ||
             (pendingStoredReceiveRecovery && record.authorityEpoch !== coordinator.storageAuthorityEpoch)) {
             throw new NativeGenerationAdoptionError('library-changed')
         }
@@ -1433,11 +1363,10 @@ export function createPersistentDataRuntime(
             if (mode.token) coordinator.assertPausedPersistentWrites(mode.token)
         }
         assertCurrent()
-        const takeover = mode.lease ? undefined : openTakeover(proofTakeovers.get(proof), proof.revision)
-        await assertNativeLibrary(record, takeover?.libraryIdentity)
+        await assertNativeLibrary(record)
         const { characterId, conversationId } = record.target
         const ended = endedNativeProof(proof)
-        const placement = { foreign: mode.foreign, lease: mode.lease, takeover, afterPause: mode.afterPause, owed: record.owed, replyId: record.reply === 'awaited' ? proof.outputMessageId ?? undefined : undefined }
+        const placement = { foreign: mode.foreign, lease: mode.lease, afterPause: mode.afterPause, owed: record.owed, replyId: record.reply === 'awaited' ? proof.outputMessageId ?? undefined : undefined }
         let commit: Parameters<typeof projectNativeCommit>[0] = { ...placement, revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys, beforeNewerReply: mode.beforeNewerReply }
         if (record.restored === 'reroll') {
             assertCurrent()
@@ -1479,7 +1408,6 @@ export function createPersistentDataRuntime(
             // Preparation is complete, but output scripts may still write records.
             nativeGuard.setEffectKeys(proof.ticket, nativeGenerationRecordGuardKeys(proof.outputRecordKeys))
             record.issued = true
-            record.showLiveReply?.()
         }
         nativeGuard.releaseAdoptedConflicts(proof.ticket, coordinator.revision)
         if (proof.at === 'issued') reportNativeGeneration({ revision: coordinator.revision, at: 'issued' })
@@ -1551,7 +1479,7 @@ export function createPersistentDataRuntime(
             coordinator.assertPausedPersistentWrites(token)
         }
         assertCurrent()
-        if ((openTakeover(commit.takeover, commit.revision)?.libraryIdentity ?? await dependencies.store.readLibraryIdentity?.()) !== commit.libraryIdentity) {
+        if (await dependencies.store.readLibraryIdentity?.() !== commit.libraryIdentity) {
             throw new NativeGenerationAdoptionError('library-changed')
         }
         const variables = watchChatVariables(target)
@@ -1569,9 +1497,7 @@ export function createPersistentDataRuntime(
         status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
     const noteNativeReply = (record: NativeTicketRecord | undefined, status: NativeGenerationRouteStatus) => {
         // Until the request is sent, a status does not tell whether the reply will stream.
-        if (!record || !status.messageId || status.dispatch === 'none') return
-        record.reply ??= status.continuedMessageId || status.streaming ? 'placed' : 'awaited'
-        record.replyId = status.messageId
+        if (record && status.messageId && status.dispatch !== 'none') record.reply ??= status.continuedMessageId || status.streaming ? 'placed' : 'awaited'
     }
     const followNativeGenerationStream = (status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
@@ -1582,9 +1508,6 @@ export function createPersistentDataRuntime(
             || coordinator.storageAuthorityEpoch !== record.authorityEpoch) return
         const port = dependencies.getNativeGenerationPort?.()
         if (!port) return
-        // The reply stands below the rows this commit left, so its text waits for them.
-        const ready = !record.issued && (!record.restored || record.awaitsIssue)
-            ? new Promise<void>(resolve => { record.showLiveReply = resolve }) : undefined
         record.releaseLiveReply = dependencies.startNativeLiveReply?.({
             ...record.target, ticket: status.ticket, messageId: status.messageId,
             ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
@@ -1592,7 +1515,7 @@ export function createPersistentDataRuntime(
             ...(status.generationInfo && { generationInfo: status.generationInfo }),
             deferDisplay: status.deferStreamingDisplay === true,
         },
-            (...args) => port.stream(...args), onEmotions, ready)
+            (...args) => port.stream(...args), onEmotions)
     }
     const settleNativeGeneration = (status: NativeGenerationRouteStatus) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
@@ -1762,7 +1685,6 @@ export function createPersistentDataRuntime(
             coordinator.pendingWorkingSetRefreshRevision === null
         const missedIssue = missedCommit && initial.phase === 'running' && initial.dispatch === 'issued'
         const followIssue = missedIssue || (newlyFollowed && initial.dispatch === 'none')
-        if (newlyFollowed) record.awaitsIssue = followIssue
         let readyForDrain: (() => void) | undefined
         const startup = (missedIssue && !initial.pendingCommit) || ((missedCommit || initial.rerollPending) && settledNativeStatus(initial))
             ? new Promise<void>(resolve => { readyForDrain = resolve }) : undefined
@@ -1830,20 +1752,16 @@ export function createPersistentDataRuntime(
                 try {
                     if (followIssue && !record.issued &&
                         status.phase === 'running' && status.dispatch === 'issued' && !status.pendingCommit) {
-                        const { committedRevision } = status
-                        const issued = await withPortProof(status.ticket, async (proof) => {
-                            if (nativeTicketId(proof.ticket) !== id || (committedRevision != null && proof.revision < committedRevision)) {
-                                throw new NativeGenerationAdoptionError('proof-mismatch')
-                            }
-                            if (proof.at !== 'issued') return false
-                            await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
-                            return true
-                        })
-                        if (!issued) {
+                        const proof = await requireNativePort().proof(status.ticket)
+                        if (nativeTicketId(proof.ticket) !== id || (status.committedRevision != null && proof.revision < status.committedRevision)) {
+                            throw new NativeGenerationAdoptionError('proof-mismatch')
+                        }
+                        if (proof.at !== 'issued') {
                             // It settled during the proof read. Let terminal adoption own the writes.
                             status = await requireNativePort().status(status.ticket)
                             continue
                         }
+                        await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
                     }
                     readyForDrain?.()
                     status = await requireNativePort().status(status.ticket, waitMs)
@@ -2162,8 +2080,6 @@ export function createPersistentDataRuntime(
     let deferredContentPending = false
     /** The startup drain failed; a refresh retry reloads the working set and drains again. */
     let startupDrainFailure: { error: unknown } | null = null
-    /** Where the cursor was sent to last. A new library or restored data starts another count of revisions. */
-    let sentCursor: { readonly authorityEpoch: number; readonly revision: DataRevision } | null = null
     const commitContentCursor = async (revision: DataRevision, strict = false): Promise<void> => {
         const commit = dependencies.store.commitWorkingSetChangeCursor
         if (!commit) return
@@ -2171,10 +2087,6 @@ export function createPersistentDataRuntime(
         // the cursor stays behind them until the retry's refresh has reread them.
         // A whole-library install (strict) still moves it.
         if (startupDrainFailure && !strict) return
-        const authorityEpoch = coordinator.storageAuthorityEpoch
-        // The store refuses a cursor that goes back, which one can when a takeover and a receive finish out of order.
-        if (!strict && sentCursor?.authorityEpoch === authorityEpoch && revision < sentCursor.revision) return
-        sentCursor = { authorityEpoch, revision }
         try {
             await commit.call(dependencies.store, revision)
         } catch (error) {
@@ -2183,24 +2095,6 @@ export function createPersistentDataRuntime(
             // the next window an idempotent replay, so the user has nothing to act on.
             console.warn('The content change cursor was not committed', error)
         }
-    }
-    /** The newest revision a takeover left the cursor to, while one of them is being committed. */
-    let followingCursor: DataRevision | null = null
-    /**
-     * Where the last of these commits ends. The lease of the takeover ends only then: its release can hold the store while
-     * the log is folded, and the display of what was taken over writes its recovery record first.
-     */
-    let cursorFollowed: Promise<void> = Promise.resolve()
-    /** Commits the cursor behind a takeover, which nothing waits for. One runs at a time, so none finds a later one. */
-    const followContentCursor = (revision: DataRevision): void => {
-        const running = followingCursor !== null
-        followingCursor = Math.max(followingCursor ?? revision, revision)
-        if (running) return
-        cursorFollowed = (async () => {
-            let committed: DataRevision | null = null
-            while (committed !== followingCursor) await commitContentCursor((committed = followingCursor)!)
-            followingCursor = null
-        })()
     }
     /// The change window and every record reprojected for it are read through
     /// one lease, so a targeted pass sees exactly the content it explains.
@@ -2593,8 +2487,6 @@ export function createPersistentDataRuntime(
         rebased?: { session?: ActiveConversationSession }
         /** This viewport's readers are refreshed by changed variable name after adoption. */
         variableReaders?: ConversationViewportSource
-        /** Nothing waits for the change cursor to reach the projected revision. */
-        cursorFollows?: boolean
         journalPublished?(baseline: LwwWorkingSetBaseline): void; coordinatorPublished?(): void }
     type UnitProjection = Pick<LwwApplyResult, 'revision' | 'affectedKeys'>
     const openProjectedSelection = (reopen: string | null, database: Database | null | undefined, result: UnitProjection,
@@ -2662,8 +2554,7 @@ export function createPersistentDataRuntime(
             }
         } finally { if (!recovery) await releasePersistentRevisionLease(lease) }
         // Only the reported keys were projected, even if we had to read them at a newer head.
-        if (recovery?.cursorFollows) followContentCursor(result.revision)
-        else if (!recovery?.provisional) await commitContentCursor(result.revision)
+        if (!recovery?.provisional) await commitContentCursor(result.revision)
         if (!recovery?.afterPause) openProjectedSelection(reopen, database, result, recovery)
     }
     const projectPinnedUnits = async (database: Database, lease: PersistentRevisionLease, result: UnitProjection, baseline: UnitProjectionBaseline | LwwWorkingSetBaseline | undefined, localIntent: boolean, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery, merged = false): Promise<string | null> => {
@@ -4037,8 +3928,6 @@ export function createPersistentDataRuntime(
         settleNativeGeneration,
         followStalledNativeGeneration,
         finishNativeReroll,
-        withNativeGenerationProof,
-        captureTakeoverReads,
         adoptNativeGenerationCommit: (proof, beforeNewerReply) => coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, { beforeNewerReply })),
         async adoptNativeGenerationCommitInQueue(token, proof) {
             coordinator.assertPausedPersistentWrites(token)

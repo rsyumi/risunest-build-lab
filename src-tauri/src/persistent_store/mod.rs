@@ -65,13 +65,11 @@ pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;
-mod later_checkpoint;
 mod snapshot;
 mod snapshot_archive;
 mod stale_owner_heads;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
-pub(crate) mod takeover;
 mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
@@ -567,7 +565,7 @@ pub(crate) struct PluginStorageValuePage {
 
 /// Parts of the root one read names: whole fields, the member names of a collection or map,
 /// and members by name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RootSelection {
     #[serde(default)]
@@ -1265,9 +1263,7 @@ pub(crate) struct PersistentStore {
     gc_instance: String,
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
-    ended_takeovers: takeover::EndedTakeovers,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
-    closes_later_checkpoint: Option<later_checkpoint::ClosesLaterCheckpoint>,
     history_facts: Arc<generation::history_facts::Cache>,
     pub(crate) history_paging: generation::HistoryPaging,
     connection: Connection,
@@ -1282,7 +1278,6 @@ pub(crate) struct PersistentStore {
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
     asset_lists: Arc<crate::asset_lists::KnownLists>,
     send_assets: Arc<crate::asset_lists::SendAssetCache>,
-    request_history: crate::native_generation::request_history::RequestHistory,
     // The bound `waiting_for_admission` applies, and the one in force while it runs.
     admission_wait: lww::AdmissionWait,
     waiting_admission: Option<lww::AdmissionWait>,
@@ -2133,9 +2128,7 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
-            ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers,
-            closes_later_checkpoint: None,
             history_facts: Arc::default(),
             history_paging: generation::HISTORY_PAGING,
             connection,
@@ -2148,7 +2141,6 @@ impl PersistentStore {
             checked_representative_images: Arc::default(),
             asset_lists: Arc::default(),
             send_assets: Arc::default(),
-            request_history: Default::default(),
             admission_wait: lww::AdmissionWait::DEFAULT,
             waiting_admission: None,
         };
@@ -2277,9 +2269,7 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
-            ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers: Arc::clone(&self.active_readers),
-            closes_later_checkpoint: None,
             history_facts: Arc::clone(&self.history_facts),
             history_paging: self.history_paging,
             connection,
@@ -2292,7 +2282,6 @@ impl PersistentStore {
             checked_representative_images: Arc::clone(&self.checked_representative_images),
             asset_lists: Arc::default(),
             send_assets: self.send_assets.clone(),
-            request_history: self.request_history.clone(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
         })
@@ -2326,9 +2315,6 @@ impl PersistentStore {
 
     /// The asset lists that were looked up in this opening of the store.
     pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
-
-    /// The requests that the sends of this library made last.
-    pub(crate) fn request_history(&self) -> &crate::native_generation::request_history::RequestHistory { &self.request_history }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         self.read_at(lease, |connection, target| query::read_root(connection, target))
@@ -2377,10 +2363,6 @@ impl PersistentStore {
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
         self.read_at(lease, |connection, target| query::read_character(connection, id, target))
-    }
-
-    fn read_character_fields(&self, id: &str, fields: &[String], lease: Option<&str>) -> StoreResult<Option<Versioned<Value>>> {
-        self.read_at(lease, |connection, target| query::read_character_fields(connection, id, fields, target))
     }
 
     pub(crate) fn read_character_summary(
@@ -3066,12 +3048,8 @@ impl PersistentStore {
                 message: "revision lease must be a snapshot lease".to_owned(),
             });
         }
-        let takeover = self.ended_takeovers.note(lease);
-        match self.revision_leases.remove(lease) {
-            Some(reader) => snapshot::close_revision(reader)?,
-            // The page ends every request for a takeover, also one that made no lease.
-            None if takeover => return Ok(()),
-            None => {}
+        if let Some(reader) = self.revision_leases.remove(lease) {
+            snapshot::close_revision(reader)?;
         }
         self.checkpoint_after_release()
     }
@@ -3469,20 +3447,12 @@ impl PersistentStore {
     /// A save path's checkpoint: a truncate kept busy by a reader outside the lease
     /// registry still leaves every commit in the WAL, so it checkpoints passively.
     pub(crate) fn checkpoint_or_passive(&self, mode: CheckpointMode) -> StoreResult<()> {
-        self.active_readers.checkpoint_now(|| without_waiting(&self.connection, || match self.checkpoint(mode) {
+        without_waiting(&self.connection, || match self.checkpoint(mode) {
             Err(error) if mode == CheckpointMode::Truncate && checkpoint_was_busy(&error) => {
                 snapshot::checkpoint(&self.connection, CheckpointMode::Passive)
             }
             result => result,
-        }))
-    }
-
-    /// Lets the releases of this library answer without the checkpoint that follows them, until this store closes.
-    fn run_checkpoints_later(&mut self, admit: later_checkpoint::Admit, pace: later_checkpoint::Pace) {
-        let later = Arc::new(later_checkpoint::LaterCheckpoint::new(self.database_path.clone(), admit, pace));
-        if self.active_readers.later_checkpoint.set(Arc::clone(&later)).is_ok() {
-            self.closes_later_checkpoint = Some(later_checkpoint::ClosesLaterCheckpoint(later));
-        }
+        })
     }
 
     #[cfg(test)]
@@ -4571,9 +4541,7 @@ impl PersistentStore {
         })
     }
 
-    /// A reader keeps the log from starting again, so its release gives the log back.
     fn checkpoint_after_release(&self) -> StoreResult<()> {
-        if self.active_readers.checkpoint_later() { return Ok(()); }
         self.checkpoint_or_passive(CheckpointMode::Truncate)
     }
 
@@ -4744,7 +4712,6 @@ pub(super) fn checkpoint_after_detached_release(
     database_path: &Path,
     active_readers: &snapshot::ActiveReaderRegistry,
 ) -> StoreResult<()> {
-    if active_readers.checkpoint_later() { return Ok(()); }
     let connection = crate::sqlite_open::open(database_path)?;
     connection.busy_timeout(Duration::ZERO)?;
     if active_readers.active_count() > 0 {

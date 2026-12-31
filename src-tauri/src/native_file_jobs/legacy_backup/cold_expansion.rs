@@ -103,14 +103,7 @@ fn expand_character(
             None => None,
         };
         match restored {
-            Some(Value::Object(mut restored)) => {
-                if let Some(time) = character.get("trashTime") {
-                    restored.insert("trashTime".into(), time.clone());
-                } else {
-                    restored.remove("trashTime");
-                }
-                *character = Value::Object(restored);
-            }
+            Some(restored @ Value::Object(_)) => *character = restored,
             _ => unavailable.push(key),
         }
     }
@@ -204,7 +197,6 @@ mod tests {
         let characters = vec![json!({
             "chaId": "cha-1",
             "name": "Stub",
-            "trashTime": 1234,
             "chats": [placeholder_chat("chat-key")],
             "coldstorage": "character-key",
             "coldStoragedChats": ["chat-key"],
@@ -215,7 +207,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(expanded[0]["name"], json!("Restored"));
-        assert_eq!(expanded[0]["trashTime"], json!(1234));
         assert_eq!(
             expanded[0]["chats"][0]["message"],
             json!([{ "role": "user", "data": "restored" }])

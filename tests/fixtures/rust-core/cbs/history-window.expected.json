@@ -4,7 +4,7 @@
   "fixtureSha256": "c227230c87ef192e153d20ed6f1073197b5d87fb72392384b69994ba52b3ab52",
   "tsSourceSha256": {
     "src/ts/cbs.ts": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef",
-    "src/ts/parser/parser.svelte.ts": "29e827f1c8da4299f058975cc28e07bbaea271e187b6593556b04cbb879cd4af",
+    "src/ts/parser/parser.svelte.ts": "cfcbf952535af39be7d12187380dd9c7edac5b326110817601a386c547f8a9d4",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3"
   },

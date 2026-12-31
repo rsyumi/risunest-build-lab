@@ -167,13 +167,13 @@
     // Switch rows sit in the same list as the select/text rows below, which set their own spacing.
     const switchRow = 'mt-2 px-1'
 
-    const getGlobalChatVarNH = (key: string, fallback = '') => {
+    const getGlobalChatVarNH = (key: string) => {
         const preview = savedToggles !== undefined && (
             toggleEditor.unpinKeys.includes(key) || !isLocallyHandledGlobalChatVar(key)
         )
-        const value = preview ? (toggleEditor.values[key] ?? fallback) : getGlobalChatVar(key)
+        const value = preview ? (toggleEditor.values[key] ?? 'null') : getGlobalChatVar(key)
         if (value === 'null') {
-            return fallback
+            return ''
         }
         return value
     }

@@ -53,11 +53,6 @@ export function officialAccountMessageModule() {
 export async function lucideModule() {
     const Stub = (await import('./AlertCompDependencyStub.test.svelte')).default as unknown as typeof import('@lucide/svelte')['XIcon']
     return {
-        ArrowLeftIcon: Stub,
-        BookOpenIcon: Stub,
-        BracesIcon: Stub,
-        ExpandIcon: Stub,
-        FileTextIcon: Stub,
         CheckIcon: Stub,
         ChevronDownIcon: Stub,
         ChevronRightIcon: Stub,

@@ -11,7 +11,6 @@ use risunest_records::modules::{module_lorebooks, SelectedModules};
 use risunest_records::root::copy;
 use risunest_records::settings::Settings;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::mem::size_of;
 use std::sync::Arc;
 use super::{chat_template, inputs, prepare, profile};
@@ -126,7 +125,6 @@ pub(crate) struct LuaSeed {
     /// The entries of the module lorebooks, as one lorebook.
     pub(crate) module_lore: Arc<[Value]>,
     pub(crate) lore_rng: super::lua_lore::LoreRng,
-    pub(crate) zero_toggles: Arc<HashSet<Vec<u16>>>,
     pub(crate) max_context: f64,
     pub(crate) template_default_variables: Arc<str>,
     pub(crate) username: Arc<str>,
@@ -151,13 +149,13 @@ impl LuaSeed {
         let username = String::from_utf16_lossy(&snapshot.user).into();
         let persona_prompt = String::from_utf16_lossy(&database.persona_prompt).into();
         let template_default_variables = String::from_utf16_lossy(&database.template_default_variables).into();
-        let (max_context, zero_toggles) = (database.max_context, database.zero_toggles.clone());
+        let max_context = database.max_context;
         let lore_rng = super::lua_lore::LoreRng::new(rng.clone());
         let processor = Processor::with_clock(snapshot, rng, clock);
         // The CBS host converts entries to its JSON representation. Lua's exact comment lookup needs the original fields.
         let mut module_lore = OwnedVec::new(budget)?;
         for entry in entries { module_lore.push(copy(entry, budget)?)?; }
-        Ok(Self { module_lore: [Value::Array(module_lore)].into(), lore_rng, zero_toggles, max_context, template_default_variables, username, persona_prompt,
+        Ok(Self { module_lore: [Value::Array(module_lore)].into(), lore_rng, max_context, template_default_variables, username, persona_prompt,
             factory: Arc::new(processor), _charge: Arc::new(charge) })
     }
 
@@ -304,7 +302,7 @@ mod tests {
         let Snapshot { user, source, consistant_char, tokenize_accurate, declined } = snapshot;
         let Source::Database(database) = source;
         let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
-            global_variables, zero_toggles, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
+            global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
             model_info, language, platform, local_time } = *database;
         let mut out = String::new();
         writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate}", text(&user)).unwrap();
@@ -313,8 +311,7 @@ mod tests {
             opt(&jailbreak), opt(&global_note)).unwrap();
         writeln!(out, "author_notes={:?} template_default_variables={:?}", author_notes.iter().map(|note| text(note)).collect::<Vec<_>>(),
             text(&template_default_variables)).unwrap();
-        writeln!(out, "global_variables={} zero_toggles={:?}", map(&global_variables),
-            zero_toggles.iter().map(|key| text(key)).collect::<std::collections::BTreeSet<_>>()).unwrap();
+        writeln!(out, "global_variables={}", map(&global_variables)).unwrap();
         writeln!(out, "model={} sub_model={} jailbreak_toggle={jailbreak_toggle} max_context={max_context} trigger_id={}", opt(&model),
             opt(&sub_model), opt(&trigger_id)).unwrap();
         writeln!(out, "viewport={viewport:?} language={} platform={platform:?} local_time={local_time:?}", opt(&language)).unwrap();
@@ -364,19 +361,15 @@ mod tests {
                 "personaPrompt":"bound prompt {{char}}","note":"","icon":""}],"selectedPersona":"p-1",
                 "authorNotePresets":[{"id":"an-1","name":"Preset","text":"preset note text"}],
                 "globalChatVariables":{"g1":"root","g2":null,"g3":5,"g4":{"x":1}},"templateDefaultVariables":"t1=template\nt2=two",
-                "customPromptTemplateToggle":"root=Root",
-                "language":"ko","enabledModules":["m-1"],"modules":[{"id":"m-1","name":"M","namespace":"ns","customModuleToggle":"module=Module"},
-                {"id":"m-2","name":"Off","customModuleToggle":"off=Off"}]}"#,
+                "language":"ko","enabledModules":["m-1"],"modules":[{"id":"m-1","name":"M","namespace":"ns"}]}"#,
             Some(r#"{"name":"P","aiModel":"claude-sonnet-4-6","subModel":"sub","mainPrompt":"main {{user}}","jailbreak":"jb",
                 "globalNote":"gn","jailbreakToggle":true,"maxContext":12345,"templateDefaultVariables":"t1=preset",
-                "customPromptTemplateToggle":"switch=Switch\nselect=Select=select=a,b\ntext=Text=text",
                 "promptTemplate":[{"type":"plain","text":"x","role":"system","type2":"normal"},{"type":"authornote","defaultText":""},
                 {"type":"authornote","defaultText":"template note"}]}"#),
             r#"{"chaId":"char-1","name":"Card","nickname":"Nick","personality":"pers","desc":"desc","scenario":"scen",
                 "exampleMessage":"ex","firstMessage":"first","alternateGreetings":["alt0",7,null],"defaultVariables":"d1=char\nt1=char",
                 "emotionImages":[["happy","asset-1"]],"additionalAssets":[["bg","asset-2","png"]],"prebuiltAssetCommand":true,
-                "prebuiltAssetExclude":["x"],"firstMsgIndex":0,"globalLore":[{"key":"k","content":"c"}],
-                "customModuleToggle":"own=Own"}"#,
+                "prebuiltAssetExclude":["x"],"firstMsgIndex":0,"globalLore":[{"key":"k","content":"c"}]}"#,
             r#"{"id":"chat-1","fmIndex":1,"authorNotePreset":{"id":"an-1","fingerprint":"0:811c9dc5"},
                 "scriptstate":{"$a":"1","$b":null,"$c":2,"$d":{"o":1},"$e":"","plain":"kept"},
                 "GLGlobalVariables":{"g1":"local","g2":"null","g5":""},"bindedPersona":"p-1","localLore":[{"key":"l"}],

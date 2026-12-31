@@ -408,7 +408,6 @@ impl PersistentStore {
         }
         commit::replace_commit_lww(
             &mut self.connection,
-            &self.request_history,
             &self.repository_root,
             staging_id,
             header,

@@ -1956,10 +1956,8 @@ async fn memory_send_keeps_the_buffered_summary_separate_from_each_primary_trans
         verify_admission(&mut harness, Ok(()), "independent primary transport");
         let ticket = harness.reserve();
         assert!(ollama.requests().is_empty() && primary.requests().is_empty());
-        let started = std::time::Instant::now();
         let preparing = harness.preparing(&ticket);
         ollama.seen().await;
-        let (before, held) = (started.elapsed(), std::time::Instant::now());
         let requests = ollama.requests();
         assert_eq!(requests.len(), 1);
         assert_eq!((&*requests[0].method, &*requests[0].path), ("POST", "/api/chat"));
@@ -1970,8 +1968,6 @@ async fn memory_send_keeps_the_buffered_summary_separate_from_each_primary_trans
         assert_eq!(summary["messages"][1]["content"], cases["base"]["root"]["supaMemoryPrompt"]);
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
         if !stream { assert!(primary.requests().is_empty()); }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let held = held.elapsed();
         release.notify_one();
         let ReadyPreparation::Ready(ready) = prepared(preparing).await.unwrap() else { panic!("primary must be ready after the summary") };
         let execution = finish(harness.execute(ready)).await;
@@ -1989,10 +1985,6 @@ async fn memory_send_keeps_the_buffered_summary_separate_from_each_primary_trans
         assert!(harness.conversation()["supaMemoryData"].as_str().unwrap().contains(summary_text));
         let model_label = if stream { "Ollama Local synthetic-memory-model" } else { "custom-synthetic-proxy-claude" };
         assert_labeled_output_row(&harness, &ticket, &execution, output, model_label);
-        // The wait for the summary belongs to the memory alone. Each clock can round one millisecond up.
-        let timing = harness.messages().last().unwrap()["generationInfo"]["stageTiming"].clone();
-        assert!(timing["stage1"].as_u64().unwrap() <= before.as_millis() as u64 + 1, "{timing} {before:?}");
-        assert!(timing["stage2"].as_u64().unwrap() >= held.as_millis() as u64, "{timing} {held:?}");
     }
 
     // A compatible sub-model takes the summary on its own provider before the Ollama primary sends.

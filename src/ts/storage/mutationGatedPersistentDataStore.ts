@@ -45,7 +45,6 @@ export function createMutationGatedPersistentDataStore(
     const gated = {
         nativeReceive,
         messageMetadataReadMode: store.messageMetadataReadMode,
-        heldRevisions: store.heldRevisions,
         open: () => store.open(),
         lwwBindingState: store.lwwBindingState ? () => store.lwwBindingState!() : undefined,
         lwwReadOutbox: store.lwwReadOutbox ? (request) => store.lwwReadOutbox!(request) : undefined,

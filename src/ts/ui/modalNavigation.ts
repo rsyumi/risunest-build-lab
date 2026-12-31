@@ -7,7 +7,7 @@ import { isCompositionKey } from '../hotkeyModifier'
 
 const key = 'risunestModal'
 const live = new Set<string>()
-const liveNodes = new Map<string, { node: HTMLElement, options: NavigationOptions }>()
+const liveNodes = new Map<string, HTMLElement>()
 let cleanupQueued = false
 let cleanupInFlight = false
 let pendingHistoryTokens: string[] = []
@@ -34,7 +34,7 @@ function scheduleCleanup() {
 }
 function topLayer() {
     const token = [...live].at(-1)
-    return token === undefined ? undefined : liveNodes.get(token)?.node
+    return token === undefined ? undefined : liveNodes.get(token)
 }
 function isInert(node: Node): boolean {
     const element = node instanceof Element ? node : node.parentElement
@@ -45,9 +45,6 @@ function cancelVisibleAlert(): boolean {
     // Escape or Back repeated before the next queued dialog shows stops here instead of closing the layer below.
     if (get(alertStore).dialogPending) return true
     if (!alertVisible()) return false
-    const top = [...live].at(-1)
-    const options = top && liveNodes.get(top)?.options
-    if (options && options.alertType === get(alertStore).type && options.backWithinAlert?.()) return true
     alertStore.set({ type: 'none', msg: '' })
     return true
 }
@@ -64,8 +61,6 @@ type NavigationOptions = {
     enabled?: boolean
     /** Set when this layer is the alert itself, so Tab stays inside it. */
     alertType?: alertData['type']
-    /** Returns true when Back or Escape moved up one page within this alert. */
-    backWithinAlert?(): boolean
     /** Leaves Escape to focused content, such as a code editor that closes its own widgets first. */
     leaveEscape?(event: KeyboardEvent): boolean
 }
@@ -81,7 +76,7 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
         token = crypto.randomUUID()
         live.add(token)
-        liveNodes.set(token, { node, get options() { return options } })
+        liveNodes.set(token, node)
         // A pending traversal must finish before adding a replacement screen's entry.
         if (cleanupInFlight) pendingHistoryTokens.push(token)
         else pushHistoryToken(token)

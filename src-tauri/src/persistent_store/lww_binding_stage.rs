@@ -438,11 +438,8 @@ impl PersistentStore {
             })();
             let removed = temporary.close();
             let checkpoint = if removed.is_ok() {
-                crate::persistent_store::without_waiting(&self.connection, || {
-                    #[cfg(test)]
-                    if let Some(during) = DURING_STAGE_CHECKPOINT.with(|during| during.take()) { during(); }
-                    Ok(self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?)
-                })
+                crate::persistent_store::without_waiting(&self.connection, ||
+                    Ok(self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?))
             } else { Ok(()) };
             let restored = self.connection.pragma_update(None, "wal_autocheckpoint", autocheckpoint);
             #[cfg(test)]
@@ -703,8 +700,6 @@ fn validate_binding_source_rows_observed(db: &Connection, root: &Path, staging_i
 
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_STAGE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-#[cfg(test)]
-thread_local! { static DURING_STAGE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; }
 #[cfg(test)]
 thread_local! { static STAGE_SCRATCH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) }; }
 #[cfg(test)]

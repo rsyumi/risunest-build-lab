@@ -297,7 +297,7 @@ pub fn admit_records(input: &PromptInput, modules: &SelectedModules, budget: &Bu
 /// `promptInfoInsideChat` is off.
 pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<Option<Value>, StageError> {
     let db = settings(input, budget)?;
-    notes::prompt_info(&db, input.preset.as_ref(), Character::new(&input.character)?, Conversation::new(&input.conversation)?, modules, budget)
+    notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
 }
 
 #[cfg(test)]

@@ -10,7 +10,6 @@ import { createCbsHistoryAccess, CbsHistoryAccessError } from '../../../cbsHisto
 import { RevisionConflictError } from '../../../storage/persistentDataStore'
 import type { PersistentDataRuntime } from '../../../storage/persistentDataRuntime'
 import { RegexExecutor } from '../../../process/regexExecutor'
-import { runScriptCbsPasses } from '../../cbsSyntax'
 import { getRegexExecutionPlan } from '../../../process/regexExecutionPlan'
 import { RegexWorkerClient } from '../../../process/regexWorkerClient'
 import { InMemoryWorker } from '../../../../../tests/support/regexWorker'
@@ -83,7 +82,6 @@ const {
     createChatScreenshotDialogSnapshot,
     createChatScreenshotJobFromDialogSnapshot,
     snapshotChatScreenshotCharacter,
-    snapshotChatParserDatabase,
 } = await import('../../../chatScreenshotRange')
 const { clearLLMCache, setLLMCache, translate, translateHTML } = await import('../../../translator/translator')
 const { runLuaEditTrigger } = await import('../../../process/scriptings')
@@ -147,14 +145,18 @@ async function createProductScreenshotJob(input: {
     const parserContext = input.renderContext.parserContext
     const sourceCharacter = parserContext.character
     const sourceChat = sourceCharacter.chats[sourceCharacter.chatPage]
-    const database = snapshotChatParserDatabase(parserContext.database, sourceCharacter, sourceChat)
+    const captureCharacter = snapshotChatScreenshotCharacter(sourceCharacter, sourceChat, parserContext.database.authorNotePresets)
     const renderContext: ChatScreenshotRenderContext = {
         ...input.renderContext,
         parserContext: {
             ...parserContext,
-            character: database.characters[0],
-            database,
-            selectedCharID: 0,
+            character: captureCharacter,
+            database: {
+                ...parserContext.database,
+                characters: parserContext.database.characters.map((candidate, index) =>
+                    index === parserContext.selectedCharID ? captureCharacter : candidate,
+                ),
+            },
         },
     }
     const frozenMessages = structuredClone(input.messages)
@@ -746,7 +748,6 @@ test.each([false, true])('prepares newly exposed screenshot CBS and subsequent s
 
 test.each([false, true])('screenshots defer regex-created CBS reads until rendering (translation %s)', async (translate) => {
     const messages: Message[] = Array.from({ length: 80 }, (_, index) => ({ role: 'char', data: index === 6 ? 'H2' : `row ${index}` }))
-    messages[2].data += ' / {{previouschatlog::1}}'
     const character = makeCharacter('Screenshot', messages)
     character.customscript = [{ type: 'editdisplay', in: 'H([0-9]+)', out: '{{previouschatlog::$1}}', flag: 'g', ableFlag: true }] as any
     const database = { ...makeDatabase(character, 'Screenshot'), translatorType: 'bergamot', htmlTranslation: true,
@@ -766,8 +767,8 @@ test.each([false, true])('screenshots defer regex-created CBS reads until render
         bergamotTranslate.mockResolvedValueOnce('H2')
         text = await translateHTML(text, false, character, 6, false, { scriptContext })
     }
-    expect(await ParseMarkdown(text, character, 'back', 6, {}, { scriptContext })).toBe('row 2 / row 1')
-    expect(bodyIndices).toEqual([6, 2, 1])
+    expect(await ParseMarkdown(text, character, 'back', 6, {}, { scriptContext })).toBe('row 2')
+    expect(bodyIndices).toEqual([6, 2])
 })
 
 test.each([false, true])('backward CBS scans use backend-aware bounded reads (projected %s)', async (projected) => {
@@ -828,8 +829,7 @@ test.each([false, true])('Worker continuations preserve nested CBS, capture subs
     })
     const padding = '문장😀 '.repeat(1000)
     const executor = new RegexExecutor({ skipPlainCbs, worker: true, client: new RegexWorkerClient(() => new InMemoryWorker()) })
-    const result = await executor.execute(plan, padding + '[board:item]', value => runScriptCbsPasses(value, parse),
-        async () => { throw new Error('Unexpected host rule') })
+    const result = await executor.execute(plan, padding + '[board:item]', parse, async () => { throw new Error('Unexpected host rule') })
     expect(result.data).toBe(padding + `<section>${Array(24).fill('2').join(',')}:9/9</section>`)
     expect(writes).toEqual(['score:9'])
     expect(reads.slice(-3)).toEqual(['score:9', 'next:{{getvar::score}}', 'score:9'])
@@ -970,15 +970,11 @@ test('uses frozen CBS values after the live database, persona, variables, and mo
 
 test('uses frozen variable snapshots for #when operators', () => {
     const frozenCharacter = makeCharacter('Frozen')
-    frozenCharacter.customModuleToggle = 'own=Character'
     const frozenDatabase = makeDatabase(frozenCharacter, 'Frozen')
-    frozenDatabase.customPromptTemplateToggle = 'mode=Mode=select=A,B'
-    const db = snapshotChatParserDatabase(frozenDatabase, frozenCharacter, frozenCharacter.chats[0])
     const parserContext = {
-        db,
-        chara: db.characters[0],
+        db: frozenDatabase,
+        chara: frozenCharacter,
         chatID: 1,
-        modules: [{ id: 'frozen', name: 'Frozen', description: '', customModuleToggle: 'mod=Module' }],
         chatVariables: { enabled: '1', score: 'Frozen score' },
         globalChatVariables: { toggle_enabled: '1' },
     }
@@ -987,8 +983,7 @@ test('uses frozen variable snapshots for #when operators', () => {
         $enabled: '0',
         $score: 'Live score',
     }
-    live.database.globalChatVariables = { toggle_enabled: '0', toggle_mod: '1' }
-    live.database.customPromptTemplateToggle = 'live=Live'
+    live.database.globalChatVariables = { toggle_enabled: '0' }
 
     expect(risuChatParser(
         [
@@ -996,13 +991,9 @@ test('uses frozen variable snapshots for #when operators', () => {
             '{{#when::score::vis::Frozen score}}vis{{/when}}',
             '{{#when::toggle::enabled}}toggle{{/when}}',
             '{{#when::enabled::tis::1}}tis{{/when}}',
-            '{{#when::mode::tis::0}}default{{/when}}',
-            '{{getglobalvar::toggle_own}}',
-            '{{getglobalvar::toggle_mod}}',
-            '{{getglobalvar::toggle_live}}',
         ].join('|'),
         parserContext,
-    )).toBe('var|vis|toggle|tis|default|0|0|null')
+    )).toBe('var|vis|toggle|tis')
 })
 
 test('uses frozen CBS values for the initial message and dynamic regex pattern', async () => {
@@ -1054,11 +1045,9 @@ test('uses frozen CBS values for the initial message and dynamic regex pattern',
 test('keeps real ParseMarkdown CBS output frozen when live state changes mid-capture', async () => {
     const frozenCharacter = makeCharacter('Frozen', [
         { role: 'user', data: 'previous' },
-        { role: 'char', data: '{{user}}|{{persona}}|{{previoususerchat}}|{{moduleenabled::frozen-module}}|{{getglobalvar::toggle_own}}|{{#when::mode::tis::0}}A{{/when}}' },
+        { role: 'char', data: '{{user}}|{{persona}}|{{previoususerchat}}|{{moduleenabled::frozen-module}}' },
     ])
-    frozenCharacter.customModuleToggle = 'own=Own'
     const frozenDatabase = makeDatabase(frozenCharacter, 'Frozen')
-    frozenDatabase.customPromptTemplateToggle = 'mode=Mode=select=A,B'
     const job = await createProductScreenshotJob({
         characterId: frozenCharacter.chaId,
         chatId: 'chat',
@@ -1134,7 +1123,7 @@ test('keeps real ParseMarkdown CBS output frozen when live state changes mid-cap
         },
     )
 
-    expect(output).toContain('Frozen user|Frozen persona|previous|1|0|A')
+    expect(output).toContain('Frozen user|Frozen persona|previous|1')
     expect(output).not.toContain('Changed')
 })
 

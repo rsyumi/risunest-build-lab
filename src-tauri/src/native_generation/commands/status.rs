@@ -1,4 +1,4 @@
-//! Stop, status, stream and proof of a send.
+//! Stop, status, stream, witness and proof of a send.
 
 use super::*;
 
@@ -251,19 +251,7 @@ pub(crate) async fn finish_reroll<R: Runtime>(app: AppHandle<R>, request: Finish
     result
 }
 
-/// A proof with the reads that its page takes the commits over from.
-pub(crate) async fn proof_for_takeover<R: Runtime>(app: AppHandle<R>, ticket: Ticket, request: Option<TakeoverRequest>) -> StoreResult<WithTakeover<Proof>> {
-    let proof = proof(app.clone(), ticket).await?;
-    if request.is_none() { return Ok(WithTakeover::none(proof)); }
-    tokio::task::spawn_blocking(move || {
-        let state = app.state::<PersistentStoreState>();
-        Ok(match state.admit_renderer_operation() {
-            Ok(permit) => WithTakeover::new(&state, &permit, request, proof, |proof| Some((proof.revision, &proof.affected_unit_keys))),
-            Err(_) => WithTakeover::none(proof),
-        })
-    }).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
-}
-
+// Leases belong to the renderer's own store, so the witness and the projection read that store, not a job store.
 fn with_renderer_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     with_store_if_ready(&app.state::<PersistentStoreState>(), work)?.ok_or_else(|| invalid("store-unavailable"))
 }
@@ -273,10 +261,10 @@ pub(super) async fn blocking_renderer<R: Runtime, T: Send + 'static>(app: &AppHa
     tokio::task::spawn_blocking(move || with_renderer_store(&app, work)).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
 }
 
-pub(crate) async fn requests<R: Runtime>(app: AppHandle<R>, generation_id: String) -> StoreResult<Vec<super::super::request_history::ShownRequest>> {
-    let history = blocking_renderer(&app, |store| Ok(store.request_history().clone())).await?;
-    // Long bodies are copied without holding the store.
-    tokio::task::spawn_blocking(move || history.requests(&generation_id)).await.map_err(|_| invalid("worker-stopped"))
+pub(crate) async fn capture_witness<R: Runtime>(app: AppHandle<R>, ticket: Ticket, original: Lease, indices: Vec<usize>) -> StoreResult<Witness> {
+    tokio::task::spawn_blocking(move || with_renderer_store(&app, |store| {
+        service::capture_normalization_witness(store, &ticket, &original.into(), &indices).map(Witness::from)
+    })).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
 }
 
 fn normalization_receipt_proof(receipt: &NormalizationReceipt) -> NormalizationReceiptProof {
@@ -288,13 +276,18 @@ fn output_receipt_proof(receipt: &OutputReceipt) -> OutputReceiptProof {
         source_sequence: DecimalU64(receipt.source_sequence), output_hash: receipt.output_hash.clone() }
 }
 
+fn id_delta(row: &NormalizedResidentRow) -> IdDelta {
+    IdDelta { original_index: row.original_index, current_index: row.current_index, original_row_hash: row.original_row_hash.clone(),
+        original_id_state: (&row.original_id_state).into(), assigned_id: row.assigned_id.clone() }
+}
+
 /// How long a proof waits for an open commit of a running send.
 const OPEN_COMMIT_WAIT: Duration = Duration::from_secs(2);
 
-pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> StoreResult<Proof> {
+pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normalization: Option<NormalizationInput>) -> StoreResult<Proof> {
     let mut updates = changes().subscribe();
     let deadline = tokio::time::Instant::now() + OPEN_COMMIT_WAIT;
-    let (status, normalization, output, effects, revision) = loop {
+    let (status, normalization_evidence, output, effects, revision) = loop {
         let read_ticket = ticket.clone();
         let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| loop {
             let revision = store.revision()?;
@@ -325,10 +318,34 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> Stor
     let at = if status.phase.terminal() { phase_name(&status.phase) }
         else if status.dispatch == RouteDispatch::Issued { "issued" }
         else { "preparing" };
+    let mapping = match normalization {
+        Some(NormalizationInput { witness, original, current }) => {
+            let (ticket, witness) = (ticket.clone(), NormalizationWitness::from(witness));
+            let app = app.clone();
+            Some(tokio::task::spawn_blocking(move || with_renderer_store(&app, |store| {
+                service::project_normalization(store, &ticket, &witness, &original.into(), &current.into())
+            })).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))?.mapping)
+        }
+        None => None,
+    };
     let messages = UnitKey::new(&["messages", status.character_id.as_str(), status.conversation_id.as_str()]).map_err(|_| invalid("unit-key"))?.as_str().to_owned();
     let mut affected_unit_keys = effects.affected_unit_keys;
-    // Effects that cannot be certified here still name their unit, so adoption refreshes it.
-    if normalization != NormalizationEvidence::NoIdEffects && !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages.clone()); }
+    let (normalization_receipt, id_deltas, mapping_unavailable) = match &normalization_evidence {
+        NormalizationEvidence::NoIdEffects => (None, Some(Vec::new()), false),
+        NormalizationEvidence::Verified(receipt) => {
+            if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages.clone()); }
+            match &mapping {
+                Some(NormalizationMapping::Mapped(projection)) => (Some(normalization_receipt_proof(receipt)), Some(projection.rows.iter().map(id_delta).collect()), false),
+                Some(NormalizationMapping::NoIdEffects) => (Some(normalization_receipt_proof(receipt)), Some(Vec::new()), false),
+                Some(NormalizationMapping::Unavailable(_)) | None => (Some(normalization_receipt_proof(receipt)), None, true),
+            }
+        }
+        // Effects that cannot be certified here still name their unit, so adoption refreshes it.
+        NormalizationEvidence::Recorded(_) | NormalizationEvidence::Pending | NormalizationEvidence::Unknown => {
+            if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages.clone()); }
+            (None, None, true)
+        }
+    };
     let output_receipt = match &output { OutputState::Committed(receipt) => Some(output_receipt_proof(receipt)), _ => None };
     if !matches!(output, OutputState::None) {
         if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages); }
@@ -345,11 +362,12 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> Stor
         output_message_id: output_receipt.as_ref().map(|_| status.message_id.clone()),
         failed_with_output: status.phase == Phase::Failed && output_receipt.is_some(),
         receipts: ProofReceipts {
-            normalization: match &normalization { NormalizationEvidence::Verified(receipt) => Some(normalization_receipt_proof(receipt)), _ => None },
+            normalization: normalization_receipt,
             effects: effects.receipts.into_iter().map(|receipt| serde_json::json!({
                 "requestId": receipt.request_id, "intentDigest": receipt.digest, "receiptRevision": receipt.revision,
             })).collect(),
             output: output_receipt,
         },
+        id_deltas, mapping_unavailable,
     })
 }
