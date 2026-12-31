@@ -364,10 +364,7 @@ impl ChunkSource for Layer {
     }
 }
 
-pub(crate) struct Pipeline {
-    source: Box<dyn ChunkSource>, context: Arc<Context>, raw: bool, decoded: u64,
-    request: Option<Arc<super::request_history::SentRequest>>,
-}
+pub(crate) struct Pipeline { source: Box<dyn ChunkSource>, context: Arc<Context>, raw: bool, decoded: u64 }
 impl Pipeline {
     pub fn new(wire: Box<dyn ChunkSource>, chain: EncodingChain, limits: DecodeLimits, budget: Budget) -> Result<Self, DecodeError> {
         limits.validate()?;
@@ -388,7 +385,7 @@ impl Pipeline {
                 input: None, state: PumpState::Input, eof: false, decoded: 0, frame_input: 0, _charge: layer_charge, _replay: replay,
                 native_gzip: false, native_error: None });
         }
-        Ok(Self { source, context, raw: chain.length == 0, decoded: 0, request: None })
+        Ok(Self { source, context, raw: chain.length == 0, decoded: 0 })
     }
     pub(super) fn native_plugin(wire: Box<dyn ChunkSource>, gzip: bool, limits: DecodeLimits, budget: Budget) -> Result<Self, DecodeError> {
         limits.validate()?;
@@ -403,19 +400,13 @@ impl Pipeline {
                 context: context.clone(), input: None, state: PumpState::Input, eof: false, decoded: 0, frame_input: 0,
                 _charge: layer_charge, _replay: None, native_gzip: true, native_error: None });
         }
-        Ok(Self { source, context, raw: !gzip, decoded: 0, request: None })
-    }
-    /// Shows the decoded body with the request that it answers.
-    pub(super) fn shown_with(mut self, request: Option<Arc<super::request_history::SentRequest>>) -> Self {
-        self.request = request;
-        self
+        Ok(Self { source, context, raw: !gzip, decoded: 0 })
     }
     pub async fn pull(&mut self, cancel: &Cancellation) -> Result<Option<Chunk>, DecodeError> {
         let result = self.source.pull(self.context.limits.output_quantum, cancel, &self.context.budget).await?;
         if self.raw {
             if let Some(value) = &result { self.context.produced(value.len(), &mut self.decoded)?; }
         }
-        if let (Some(request), Some(value)) = (&self.request, &result) { request.received(value.bytes()); }
         Ok(result)
     }
 }

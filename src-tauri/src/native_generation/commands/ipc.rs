@@ -53,15 +53,6 @@ pub(crate) async fn native_generation_emotion(webview: tauri::Webview, ticket: T
     logged("native_generation_emotion", Box::pin(emotion(webview.app_handle().clone(), ticket, recent_emotions)).await)
 }
 
-/// What was sent for the reply with this generation ID, for its message view.
-#[tauri::command]
-pub(crate) async fn native_generation_requests(webview: tauri::Webview, generation_id: String)
-    -> Result<Vec<super::super::request_history::ShownRequest>, StoreError> {
-    if webview.label() != "main" { return Err(invalid("requests-access-denied")); }
-    let requests = tauri::async_runtime::spawn_blocking(move || super::super::request_history::requests(&generation_id)).await;
-    logged("native_generation_requests", requests.map_err(|_| invalid("requests-worker-failed")))
-}
-
 #[tauri::command]
 pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason, before_reply: Option<bool>,
     before_dispatch: Option<bool>, on_screen: Option<bool>) -> Result<RouteStatus, StoreError> {

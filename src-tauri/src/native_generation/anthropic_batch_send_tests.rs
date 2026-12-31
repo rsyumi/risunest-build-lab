@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_generation::{anthropic_transport::tests::{KEY, PROXY_KEY}, request_history};
+use crate::native_generation::anthropic_transport::tests::{KEY, PROXY_KEY};
 
 fn reply(row: &Value) -> Reply {
     let status = match row["status"].as_u64().unwrap() {
@@ -145,8 +145,6 @@ async fn a_stopped_batch_records_its_status_read_and_its_cancel_with_the_reply()
         ("POST", "/v1/messages/batches/msgbatch_pending/cancel")]);
     assert!(rows[0].reply_id.is_some());
     assert!(rows.iter().all(|row| row.reply_id == rows[0].reply_id));
-    let shown = request_history::requests(rows[0].reply_id.as_ref().unwrap());
-    assert_eq!(shown.iter().map(|request| request.body.as_bytes()).collect::<Vec<_>>(), [&*server.requests()[0].body], "only the batch is listed");
     recorder.shutdown();
 }
 
@@ -237,16 +235,6 @@ async fn replay_send_oracle() {
         if let Some(text) = output["text"].as_str() {
             assert_labeled_output_row(&harness, &ticket, &execution, text, output["generationInfo"]["model"].as_str().unwrap());
             let row = rows.last().unwrap();
-            if id == "batch-succeeded" {
-                let shown = request_history::requests(row["generationInfo"]["generationId"].as_str().unwrap());
-                let requests = server.requests();
-                let results = requests.last().unwrap();
-                assert!(results.path.ends_with("/results"));
-                assert_eq!(shown.len(), 1, "{id}: one request with its result");
-                assert_eq!(shown[0].body.as_bytes(), requests[0].body, "{id}");
-                assert_eq!(shown[0].url, format!("{}{}", server.origin, results.path), "{id}");
-                assert_eq!(shown[0].response, replies.last().unwrap()["body"].as_str().unwrap(), "{id}");
-            }
             for field in ["inputTokens", "outputTokens", "maxContext", "stopReason", "truncated", "tokenBreakdown"] {
                 assert_eq!(row["generationInfo"][field], output["generationInfo"][field], "{id}: {field}");
             }
