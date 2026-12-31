@@ -474,12 +474,13 @@ fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
         let mut file = listener_cases();
         let modules = file["base"]["root"]["modules"].as_array_mut().unwrap();
         // The case's module listener goes to the first one.
-        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "description":"x".repeat(6 << 20)}));
-        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
-        let case = json!({"index":1, "text":"Hi.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
+        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "customModuleToggle":"beta=Beta", "description":"x".repeat(6 << 20)}));
+        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "customModuleToggle":"gamma=Gamma",
+            "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
+        let case = json!({"index":1, "text":"Hi {{getglobalvar::toggle_beta}} {{getglobalvar::toggle_gamma}}.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
             "moduleLua":[listen("return value .. '|alpha'")]});
         let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
-        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi.|alpha|gamma");
+        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi null 0.|alpha|gamma");
     });
 }
 

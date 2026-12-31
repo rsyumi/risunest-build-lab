@@ -18081,8 +18081,8 @@
     {
       "path": "src-tauri/src/render_display_listeners_tests.rs",
       "mode": "100644",
-      "bytes": 61350,
-      "sha256": "c244985a397213fd900631e2ee43d28a78321611a465fabdf3048a7bfbe75f2b"
+      "bytes": 61500,
+      "sha256": "04634c787eb35262aabe8f1e5010ed860d1e0a00ce9817a57b274c15b523b0d1"
     },
     {
       "path": "src-tauri/src/render_display_records.rs",
