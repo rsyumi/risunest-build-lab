@@ -48,6 +48,48 @@ it.each(streams)('displays the texts of $id that the scripts of the page would g
     }
 })
 
+it('reads a text before the rows above it are in place, and shows it after them unless its chat was left', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const start = (conversationId: string, sequence: string, ready?: Promise<void>) => {
+        const reads: (string | undefined)[] = []
+        const release = startNativeLiveReply({
+            ticket: { epoch: '1', sequence }, characterId: 'character', conversationId, messageId: 'reply', deferDisplay: false, time: 0,
+        }, 'off', (_ticket, have) => {
+            reads.push(have)
+            return have ? new Promise(() => {}) : Promise.resolve({ sequence: '1', keep: 0, append: conversationId, closed: false })
+        }, undefined, ready)
+        return { reads, release, text: () => getNativeLiveReply('character', conversationId)?.text }
+    }
+    let placed!: () => void
+    const waiting = start('waiting', '3', new Promise(resolve => { placed = resolve }))
+    const other = start('other', '4')
+    let unwatch = watchNativeLiveReplyTarget('character', 'waiting')
+    const settled = () => new Promise(resolve => setTimeout(resolve, 20))
+    try {
+        await settled()
+        expect(waiting.reads).toEqual([undefined])
+        expect(waiting.text()).toBe('')
+
+        // The wait of a chat that was left holds up no other one.
+        unwatch()
+        unwatch = watchNativeLiveReplyTarget('character', 'other')
+        await vi.waitFor(() => expect(other.text()).toBe('other'))
+        placed()
+        await settled()
+        expect(waiting.text()).toBe('')
+
+        other.release()
+        unwatch()
+        unwatch = watchNativeLiveReplyTarget('character', 'waiting')
+        await vi.waitFor(() => expect(waiting.text()).toBe('waiting'))
+        expect(waiting.reads).toEqual([undefined, undefined])
+    } finally {
+        waiting.release()
+        other.release()
+        unwatch()
+    }
+})
+
 it('tells the reply on screen from one whose chat was left or hidden and has not caught up since', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const show = (value: DocumentVisibilityState) => {

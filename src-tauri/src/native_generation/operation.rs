@@ -187,40 +187,6 @@ pub(crate) struct Checkpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GenerationLease {
-    pub token: String,
-    pub revision: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectionIdentity {
-    pub store_id: String,
-    pub library_epoch: String,
-    pub generation: String,
-    pub selection_epoch: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum OriginalIdState { Missing, Null, Present }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OriginalRowWitness {
-    pub original_index: usize,
-    pub row_hash: String,
-    pub id_state: OriginalIdState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NormalizationWitness {
-    pub ticket: Ticket,
-    pub target: Target,
-    pub identity: ProjectionIdentity,
-    pub original_revision: i64,
-    pub original_count: usize,
-    pub rows: Vec<OriginalRowWitness>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NormalizationReceipt {
     pub target: Target,
     pub request_id: String,
@@ -230,7 +196,6 @@ pub(crate) struct NormalizationReceipt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NormalizationEvidence {
-    Unknown,
     Pending,
     NoIdEffects,
     Recorded(NormalizationReceipt),
@@ -241,47 +206,6 @@ pub(crate) enum NormalizationEvidence {
 pub(crate) struct NormalizationResolution {
     pub status: Status,
     pub evidence: NormalizationEvidence,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProjectionUnavailable {
-    ExpiredTicket, Pending, LeaseUnavailable, StaleLease, IdentityChanged,
-    InvalidWitness, HistoryChanged, MessageFenceChanged, Limit, ReceiptIntegrity,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NormalizedResidentRow {
-    pub original_index: usize,
-    pub current_index: usize,
-    pub original_row_hash: String,
-    pub original_id_state: OriginalIdState,
-    pub assigned_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NormalizationProjection {
-    pub baseline_revision: i64,
-    pub receipt_revision: i64,
-    pub projected_revision: i64,
-    pub original_count: usize,
-    pub current_count: usize,
-    // The native transition preserves precisely this prefix's original row origins.
-    pub prefix_count: usize,
-    pub rows: Vec<NormalizedResidentRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum NormalizationMapping {
-    NoIdEffects,
-    Mapped(NormalizationProjection),
-    Unavailable(ProjectionUnavailable),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NormalizationProjectionResult {
-    pub status: Option<Status>,
-    pub evidence: NormalizationEvidence,
-    pub mapping: NormalizationMapping,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

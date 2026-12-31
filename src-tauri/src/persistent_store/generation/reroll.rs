@@ -85,15 +85,18 @@ impl PersistentStore {
         Ok(Some(segment.digest))
     }
 
+    fn reroll_rows(&self, target: &Target, lease: &str, revision: i64, start: usize, count: usize) -> StoreResult<Vec<Value>> {
+        let end = start.checked_add(count).filter(|_| self.read_view(lease).is_ok_and(|(_, read)| read.revision == revision));
+        self.generation_message_range(&target.character_id, &target.conversation_id, lease, start..end.ok_or_else(|| invalid("history-gap"))?, usize::MAX)
+    }
+
     fn reroll_segment(&self, target: &Target, lease: &str, revision: i64, recovery: &Value, end: i64) -> StoreResult<Segment> {
         let db = self.read_view(lease)?.0;
         let start = reroll_anchor(db, target, recovery)?.map(|(_, start)| start).or_else(|| recovery["startIndex"].as_i64()).unwrap_or(end).clamp(0, end.max(0));
         let count = usize::try_from(end - start + 1).map_err(|_| invalid("reroll-anchor"))?;
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
-        let lease = GenerationLease { token: lease.to_owned(), revision };
         // Read only through the paid reply. Another writer's append is outside the replacement.
-        let rows = self.generation_projection_rows(target, &lease, index, count, usize::MAX)?
-            .map_err(|_| invalid("history-gap"))?;
+        let rows = self.reroll_rows(target, lease, revision, index, count)?;
         let digest = segment_digest(recovery, &rows)?;
         Ok(Segment { start, rows, digest })
     }
@@ -110,8 +113,7 @@ impl PersistentStore {
             params![target.library_identity, target.character_id, target.conversation_id, serde_json::to_string(&added)?], |row| row.get(0))?;
         let Some(count) = last.and_then(|last| usize::try_from(last - end).ok()) else { return Ok(Default::default()) };
         let start = usize::try_from(end + 1).map_err(|_| invalid("reroll-anchor"))?;
-        let lease = GenerationLease { token: lease.to_owned(), revision };
-        let rows = self.generation_projection_rows(target, &lease, start, count, usize::MAX)?.map_err(|_| invalid("history-gap"))?;
+        let rows = self.reroll_rows(target, lease, revision, start, count)?;
         Ok(rows.into_iter().partition(|row| row["chatId"].as_str().is_some_and(|id| added.contains(id))))
     }
 

@@ -5,25 +5,23 @@ use super::{
     ollama_decode::Cancellation,
     ollama_transport::{self as transport, Delivery, Failure, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets},
-    request_history::SentRequest,
 };
 use risunest_formats::ids::{Ids, RandomIds};
 use risunest_ir::{clock::{Clock, System}, provider::HttpRequestSpec, rng::OsEntropy, stage::StageError, OwnedVec, Text, Value};
 use risunest_providers::anthropic::{
     batch::{BatchReply, BatchRequest, BatchSession, Step}, request::BuiltRequest, BuildError,
 };
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 const SOURCE: &str = "native-generation-anthropic";
 
-async fn exchange(spec: HttpRequestSpec, limits: TransportLimits, context: &TransportContext)
-    -> Result<(u16, OwnedVec<u8>, Option<Arc<SentRequest>>), Failure> {
+async fn exchange(spec: HttpRequestSpec, limits: TransportLimits, context: &TransportContext) -> Result<(u16, OwnedVec<u8>), Failure> {
     #[cfg(not(test))]
     let local_idle = None;
     #[cfg(test)]
     let local_idle = tests::LOCAL_IDLE.try_with(|idle| *idle).ok();
     let opened = http::exchange_streamed(spec, limits, context, SOURCE, local_idle).await?;
-    let (status, request) = (opened.status, opened.request.clone());
+    let status = opened.status;
     let mut body = opened.into_body(limits, context)?;
     let at = |error| transport::at(Stage::Body, error);
     let mut bytes = OwnedVec::new(&context.budget).map_err(at)?;
@@ -33,7 +31,7 @@ async fn exchange(spec: HttpRequestSpec, limits: TransportLimits, context: &Tran
         }
         bytes.extend(chunk.bytes()).map_err(at)?;
     }
-    Ok((status, bytes, request))
+    Ok((status, bytes))
 }
 
 async fn cancel(session: &mut BatchSession, _config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext) {
@@ -68,9 +66,8 @@ fn invalid_reply(error: BuildError) -> Failure {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn watch(session: &mut BatchSession, mut step: Step, config: &AnthropicConfig, limits: TransportLimits,
-    context: &TransportContext, delivery: &mut Delivery<'_>, keys: &DiagnosticSecrets, created: Option<&SentRequest>) -> Result<(), Failure> {
+    context: &TransportContext, delivery: &mut Delivery<'_>, keys: &DiagnosticSecrets) -> Result<(), Failure> {
     delivery.batch_created().await?;
     // Work and JSON value counts accumulate. A status read and its optional results read share one interval.
     let mut poll = context.detached(context.cancel.clone())?;
@@ -96,15 +93,10 @@ async fn watch(session: &mut BatchSession, mut step: Step, config: &AnthropicCon
                 // fetchNative only invokes body interceptors on requests with a body, never these GETs.
                 let bytes;
                 let error;
-                let url = spec.url.clone();
                 let reply = match exchange(spec, limits, &poll).await {
-                    Ok((code, body, _)) => {
+                    Ok((code, body)) => {
                         status = Some(code);
                         bytes = body;
-                        // The batch is one request to the reader, answered by its result.
-                        if let Some(created) = created.filter(|_| code != 200 || url.ends_with("/results")) {
-                            created.answered(&url, bytes.as_slice());
-                        }
                         BatchReply::Http { status: code, body: bytes.as_slice() }
                     }
                     Err(Failure::Provider { category: "network" | "decode", .. }) => {
@@ -154,7 +146,7 @@ pub(super) async fn execute(built: BuiltRequest, config: &AnthropicConfig, limit
     let keys = config.reply_keys(&spec.headers, budget)?;
     http::intercept(&mut spec, "anthropic_batching", http::BodyForm::Text, context).await?;
     // A failed fetch or body read throws before the stream exists. Only a complete rejection is a returned failure.
-    let (status, bytes, created) = exchange(spec, limits, context).await.map_err(|mut failure| {
+    let (status, bytes) = exchange(spec, limits, context).await.map_err(|mut failure| {
         if let Failure::Provider { category: "network" | "decode", detail, .. } = &mut failure {
             *detail = Some("stream-reply");
         }
@@ -170,7 +162,7 @@ pub(super) async fn execute(built: BuiltRequest, config: &AnthropicConfig, limit
         return Err(http::diagnostic(category, Stage::Body, Some("batch-rejected"), Some(status), Some(message)));
     }
 
-    let result = watch(&mut session, step, config, limits, context, delivery, &keys, created.as_deref()).await;
+    let result = watch(&mut session, step, config, limits, context, delivery, &keys).await;
     // Losing the first checkpoint abandons a live batch. The session refuses cancellation after a final result.
     if matches!(result, Err(Failure::Cancelled | Failure::ConsumerCancelled | Failure::Consumer { stage: Stage::Offer })) {
         cancel(&mut session, config, limits, context).await;

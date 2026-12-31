@@ -36,6 +36,9 @@ interface ReplyReader {
     readBackoff: boolean
     /** Whether the view has yet to catch up with the reply since the chat was left or hidden. */
     away: boolean
+    /** Resolves once the rows before the reply are in place. Its text is read earlier, but not shown. */
+    ready?: Promise<void>
+    stopWaiting?: () => void
 }
 
 const replies = new SvelteMap<string, NativeLiveReply>()
@@ -89,6 +92,7 @@ function visibilityChanged(): void {
 
 function leave(reader: ReplyReader): void {
     reader.away = true
+    reader.stopWaiting?.()
     finishDisplay(reader)
 }
 
@@ -123,14 +127,16 @@ export function startNativeLiveReply(
     mode: StreamingDisplayOptimizationMode,
     read: NativeGenerationPort['stream'],
     onEmotions?: NativeStreamEmotionHandler,
+    ready?: Promise<void>,
 ): () => void {
     const { characterId, conversationId } = status
     const key = targetKey(characterId, conversationId)
     readers.get(key)?.release()
     const reader: ReplyReader = {
-        key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false, away: !onScreen(key),
+        key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false, away: !onScreen(key), ready,
         reply: { ...status, text: '', mode, sequence: '0' },
         release() {
+            reader.stopWaiting?.()
             if (readers.get(key) !== reader) return
             readers.delete(key)
             replies.delete(key)
@@ -175,6 +181,11 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
             ? await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS, reader.seenEmotions)
             : await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS)
         if (!isCurrent()) return
+        if (reader.ready) {
+            await Promise.race([reader.ready, new Promise<void>(resolve => { reader.stopWaiting = resolve })])
+            if (!isCurrent()) return
+            reader.ready = undefined
+        }
         if (reader.onEmotions && update.streamEmotions && update.streamEmotions.count > reader.seenEmotions) {
             // A failure must not hide the reply text, and a repeated read must not record the same names again.
             await reader.onEmotions(update.streamEmotions, isCurrent).catch(error => console.error(error))

@@ -19,6 +19,7 @@ import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebu
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
+import { holdTakeovers } from '../storage/commitTakeover.testSupport'
 import type { NativeGenerationPort, NativeGenerationProof, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
 import { submitNativeInput } from '../storage/nativeInput'
@@ -62,6 +63,7 @@ configurePersistentDataRuntime({ nativeGeneration: {
     cancel: async (_ticket, reason) => { sendCancels.push(reason); return sendEnded },
 } as Partial<NativeGenerationPort> as NativeGenerationPort })
 const runtime = getPersistentDataRuntime()
+const takeovers = holdTakeovers(store)
 const live = () => getDatabase().characters[1].chats[0]
 const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
 /** Opens a character the way the character list does. */
@@ -136,8 +138,8 @@ function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], los
         return reply
     }
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-        const reply = await answer(command, args)
-        const key = JSON.stringify([command, args])
+        const reply = await takeovers.invoke(rest => answer(command, rest), args)
+        const key = JSON.stringify([command, { ...args, takeover: undefined }])
         if (lose && command !== 'native_script_input_host_exchange' && !lost.has(key)) {
             lost.add(key)
             throw new Error('Synthetic lost reply')
@@ -184,6 +186,8 @@ beforeEach(async () => {
 afterEach(async () => {
     boundary.native = false
     await runtime.retryCommittedWorkingSetRefresh()
+    // Whatever became of an answer, its lease ends.
+    await vi.waitFor(() => expect(takeovers.open.size).toBe(0))
     boundary.invoke.mockReset()
     boundary.send.mockReset()
     alertStore.set({ type: 'none', msg: '' })

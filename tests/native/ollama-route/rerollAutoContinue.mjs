@@ -129,7 +129,7 @@ export async function runRerollAutoContinueScenario({ name, driver, fixture, man
         assert.deepEqual(await reopened.messages(), chat.message)
         assert.equal((await reopened.conversation()).rerollRecovery == null, true)
         await reopened.shown(carrierId, texts.at(-1), { exactBody: true })
-        const proof = await reopened.invoke('native_generation_proof', { ticket: finalRound.ticket, normalization: null })
+        const proof = await reopened.invoke('native_generation_proof', { ticket: finalRound.ticket })
         assert.deepEqual(proof.receipts.output, proofs.at(-1).receipts.output)
     })
     assert.deepEqual(restartEvidence.witness.notifications, [])

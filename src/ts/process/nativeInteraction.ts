@@ -8,6 +8,7 @@ import { getDatabase } from '../storage/database.svelte'
 import { getEffectivePresetId } from '../storage/effectiveIdentityState'
 import { NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeEnd, type NativeLuaNotice } from '../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
+import type { TakeoverAsk } from '../storage/commitTakeover'
 import { runNativeScriptCommand, type NativeScriptCommitted } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { SelectedConversationPromotionStaleError } from '../storage/activeWorkingSet.svelte'
@@ -105,9 +106,10 @@ function isSelected(runtime: PersistentDataRuntime, selection: Selection): boole
 }
 
 /** A lost reply is asked for again: the same operation and segment get the first call's reply. */
-async function ask(command: string, payload: Record<string, unknown>): Promise<NativeInteractionReply> {
-    try { return await invoke<NativeInteractionReply>(command, payload) }
-    catch { return await invoke<NativeInteractionReply>(command, payload) }
+async function ask(command: string, payload: Record<string, unknown>, askNative: TakeoverAsk = call => call()): Promise<NativeInteractionReply> {
+    const call = () => askNative(takeover => invoke<NativeInteractionReply>(command, { ...payload, ...(takeover && { takeover }) }))
+    try { return await call() }
+    catch { return await call() }
 }
 
 function failure(name: unknown): Error {
@@ -137,8 +139,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const isCurrent = () => runtime.getStorageAuthorityEpoch() === authorityEpoch && isSelected(runtime, selection)
     const requireCurrent = () => { if (!isCurrent()) throw new ConversationSessionInactiveError() }
     let regexTimedOut = false
-    const exchange = async (command: string, payload: Record<string, unknown>) => {
-        const reply = await ask(command, payload)
+    const exchange = async (command: string, payload: Record<string, unknown>, askNative?: TakeoverAsk) => {
+        const reply = await ask(command, payload, askNative)
         if ((reply.kind === 'done' || reply.kind === 'committed') && reply.end?.regexTimedOut) regexTimedOut = true
         return reply
     }
@@ -150,12 +152,12 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
         let expectedRevision: number | null = null
         let result
         try {
-            result = await runNativeScriptCommand<NativeInteractionReply>(runtime, selection, async call => {
+            result = await runNativeScriptCommand<NativeInteractionReply>(runtime, selection, async (call, askNative) => {
                 requireCurrent()
                 const request = { operation, characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority, step: step() }
                 expectedRevision = call.expectedRevision
-                return exchange(COMMAND, { request })
+                return exchange(COMMAND, { request }, askNative)
             })
         } catch (error) {
             if (expectedRevision === null) throw error

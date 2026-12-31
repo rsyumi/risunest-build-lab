@@ -856,6 +856,8 @@ export interface PersistentRevisionReader {
     readConversationMessageMetadataWindow?(
         input: ConversationWindowQuery,
     ): Promise<Versioned<ConversationMessageMetadataWindow> | null>
+    /** The named fields of a character that it has, for a caller that needs no other. The store may answer with more. */
+    readCharacterFields?(id: string, fields: readonly string[]): Promise<Versioned<Partial<CharacterDetail>> | null>
     readPluginStorageValues(query: PluginStorageValueQuery): Promise<PluginStorageValuePage>
     queryPluginStorage(owner?: string): Promise<PluginStorageCatalog>
     readPluginStorage(owner: string, key: string): Promise<Versioned<unknown> | null>
@@ -877,6 +879,41 @@ export interface PersistentRevisionReader {
 
 export interface PersistentRevisionLease extends PersistentRevisionReader {
     release(): Promise<void>
+    /** Drops what the lease was opened with. Its reads go to the store from then on. */
+    dropHeldReads?(): void
+}
+
+/** A read of the reader method with the same name, by all of its arguments. */
+export type HeldRevisionQuery =
+    | { readonly read: 'workingSetChanges'; readonly afterRevision: DataRevision; readonly afterKey: ContentChangeKey | null; readonly limit: number }
+    | { readonly read: 'conversationMetadata'; readonly characterId: string; readonly conversationId: string }
+    | { readonly read: 'conversationWindow'; readonly query: ConversationWindowQuery }
+    | { readonly read: 'rootSelection'; readonly selection: Omit<RootSelection<keyof PersistentRoot, RootMemberField>, 'members'>
+        & { readonly members?: Readonly<Record<string, readonly string[]>> } }
+    | { readonly read: 'characterFields'; readonly id: string; readonly fields: readonly string[] }
+
+/** Asks a committing command to read `reads` on a lease of the revision it reaches. The page names the lease. */
+export interface HeldRevisionRequest {
+    readonly lease: string
+    readonly document: string
+    readonly reads: readonly HeldRevisionQuery[]
+}
+
+/** What the command answers: the reads asked for and those of the fields it changed. */
+export interface HeldRevision {
+    readonly lease: string
+    readonly revision: DataRevision
+    readonly libraryIdentity: string
+    /** `value` is null for a read that found nothing. A read that was too large or failed is `leftOut` and has none. */
+    readonly reads: readonly (HeldRevisionQuery & { readonly value?: unknown; readonly leftOut?: boolean })[]
+}
+
+export interface HeldRevisionStore {
+    request(reads: readonly HeldRevisionQuery[]): HeldRevisionRequest
+    /** The lease of an answer. It serves the reads it was opened with and asks the store for every other one. */
+    open(answer: HeldRevision): PersistentRevisionLease
+    /** Ends the lease of a request whose answer never came. */
+    abandon(request: HeldRevisionRequest): Promise<void>
 }
 
 export interface PersistentDatabaseReplacementStage {
@@ -887,6 +924,8 @@ export interface PersistentDatabaseReplacementStage {
 export interface PersistentDataStore {
     readonly nativeReceive?: NativeReceiveStore
     readonly messageMetadataReadMode?: 'projected' | 'materialized'
+    /** Present only where commands of the app core commit. */
+    readonly heldRevisions?: HeldRevisionStore
     lwwBindingState?(): Promise<{ targetAuthority: string }>
     lwwReadOutbox?(request: LwwOutboxRequest): Promise<LwwOutboxPage>
     lwwCommitReplacement?(request: LwwReplacementRequest): Promise<{ revision: DataRevision }>

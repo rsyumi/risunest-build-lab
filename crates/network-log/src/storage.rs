@@ -427,9 +427,10 @@ impl Store {
         let settings = self.settings()?;
         let both = "SELECT * FROM recent.records UNION ALL SELECT * FROM main.records";
         // The ID is in the record's JSON: an earlier app inserts rows without column names, so the table keeps its columns.
-        let reply = match query.replies {
-            Replies::Any => "1",
-            Replies::All => "json_extract(detail,'$.replyId') IS NOT NULL",
+        let (reply, reply_id) = match &query.replies {
+            Replies::Any => ("?3 IS NULL", None),
+            Replies::All => ("?3 IS NULL AND json_extract(detail,'$.replyId') IS NOT NULL", None),
+            Replies::One(id) => ("json_extract(detail,'$.replyId')=?3", Some(id)),
         };
         let tables = if query.retained {
             "SELECT * FROM main.records".into()
@@ -445,7 +446,7 @@ impl Store {
         };
         let mut stmt = self.db.prepare(&format!("SELECT detail FROM ({tables}) WHERE instr(lower(url||' '||source),lower(?1))>0 AND {status} AND {reply} ORDER BY started DESC,id DESC LIMIT 51 OFFSET ?2")).map_err(err)?;
         let rows = stmt
-            .query_map(params![query.search, query.offset], |r| {
+            .query_map(params![query.search, query.offset, reply_id], |r| {
                 r.get::<_, String>(0)
             })
             .map_err(err)?;
