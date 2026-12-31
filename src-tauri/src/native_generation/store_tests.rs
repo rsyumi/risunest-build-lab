@@ -5148,7 +5148,7 @@ fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
     let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
     let keys = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap();
     assert!(evidence.affected_unit_keys.contains(&keys.tool_calls.as_str().to_owned()), "cancelled tool proof");
-    let receipt = evidence.receipts.iter().find(|receipt| receipt.revision == current.revision).unwrap();
+    let receipt = evidence.receipts.iter().find(|receipt| receipt.revision == revision + 1).unwrap();
     store.connection.execute("DELETE FROM lww_requests WHERE request_id=?1", [&receipt.request_id]).unwrap();
     assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
 }

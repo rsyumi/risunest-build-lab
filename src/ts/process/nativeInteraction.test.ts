@@ -229,6 +229,38 @@ describe('runChatInteraction', () => {
         expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
     })
 
+    it('draws what a button changed once it is stored, while the cursor and the end of its lease still wait', async () => {
+        const bookkeeping = deferred<void>()
+        const answer = deferred<void>()
+        const waits: string[] = []
+        const slow = async (name: string) => { waits.push(name); await bookkeeping.promise }
+        const { open: leases, abandon } = store.heldRevisions!
+        vi.spyOn(store.heldRevisions!, 'open').mockImplementation(held => ({ ...leases(held),
+            release: async () => { await slow('lease'); await abandon(held) } }))
+        store.commitWorkingSetChangeCursor = () => slow('cursor')
+        const run = native([[{ variables: { $a: '1' }, end: {} }], [{ variables: { $b: '2' }, end: {} }]])
+        const invoke = boundary.invoke.getMockImplementation()!
+        boundary.invoke.mockImplementation(async (command: string, args: { request?: Request }) => {
+            const reply = await invoke(command, args)
+            if (args.request?.step.segment) await answer.promise
+            return reply
+        })
+        const pressed = runChatInteraction({ kind: 'button', data: 'go' }, () => 1, operations())
+        await vi.waitFor(async () => expect((await stored()).scriptstate).toEqual({ $a: '1' }))
+        expect(live().scriptstate ?? {}).toEqual({})
+        expect(get(ReloadChatPointer)).toEqual({})
+        answer.resolve()
+        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 1: 1 }))
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        await pressed
+        await runChatInteraction(press, () => 0, operations())
+        expect(live().scriptstate).toEqual({ $a: '1', $b: '2' })
+        expect(run.steps()).toEqual(['start', 1, 'start', 1])
+        expect(waits).toEqual(['cursor', 'lease', 'lease'])
+        delete store.commitWorkingSetChangeCursor
+        bookkeeping.resolve()
+    })
+
     it('waits for starting plugins, and runs while plugins wait for the first sync', async () => {
         const run = native([[{ end: {} }], [{ end: {} }]])
         let starting = true
