@@ -5,9 +5,9 @@
     import { language } from 'src/lang';
     import { latestEvaluation } from "src/ts/text/latestEvaluation";
     import { evaluateText } from "src/ts/text/textService";
+    import { trackToggleValues } from 'src/ts/toggleDefinitions';
     import { tokenize } from 'src/ts/tokenizer';
     import Toggles from '../SideBars/Toggles.svelte';
-    import { getCurrentChat } from 'src/ts/storage/database.svelte';
 
     let languageMode = $state(popUpEditorStore.language || 'markdown');
     let previewing = $state(false);
@@ -27,12 +27,7 @@
         }
 
         $ScriptDisplayRefreshPointer
-        try {
-            $state.snapshot(DBState.db.globalChatVariables)
-            $state.snapshot(getCurrentChat()?.GLGlobalVariables)
-        } catch (error) {
-            
-        }
+        trackToggleValues(DBState.db)
         const value = popUpEditorStore.value
         runPreview(() => evaluateText(value)).then((result) => {
             if(result !== undefined){
