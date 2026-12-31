@@ -31,6 +31,7 @@ export interface alertData{
 export type AlertGenerationInfoStoreData = {
     genInfo: MessageGenerationInfo,
     idx: number
+    speaker?: string
     message: Message
 }
 export const alertGenerationInfoStore = writable<AlertGenerationInfoStoreData>(null)

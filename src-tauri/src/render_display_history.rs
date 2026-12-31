@@ -475,7 +475,7 @@ impl StoredConversation {
             if let Some(lorebook) = module.get(b"lorebook", &budget)? { module_lore.push(copy(lorebook, &budget)?); }
         }
         let snapshot = ConversationSnapshot { character: json(&self.records.character)?, conversation, root: Json::Object(root),
-            module_lore: module_lore.into(), ..ConversationSnapshot::default() };
+            module_lore: module_lore.into(), zero_toggles: database.zero_toggles, ..ConversationSnapshot::default() };
         Ok(self.records.lua.get_or_init(|| Arc::new(snapshot)).clone())
     }
 }

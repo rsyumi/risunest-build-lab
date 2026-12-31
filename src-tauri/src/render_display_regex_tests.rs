@@ -66,7 +66,7 @@ pub(crate) fn database(file: &Json, case: &Json) -> Json {
 }
 
 // The device state of a case: its startup exclusions, its display recovery mark and its plugin hooks.
-fn scripts_host(case: &Json) -> DisplayScriptHost {
+pub(crate) fn scripts_host(case: &Json) -> DisplayScriptHost {
     DisplayScriptHost {
         regex_excluded: case.get("startupExclusions").and_then(Json::as_array).is_some_and(|list| list.iter().any(|name| name == "regex")),
         display_recovery: case.get("recovery").and_then(Json::as_bool).unwrap_or(false),
@@ -262,7 +262,7 @@ fn display_regex_replays_the_typescript_display() {
             }
         }
         assert!(mismatches.is_empty(), "{} of {} cases differ:\n{}", mismatches.len(), cases.len(), mismatches.join("\n"));
-        assert_eq!((bounded, transient, live), (72, 28, 26));
+        assert_eq!((bounded, transient, live), (84, 29, 29));
     });
 }
 

@@ -8,7 +8,7 @@ import { appVer, getDatabase, type Database, type character, type loreBook } fro
 import { DBState } from '../stores.svelte';
 import { isTauri } from "src/ts/platform"
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
-import { DisplayReadRecord, noteChatVariableRead, noteUntrackedVariableRead } from '../process/scriptVariableReads';
+import { DisplayReadRecord, noteChatVariableRead } from '../process/scriptVariableReads';
 import type { ProcessScriptCaptureContext } from '../process/scripts';
 import { get } from 'svelte/store';
 import css, { type CssAtRuleAST, type CssDeclarationAST } from '@adobe/css-tools'
@@ -538,10 +538,7 @@ function readMatcherChatVar(context: matcherArg | null, key: string): string {
 }
 
 function readMatcherGlobalChatVar(context: matcherArg | null, key: string): string {
-    noteUntrackedVariableRead()
-    return context?.globalChatVariables
-        ? context.globalChatVariables[key] ?? 'null'
-        : getGlobalChatVar(key)
+    return getGlobalChatVar(key, context ?? undefined)
 }
 
 function calcMatcherString(context: matcherArg | null, text: string): number {

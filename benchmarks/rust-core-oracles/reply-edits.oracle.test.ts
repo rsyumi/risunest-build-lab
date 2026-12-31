@@ -67,7 +67,8 @@ type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; co
 const set = readOracleCases<Case>('reply-edits', 'send')
 const base = JSON.parse(readFileSync(resolve(set.root, 'tests/fixtures/native-generation/ollama-text.json'), 'utf8')) as Base
 const tsSources = ['src/ts/process/index.svelte.ts', 'src/ts/process/generationResponseApplication.ts', 'src/ts/process/generationOutputPhase.ts',
-    'src/ts/process/generationConversationOperation.ts', 'src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts']
+    'src/ts/process/generationConversationOperation.ts', 'src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts',
+    'src/ts/process/scripts.ts', 'src/ts/parser/cbsSyntax.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/toggleDefinitions.ts']
 const fallbackModels = { model: [], memory: [], emotion: [], translate: [], otherAx: [] }
 
 function databaseFor(entry: Case): Database {

@@ -1100,9 +1100,12 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
 
 #[test]
 fn hypa_v3_summary_rechecks_covered_history_and_selection_before_effects() {
-    for change in ["summary", "settings", "prompt", "name-template", "depth", "stop", "schema", "summary-schema", "prefix"] {
+    for change in ["summary", "settings", "prompt", "name-template", "depth", "stop", "schema", "summary-schema", "prefix", "module-toggle"] {
         let mut case = hypa_v3_summary_case();
-        if change == "stop" {
+        if change == "module-toggle" {
+            case["root"]["modules"] = json!([{"id":"module-a","name":"Module A"}]);
+            case["root"]["enabledModules"] = json!(["module-a"]);
+        } else if change == "stop" {
             case["preset"]["aiModel"] = json!("ooba");
             case["preset"]["textgenWebUIBlockingURL"] = json!("https://example.invalid/api");
             case["preset"]["instructChatTemplate"] = json!("chatml");
@@ -1128,6 +1131,8 @@ fn hypa_v3_summary_rechecks_covered_history_and_selection_before_effects() {
                 settings["queryChatCount"] = json!(1);
                 commit.root_mutations = Some(vec![RootMutation::Set { key: "hypaV3Settings".into(), value: settings }]);
             }
+            "module-toggle" => commit.root_mutations = Some(vec![RootMutation::Set { key: "modules".into(),
+                value: json!([{"id":"module-a","name":"Module A","customModuleToggle":"flag=Flag"}]) }]),
             "depth" => commit.unit_mutations = Some(vec![UnitMutation::Set {
                 key: UnitKey::new(&["character", "character", "depth_prompt"]).unwrap(),
                 value: json!({"depth":1,"prompt":"{{history}}"}),
