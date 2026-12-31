@@ -54,7 +54,7 @@ fn name_made(text: &mut String, made: &mut Vec<String>) {
 }
 
 /// The page and the other writers of the library during a send.
-struct Beside { consumer: uuid::Uuid, port: Option<Arc<HostPort>>, release: Arc<Notify>, met: bool, shown: Arc<Mutex<Vec<String>>> }
+struct Beside { consumer: uuid::Uuid, port: Option<Arc<HostPort>>, release: Arc<Notify>, held: Option<mpsc::Sender<()>>, met: bool, shown: Arc<Mutex<Vec<String>>> }
 
 /// What `other` stores: changes of messages by their place, then the variable that a waiting script looks for.
 fn meddle(store: &mut PersistentStore, other: &Value) {
@@ -133,7 +133,7 @@ async fn beside<T: Send + 'static>(case: &Value, harness: &mut Harness, ticket: 
             _ => None,
         };
         let due = !page.met && match other["at"].as_str() {
-            Some("wait") => harness.conversation()["scriptstate"]["$waiting"] == "yes",
+            Some("wait") => waits_as(&harness.store, "yes"),
             Some("request") => server.requests().len() as u64 > other["held"].as_u64().unwrap_or(0),
             Some("call") => call.is_some(),
             _ => false,
@@ -149,6 +149,7 @@ async fn beside<T: Send + 'static>(case: &Value, harness: &mut Harness, ticket: 
             else if other["refuses"].is_u64() { refuse(&harness.store, &other["refuses"]); }
             else { meddle(&mut harness.store, other); }
             page.release.notify_one();
+            page.held = None;
         }
         if let Some((port, id, call)) = call {
             let value = match call["text"].as_str() {
@@ -187,7 +188,7 @@ async fn send(case: &Value, paged: bool) -> Value {
     let whole = case["character"]["supaMemory"] == true && case["root"]["hypaV3"] != true;
     let pages = paged && !whole && !case["window"].is_f64() && harness.messages().len() > 1;
     let shown = Arc::new(Mutex::new(Vec::new()));
-    let mut page = Beside { consumer: uuid::Uuid::new_v4(), port: case["within"].is_string().then(Default::default), release, met: false, shown: shown.clone() };
+    let mut page = Beside { consumer: uuid::Uuid::new_v4(), port: case["within"].is_string().then(Default::default), release, held: None, met: false, shown: shown.clone() };
     let show = |kind: &'static str| { let shown = shown.clone(); move |text: String| shown.lock().unwrap().push(format!("{kind}: {text}")) };
     let (progress, request, output, trigger, inlay) = (show("progress"), show("request listener"), show("output listener"), show("output trigger"), show("inlay"));
     harness.host = harness.host.clone().with_hypa_progress(Arc::new(move |update| progress(match update {
@@ -212,6 +213,8 @@ async fn send(case: &Value, paged: bool) -> Value {
         };
         harness.store.generation_bind_reroll(&ticket, "live").unwrap();
         if case["other"]["at"] == "preparation" { harness.faults(between_segments(&case["other"], &begun)); }
+        // A recorded script waits for a fixed time, which the stop could miss on a slow machine.
+        page.held = (case["other"]["at"] == "wait" && case["during"] == "stop").then(|| harness.hold_wait("yes"));
         let task = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None,
             page.port.clone()));
         let mut ready = match beside(case, &mut harness, &ticket, &server, &mut page, task).await.expect("a preparation goes on") {
@@ -1065,10 +1068,9 @@ async fn a_restart_is_the_same_from_pages() {
 #[tokio::test]
 async fn a_recorded_stop_during_a_wait_is_the_same_from_pages() {
     let file: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/reply-edits/send.cases.json")).unwrap();
-    // open: output-back-listener-stopped, when another writer holds the store for a moment
     let cases = file["cases"].as_array().unwrap().iter().filter(|case| case["during"] == "stop").map(|case| {
         let mut case = case.clone();
-        case["ends"] = json!("");
+        case["ends"] = json!("Cancelled");
         case["sees"] = json!([]);
         case["other"] = json!({"at":if case["within"].is_string() { "call" } else { "wait" },"stop":true});
         case

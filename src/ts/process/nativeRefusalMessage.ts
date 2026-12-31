@@ -1,5 +1,4 @@
 import { language } from 'src/lang'
-import { characterSetNames, characterSets } from '../characterSets'
 
 // The sizes of a request that nothing was sent for. The core names a limit it meets while it prepares one with the prefix.
 const requestSizes = new Set([
@@ -71,16 +70,6 @@ export function unsupportedReplyMessage(name?: string | null): string {
     if (name === 'preview-limit') return language.errors.previewTooLarge
     if (name && replySizes.has(name)) return language.risuNest.nativeGeneration.replyLimit
     return message('unsupported', name)
-}
-
-/** What a request ends with when its replies have characters of the excluded `set`. */
-export function bannedReplyMessage(set: string): string {
-    return language.bannedCharacterset(characterSetNames([set])[set])
-}
-
-/** The same for the app core, which finds the set by itself. `stored` can name one that the settings do not offer. */
-export function bannedReplyText(stored?: readonly string[]): { text: string; names: Record<string, string> } {
-    return { text: language.bannedCharacterset('{0}'), names: characterSetNames([...characterSets, ...(stored ?? [])]) }
 }
 
 /** What the user reads when an error without a text of its own ended the work. A report needs its `detail`. */

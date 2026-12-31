@@ -3,7 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
 import { RevisionConflictError, type HeldRevision, type HeldRevisionRequest, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
-import { bannedReplyMessage, pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
+import { pluginRequestTooLargeMessage } from '../process/nativeRefusalMessage'
 import { isTauri } from '../platform'
 import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
@@ -79,8 +79,6 @@ export interface NativeGenerationHost {
     regexExcluded: boolean
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
-    /** What a request ends with whose replies have characters of an excluded set. `{0}` stands for the name of the set. */
-    bannedText?: { text: string; names: Record<string, string> }
     plugins?: NativePluginParticipation
     /** Selected models only the running list decides. `live` is the record it holds, absent for an id it does not hold. */
     models?: { id: string; live?: Pick<LLMModel, 'name' | 'shortName' | 'internalID' | 'provider' | 'format' | 'flags' | 'parameters' | 'tokenizer'> }[]
@@ -196,17 +194,17 @@ export type NativeHostExchange =
 
 export type NativeGenerationReservation =
     | { ticket: NativeGenerationTicket; localEmbedding?: true; localSummary?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[];
-        banCharacterset?: string[] }
+        banCharacterset?: string[]; preparationOnlyBans?: true }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
     | 'unsupported' | 'invalid' | 'tokenizer' | 'context-limit'
     | 'limit' | 'compat' | 'decode' | 'network' | 'type' | 'sdk' | 'http' | 'consumer'
-    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin' | 'memory' | 'inlay' | 'banned'
+    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin' | 'memory' | 'inlay'
 
 export interface NativeGenerationFailure {
     category: NativeGenerationFailureCategory
-    /** The unsupported setting for `unsupported`, the limit name for `limit`, the character set for `banned`. */
+    /** The unsupported setting for `unsupported`, the limit name for `limit`. */
     field: string | null
     /** The transport stage or the preparation/commit stage that failed. */
     stage: string | null
@@ -242,6 +240,8 @@ export interface NativeGenerationStatus {
     rerollDetached?: true
     streaming: boolean
     streamed?: true
+    /** Only the active list returns a running ticket's buffered retry rules. */
+    banCharacterset?: string[]
     /** An issued stream keeps the deferral setting captured at reservation. */
     deferStreamingDisplay?: boolean
     preparationReady: boolean
@@ -647,7 +647,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unknown-model') return language.errors.unknownModel
     if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
     if (failure.category === 'invalid' && failure.field === 'limit:history') return language.errors.chatTooLong
-    if (failure.category === 'banned' && failure.field) return bannedReplyMessage(failure.field)
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
@@ -694,8 +693,8 @@ export function createNativeGenerationPort(
         }
     }
     return {
-        handoffRestoredHost: handoffRestoredHost && ((ticket, signal) => {
-            const handoff = handoffRestoredHost(ticket, signal)
+        handoffRestoredHost: handoffRestoredHost && ((ticket, signal, onProviderStart) => {
+            const handoff = handoffRestoredHost(ticket, signal, onProviderStart)
             lostHosts.set(key(ticket), handoff.then(() => false, () => true))
             return handoff
         }),
@@ -727,7 +726,7 @@ export function createNativeGenerationPort(
         finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
         async cancel(ticket, reason, options) {
             const status = await result(nativeGenerationCancel(ticket, reason, options))
-            remember(status)
+            if (!options?.beforeReply) remember(status)
             return status
         },
     }

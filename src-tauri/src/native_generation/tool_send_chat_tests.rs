@@ -1123,38 +1123,9 @@ async fn charset_retry_after_tool_follow_up_keeps_one_remote_call() {
     retry_after_tool_follow_up(ToolRetry::Plain).await;
 }
 
-/// The retry starts from the original prompt and offers the tools, so the model can call them again.
 #[tokio::test]
-async fn charset_retry_runs_a_tool_again_until_the_retry_limit() {
-    let answer = |text: &str| chat_reply(json!({"role":"assistant","content":text}));
-    for (retries, last) in [(1, "You rolled 5."), (1, "거절"), (0, "거절")] {
-        let mut script = vec![dice_call_reply(), answer("거절")];
-        if retries == 1 { script.extend([dice_call_reply(), answer(last)]); }
-        let sent = script.len();
-        let server = serve(script).await;
-        let (first, expected) = case("dice");
-        let mut db = database(&first, &expected, &server.origin);
-        db["banCharacterset"] = json!(["Hang"]);
-        db["requestRetrys"] = json!(retries);
-        let mut harness = setup_database(db);
-        let before = harness.messages();
-        let ready = prepare(&mut harness, &server.origin).await;
-        let ticket = ready.ticket().clone();
-        let execution = finish(harness.execute(ready)).await;
-        let bodies: Vec<_> = server.requests().into_iter().map(|request| request.body).collect();
-        assert_eq!(bodies.len(), sent, "{execution:?}");
-        for (index, body) in bodies.iter().enumerate() { assert!(*body == bodies[index % 2], "request {index} differs from the first attempt"); }
-        assert_eq!(harness.conversation()["toolCalls"], expected["toolCalls"]);
-        if last == "거절" {
-            assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-            assert_eq!(harness.evidence(&ticket).failure, super::failure("banned", Some("Hang"), Some("offer")));
-            assert_eq!(harness.messages(), before);
-        } else {
-            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-            let text = harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned();
-            assert!(text.ends_with(last) && text.matches("<tool_call>").count() == 1, "{text}");
-        }
-    }
+async fn charset_retry_rejects_a_repeated_tool_call_and_keeps_the_first_record() {
+    retry_after_tool_follow_up(ToolRetry::RepeatCall).await;
 }
 
 #[tokio::test]
@@ -1162,7 +1133,7 @@ async fn charset_retry_after_tool_checks_only_the_extracted_answer() {
     retry_after_tool_follow_up(ToolRetry::Schema).await;
 }
 
-enum ToolRetry { Plain, Schema }
+enum ToolRetry { Plain, RepeatCall, Schema }
 
 async fn retry_after_tool_follow_up(mode: ToolRetry) {
     let (first, remote) = case("remote");
@@ -1172,6 +1143,7 @@ async fn retry_after_tool_follow_up(mode: ToolRetry) {
     *script.last_mut().unwrap() = chat_reply(json!({"role":"assistant","content":rejected}));
     let retry = match mode {
         ToolRetry::Plain => json!({"role":"assistant","content":"Accepted."}),
+        ToolRetry::RepeatCall => remote["replies"][0]["body"]["choices"][0]["message"].clone(),
         ToolRetry::Schema => json!({"role":"assistant","content":r#"{"answer":"Accepted.","note":"거절"}"#}),
     };
     script.push(chat_reply(retry));
@@ -1189,7 +1161,7 @@ async fn retry_after_tool_follow_up(mode: ToolRetry) {
         preset["extractJson"] = json!("answer");
     }
     db["banCharacterset"] = json!(["Hang"]);
-    db["requestRetrys"] = json!(1);
+    db["requestRetrys"] = json!(0);
     let mut harness = setup_database(db);
     let before = harness.messages();
     let ready = prepare(&mut harness, &server.origin).await;
@@ -1211,10 +1183,19 @@ async fn retry_after_tool_follow_up(mode: ToolRetry) {
     assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts, 2);
     assert_eq!(harness.conversation()["toolCalls"], remote["toolCalls"]);
     let rows = harness.messages();
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    assert_eq!(&rows[..before.len()], before);
-    assert_eq!(rows.len(), before.len() + 1);
-    assert_eq!(rows.last().unwrap()["data"], "Accepted.");
+    if matches!(mode, ToolRetry::RepeatCall) {
+        assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+        let diagnostic = execution.diagnostic.as_ref().unwrap();
+        assert_eq!(diagnostic.failure.category, "decode");
+        assert_eq!(diagnostic.failure.detail.as_deref(), Some("unsupported-reply"));
+        assert!(execution.output.is_none());
+        assert_eq!(rows, before);
+    } else {
+        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+        assert_eq!(&rows[..before.len()], before);
+        assert_eq!(rows.len(), before.len() + 1);
+        assert_eq!(rows.last().unwrap()["data"], "Accepted.");
+    }
 }
 
 #[tokio::test]

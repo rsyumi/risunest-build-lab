@@ -213,7 +213,6 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
             (operation.preparation_host_port.clone(), operation.host_port.clone(),
                 operation.ban_updates.as_ref().map(|slot| slot.renderer_reset.clone()))
         }).unwrap_or_default();
-    let bans = host.ban_updates.as_ref().map(|(updates, _)| updates.clone());
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
     let (preparation_started, began_at) = (std::time::Instant::now(), crate::native_generation::preparation_effects::now_ms());
     let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins.clone()));
@@ -225,7 +224,7 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         if renderer.as_ref().is_some_and(|reset| reset.load(Ordering::Acquire)) {
             renderer = None;
             update_operation(&scope, &ticket, claim_id, |operation| {
-                // Wake any waiting auxiliary call. The main request keeps the last accepted edit.
+                // Wake any waiting auxiliary call but keep the last accepted edit for the main request.
                 if let Some(slot) = &mut operation.ban_updates { slot.updates = None; }
                 false
             });
@@ -249,7 +248,14 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
     stop.observe(&maintenance, &handoff, &scope, &ticket);
     let (source, joined, diagnostic) = match joined {
         Ok(Ok(ReadyPreparation::Ready(mut ready))) => {
-            if let Some(bans) = bans { ready.follow_bans(bans); }
+            // An edit can read the preparing status before promotion and publish afterwards.
+            // Take its final value under the same registry lock that acknowledges edits.
+            update_operation(&scope, &ticket, claim_id, |operation| {
+                if let Some(slot) = operation.ban_updates.take() {
+                    ready.apply_ban_updates(Some(&slot.receiver));
+                }
+                false
+            });
             // Offered only to an attached caller; nothing dispatches before it accepts.
             let offered = handoff.send_if_modified(|state| {
                 if !matches!(state, Handoff::Attached) { return false; }

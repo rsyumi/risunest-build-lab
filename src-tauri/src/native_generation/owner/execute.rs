@@ -143,7 +143,8 @@ pub(super) fn replacer_diagnostic(stage: &str, detail: &str, message: Option<Vec
     Diagnostic { failure, message, prefix: None }
 }
 
-fn hook_messages(messages: &[PromptMessage], budget: &Budget) -> Result<ir::Value, CompatError> {
+fn hook_messages(messages: &[PromptMessage], previous: Option<&ir::Value>, budget: &Budget) -> Result<ir::Value, CompatError> {
+    if let Some(previous) = previous { return ir::chat::copy_value(previous, 0, budget); }
     let mut payload = ir::OwnedVec::new(budget)?;
     for message in messages {
         payload.push(message.to_value(budget)?)?;
@@ -227,30 +228,28 @@ pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMess
     messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
 }
 
-/// The prompt of one attempt. The original stays only for an attempt that can still follow.
-pub(in crate::native_generation) fn attempt_messages(original: &mut Vec<PromptMessage>, retry_available: bool, budget: &Budget)
-    -> Result<Vec<PromptMessage>, CompatError> {
-    if retry_available { copy_attempt_messages(original, budget) } else { Ok(std::mem::take(original)) }
-}
-
-// Every attempt edits the original prompt anew, whose text the caller has unescaped once. The caller refreshes the
-// selected conversation after the plugin returns and before running the rules.
+// A model owns its original prompt and the messages of the preceding attempt as its JSON holds them. The caller
+// refreshes the selected conversation after the plugin returns and before running the rules.
 pub(in crate::native_generation) struct RequestEdit<'a> {
-    original: &'a mut Vec<PromptMessage>,
+    messages: &'a mut Vec<PromptMessage>,
+    previous: &'a mut Option<ir::Value>,
     context: &'a TransportContext,
     raw: Option<ir::Value>,
 }
 
-pub(in crate::native_generation) async fn begin_request_edit<'a>(original: &'a mut Vec<PromptMessage>,
-    port: Option<&HostPort>, context: &'a TransportContext, mode: &str, before_request: bool)
+pub(in crate::native_generation) async fn begin_request_edit<'a>(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>,
+    port: Option<&HostPort>, context: &'a TransportContext, first: bool, mode: &str, before_request: bool)
     -> Result<RequestEdit<'a>, ReplacerFailure> {
-    RequestEdit::new(original, context, before_request)?.replace(port, mode).await
+    RequestEdit::new(messages, previous, context, first, before_request)?.replace(port, mode).await
 }
 
 impl<'a> RequestEdit<'a> {
-    fn new(original: &'a mut Vec<PromptMessage>, context: &'a TransportContext, before_request: bool) -> Result<Self, CompatError> {
-        let raw = if before_request { Some(hook_messages(original, &context.budget)?) } else { None };
-        Ok(Self { original, context, raw })
+    fn new(messages: &'a mut Vec<PromptMessage>, previous: &'a mut Option<ir::Value>, context: &'a TransportContext,
+        first: bool, before_request: bool) -> Result<Self, CompatError> {
+        let budget = &context.budget;
+        if first { unescape_messages(messages, budget)?; }
+        let raw = if before_request { Some(hook_messages(messages, previous.as_ref(), budget)?) } else { None };
+        Ok(Self { messages, previous, context, raw })
     }
 
     async fn replace(mut self, port: Option<&HostPort>, mode: &str) -> Result<Self, ReplacerFailure> {
@@ -260,48 +259,63 @@ impl<'a> RequestEdit<'a> {
         Ok(self)
     }
 
-    fn into_raw(self, retry_available: bool) -> Result<ir::Value, CompatError> {
-        let raw = match self.raw {
+    fn take_raw(&mut self) -> Result<ir::Value, CompatError> {
+        let raw = match self.raw.take() {
             Some(raw) => raw,
-            // An unchanged hook consumed its input.
-            None => hook_messages(self.original, &self.context.budget)?,
+            // An unchanged hook consumed its input. Recover the same array without unescaping it again.
+            None => hook_messages(self.messages, self.previous.as_ref(), &self.context.budget)?,
         };
-        if !retry_available { self.original.clear(); }
+        self.messages.clear();
+        *self.previous = None;
         Ok(raw)
     }
 
     fn without_trigger(self, retry_available: bool) -> Result<Vec<PromptMessage>, ReplacerFailure> {
-        let budget = &self.context.budget;
-        let Some(replaced) = self.raw else { return Ok(attempt_messages(self.original, retry_available, budget)?) };
-        if !retry_available { self.original.clear(); }
-        Ok(read_replacer_messages(replaced, budget)?)
+        let Self { messages, previous, context, raw } = self;
+        let budget = &context.budget;
+        if let Some(replaced) = raw {
+            messages.clear();
+            return Ok(finish_hook_attempt(replaced, previous, budget, retry_available)?);
+        }
+        if let Some(previous) = previous {
+            return Ok(read_replacer_messages(ir::chat::copy_value(previous, 0, budget)?, budget)?);
+        }
+        Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
 
-    pub(in crate::native_generation) async fn finish(self, rules: Option<Box<Rules>>, retry_available: bool)
+    pub(in crate::native_generation) async fn finish(mut self, rules: Option<Box<Rules>>, retry_available: bool)
         -> Result<(Vec<PromptMessage>, Option<Box<Rules>>), EditFailure> {
         let Some(rules) = rules else {
             return self.without_trigger(retry_available).map(|prompt| (prompt, None)).map_err(EditFailure::Replacer);
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
-        let context = self.context;
-        let raw = self.into_raw(retry_available).map_err(input_error)?;
-        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, &context.budget, &context.cancel)
+        let raw = self.take_raw().map_err(input_error)?;
+        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, &self.context.budget, &self.context.cancel)
             .await.map_err(EditFailure::Trigger)?;
-        context.budget.check().map_err(input_error)?;
-        let prompt = read_replacer_messages(raw, &context.budget).map_err(input_error)?;
+        let budget = &self.context.budget;
+        budget.check().map_err(input_error)?;
+        let prompt = finish_hook_attempt(raw, self.previous, budget, retry_available).map_err(input_error)?;
         Ok((prompt, Some(rules)))
     }
 }
 
+fn finish_hook_attempt(raw: ir::Value, previous: &mut Option<ir::Value>, budget: &Budget, retry_available: bool)
+    -> Result<Vec<PromptMessage>, CompatError> {
+    // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
+    if retry_available { *previous = ir::json::reparsed(&raw, budget)?; }
+    read_replacer_messages(raw, budget)
+}
+
 impl CheckpointSink {
-    async fn main_hook_attempt(&mut self, original: &mut Vec<PromptMessage>, context: &TransportContext, retry_available: bool, request_triggers: bool,
+    async fn main_hook_attempt(&mut self, messages: &mut Vec<PromptMessage>, previous: &mut Option<ir::Value>,
+        context: &TransportContext, first: bool, retry_available: bool, request_triggers: bool,
         schema: Option<(&mut RequestSchema, &mut serde_json::Value)>)
         -> Result<Vec<PromptMessage>, BeforeFailure> {
         let port = self.host_port.as_deref().map(HostPort::main_request);
         let response = self.response.clone().ok_or(BeforeFailure::Trigger(Refusal::Cancelled))?;
         let budget = &context.budget;
         let input_error = |error: CompatError| BeforeFailure::Trigger(owner_response::stage_error(error.into()));
-        let edit = RequestEdit::new(original, context, response.has_before_request()).map_err(input_error)?
+        let mut edit = RequestEdit::new(messages, previous, context, first, response.has_before_request()).map_err(input_error)?
             .replace(port.as_ref(), "model").await.map_err(BeforeFailure::Replacer)?;
 
         // Card rules can change during tool listing, a replacer or HTTP. Module selection stays pinned.
@@ -329,7 +343,7 @@ impl CheckpointSink {
             return edit.without_trigger(retry_available).map_err(BeforeFailure::Replacer);
         }
 
-        let mut raw = edit.into_raw(retry_available).map_err(input_error)?;
+        let mut raw = edit.take_raw().map_err(input_error)?;
         let cancel = self.cancel.clone();
         let worker = super::request_triggers::worker_budget(budget, &cancel).map_err(input_error)?;
         let current = Box::new(current);
@@ -344,7 +358,7 @@ impl CheckpointSink {
         }).await.map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
         refresh(conversation)?;
-        read_replacer_messages(transformed, budget).map_err(input_error)
+        finish_hook_attempt(transformed, edit.previous, budget, retry_available).map_err(input_error)
     }
 }
 
@@ -360,7 +374,7 @@ async fn wait_for_retry(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failu
 
 async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLimits) -> OwnerExecution {
     let ReadyOllama { variables, owner, lifecycle, prepared, config, fallbacks, response, after_request, preparation_retention, host_port,
-        body_intercepters, tools, ban_updates, .. } = ready;
+        body_intercepters, tools, .. } = ready;
     let mut data = PreparedData { variables, prepared, config, fallbacks, response, retention: preparation_retention };
     let mut execution = OwnerExecution { result: Err(invalid("unsettled")), dispatch_id: None, output: None, diagnostic: None, emotions: Vec::new(),
         stream_emotions: None, unresolved_stream_emotions: None, emotion_view: None, tool_alerts: Vec::new(), error_info: None };
@@ -531,11 +545,16 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, first_choice: Arc::new(FirstChoice::default()), refused_reply: Arc::default(), live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
         continued_message_id, pending_count: None, follow_up: None, resend_chat: false, refusal: None, after_request,
-        bans: Bans { stored: std::mem::take(&mut prepared.banned), updates: ban_updates }, checks_bans: config.checks_bans(), rejected: None, fallback_blank: false, base_label: None, accepted: false,
+        banned: config.active_bans(&prepared), rejected: None, fallback_blank: false, base_label: None, accepted: false,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
         emotions: Vec::new(), emotion_view: None, failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()), images: None, prepared_inlays };
-    let mut attempts = config.attempts();
+    let attempts_for = |config: &ReadyConfig| match config {
+        ReadyConfig::Ollama(_) => None,
+        ReadyConfig::Compatible { provider, .. } => Some(provider.attempts()),
+    };
+    let mut attempts = attempts_for(&config);
     let mut first = true;
+    let mut previous_hook_result = None;
     let mut after_hook_ran = false;
     let mut terminal_retry = false;
     let outcome = loop {
@@ -556,45 +575,40 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 ReadyConfig::Ollama(_) | ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => None,
                 _ => fallbacks.when_blank.then(|| fallbacks.base_label.clone()),
             };
-            let original = match &mut config {
-                ReadyConfig::Ollama(_) => prepared.before_request.as_mut().or(prepared.buffered_messages.as_mut()),
-                ReadyConfig::Compatible { messages, .. } => Some(messages),
-            };
-            if let Some(Err(error)) = original.map(|messages| unescape_messages(messages, &context.budget)) {
-                break transport::Delivery::new(&context, &mut sink).settle(Err(transport::at(Stage::Request, error)));
-            }
         }
-        let may_retry = attempts.may_retry() && (!config.only_bans_retry() || sink.can_reject());
+        let deterministic_echo = !sink.after_request && matches!(&config, ReadyConfig::Compatible {
+            provider: CompatibleProvider::Echo(_), before_request: false, ..
+        });
+        let may_retry = (!deterministic_echo && !sink.banned.is_empty())
+            || attempts.as_ref().is_some_and(BufferedAttempts::may_retry);
         let wire_retry = config.has_wire_retry();
         let (outcome, overloaded, allow_retry) = match &mut config {
             ReadyConfig::Ollama(config) => {
-                let hooks = prepared.before_request.is_some() || refresh_first;
-                if prepared.before_request.is_none() { prepared.before_request = prepared.buffered_messages.take(); }
-                let replaced = match &mut prepared.before_request {
-                    Some(original) if hooks => match sink.main_hook_attempt(original, &context, may_retry, prepared.request_triggers, None).await {
-                        Ok(messages) => Ok(Some(messages)),
+                // Keep the original messages when a charset retry may activate a new card rule.
+                if first && prepared.before_request.is_none() {
+                    if refresh_first || may_retry {
+                        prepared.before_request = prepared.buffered_messages.take();
+                    } else if prepared.ollama_format.is_none() && !prepared.messages.is_empty() {
+                        prepared.buffered_messages = None;
+                    }
+                }
+                let replaced = if let Some(messages) = &mut prepared.before_request {
+                    match sink.main_hook_attempt(messages, &mut previous_hook_result, &context, first, may_retry, prepared.request_triggers, None).await {
+                        Ok(messages) => Some(messages),
                         Err(refusal) => {
                             let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
                             execution.result = settle_now(&access, &owner, lifecycle, decision).await;
                             return execution;
                         }
-                    },
-                    // Preparation has already lowered a prompt that nothing edits or formats.
-                    original if prepared.ollama_format.is_none() && !prepared.messages.is_empty() => {
-                        if !may_retry { *original = None; }
-                        Ok(None)
                     }
-                    Some(original) => attempt_messages(original, may_retry, &context.budget).map(Some)
-                        .map_err(|error| transport::at(Stage::Request, error)),
-                    None => Ok(None),
-                };
+                } else { None };
                 #[cfg(all(test, target_os = "windows"))]
                 let mut observed = crate::ollama_ui_verification::adapters::ObservedSink::new(&mut sink);
                 #[cfg(all(test, target_os = "windows"))]
                 let sink = &mut observed;
                 #[cfg(not(all(test, target_os = "windows")))]
                 let sink = &mut sink;
-                let outcome = match replaced.and_then(|replaced| transport::format_messages(&mut prepared, replaced, &context.budget)) {
+                let outcome = match transport::format_messages(&mut prepared, replaced, &context.budget) {
                     Ok(()) => Box::pin(transport::generate(&prepared, &config.captured(), config.cloud.as_ref(), limits.transport, &context, sink)).await,
                     Err(failure) => transport::Delivery::new(&context, sink).settle(Err(failure)),
                 };
@@ -603,12 +617,27 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             ReadyConfig::Compatible { provider, messages, before_request, first_system, .. } => {
                 let schema = prepared.schema.as_mut().filter(|schema| provider.uses_schema_variables(schema, false))
                     .zip(schema_variables.as_mut());
-                let hooks = *before_request || prepared.request_triggers || refresh_first || !first || (after_hook_ran && schema.is_some());
+                let hook_first = *before_request || prepared.request_triggers || refresh_first || (after_hook_ran && schema.is_some());
+                if first && !hook_first {
+                    if let Err(error) = super::prepare::unescape_messages(messages, &context.budget) {
+                        let failure = transport::at(Stage::Request, error);
+                        let decision = if matches!(failure, Failure::Cancelled) {
+                            TerminalDecision::Cancelled { reason: lifecycle.reason() }
+                        } else {
+                            let diagnostic = transport_failure(&failure);
+                            let decision = TerminalDecision::Failed { failure: diagnostic.failure.clone() };
+                            execution.diagnostic = Some(diagnostic);
+                            decision
+                        };
+                        execution.result = settle_now(&access, &owner, lifecycle, decision).await;
+                        return execution;
+                    }
+                }
                 let attempt = if wire_retry {
                     // The Google handler repeats the wire request before returning to the outer hook/retry loop.
                     Ok(Vec::new())
-                } else if hooks {
-                    match sink.main_hook_attempt(messages, &context, may_retry, prepared.request_triggers, schema).await {
+                } else if hook_first || !first {
+                    match sink.main_hook_attempt(messages, &mut previous_hook_result, &context, first, may_retry, prepared.request_triggers, schema).await {
                         Ok(prompt) => Ok(prompt),
                         Err(refusal) => {
                             let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
@@ -616,7 +645,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             return execution;
                         }
                     }
-                } else { attempt_messages(messages, may_retry, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
+                } else if !may_retry { Ok(std::mem::take(messages)) }
+                else { copy_attempt_messages(messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 let attempt = attempt.and_then(|prompt| {
                     if !wire_retry { check_first_system(*first_system, &prompt)?; }
                     if let Some(diagnostic) = provider.take_bias_error(&mut prepared) {
@@ -668,7 +698,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             }
                         }
                     } else {
-                        provider.generate_with_tools(prompt, tool_session.as_mut(), prepared.schema.as_mut(),
+                        let tools = provider.attempt_tools(tool_session.as_mut());
+                        provider.generate_with_tools(prompt, tools, prepared.schema.as_mut(),
                             limits.transport, &context, &mut sink).await
                     },
                     Err(failure) => (transport::Delivery::new(&context, &mut sink).settle(Err(failure)), false, false),
@@ -686,31 +717,30 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         let rejected = sink.rejected.take();
         after_hook_ran |= sink.after_request && rejected.is_some();
         let tools_ran = tool_session.as_ref().is_some_and(ToolSession::tools_ran);
-        let restart = rejected.is_some();
         let advance = match rejected {
-            Some(RejectedReply::Banned(set)) => {
-                // The next attempt or model starts over and may run the tools again. An image that this reply already
-                // put in the Gallery ends the send, so it is not paid for twice.
-                if let Some(session) = &mut tool_session { session.begin_attempt(); }
-                let published = sink.published_image();
-                let repeat = !published && attempts.spend();
-                if !repeat && (published || config.is_plugin() || !fallbacks.has_next()) {
-                    sink.refusal = Some(banned_diagnostic(&set));
-                    break outcome;
+            Some(RejectedReply::Banned) => {
+                if deterministic_echo {
+                    // Echo and the ban list are fixed after dispatch. A settings edit stops the send.
+                    context.cancel.cancelled().await;
+                    break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
                 }
-                !repeat
+                // The ban loop retains the last hook result and the send's tool records.
+                if let Some(attempts) = &mut attempts { attempts.count_attempt(); }
+                false
             }
-            _ if tools_ran => break outcome,
+            // After a charset retry, only Gemini's saved overload request can repeat without running tools.
+            _ if tools_ran && !config.has_wire_retry() => break outcome,
             Some(RejectedReply::Blank) => true,
             None => {
                 if !allow_retry { break outcome; }
+                let Some(attempts) = &mut attempts else { break outcome; };
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 // requestChatData waits even when a server error exhausts the current model.
                 let overload_wait = attempts.overload_wait_ms(overloaded);
                 let (advance, wait_ms) = match attempts.after_failure(failure, overloaded, false) {
                     Next::Retry { wait_ms } => (false, wait_ms),
                     // Only a model that is left to try is worth this wait. The last failure is reported at once.
-                    Next::Stop if config.allows_fallback(failure) =>
+                    Next::Stop if !tools_ran && config.allows_fallback(failure) =>
                         (true, if fallbacks.has_next() { attempts.fallback_wait_ms(overloaded) } else { 0 }),
                     Next::Stop => break outcome,
                 };
@@ -725,9 +755,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         };
         let target = if advance {
             let Some(next) = fallbacks.next() else { break outcome; };
+            if config.checks_bans() && !fallbacks.checks_bans() { lifecycle.stop_watching_bans(); }
             Some((next.is_streaming(), next.is_batch()))
         } else { None };
-        if advance || restart {
+        if advance || rejected.is_some() {
             if let Err(error) = context.budget.restart_interval().and_then(|_| sink.budget.restart_interval()) {
                 break transport::Delivery::new(&context, &mut sink).settle(Err(transport::at(Stage::Request, error)));
             }
@@ -750,13 +781,14 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     refresh_first = active;
                     lifecycle.discard_stream();
                     sink.stream = None;
+                    previous_hook_result = None;
                     first = true;
                     if let Some(session) = &mut tool_session { config.return_tools(&mut session.offered); }
                     if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
-                    attempts = config.attempts();
-                    sink.checks_bans = config.checks_bans();
+                    attempts = attempts_for(&config);
+                    sink.banned = config.active_bans(&prepared);
                     sink.info.model = config.label();
                     if config.is_streaming() {
                         sink.stream = Some(begin_stream(lifecycle.start_stream(sink.info.clone(), true, sink.prepared_inlays.clone()), true));
@@ -781,6 +813,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         return execution;
     };
     execution.error_info.as_mut().expect("dispatched send has metadata").terminal(&config, &sink, &outcome, terminal_retry);
+    drop(previous_hook_result);
     drop(fallbacks);
     drop(config);
     drop(context);

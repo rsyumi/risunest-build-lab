@@ -7,7 +7,7 @@ import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationI
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
-import { nativeGenerationPreparationGuardKeys } from '../storage/nativeGenerationPort'
+import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { TakeoverAsk } from '../storage/commitTakeover'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { isStoreBusy, onceStoreFree } from '../storage/storeBusy'
@@ -31,7 +31,7 @@ import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { createScriptErrorWindow } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { bannedReplyText, interruptedMessage, isRequestTooLarge, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
+import { interruptedMessage, isRequestTooLarge, lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -105,7 +105,7 @@ const rejectedProviderDetails = new Set(['unsupported-reply', 'unexpected-tool-u
  */
 function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, options: NativeOllamaRouteOptions): boolean {
     switch (failure.category) {
-        case 'context-limit': case 'banned': return true
+        case 'context-limit': return true
         // A hanurai failure is alerted or thrown, never reported.
         case 'memory': return !options.hanuraiMemory
         case 'http': case 'decode': case 'network':
@@ -248,9 +248,11 @@ function scriptBans(): string[] {
     return Array.isArray(current) ? [...current] : []
 }
 
-// Each reply of the send, and of the requests that prepare it, is held against the sets that are excluded when it is in.
-function watchBans(ticket: NativeGenerationTicket, isCurrent: () => boolean, initial: string[]) {
+// A streaming Send can still prepare buffered requests. Stop leaves some of them running.
+function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOllamaRouteOptions, initial: string[]) {
     const request = { ticket, consumer: crypto.randomUUID(), serve: false, waitMs: 0, preparation: true as const }
+    let accepted = initial
+    let uncertain = false
     let sent = initial
     let latest = initial
     let publishing: Promise<void> | undefined
@@ -271,12 +273,14 @@ function watchBans(ticket: NativeGenerationTicket, isCurrent: () => boolean, ini
     const publish = async () => {
         try {
             do {
-                if (!isCurrent()) return release()
+                if (!options.isPreparationTargetCurrent()) return release()
                 sent = latest
                 const result = await nativeGenerationHostExchange({ ...request, banCharacterset: sent })
+                if (result.state === 'idle') accepted = sent
                 if (result.state === 'closed') stop()
             } while (live && changed())
         } catch {
+            uncertain = true
             release()
         } finally {
             publishing = undefined
@@ -286,7 +290,18 @@ function watchBans(ticket: NativeGenerationTicket, isCurrent: () => boolean, ini
         latest = bans
         if (live && !publishing && changed()) publishing = publish()
     })
-    return { stop, release, ready: publishing, get live() { return live } }
+    const watchBuffered = async (abort: () => void) => {
+        // An edit can reach the owner before dispatch but be acknowledged afterwards.
+        if (publishing) await publishing
+        if (uncertain) {
+            // A lost acknowledgement can leave either list active on a retry.
+            if (accepted.length || sent.length) abort()
+            return
+        }
+        if (!accepted.length) return
+        return watchNativeGenerationBans(accepted, getDatabase, abort)
+    }
+    return { stop, release, ready: publishing, watchBuffered, get live() { return live } }
 }
 
 /**
@@ -314,6 +329,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let guarded = false
     let releasePrepared: (() => void) | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
+    let unwatchBans: (() => void) | undefined
+    let preparationOnlyBans = false
     let cancelReason: 'user' | 'authority' | undefined
     let stoppedOnScreen: boolean | undefined
     let serveBeforeRequest = false
@@ -334,7 +351,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let inferenceHost: ReturnType<typeof startNativeInferenceHost> | undefined
-    let bans: ReturnType<typeof watchBans> | undefined
+    let bans: ReturnType<typeof watchPreparationBans> | undefined
     let pageLost = false
     let progress: { open: boolean; miniMsg: string; msg: string; subMsg: string } | undefined
     let progressClosed = false
@@ -366,7 +383,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         closeProgress()
         bans?.release()
     }
+    const stopBans = () => {
+        const preparation = bans
+        bans?.stop()
+        bans = undefined
+        return preparation
+    }
     const cancel = (requested: 'user' | 'authority') => {
+        stopWatchingBans()
         closeProgress()
         if (!ticket) return undefined
         // A user Stop may still await a script or tool. A later hard cancellation must reach the owner.
@@ -401,6 +425,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (current.dispatch === 'issued') return false
         cancelReason = 'authority'
         cancellation = Promise.resolve(current)
+        stopWatchingBans()
         closeProgress()
         return true
     }
@@ -415,6 +440,31 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     signal?.addEventListener('abort', abort, { once: true })
     window.addEventListener('pagehide', losePage, { once: true })
     const assertAuthority = () => runtime.assertPersistentMutationAllowed(options.authorityEpoch)
+    const stopWatchingBans = () => {
+        unwatchBans?.()
+        unwatchBans = undefined
+    }
+    const cancelBeforeReply = () => {
+        stopWatchingBans()
+        // Native may have accepted a reply already. Leave editing and an explicit Stop available.
+        if (ticket && !cancellation) void nativeGenerationCancel(ticket, 'user', { beforeReply: true }).catch(() => {})
+    }
+    let onBanEdit = cancelBeforeReply
+    const onProviderStart = () => {
+        // Only the provider's reply tells us whether this attempt uses the bans.
+        let edited = false
+        onBanEdit = () => { edited = true }
+        return (streaming: boolean) => {
+            onBanEdit = cancelBeforeReply
+            if (streaming) stopWatchingBans()
+            else if (edited) {
+                cancelBeforeReply()
+                pluginHost?.stop()
+            }
+        }
+    }
+    const awaitingReply = (current: NativeGenerationStatus) => !current.streaming && !terminal(current)
+        && current.output === 'none' && current.cancelDecision == null
     const hasAuthority = () => runtime.getStorageAuthorityEpoch() === options.authorityEpoch
     let emotionImages: Promise<[string, string][]> | undefined
     const getEmotionImages = () => emotionImages ??= readEmotionImages(runtime, target.characterId)
@@ -430,6 +480,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     let processEmotions: Promise<void> | undefined
     const receiveStatus = async (current: NativeGenerationStatus, hostSignal?: AbortSignal) => {
+        if (unwatchBans && !awaitingReply(current)) stopWatchingBans()
         if (!hasAuthority()) return current
         // The view shows the stored reply like a streamed one, also when it is adopted before its stream is followed.
         noteStreamedReply(current)
@@ -654,7 +705,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 monthNames: templateMonthNames(),
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
-                bannedText: bannedReplyText(scriptBans()),
                 localMiniLM: true as const,
                 localDistilBart: true as const,
                 emotionMiniLM: true as const,
@@ -721,7 +771,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ? (await import('./nativePluginHost')).startNativeInferenceHost : undefined
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (pageLost || !options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            bans = watchBans(ticket, () => status?.dispatch === 'issued' || options.isPreparationTargetCurrent(), reservation.banCharacterset ?? [])
+            preparationOnlyBans = reservation.preparationOnlyBans === true
+            bans = watchPreparationBans(ticket, options, reservation.banCharacterset ?? [])
             if (bans.ready) {
                 await bans.ready
                 runtime.assertNativeGenerationPreparationCurrent(token)
@@ -799,7 +850,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 // A trigger dialog or running tool can still finish after Stop.
                 pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, {
                     requestPhase, requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary,
-                    providerPins, preparingProviders, target, pageLost, callStop: signal,
+                    providerPins, preparingProviders, onProviderStart, target, pageLost, callStop: signal,
                 })
                 endWithHost(pluginHost)
             }
@@ -820,6 +871,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // The first text is read beside the takeover of what the preparation stored, and shows after it. A reply that
         // does not stream is followed after the takeover, which places unsaved rows as if there were no reply yet.
         if (status.streaming) runtime.followNativeGenerationStream(status, receiveStreamEmotions)
+        const preparation = stopBans()
+        if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
+            unwatchBans = await preparation.watchBuffered(() => onBanEdit())
+        }
         // Native closes the embedding port after preparation unless output scripts can still use it.
         await withProof(async initialProof => {
             // A fast tool round may have already committed a reply since the dispatch status.
@@ -837,7 +892,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!pluginHost && (providerPins || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal, {
-                requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary, providerPins, pageLost,
+                requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary, providerPins, onProviderStart, pageLost,
             })
             // A transport error must end the owner's wait as well.
             endWithHost(pluginHost)
@@ -1000,7 +1055,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     } finally {
         window.removeEventListener('pagehide', losePage)
         closeProgress()
-        bans?.stop()
+        stopBans()
+        stopWatchingBans()
         stopInference()
         pluginHost?.stop()
         releasePrepared?.()
@@ -1073,8 +1129,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             ...host,
                             monthNames: templateMonthNames(),
                             hanuraiContextLimitError: language.errors.toomuchtoken,
-                            httpErrorPrefix: language.errors.httpError,
-                            bannedText: bannedReplyText(scriptBans()),
                             localMiniLM: true,
                             localDistilBart: true,
                             pageCalls: true,

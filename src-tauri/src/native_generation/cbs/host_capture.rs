@@ -41,8 +41,6 @@ pub(crate) struct HostCapture {
     hanurai_context_limit_error: Option<String>,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     http_error_prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    banned_text: Option<BannedText>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) low_spec: bool,
     /// What the page's model list holds for each selected id its starting list, prefix and settings do not decide.
@@ -51,31 +49,6 @@ pub(crate) struct HostCapture {
     /// The page serves callbacks reached during preparation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) page_calls: bool,
-}
-
-/// What the page tells about a reply in a character set the settings exclude.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::native_generation) struct BannedText {
-    /// `{0}` stands for the name of the set.
-    text: String,
-    names: std::collections::BTreeMap<String, String>,
-}
-
-impl Default for BannedText {
-    fn default() -> Self {
-        Self { text: r#"The response contains characters selected in "Auto Regenerate On Characterset": {0}"#.into(), names: Default::default() }
-    }
-}
-
-impl BannedText {
-    pub(in crate::native_generation) fn of(&self, set: &str) -> String {
-        self.text.replacen("{0}", self.names.get(set).map_or(set, String::as_str), 1)
-    }
-
-    pub(in crate::native_generation) fn retained_bytes(&self) -> usize {
-        self.text.len() + self.names.iter().map(|(set, name)| set.len() + name.len() + 2 * size_of::<String>()).sum::<usize>()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +109,6 @@ fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 impl HostCapture {
     pub(in crate::native_generation) fn hanurai_context_limit_error(&self) -> Option<&str> { self.hanurai_context_limit_error.as_deref() }
     pub(in crate::native_generation) fn http_error_prefix(&self) -> Option<&str> { self.http_error_prefix.as_deref() }
-    pub(in crate::native_generation) fn banned_text(&self) -> Option<&BannedText> { self.banned_text.as_ref() }
 
     /// The page's answer for a selected model id. Plugins register their models while they start, so an answer that
     /// names one missing holds only after that.
@@ -306,7 +278,7 @@ impl HostCapture {
         Self { time_zone: Zone { transitions, end }, cbs: None, month_names: None, regex_excluded: false,
             plugins: None, summary_aware_total: None, block_plugins: false,
             local_mini_lm: false, emotion_mini_lm: false, local_distil_bart: false, finish_local_embedding_on_stop: false,
-            hanurai_context_limit_error: None, http_error_prefix: None, banned_text: None,
+            hanurai_context_limit_error: None, http_error_prefix: None,
             models: Vec::new(), image_view: false, page_calls: false, low_spec: false }
     }
 

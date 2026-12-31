@@ -16,7 +16,7 @@ import { mcpToolsEnabled } from '../mcp/toolUse'
 import { getModuleMcps } from '../modules'
 import { captureStartedHost, templateMonthNames } from '../nativeHostCapture'
 import { startNativeAuxHost } from '../nativePluginHost'
-import { bannedReplyText, lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
+import { lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
 import { storeReplyImage, type ReplyImage } from '../nativeReplyImage'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
@@ -193,8 +193,7 @@ async function sendNativeAux(
                 hasCurrentChar: !!arg.currentChar, banCharacterset: sentBans,
             }, 'model request'),
             host: { ...captureStartedHost(undefined, direct ? undefined : mode, false, selected),
-                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError,
-                ...(!direct && { bannedText: bannedReplyText(liveBans()) }) },
+                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
@@ -202,7 +201,7 @@ async function sendNativeAux(
         // The app core calls this page only for a request that says it is served.
         const pageServes = !!(arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel)
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
-        // Each reply is held against the sets that are excluded when it is in.
+        // A reply in an excluded script is asked again without a limit, by the rules that hold when it is in.
         if (!direct) unwatch = toStore(liveBans).subscribe(() => { void publishBans() })
         if (moduleTools) serveNativeMcpPage()
         let reply: Reply

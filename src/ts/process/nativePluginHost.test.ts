@@ -873,6 +873,7 @@ describe('native plugin host exchange', () => {
         const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
         window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
         const answers: unknown[] = []
+        let streaming: boolean | undefined
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return args.holding ? observation.promise : { state: 'idle' }
             if (!args.answer) {
@@ -882,8 +883,9 @@ describe('native plugin host exchange', () => {
             answers.push(JSON.parse(args.answer.text).value)
             return args.answer.chunk ? { state: 'more' } : closed
         })
-        await handoffNativePluginHost(ticket, new AbortController().signal)
+        await handoffNativePluginHost(ticket, new AbortController().signal, () => reply => { streaming = reply })
         expect(recipients).toEqual(replaced ? [] : ['original'])
+        expect(streaming).toBe(!replaced)
         expect(answers).toEqual(replaced ? [{ kind: 'fail', value: language.pluginProviderNotFound }] : [{ kind: 'open' }, { kind: 'end' }])
     })
 
@@ -944,11 +946,14 @@ describe('native plugin host exchange', () => {
             return answer.id === providerId ? followUp(afterRequest) : closed
         }
         const preparingProviders = prepareProviders()
-        await serve(respond, { preparingProviders }, request === 'IGP' ? 'send' : 'view').finished
+        const onProviderStart = vi.fn(() => () => {})
+        await serve(respond, { preparingProviders, onProviderStart }, request === 'IGP' ? 'send' : 'view').finished
         expect(streamEvents).toEqual(['cancel'])
         expect(answers.map(part => [part.chunk, JSON.parse(part.text)])).toEqual([
             [undefined, { ok: true, value: { kind: 'open' } }], [undefined, { ok: true, value: 'Synthetic provider text.!' }],
         ])
+        // The send reports the start of its own reply only.
+        expect(onProviderStart).not.toHaveBeenCalled()
         expect([...lanes]).toEqual([request === 'IGP' ? undefined : true])
     })
 

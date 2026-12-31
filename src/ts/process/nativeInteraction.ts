@@ -23,7 +23,7 @@ import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { getModuleMcps } from './modules'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
-import { bannedReplyText, unsupportedInteractionMessage } from './nativeRefusalMessage'
+import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { showScriptErrors } from './scriptErrorWindow'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -122,7 +122,6 @@ function captureHost() {
         ...captureStartedHost(undefined, 'send', true),
         monthNames: templateMonthNames(),
         httpErrorPrefix: language.errors.httpError,
-        bannedText: bannedReplyText(getDatabase().banCharacterset),
         localMiniLM: true as const,
         pageCalls: true as const,
     }

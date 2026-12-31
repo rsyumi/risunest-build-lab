@@ -744,8 +744,7 @@ it('uses the selected revision and host', async () => {
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',
         messages: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
         options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasCurrentChar: true, banCharacterset: [] },
-        host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }),
-            bannedText: { text: language.bannedCharacterset('{0}'), names: expect.objectContaining({ Hang: 'Hangul' }) } }),
+        host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
     })
 })
 

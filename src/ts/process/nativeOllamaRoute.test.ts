@@ -251,6 +251,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         outputRecordKeys: [] as string[],
         recordKeys: [] as string[],
         banCharacterset: undefined as string[] | undefined,
+        preparationOnlyBans: false,
+        replyAccepted: false,
         onInput: undefined as undefined | (() => void),
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onPreview: undefined as undefined | (() => Promise<void | NativeGenerationPreviewReply>),
@@ -430,8 +432,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     return { state: 'idle' }
                 }
                 if (!options.onHostExchange) {
-                    // A page that is lost gives up its ban updates.
-                    if (args.releaseBanUpdates) return { state: 'closed' }
                     refusedExchanges++
                     throw new Error('Unexpected host exchange with no sampled hook')
                 }
@@ -457,6 +457,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     ...(options.localSummary && { localSummary: true }),
                     ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.banCharacterset && { banCharacterset: options.banCharacterset }),
+                    ...(options.preparationOnlyBans && { preparationOnlyBans: true }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
                     ...(options.mcpPrompt && { remoteMcp: true }),
                     ...(options.pageCalls && { pageCalls: true }) }
@@ -539,6 +540,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
                 if (args.beforeDispatch && status.dispatch === 'issued') return status
                 cancelReasons.push(args.reason)
+                if (args.beforeReply && options.replyAccepted) return status
                 if (options.holdCancellation) await new Promise<void>(resolve => { cancellationWaiters.push(resolve) })
                 if (args.reason === 'user' && status.phase === 'running'
                     && (status.dispatch === 'none' ? options.finishLocalEmbeddingOnStop || options.pageCalls : options.outputLua)) {
@@ -2463,7 +2465,7 @@ describe('ordinary native Send', () => {
     it.each([
         ['keeps a plugin stream waiting for its first token when script bans change', 'open'],
         ['keeps a plugin stream when script bans change before the provider returns', 'stream'],
-        ['hands over a buffered plugin reply when script bans change before the provider returns', 'buffered'],
+        ['withholds a buffered plugin reply when script bans change before the provider returns', 'buffered'],
         ['honors Stop after a script ban edit without waiting for the provider to return', 'stop'],
     ] as const)('%s', async (_title, phase) => {
         const h = await fixture({ messageCount: 2 })
@@ -2484,13 +2486,8 @@ describe('ordinary native Send', () => {
         const reading = deferred<ReadableStreamDefaultController<string>>()
         const stream = new ReadableStream<string>({ pull(controller) { reading.resolve(controller) } }, { highWaterMark: 0 })
         const units: unknown[] = []
-        const updates: string[][] = []
         const ended = deferred<void>()
-        h.options.onHostExchange = ({ serve, answer, banCharacterset }) => {
-            if (banCharacterset) {
-                updates.push(banCharacterset)
-                return { state: 'idle' }
-            }
+        h.options.onHostExchange = ({ serve, answer }) => {
             if (!serve) return watcher.promise
             if (!answer) return { state: 'call', id: '1', call: { kind: 'provider', name, argument: {
                 prompt_chat: [], mode: 'model', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
@@ -2517,11 +2514,12 @@ describe('ordinary native Send', () => {
                 expect(units).toEqual([{ kind: 'open' }])
             }
             h.current.database.getDatabase().banCharacterset = []
-            await vi.waitFor(() => expect(updates).toEqual([[]]))
-            expect(h.cancelReasons, 'a ban edit leaves the provider running').toEqual([])
+            await h.current.svelte.tick()
+            expect(h.cancelReasons, 'a ban edit must not cancel a possible stream').toEqual([])
             expect(signal?.aborted).toBe(false)
-            if (phase === 'stop') {
-                controller.abort()
+            if (phase === 'stop' || phase === 'buffered') {
+                if (phase === 'stop') controller.abort()
+                else release.resolve()
                 await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
                 watcher.resolve({ state: 'cancelled', id: '1' })
                 await expect(sending).resolves.toBe(false)
@@ -2531,14 +2529,11 @@ describe('ordinary native Send', () => {
                 return
             }
             release.resolve()
-            if (phase !== 'buffered') {
-                const source = await reading.promise
-                source.enqueue('안녕')
-                source.close()
-            }
+            const source = await reading.promise
+            source.enqueue('안녕')
+            source.close()
             await ended.promise
-            expect(units).toEqual(phase === 'buffered' ? [{ kind: 'success', value: '안녕' }]
-                : [{ kind: 'open' }, { kind: 'delta', value: '안녕' }, { kind: 'end' }])
+            expect(units).toEqual([{ kind: 'open' }, { kind: 'delta', value: '안녕' }, { kind: 'end' }])
             await h.finish(false, true, '안녕')
             await expect(sending).resolves.toBe(true)
             expect(await h.storedReply()).toBe('안녕')
@@ -3036,7 +3031,7 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('orders live script bans through Stop and stops publishing after the send', async () => {
+    it('orders live script bans through Stop and stops publishing after preparation', async () => {
         const h = await fixture({ messageCount: 2 })
         const controller = new AbortController()
         const prepared = deferred<void>()
@@ -3157,8 +3152,58 @@ describe('ordinary native Send', () => {
             await h.finish()
         }
         await expect(sending).resolves.toBe(true)
-        expect(releases, 'the core goes on with the list it has').toEqual([h.ticket])
+        expect(releases, 'closed preparation ignores late failure').toEqual([])
         expect(h.cancelReasons).toEqual([])
+    })
+
+    it.each([false, true])('keeps script bans active while a fallback runs afterRequest after a rejected stream (edited during preparation=%s)', async edited => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = true
+        h.database.fallbackModels = { ...h.database.fallbackModels, model: ['gpt4o', 'cohere-command-r'] }
+        h.database.banCharacterset = ['Hang']
+        h.options.banCharacterset = ['Hang']
+        const updates: string[][] = []
+        if (edited) h.options.onPreparation = async () => {
+            h.database.banCharacterset = ['Hani']
+            await h.current.svelte.tick()
+        }
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const resume = deferred<void>()
+        const received: unknown[] = []
+        const replacer = async (text: OpenAIChat[]) => {
+            received.push(text)
+            await resume.promise
+            return text
+        }
+        api.addRisuReplacer('afterRequest', replacer)
+        h.options.onHostExchange = ({ serve, answer, banCharacterset }) => {
+            if (banCharacterset) {
+                updates.push(banCharacterset)
+                return { state: 'idle' }
+            }
+            if (!serve) return new Promise(() => {})
+            if (answer) return { state: 'closed' }
+            return { state: 'call', id: '1', call: { kind: 'replacerAfterRequest', mode: 'model', text: 'buffered reply' } }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            await vi.waitFor(() => expect(received).toEqual(['buffered reply']))
+            expect(updates).toEqual(edited ? [['Hani']] : [])
+            expect(h.cancelReasons).toEqual([])
+            h.current.database.getDatabase().banCharacterset = edited ? ['Hang'] : []
+            await h.current.svelte.tick()
+            expect(h.cancelReasons).toEqual(['user'])
+            resume.resolve()
+            await expect(sending).resolves.toBe(false)
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            resume.resolve()
+            api.removeRisuReplacer('afterRequest', replacer)
+            await sending.catch(() => {})
+        }
     })
 
     it('skips execution when the reserved ban list already differs and the clear is rejected', async () => {
@@ -3180,36 +3225,81 @@ describe('ordinary native Send', () => {
         expect(h.cancelReasons).toEqual(['authority'])
     })
 
-    it('hands every script ban edit to the running send until its reply, also from another chat', async () => {
+    it('keeps Stop available when a ban changes after reply acceptance', async () => {
         const h = await fixture({ messageCount: 2 })
-        const { changeChatTo } = await import('../globalApi.svelte')
-        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
-        const other = h.runtime.captureSelectedConversationTarget()!.conversationId
-        await expect(changeChatTo(conversationId)).resolves.toBe(true)
-        const db = h.current.database.getDatabase()
-        db.banCharacterset = ['Hang']
+        h.database.banCharacterset = ['Hang']
         h.options.banCharacterset = ['Hang']
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            h.options.replyAccepted = true
+            h.current.database.getDatabase().banCharacterset = []
+            await h.current.svelte.tick()
+            expect(h.cancelReasons).toEqual(['user'])
+            expect(h.status().phase).toBe('running')
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user', 'user']))
+            expect(h.status().phase).toBe('cancelled')
+            await expect(sending).resolves.toBe(false)
+        } finally {
+            controller.abort()
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it('stops buffered Send when a script ban is removed while awaiting the reply', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.banCharacterset = ['Hang']
+        h.options.banCharacterset = ['Hang']
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            const db = h.current.database.getDatabase()
+            db.banCharacterset = ['Hang']
+            await h.current.svelte.tick()
+            expect(h.cancelReasons).toEqual([])
+            db.banCharacterset.splice(0, 1)
+            await h.current.svelte.tick()
+            expect(h.cancelReasons, 'expected cancellation after live ban removal').toEqual(['user'])
+            await expect(sending).resolves.toBe(false)
+            expect(h.status()).toMatchObject({ phase: 'cancelled', output: 'none' })
+            expect(h.reserveRequests).toHaveLength(1)
+        } finally {
+            controller.abort()
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['cleared', 'preparation only'] as const)('keeps the buffered reply when script bans are %s', async kind => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.banCharacterset = ['Hang']
+        h.options.banCharacterset = ['Hang']
+        h.options.preparationOnlyBans = kind === 'preparation only'
         const updates: string[][] = []
         h.options.onHostExchange = ({ banCharacterset }) => {
             updates.push(banCharacterset!)
             return { state: 'idle' }
         }
-        h.options.onReserve = () => { db.banCharacterset = ['Latn'] }
+        h.options.onReserve = () => { h.database.banCharacterset = ['Latn'] }
         h.options.onPreparation = async () => {
-            db.banCharacterset = []
+            if (kind === 'cleared') h.database.banCharacterset = []
             await h.current.svelte.tick()
         }
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
         try {
-            db.banCharacterset = ['Hani']
-            await vi.waitFor(() => expect(updates).toEqual([['Latn'], [], ['Hani']]))
-            await expect(changeChatTo(other)).resolves.toBe(true)
-            db.banCharacterset.push('Hang')
-            await vi.waitFor(() => expect(updates.at(-1)).toEqual(['Hani', 'Hang']))
+            h.database.banCharacterset = ['Hani']
+            await h.current.svelte.tick()
+            expect(updates).toEqual(kind === 'cleared' ? [['Latn'], []] : [['Latn']])
             expect(h.cancelReasons).toEqual([])
-        } finally { await h.finish() }
+        } finally {
+            await h.finish()
+        }
         await expect(sending).resolves.toBe(true)
+        expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
     it('stores an unrelated write flushed while the native preparation runs', async () => {
@@ -3667,7 +3757,6 @@ describe('ordinary native Send', () => {
         if (lost) await locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
         const httpErrorPrefix = locale.language.errors.httpError
-        const bannedText = { text: locale.language.bannedCharacterset('{0}'), names: expect.objectContaining({ Hang: lost ? '한글' : 'Hangul' }) }
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             CurrentTriggerIdStore.set(null)
@@ -3691,7 +3780,6 @@ describe('ordinary native Send', () => {
             regexExcluded: false,
             hanuraiContextLimitError,
             httpErrorPrefix,
-            bannedText,
             localMiniLM: true,
             localDistilBart: true,
             emotionMiniLM: true,
@@ -7231,13 +7319,7 @@ describe('ordinary native Send', () => {
         if (kind === 'prompt') expect(send.previewFormated).toEqual([{ role: 'user', content: 'Synthetic native prompt' }])
         else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
         expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
-        const { language } = await import('src/lang')
-        // The texts of a model request that a script makes during the preview.
-        expect(h.previewRequests[0].host).toMatchObject({
-            cbs: { screenWidth: window.innerWidth, screenHeight: window.innerHeight },
-            httpErrorPrefix: language.errors.httpError,
-            bannedText: { text: language.bannedCharacterset('{0}'), names: { Hang: 'Hangul' } },
-        })
+        expect(h.previewRequests[0].host.cbs).toMatchObject({ screenWidth: window.innerWidth, screenHeight: window.innerHeight })
         if (kind === 'body') expect(h.previewRequests[0].host.monthNames).toEqual(expectedMonthNames())
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
@@ -10106,7 +10188,7 @@ describe('failures that a send reports as an error response', () => {
     interface Send { inlay: boolean; messageCount?: number; continued?: boolean; complete?: boolean; handlerFailure?: boolean }
 
     /** Sends once and returns what the user sees: the result, the alert and the stored rows. */
-    async function sendOnce(reply: { failure: NativeGenerationFailure }, send: Send) {
+    async function sendOnce(reply: (typeof reportedReplies)[number], send: Send) {
         const h = await fixture({ messageCount: send.messageCount ?? 2 })
         Object.assign(h.database, reverseProxy, { inlayErrorResponse: send.inlay })
         const alerts = h.current.stores.alertStore
@@ -10144,14 +10226,11 @@ describe('failures that a send reports as an error response', () => {
 
     const fence = (message: string) => `\`\`\`risuerror\n${message}\n\`\`\``
 
-    const bannedReply = { name: 'a reply in an excluded character set',
-        failure: { category: 'banned', stage: 'offer', field: 'Hang', httpStatus: null, sdkMessage: null } } satisfies { name: string; failure: NativeGenerationFailure }
-
-    it.each([...reportedReplies, bannedReply].flatMap(reply => [false, true].map(inlay => ({ ...reply, inlay }))))(
+    it.each(reportedReplies.flatMap(reply => [false, true].map(inlay => ({ ...reply, inlay }))))(
         'shows $name (error response=$inlay)', async ({ inlay, ...reply }) => {
             const { language } = await import('../../lang')
             const native = await sendOnce(reply, { inlay })
-            const message = reply.failure.sdkMessage ? `${language.errors.httpError}${reply.failure.sdkMessage}` : language.bannedCharacterset('Hangul')
+            const message = `${language.errors.httpError}${reply.failure.sdkMessage}`
             expect(native.result).toEqual({ sent: false })
             expect(inlay ? native.alert.type : native.alert).toEqual(inlay ? 'none' : { type: 'error', msg: message })
             expect(native.rows.map(row => row.data)).toEqual(['Synthetic interaction row 0',

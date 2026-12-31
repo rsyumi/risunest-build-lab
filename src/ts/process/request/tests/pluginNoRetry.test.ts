@@ -7,8 +7,7 @@ const mocks = vi.hoisted(() => ({
     db: {
         aiModel: 'pluginmodel:::TestProvider',
         subModel: 'pluginmodel:::TestProvider',
-        fallbackModels: {} as Record<string, string[]>,
-        banCharacterset: [] as string[],
+        fallbackModels: {},
         requestRetrys: 2,
         maxResponse: 300,
         temperature: 80,
@@ -16,7 +15,6 @@ const mocks = vi.hoisted(() => ({
         genTime: 1,
     },
     provider: vi.fn(),
-    openAI: vi.fn(),
 }))
 
 vi.mock('src/ts/storage/database.svelte', () => ({
@@ -41,7 +39,7 @@ vi.mock('src/ts/process/transformers', () => ({ runTransformers: vi.fn() }))
 vi.mock('src/ts/process/request/anthropic', () => ({ requestClaude: vi.fn() }))
 vi.mock('src/ts/process/request/google', () => ({ requestGoogleCloudVertex: vi.fn() }))
 vi.mock('src/ts/process/request/openAI/requests', () => ({
-    requestOpenAI: mocks.openAI,
+    requestOpenAI: vi.fn(),
     requestOpenAILegacyInstruct: vi.fn(),
     requestOpenAIResponseAPI: vi.fn(),
 }))
@@ -62,7 +60,7 @@ vi.mock('src/ts/model/modellist', async () => ({
         name: 'TestProvider',
         internalID: id,
         provider: LLMProvider.AsIs,
-        format: id.startsWith('pluginmodel:::') ? LLMFormat.Plugin : LLMFormat.OpenAICompatible,
+        format: LLMFormat.Plugin,
         flags: [LLMFlags.hasFullSystemPrompt],
         parameters: [],
         tokenizer: LLMTokenizer.Unknown,
@@ -82,9 +80,6 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
     risuUnescape: (text: string) => text,
 }))
 
-import { pluginV2 } from 'src/ts/plugins/plugins.svelte'
-import { runTrigger } from 'src/ts/process/triggers'
-import { language } from 'src/lang'
 import { requestChatData } from '../request'
 
 function request(signal?: AbortSignal) {
@@ -162,69 +157,5 @@ describe('plugin provider failures', () => {
 
         expect(mocks.provider).toHaveBeenCalledTimes(mocks.db.requestRetrys + 1)
         expect(res).toMatchObject({ type: 'fail', result: 'temporary error' })
-    })
-})
-
-describe('retries of a request', () => {
-    const banned = { success: true, content: 'привет' }
-
-    beforeEach(() => {
-        mocks.provider.mockReset()
-        mocks.openAI.mockReset()
-        vi.mocked(runTrigger).mockReset()
-        pluginV2.replacerbeforeRequest.clear()
-        Object.assign(mocks.db, { requestRetrys: 2, fallbackModels: {}, banCharacterset: [] })
-    })
-
-    it.each(['plugin', 'trigger'])('send the prompt a %s edited once, not again on top of the last attempt', async (editor) => {
-        const added = { role: 'system' as const, content: 'added' }
-        if (editor === 'plugin') {
-            pluginV2.replacerbeforeRequest.add(async (messages) => {
-                messages[0].content += ' edited'
-                return [...messages, added]
-            })
-        } else {
-            vi.mocked(runTrigger).mockImplementation(async (_char, _mode, arg) => {
-                const [first, ...rest] = JSON.parse(arg.displayData)
-                return { displayData: JSON.stringify([{ ...first, content: `${first.content} edited` }, ...rest, added]) } as Awaited<ReturnType<typeof runTrigger>>
-            })
-        }
-        mocks.provider.mockResolvedValue({ success: false, content: 'temporary error' })
-
-        await request()
-
-        const sent = mocks.provider.mock.calls.map(([arg]) => arg.prompt_chat)
-        expect(sent).toEqual(Array(3).fill([{ role: 'user', content: 'hello edited' }, added]))
-    })
-
-    it.each([0, 2])('stop after requestRetrys (%i) when every reply has a banned character', async (requestRetrys) => {
-        Object.assign(mocks.db, { requestRetrys, banCharacterset: ['Cyrl'] })
-        const abort = new AbortController()
-        mocks.provider.mockImplementation(async () => {
-            if (mocks.provider.mock.calls.length > 10) abort.abort()
-            return banned
-        })
-
-        const systemLanguage = vi.spyOn(navigator, 'language', 'get').mockReturnValue('ko-KR')
-
-        const res = await request(abort.signal).finally(() => systemLanguage.mockRestore())
-
-        expect(mocks.provider).toHaveBeenCalledTimes(requestRetrys + 1)
-        expect(res).toMatchObject({ type: 'fail', result: language.bannedCharacterset('Cyrillic') })
-    })
-
-    it('move on to the next fallback model when a model keeps replying with a banned character', async () => {
-        Object.assign(mocks.db, { requestRetrys: 1, banCharacterset: ['Cyrl'], fallbackModels: { model: ['first', 'second'] } })
-        const abort = new AbortController(), models: string[] = []
-        mocks.openAI.mockImplementation(async ({ aiModel }: { aiModel: string }) => {
-            models.push(aiModel)
-            if (models.length > 10) abort.abort()
-            return { type: 'success', result: aiModel === 'second' ? 'hello' : 'привет' }
-        })
-
-        const res = await request(abort.signal)
-
-        expect(models).toEqual(['first', 'first', 'second'])
-        expect(res).toMatchObject({ type: 'success', result: 'hello', model: 'second' })
     })
 })

@@ -22,7 +22,8 @@ mod waits;
 // Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
 pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
-type CommitListener<'a> = dyn FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal> + 'a;
+/// Answers false when the store is held and the write is not to wait for it.
+type CommitListener<'a> = dyn FnMut(&PreparedVariablePlan, Option<&str>, bool) -> Result<bool, Refusal> + 'a;
 
 struct StreamPass<'a> {
     previous: &'a str,
@@ -71,8 +72,9 @@ struct FirstChoice<'a> {
 }
 
 /// What a script leaves to the reply's owner around a wait: its writes before, and after it the changes of others, as
-/// [`crate::native_script::lua_thread::HostCall::Reread`] asks for them.
-enum LuaWait { Write(Vec<Effect>), Read { edits: Vec<Effect>, lore: bool } }
+/// [`crate::native_script::lua_thread::HostCall::Reread`] asks for them. `Last` are all its writes once it has ended,
+/// which stay with the reply when another writer holds the store.
+enum LuaWait { Write(Vec<Effect>), Last(Vec<Effect>), Read { edits: Vec<Effect>, lore: bool } }
 
 struct OutputWait<'a> {
     /// Returns what a read found.
@@ -199,7 +201,7 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
     let reply = Value::Text(Text::from_str("Several words in this reply.", &budget).unwrap());
     let cancel = Cancellation::new();
     let Ok(output) = response.apply(current, 1, &reply, &budget, &cancel, 4096, None, &RefCell::default(), &RefCell::default(),
-        |_, _| panic!("no listener"), |_, _, _| panic!("no checkpoint"))
+        |_, _, _| panic!("no listener"), |_, _, _| panic!("no checkpoint"))
         else { panic!("buffered reply failed"); };
     assert!(output.failure.is_none());
     let follow_up = super::output_count::send(output.count.unwrap(), super::owner::OwnerLimits::production().transport, &cancel).await.unwrap();
@@ -415,7 +417,7 @@ impl Response {
 
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>, bool) -> Result<bool, Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
         let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
@@ -441,7 +443,7 @@ impl Response {
     /// response variant. TS neither escapes it nor runs the after-request replacers on it.
     pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, role: MessageRole, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        progress: &RefCell<Option<ReplyProgress>>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>, bool) -> Result<bool, Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
         let mut outputs = Vec::new();
@@ -514,6 +516,7 @@ impl Response {
             answer => answer,
         };
         let models = page.map(HostPort::follow_up);
+        let mut stored = false;
         let services = super::lua_admission::Services { snapshot, budget, cancel, page, page_gone, request: self.lua_request.as_ref(),
             embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
             models: self.lua_host.as_ref().map(|host| super::lua_models::ModelHost { host, port: models.as_ref(), lost: None }) };
@@ -524,6 +527,7 @@ impl Response {
                         let Some(wait) = output.as_mut() else {
                             return Served::Failed(StageError::Invalid("lua-output-wait".into()));
                         };
+                        stored |= !effects.is_empty();
                         if let Err(error) = (wait.run)(LuaWait::Write(effects)) { return Served::Failed(error); }
                     }
                     let Some(call) = call else { return Served::Now(LuaAnswer::Elapsed); };
@@ -551,9 +555,12 @@ impl Response {
             // Another script must stop after an open question, even without a variable publisher.
             served(services.serve_until(call, stoppable))
         });
-        // The send ends here after a Stop. What the listener wrote stays, as every write of it does in the page.
-        if let (true, Ok((HostReply::Lua(reply), _)), Some(wait)) = (active.stop_requested(), &answer, output.as_mut().filter(|_| runs_on)) {
-            (wait.run)(LuaWait::Write(reply.effects.iter().map(|effect| effect.copy(budget)).collect::<Result<_, _>>()?))?;
+        if let (Ok((HostReply::Lua(reply), _)), Some(wait)) = (&answer, output.as_mut().filter(|_| runs_on)) {
+            let written = || reply.effects.iter().map(|effect| effect.copy(budget)).collect::<Result<_, _>>();
+            // A Stop from here on drops the reply, but never leaves what the listener stored only for the time of its wait.
+            if stored { (wait.run)(LuaWait::Last(written()?))?; }
+            // The send ends here after a Stop. What the listener wrote stays, as every write of it does in the page.
+            if active.stop_requested() { (wait.run)(LuaWait::Write(written()?))?; }
         }
         match answer {
             Err(StageError::Cancelled) if !cancel.is_cancelled() && !active.stop_requested() => Err(page_lost()),
@@ -657,7 +664,7 @@ impl Response {
     pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: Option<&str>,
         budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
         shown: &mut Option<Vec<u16>>, progress: &RefCell<Option<ReplyProgress>>,
-        replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>, bool) -> Result<bool, Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
         latest: &Arc<LiveOutput>, terminal_repeat: bool) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot);
@@ -853,7 +860,7 @@ impl Response {
             if let Some(commit) = commit_listener.as_deref_mut().filter(|_| edit_output) {
                 let pending = stage.pending_effects();
                 let moving = writes.saved.moving(pending);
-                listener_committed |= writes.publish(snapshot, &pending[writes.cursor..], moving, commit, budget, max_bytes)?;
+                listener_committed |= writes.publish(snapshot, &pending[writes.cursor..], moving, true, commit, budget, max_bytes)?;
                 writes.cursor = pending.len();
             }
             let completed = stage.buffered_results();
@@ -954,7 +961,7 @@ impl Response {
                     if empty_choices {
                         // No generated row yet, but Stop must keep writes released before this wait.
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
-                        commit(&plan, None)?;
+                        commit(&plan, None, true)?;
                     } else {
                         let (text, variants) = live_row(&stage, stage.output_index().unwrap_or(output_at), None, multiline)?;
                         first.checkpoint(&text, &plan, variants)?;
@@ -1018,15 +1025,16 @@ impl Response {
                         let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
                         let mut failure = None;
                         let mut wait = |wait: LuaWait| {
-                            let released = match wait {
-                                LuaWait::Write(released) => released,
+                            let (released, awaited) = match wait {
+                                LuaWait::Write(released) => (released, true),
+                                LuaWait::Last(released) => (released, false),
                                 LuaWait::Read { lore, .. } => return reads.listen(&stage, snapshot, &mut writes, lore, budget),
                             };
                             writes.lua_wait = true;
                             // The batch is still running. Its full journal reaches the stage only on return.
                             let effects: Vec<_> = released.into_iter().map(ResponseEffect::Conversation).collect();
                             let moving = writes.saved.moving(&effects);
-                            listener_committed |= writes.publish(snapshot, &effects, moving, commit, budget, max_bytes).map_err(|error| {
+                            listener_committed |= writes.publish(snapshot, &effects, moving, awaited, commit, budget, max_bytes).map_err(|error| {
                                 failure = Some(error);
                                 StageError::Invalid("lua-output-wait".into())
                             })?;
@@ -1058,7 +1066,7 @@ impl Response {
                     let mut failure = None;
                     let mut wait = |wait: LuaWait| {
                         let released = match wait {
-                            LuaWait::Write(released) => released,
+                            LuaWait::Write(released) | LuaWait::Last(released) => released,
                             LuaWait::Read { edits, lore } => return reads.read(&stage, snapshot, &mut writes, unedited.then_some(&edits), lore, budget),
                         };
                         if !trigger_checkpointed { return Ok(Vec::new()); }
@@ -1309,16 +1317,17 @@ impl ListenerWrites {
         Ok(())
     }
 
-    fn publish(&mut self, snapshot: &PreparationSnapshot, pending: &[ResponseEffect], moving: bool, commit: &mut CommitListener<'_>,
+    #[allow(clippy::too_many_arguments)]
+    fn publish(&mut self, snapshot: &PreparationSnapshot, pending: &[ResponseEffect], moving: bool, awaited: bool, commit: &mut CommitListener<'_>,
         budget: &Budget, max_bytes: usize) -> Result<bool, Refusal> {
         if pending.is_empty() { return Ok(false); }
         let (plan, primary) = self.saved.listener(snapshot, pending, self.primary.is_some(), moving)
             .map_err(|_| invalid_effects())?;
         let changed = primary.map(|data| bounded_text(data, budget, max_bytes, "output")).transpose()?
             .filter(|text| Some(text) != self.primary.as_deref());
-        let publish = !plan.is_empty() || changed.is_some();
+        let publish = (!plan.is_empty() || changed.is_some())
+            && commit(&plan, changed.as_ref().or(self.primary.as_deref()).map(String::as_str), awaited)?;
         if publish {
-            commit(&plan, changed.as_ref().or(self.primary.as_deref()).map(String::as_str))?;
             self.saved.acknowledge(plan, snapshot);
             if let Some(text) = changed { self.primary = Some(Arc::new(text)); }
         }

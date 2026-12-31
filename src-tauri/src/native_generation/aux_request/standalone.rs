@@ -181,7 +181,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
     Ok(AuxPlan { guard: None, progress: None, tools: AuxTools::None, mode, direct: true, http_error_prefix, targets: vec![target],
-        blank_fallback: false, banned: Arc::default(), banned_text: BannedText::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
+        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
 }
 
 pub(in crate::native_generation) struct Prepared {

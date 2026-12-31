@@ -177,26 +177,33 @@ fn record_first(first: &FirstChoice, receipt: OutputReceipt) -> Result<(), Refus
     Ok(())
 }
 
+// Answers whether it stored anything. Only a write that is not `awaited` can answer that a held store kept it out.
 #[allow(clippy::too_many_arguments)]
 fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
-    effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String],
-    refused: &Cell<bool>, save: impl FnMut(&mut PersistentStore) -> bool) -> Result<(), Refusal> {
+    effects: &PreparedVariablePlan, text: Option<&str>, awaited: bool, records: &[(String, serde_json::Value)], inlays: &[String],
+    refused: &Cell<bool>, save: impl FnMut(&mut PersistentStore) -> bool) -> Result<bool, Refusal> {
     let previous = first_receipt(first);
     let evidence = || Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output")));
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
-    let result = receive.run_held(access, save, |store, late| {
+    let write = |store: &mut PersistentStore, late: bool| {
         let written = if late || cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
-        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || written.as_ref().is_err_and(StoreError::is_busy));
+        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || awaited && written.as_ref().is_err_and(StoreError::is_busy));
         written
-    });
+    };
+    let result = if awaited { receive.run_held(access, save, write) } else {
+        match receive.run_now(access, |store| write(store, false)).transpose() {
+            Some(result) => result,
+            None => return Ok(false),
+        }
+    };
     match (result, choice) {
         (Ok(ListenerCommit::Closed), _) => Err(Refusal::Cancelled),
-        (Ok(ListenerCommit::Applied(None)), None) => Ok(()),
+        (Ok(ListenerCommit::Applied(None)), None) => Ok(true),
         (Ok(ListenerCommit::Applied(Some(receipt))), Some((_, text)))
-            if receipt.output_hash == risunest_sync_wire::hash(text.as_bytes()) => record_first(first, receipt),
+            if receipt.output_hash == risunest_sync_wire::hash(text.as_bytes()) => record_first(first, receipt).map(|()| true),
         (Ok(_), _) => Err(evidence()),
         (Err(_), _) => {
             // A variable-only refresh can advance the receipt without changing the text.
@@ -212,11 +219,7 @@ fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner
     }
 }
 
-pub(super) enum RejectedReply {
-    /// The first set of the list that the reply has a character of.
-    Banned(String),
-    Blank,
-}
+pub(super) enum RejectedReply { Banned, Blank }
 
 // The store segment handle lives here, not in the offer future, so a dropped offer is still joined.
 pub(super) struct CheckpointSink {
@@ -242,9 +245,7 @@ pub(super) struct CheckpointSink {
     pub(super) resend_chat: bool,
     pub(super) refusal: Option<Diagnostic>,
     pub(super) after_request: bool,
-    pub(super) bans: Bans,
-    /// Whether the reply of the current model is held against `bans`.
-    pub(super) checks_bans: bool,
+    pub(super) banned: Arc<BannedScripts>,
     pub(super) rejected: Option<RejectedReply>,
     pub(super) fallback_blank: bool,
     pub(super) base_label: Option<String>,
@@ -389,6 +390,7 @@ impl CheckpointSink {
         let mut registry = registry();
         let Some(entry) = registry.entries.iter_mut().find(|entry| entry.lifecycle_id == self.lifecycle_id
             && entry.owner.ticket == self.owner.ticket) else { return };
+        entry.watch_bans = false;
         if publish_stream && entry.stream_pending && self.stream.as_ref().is_some_and(|stream|
             entry.stream.as_ref().is_some_and(|output| Arc::ptr_eq(output, &stream.latest))) {
             entry.stream_pending = false;
@@ -405,22 +407,25 @@ impl CheckpointSink {
 
     fn reject_reply(&mut self, value: &ir::Value, replacement: &AfterRequest) -> Result<Option<RejectedReply>, Refusal> {
         let coerced;
-        let banned = if self.checks_bans { self.bans.current() } else { Arc::default() };
         // The ban regexp coerces non-string values. Only a successful text reply can be blank.
         let (text, valid) = match replacement {
             AfterRequest::Replace(text) => (text, true),
             AfterRequest::Fallback(text) => (text, false),
             AfterRequest::Unchanged => match value {
                 ir::Value::Text(text) => (text, true),
-                _ if banned.is_empty() => return Ok(None),
+                _ if self.banned.is_empty() => return Ok(None),
                 _ => {
                     coerced = value.to_text(&self.budget).map_err(|error| owner_response::stage_error(error.into()))?;
                     (&coerced, false)
                 }
             },
         };
-        if let Some(set) = banned.find(text, &self.budget).map_err(owner_response::stage_error)? {
-            return Ok(Some(RejectedReply::Banned(set.to_owned())));
+        if self.banned.matches(text, &self.budget).map_err(owner_response::stage_error)? {
+            // A published image remains in the Gallery even when this reply is rejected.
+            if self.published_image() {
+                return Err(Refusal::Failed(descriptor("inlay", Some("banned-after-image"), Some("offer"))));
+            }
+            return Ok(Some(RejectedReply::Banned));
         }
         if valid && (self.fallback_blank || self.base_label.is_some()) {
             self.budget.work(text.len_units()).map_err(|error| owner_response::stage_error(error.into()))?;
@@ -438,10 +443,7 @@ impl CheckpointSink {
         Ok(None)
     }
 
-    /// Whether a reply of the current model can still be rejected for its characters.
-    pub(super) fn can_reject(&self) -> bool { self.checks_bans && self.bans.can_reject() }
-
-    pub(super) fn published_image(&self) -> bool {
+    fn published_image(&self) -> bool {
         self.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
     }
 
@@ -970,16 +972,16 @@ impl OutputSink for CheckpointSink {
                 save_held_reply(store, &owner, &lifecycle_id, &output, graph.as_deref(), (!streaming).then_some((role, variants)))
             };
             // A write that a receive refused leaves the graph to the reply.
-            let with_graph = |effects: &PreparedVariablePlan, write: &dyn Fn(&PreparedVariablePlan) -> Result<(), Refusal>| {
+            let with_graph = |effects: &PreparedVariablePlan, write: &dyn Fn(&PreparedVariablePlan) -> Result<bool, Refusal>| {
                 let Some(graph) = take_graph() else { return write(effects) };
                 let mut plan = effects.clone();
                 tools::GraphMem::prepend(&graph, &mut plan);
                 let written = write(&plan);
-                if refused.get() { pending.set(Some(graph)); }
+                if refused.get() || matches!(written, Ok(false)) { pending.set(Some(graph)); }
                 written
             };
-            let listener = |effects: &PreparedVariablePlan, text: Option<&str>| with_graph(effects, &|plan|
-                commit_listener(&*access, &receive, &owner, &cancel, &first, plan, text, &info.tool_calls, &inlays.borrow(), &refused,
+            let listener = |effects: &PreparedVariablePlan, text: Option<&str>, awaited: bool| with_graph(effects, &|plan|
+                commit_listener(&*access, &receive, &owner, &cancel, &first, plan, text, awaited, &info.tool_calls, &inlays.borrow(), &refused,
                     |store| save(store, None)));
             let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| with_graph(effects, &|plan| {
                 let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants: variants.clone() };
@@ -991,8 +993,8 @@ impl OutputSink for CheckpointSink {
                     // An image in the reply is requested next, and a Stop that waited for this text cancels only now.
                     live.hold_worker(&cancel);
                 }
-                Ok(())
-            });
+                Ok(true)
+            }).map(|_| ());
             let mut shown = None;
             let mut storage = if let Some((latest, previous, replay, terminal_repeat)) = stream_context {
                 response.apply_stream(current, time, &snapshot.value, previous.as_deref(), &budget, maximum,

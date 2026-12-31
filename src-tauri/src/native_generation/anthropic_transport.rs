@@ -276,7 +276,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     config.keep_alive(&built, limits);
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    let tools = tools.filter(|_| config.answers_calls());
+    // A charset retry keeps the original offers, but cannot run a tool again.
+    let tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
     // The reply alone starts a round. Claude can call a tool that the request does not declare.
     if let Some(session) = tools {
         let stage = Stage::BufferedJson;

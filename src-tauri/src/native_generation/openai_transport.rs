@@ -386,6 +386,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     let budget = &context.budget;
     // Even without offers, a provider may ask for tools. Only listed names can run.
     let mut built = build_for_send(messages, config, budget)?;
+    // A charset retry retains the offered tools on the wire, but cannot execute them again.
+    let tools = tools.filter(|session| !session.tools_ran());
     http::global_fetch_url_refusal(&built)?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;

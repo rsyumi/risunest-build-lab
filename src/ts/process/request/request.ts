@@ -1,7 +1,7 @@
 import { pluginStartupGate } from '../../plugins/pluginStartupGate'
 import { Ollama } from 'ollama/dist/browser.mjs';
 import { createRequestAbortScope } from '../../network/requestAbortScope';
-import { currentLocale, language } from "../../../lang";
+import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { rememberRequestBody } from "../../network/generationRequests";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
@@ -278,6 +278,7 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
 
     for(let fallbackIndex=0;fallbackIndex<fallBackModels.length;fallbackIndex++){
         let trys = 0
+        arg.formated = safeStructuredClone(originalFormated)
 
         if(fallbackIndex !== 0 && !fallBackModels[fallbackIndex]){
             continue
@@ -292,8 +293,6 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                 }
             }
     
-            // Replacers and the request trigger edit the prompt, so every attempt starts from the original.
-            arg.formated = safeStructuredClone(originalFormated)
             if(pluginV2.replacerbeforeRequest.size > 0){
                 for(const replacer of pluginV2.replacerbeforeRequest){
                     if (beforePlugin) {
@@ -368,19 +367,20 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
             }
     
             if(da.type === 'success' && db.banCharacterset?.length > 0){
+                let failed = false
                 for(const set of db.banCharacterset){
                     console.log(set)
                     const checkRegex = new RegExp(`\\p{Script=${set}}`, 'gu')
     
                     if(checkRegex.test(da.result)){
-                        // A failed attempt, so the retry limit and the fallback models apply.
-                        da = {
-                            type: 'fail',
-                            result: language.bannedCharacterset(new Intl.DisplayNames([currentLocale()], { type: 'script' }).of(set)),
-                            model: da.model
-                        }
+                        trys += 1
+                        failed = true
                         break
                     }
+                }
+    
+                if(failed){
+                    continue
                 }
             }
     
