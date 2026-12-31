@@ -2246,7 +2246,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (136, 9));
+        assert_eq!((cases, declined), (138, 9));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 

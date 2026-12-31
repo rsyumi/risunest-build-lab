@@ -163,7 +163,7 @@ fn display_cbs_replays_the_typescript_display() {
             }
         }
         assert!(mismatches.is_empty(), "{} of {bounded} cases differ:\n{}", mismatches.len(), mismatches.join("\n"));
-        assert_eq!((bounded, complete), (92, 5));
+        assert_eq!((bounded, complete), (95, 5));
     });
 }
 

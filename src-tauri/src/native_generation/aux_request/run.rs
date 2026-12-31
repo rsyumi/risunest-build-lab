@@ -91,7 +91,7 @@ async fn tool_session(tools: &AuxTools, port: Option<Arc<HostPort>>, context: &T
 const ERROR_NAME: &str = "Error: ";
 
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<Answer, StageError> {
+    updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<Answer, StageError> {
     if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
@@ -120,6 +120,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
     let edit_request = plan.before_request || rules.is_some();
+    let bans = Bans { stored: plan.banned.clone(), updates };
     let count = plan.targets.len();
     let mut schema = schema.or(plan.schema.as_mut());
     for (index, target) in plan.targets.iter_mut().enumerate() {
@@ -135,29 +136,32 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                 provider.attempts()
             }
             Attempt::BlockedPlugin(remaining) => BufferedAttempts::OpenAi { remaining: *remaining },
-            _ => BufferedAttempts::OpenAi { remaining: 0 },
+            Attempt::Ollama(target) => BufferedAttempts::OpenAi { remaining: target.retries },
+            Attempt::Thrown(_) => BufferedAttempts::OpenAi { remaining: 0 },
         };
-        // Each fallback starts from the original prompt. Retries keep both replacer and trigger edits.
+        let only_bans_retry = match &target.attempt {
+            Attempt::Ollama(_) => true,
+            Attempt::Compatible(provider) => provider.only_bans_retry(),
+            Attempt::BlockedPlugin(_) | Attempt::Thrown(_) => false,
+        };
+        // Replacers and triggers edit the prompt, so every attempt starts from the original.
         let mut messages = if edit_request || target.first_system || matches!(target.attempt,
             Attempt::Compatible(_) | Attempt::Ollama(OllamaTarget { format: Some(_), .. })) {
             super::owner::copy_attempt_messages(&request.messages, budget)?
         } else { Vec::new() };
-        if !plan.direct && !edit_request { prepare::unescape_messages(&mut messages, budget)?; }
-        let mut previous = None;
-        let mut first = true;
+        if !plan.direct { prepare::unescape_messages(&mut messages, budget)?; }
         loop {
-            if updates.as_ref().is_some_and(|rx| rx.has_changed().is_err()) { return Err(StageError::Cancelled); }
+            if bans.updates.as_ref().is_some_and(|rx| rx.has_changed().is_err()) { return Err(StageError::Cancelled); }
             if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
             budget.clone().restart_interval()?;
-            // Even an initially empty list can change while the request is in flight.
-            let retain = !plan.direct && (attempts.may_retry() || updates.is_some() || !plan.banned.is_empty());
+            let retain = !plan.direct && attempts.may_retry() && (!only_bans_retry || bans.can_reject());
             let wire_retry = matches!(&target.attempt, Attempt::Compatible(CompatibleProvider::Gemini(config)) if config.has_retry_request());
             let prompt = if wire_retry {
                 // A Google wire repeat is internal to one requestChatDataMain call.
                 Vec::new()
             } else if edit_request {
                 use super::owner::{begin_request_edit, EditFailure};
-                let edit = match begin_request_edit(&mut messages, &mut previous, port, &transport, first, plan.mode, plan.before_request).await {
+                let edit = match begin_request_edit(&mut messages, port, &transport, plan.mode, plan.before_request).await {
                     Ok(edit) => edit,
                     Err(error) => return replacer_error(error, budget),
                 };
@@ -166,9 +170,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     Err(EditFailure::Replacer(error)) => return replacer_error(error, budget),
                     Err(EditFailure::Trigger(error)) => return Err(error),
                 }
-            } else if retain { super::owner::copy_attempt_messages(&messages, budget)? }
-            else { std::mem::take(&mut messages) };
-            first = false;
+            } else { super::owner::attempt_messages(&mut messages, retain, budget)? };
             // A formatter throw precedes provider dispatch and must never become a retryable provider failure.
             if !wire_retry && target.first_system {
                 if let Err(message) = reformat::first_system_prefix(&prompt) {
@@ -204,10 +206,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                 }
                 Attempt::BlockedPlugin(_) => {
                     // requestChatDataMain rejects this model without invoking the provider or naming a response model.
-                    if edit_request && attempts.may_retry() {
-                        attempts.count_attempt();
-                        continue;
-                    }
+                    if edit_request && attempts.spend() { continue; }
                     HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Sdk, stage: None, http_status: None,
                         sdk_message: Some(Text::from_str(BLOCKED_PLUGIN_MESSAGE, budget)?), body_failure: None }))
                 }
@@ -236,39 +235,22 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                             Err(error) => return replacer_error(error, budget),
                         }
                     }
-                    let echo = !plan.before_request && !plan.after_request
-                        && matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Echo(_)));
-                    let retry = loop {
-                        let current = updates.as_mut().and_then(|rx| rx.borrow_and_update().clone());
-                        let banned = current.as_deref().unwrap_or(&plan.banned).matches(text, budget)?;
-                        drop(current);
-                        // An edit during matching invalidates the verdict before a paid retry.
-                        if let Some(rx) = updates.as_ref() {
-                            if rx.has_changed().map_err(|_| StageError::Cancelled)? { continue; }
-                        }
-                        if !banned || !echo { break banned; }
-                        // Echo is deterministic. Hold its answer and retest only after a settings change.
-                        if let Some(updates) = updates.as_mut() {
-                            tokio::select! { biased;
-                                _ = cancel.cancelled() => return Ok(Answer { reply: aborted(budget)?, model: None, flags }),
-                                changed = updates.changed() => changed.map_err(|_| StageError::Cancelled)?,
-                            }
-                        } else {
-                            drop(reply);
-                            cancel.cancelled().await;
-                            return Ok(Answer { reply: aborted(budget)?, model: None, flags });
-                        }
-                    };
-                    if retry {
-                        attempts.count_attempt();
-                        continue;
+                    if let Some(set) = bans.current().find(text, budget)? {
+                        // The next attempt or model may run the tools again, as after a failure before any tool.
+                        session.begin_attempt();
+                        if attempts.spend() { continue; }
+                        let fallback = model.is_none();
+                        name_ollama(&target.attempt, &mut model);
+                        let message = Text::from_str(&plan.banned_text.of(set), budget)?;
+                        reply = HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Sdk, stage: None, http_status: None,
+                            sdk_message: Some(message), body_failure: None }));
+                        fallback
+                    } else {
+                        let blank = plan.blank_fallback && text.trim(budget)?.len_units() == 0;
+                        if !blank && model.is_none() { model = target.explicit.clone(); }
+                        name_ollama(&target.attempt, &mut model);
+                        blank
                     }
-                    let blank = plan.blank_fallback && text.trim(budget)?.len_units() == 0;
-                    if !blank && model.is_none() { model = target.explicit.clone(); }
-                    if let Attempt::Ollama(ollama) = &target.attempt {
-                        model.get_or_insert_with(|| if ollama.cloud.is_some() { "ollama-cloud".into() } else { "ollama-hosted".into() });
-                    }
-                    blank
                 }
                 // A noRetry result ends the entire fallback list and names an explicitly selected model before its own.
                 HostReply::Llm(Err(_)) if flags.no_retry => {
@@ -298,6 +280,13 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         }
     }
     Err(invalid("aux-request-model"))
+}
+
+/// Ollama names its own model with every reply, also with one that is rejected.
+fn name_ollama(attempt: &Attempt, model: &mut Option<String>) {
+    if let Attempt::Ollama(target) = attempt {
+        model.get_or_insert_with(|| if target.cloud.is_some() { "ollama-cloud".into() } else { "ollama-hosted".into() });
+    }
 }
 
 fn invalid(reason: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(reason)) }
@@ -427,8 +416,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
             }
         }
     } else {
-        let tools = provider.attempt_tools(Some(&mut *session));
-        provider.generate_with_tools(prompt, tools, schema, context.limits, transport, &mut sink).await
+        provider.generate_with_tools(prompt, Some(&mut *session), schema, context.limits, transport, &mut sink).await
     };
     if let Some(port) = &context.plugin_port {
         for alert in session.take_alerts() {

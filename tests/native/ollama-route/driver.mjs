@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
+import { DEFAULT_PLUGIN_NAMES } from '../../../src/ts/plugins/defaultPlugins.ts'
 import { assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { pixel } from '../app-run/fixture.mjs'
 import { CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
@@ -791,7 +792,7 @@ export class UiDriver {
                 messageSendKey: 'enter', pluginOutputCurrentChatOnly: false,
             }) })
         }
-        await this.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator']) })
+        await this.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(DEFAULT_PLUGIN_NAMES) })
         return seededHistoryBytes
     }
     async captureStartupTimeout() {

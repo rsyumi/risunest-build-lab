@@ -63,6 +63,10 @@ const aborted = { type: 'fail', result: 'Aborted' }
 
 type AuxExchange = { requestId: string; serve: boolean; answer: NativeHostAnswerPart | null }
 
+// The ids of the requests the page said it serves, and of those it listened to.
+const announced = new Set<string>()
+const listened = new Set<string>()
+
 function bridge(reply: (request: Record<string, any>, progress?: { onmessage(text: string): void }) => unknown, onCancel?: (id: string) => void,
     exchange?: (args: AuxExchange) => NativeHostExchange | Promise<NativeHostExchange>, onBans?: (args: unknown) => boolean) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) => {
@@ -71,13 +75,16 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
             case 'native_asset_bytes_probe': return false
             case 'native_generation_host_init': return
             case 'pds_read_revision': return 42
-            case 'native_generation_aux_request': return reply(args!.request, args!.progress)
+            case 'native_generation_aux_request':
+                if (args!.request.pageServes) announced.add(args!.request.requestId)
+                return reply(args!.request, args!.progress)
             case 'native_generation_aux_cancel': return onCancel?.(args!.requestId)
             case 'native_generation_aux_bans':
                 if (!onBans) throw new Error('Unexpected character set rules')
                 return onBans(args)
             case 'native_generation_aux_host_exchange':
                 if (!exchange) throw new Error('Unexpected auxiliary host exchange')
+                if (args!.serve) listened.add(args!.requestId)
                 return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
             case 'text_cbs': return { revision: 42, texts: args!.request.texts.map(({ text }: { text: string }) => ({ text, writes: [], reads: [], untracked: false })) }
@@ -92,6 +99,8 @@ afterAll(() => { vi.unstubAllGlobals() })
 
 beforeEach(() => {
     vi.mocked(invoke).mockClear()
+    listened.clear()
+    announced.clear()
     runtime.tauri = true
     const markers = new Map<string, string>()
     loadDeviceSettings({
@@ -108,6 +117,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+    expect(listened).toEqual(announced)
     await loadV3Plugins([])
     selectedCharID.set(-1)
     runtime.tauri = false
@@ -390,6 +400,18 @@ it('stores the image a model answers with before the reply names it', async () =
     bridge(() => ({ ...drawn, images: [{ key: 'drawn', data: canvasPng.split(',')[1] }] }))
     await expect(requestChatData(input(), 'submodel')).resolves.toStrictEqual(drawn)
     expect(stored).toEqual([['drawn', [...Buffer.from(canvasPng.split(',')[1], 'base64')]]])
+    // A plugin has the base model, and another plugin asks the model that draws.
+    getDatabase().aiModel = 'pluginmodel:::base'
+    pluginV2.providers.set('base', async () => ({ success: true, content: 'unexpected' }))
+    onTestFinished(() => { pluginV2.providers.delete('base') })
+    let served: unknown
+    bridge(request => {
+        served = [request.host.plugins.provider.name, request.pageServes]
+        return { ...drawn, images: [{ key: 'drawn', data: canvasPng.split(',')[1] }] }
+    })
+    await expect(requestPluginModel({ formated: input().formated, bias: {}, staticModel: 'echo_model' }, 'model')).resolves.toStrictEqual(drawn)
+    expect(served).toEqual(['base', false])
+    expect(stored).toHaveLength(2)
     failure = new Error('synthetic full disk')
     await expect(requestChatData(input(), 'submodel')).rejects.toThrow('synthetic full disk')
 })
@@ -546,7 +568,7 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         {
             mode: 'otherAx', messages, expectedRevision: 42, requestId: expect.any(String),
             effectivePresetId: 'preset', characterId: 'character', conversationId: 'chat',
-            host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError }),
+            host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError }), pageServes: false,
             options: { ...direct, genTime: 5, expectedModel: 'echo_model', blockPlugins: true },
         },
         expect.objectContaining({ mode: 'memory', options: { ...direct, genTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
@@ -718,11 +740,12 @@ it('uses the selected revision and host', async () => {
         long: months.map(date => date.toLocaleDateString(undefined, { month: 'long' })),
     })
     expect(request).toEqual({
-        requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
+        pageServes: false, requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',
         messages: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
         options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasCurrentChar: true, banCharacterset: [] },
-        host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
+        host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }),
+            bannedText: { text: language.bannedCharacterset('{0}'), names: expect.objectContaining({ Hang: 'Hangul' }) } }),
     })
 })
 

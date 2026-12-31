@@ -16,7 +16,7 @@ import { mcpToolsEnabled } from '../mcp/toolUse'
 import { getModuleMcps } from '../modules'
 import { captureStartedHost, templateMonthNames } from '../nativeHostCapture'
 import { startNativeAuxHost } from '../nativePluginHost'
-import { lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
+import { bannedReplyText, lostExchangeMessage, unsupportedReplyMessage } from '../nativeRefusalMessage'
 import { storeReplyImage, type ReplyImage } from '../nativeReplyImage'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
@@ -193,21 +193,23 @@ async function sendNativeAux(
                 hasCurrentChar: !!arg.currentChar, banCharacterset: sentBans,
             }, 'model request'),
             host: { ...captureStartedHost(undefined, direct ? undefined : mode, false, selected),
-                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
+                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError,
+                ...(!direct && { bannedText: bannedReplyText(liveBans()) }) },
         }
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        const needsHost = arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
+        // The app core calls this page only for a request that says it is served.
+        const pageServes = !!(arg.risuAccess || moduleTools || plugins?.bodyIntercepters || needsRequestHooks || pluginModel)
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
-        // A reply in an excluded script is asked again without a limit, by the rules that hold when it is in.
+        // Each reply is held against the sets that are excluded when it is in.
         if (!direct) unwatch = toStore(liveBans).subscribe(() => { void publishBans() })
         if (moduleTools) serveNativeMcpPage()
         let reply: Reply
         for (let tries = 0; ; tries++) {
             requestId = request.requestId = crypto.randomUUID()
             request.options.banCharacterset = sentBans = direct ? [] : liveBans()
-            if (needsHost) {
+            if (pageServes) {
                 pluginHost = startNativeAuxHost(requestId, {
                     streams: !!onText, beforePlugin: arg.pluginDispatch?.beforePlugin, risuAccess: arg.risuAccess, inlayMetadata,
                     ...(moduleTools && { moduleTools, target: characterId && conversationId ? { characterId, conversationId } : undefined }),
@@ -218,7 +220,7 @@ async function sendNativeAux(
                     cancel()
                 })
             }
-            reply = await invoke<Reply>('native_generation_aux_request', { request, ...(progress && { progress }) })
+            reply = await invoke<Reply>('native_generation_aux_request', { request: { ...request, pageServes }, ...(progress && { progress }) })
             requestId = undefined
             if (cancelled) return ended()
             if (tries === STALE_RETRIES || !('stale' in reply)) break

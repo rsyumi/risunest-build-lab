@@ -3513,6 +3513,88 @@
       ]
     },
     {
+      "id": "inlay-recheck",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "maxContext": 300,
+        "maxResponse": 0
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Oldest {{inlay::ab}}",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::k}}",
+          "chatId": "inlay-1"
+        },
+        {
+          "role": "user",
+          "data": "Newest.",
+          "chatId": "inlay-2"
+        }
+      ],
+      "character": {
+        "firstMessage": "",
+        "depth_prompt": {
+          "depth": 0,
+          "prompt": "Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. "
+        }
+      }
+    },
+    {
+      "id": "inlay-recheck-repeated",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "maxContext": 300,
+        "maxResponse": 0,
+        "formatingOrder": [
+          "main",
+          "chats",
+          "chats",
+          "lastChat"
+        ]
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Oldest {{inlay::ab}}",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::k}}",
+          "chatId": "inlay-1"
+        },
+        {
+          "role": "user",
+          "data": "Newest.",
+          "chatId": "inlay-2"
+        }
+      ],
+      "character": {
+        "firstMessage": "",
+        "depth_prompt": {
+          "depth": 0,
+          "prompt": "Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. Depth note. "
+        }
+      }
+    },
+    {
       "id": "inlay-captions",
       "inlays": true,
       "tokenizer": "none",

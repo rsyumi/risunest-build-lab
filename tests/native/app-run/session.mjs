@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
+import { DEFAULT_PLUGIN_NAMES } from '../../../src/ts/plugins/defaultPlugins.ts'
 import { until } from './app.mjs'
 import { hookConsent, library } from './fixture.mjs'
 import { startProvider } from './provider.mjs'
@@ -86,7 +87,7 @@ export class Session {
             await app.invoke('pds_set_device_setting', { key, value })
             assert.equal(await app.invoke('pds_get_device_setting', { key }), value)
         }
-        await setting('risuNestDefaultPluginsAttempted', JSON.stringify(['provider-manager', 'yumi-translator']))
+        await setting('risuNestDefaultPluginsAttempted', JSON.stringify(DEFAULT_PLUGIN_NAMES))
         for (const key of ['risuNestNativeOllamaGeneration', 'risuNestNativeDisplayRender']) {
             // An app with one route only refuses these settings by name. Which route it has shows in what a send runs.
             try { await setting(key, String(this.route === 'native')) }

@@ -120,7 +120,8 @@ fn page_request(id: &str, revision: i64, mode: &str, messages: &Json, options: &
     serde_json::from_value(json!({
         "requestId": id, "mode": mode, "expectedRevision": revision, "messages": messages, "options": options,
         "characterId": "character", "conversationId": "conversation",
-        "host": { "timeZone": { "transitions": [[0, 0]], "end": 1000 }, "regexExcluded": false }
+        "host": { "timeZone": { "transitions": [[0, 0]], "end": 1000 }, "regexExcluded": false, "bannedText": {
+            "text":r#"The response contains characters selected in "Auto Regenerate On Characterset": {0}"#, "names":{"Hang":"Hangul","Latn":"Latin"} } }
     })).unwrap()
 }
 
@@ -281,6 +282,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
         "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
+        "banned-script", "banned-accepted", "banned-exhausted", "banned-after-overload", "banned-plugin-model", "profile-echo-banned", "profile-cloud-banned",
+        "risu-access-chat-banned", "risu-access-chat-banned-fallback",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-finish-reason", "direct-multigen-chat", "direct-multigen-reasons", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
@@ -345,7 +348,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         if let (true, Some(plugins)) = (request.options.direct, &mut request.host.plugins) {
             plugins.request_provider = plugins.aux_providers.pop();
         }
-        let registration = super::Registration::start(id, request.needs_host() || case["images"].is_array()).unwrap();
+        let serves = request.host.plugins.is_some() || request.options.risu_access || case["images"].is_array();
+        let registration = super::Registration::start(id, serves).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
@@ -601,7 +605,6 @@ async fn a_request_that_ran_a_tool_is_not_sent_again() {
         }).await;
         let request = page_request("tool-once", intent.target.expected_revision, "otherAx", &json!([{"role":"user","content":"Hi"}]),
             &json!({"noMultiGen":true,"risuAccess":true}));
-        assert!(request.needs_host());
         let port = HostPort::default().with_mcp();
         let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("tool request");
         for target in &mut prepared.plan.targets {
@@ -714,7 +717,6 @@ async fn module_tools_go_with_a_page_request_that_asks_for_them() {
         let (_directory, mut store, intent) = stored(&database(&records(&tool_settings(json!({"risunestMcpScript":false})))));
         let options = if offered { json!({"mcpTools":true}) } else { json!({}) };
         let request = page_request("module-tools", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &options);
-        assert_eq!(request.needs_host(), offered);
         let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("request with tools");
         let server = tool_server(offered).await;
         point(prepared.plan.provider_mut().unwrap(), &server.origin);
@@ -785,7 +787,7 @@ async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_im
     let mut request = page_request("invalid-prompt", intent.target.expected_revision, "submodel", &case["messages"], &case["options"]);
     request.options.has_current_char = true;
     request.host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..Default::default() });
-    let registration = super::Registration::start("invalid-prompt", request.needs_host()).unwrap();
+    let registration = super::Registration::start("invalid-prompt", true).unwrap();
     let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("image-prompt admission");
     let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
         vec![serde_json::to_vec(&case["replies"][0]["body"]).unwrap()], End::Finish)]).await;
@@ -836,7 +838,7 @@ async fn system_only_format_throw_stops_aux_before_dispatch_or_fallback() {
             }
             _ => None,
         };
-        let registration = super::Registration::start("system-only", request.needs_host()).unwrap();
+        let registration = super::Registration::start("system-only", request.host.plugins.is_some()).unwrap();
         let mut prepared = request.capture(&mut store, AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{model}: {}", json!(refusal)));
         if model == "mistral-small-latest" { point(prepared.plan.provider_mut().unwrap(), &server.origin); }
@@ -866,7 +868,7 @@ async fn a_plugin_failure_that_refuses_a_retry_is_returned_from_the_first_call()
         capture.replacer_before_request = 0;
         capture.replacer_after_request = 0;
         request.host.plugins = Some(capture);
-        let registration = super::Registration::start("refused", request.needs_host()).unwrap();
+        let registration = super::Registration::start("refused", true).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap().ok().unwrap();
         let port = registration.plugin_port.as_ref().unwrap();
         let answers = async {
@@ -903,7 +905,7 @@ async fn web_requests_block_plugin_models_without_offering_the_call() {
     capture.replacer_before_request = 0;
     capture.replacer_after_request = 0;
     request.host.plugins = Some(capture);
-    let registration = super::Registration::start("blocked", request.needs_host()).unwrap();
+    let registration = super::Registration::start("blocked", true).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("blocked model must return a caller-visible failure");
     let port = registration.plugin_port.as_ref().unwrap();
     let result = tokio::select! {
@@ -1203,49 +1205,22 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
     }
 }
 
-#[tokio::test]
-async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
-    let id = "banned-echo";
-    let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
-        "banCharacterset":["NotAScript"],"requestRetrys":0});
+#[test]
+fn a_page_request_with_an_unknown_script_in_its_own_list_is_not_sent() {
+    let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    // The page's own list counts. An unknown script in it ends the request before it is sent.
     let messages = json!([{"role":"user","content":"Summarize."}]);
     let unknown = page_request("unknown-script", intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul","NotAScript"]}));
     assert_eq!(unknown.capture(&mut store, AGENT).unwrap().err().map(|failure| json!(failure)), Some(json!({"type":"fail","thrown":true,
         "result":r"Invalid regular expression: /\p{Script=NotAScript}/gu: Invalid property name"})));
-    let request = page_request(id, intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul"]}));
-    let registration = super::Registration::start(id, request.needs_host()).unwrap();
-    let prepared = request.capture(&mut store, AGENT).unwrap()
-        .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
-    let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
-    tokio::pin!(pending);
-
-    // A busy first poll also blocks Tokio's timers. Rescue a regression from outside the runtime.
-    let (yielded, observed) = std::sync::mpsc::channel();
-    let rescue = registration.cancel.clone();
-    let watchdog = std::thread::spawn(move || {
-        if observed.recv_timeout(Duration::from_secs(5)).is_err() { rescue.cancel(); }
-    });
-    let settled = tokio::select! { biased;
-        _ = &mut pending => true,
-        _ = std::future::ready(()) => false,
-    };
-    let _ = yielded.send(());
-    watchdog.join().unwrap();
-    assert!(!settled, "banned Echo settled before Stop");
-
-    super::cancel(id.into());
-    let response = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("Stop must end banned Echo");
-    assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"fail","result":"Aborted"}));
 }
 
 #[tokio::test(start_paused = true)]
-async fn preparation_echo_rechecks_live_bans() {
+async fn a_reply_is_held_against_the_list_of_its_moment_and_stop_ends_the_retry() {
     use super::{run_preparation, BannedScripts};
     use tokio::time::timeout;
-    for stop in [false, true] {
-        let mut plan = plan(&json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":4,"banCharacterset":[]}), None).unwrap();
+    for edit in ["none", "clear", "stop"] {
+        let mut plan = plan(&json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":4,"requestRetrys":1,"banCharacterset":[]}), None).unwrap();
         let budget = budget();
         let user = Text::from_str("Synthetic user", &budget).unwrap();
         let request = request(&fixture("openai"), &budget);
@@ -1255,17 +1230,21 @@ async fn preparation_echo_rechecks_live_bans() {
         let pending = run_preparation(&mut plan, &request, context, &cancel, Some(updates), None);
         tokio::pin!(pending);
 
-        // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
+        // The setting changes during Echo's delay, and the retry takes a delay of its own.
         assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
         changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()]).unwrap()))).unwrap();
-        assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "banned Echo must wait for an edit or cancellation");
-        if stop { cancel.cancel(); } else { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
-        let result = timeout(Duration::from_secs(1), pending).await.expect("Echo must settle without repeating its delay");
-        if stop {
-            assert!(matches!(result, Ok(HostReply::Llm(Err(failure))) if failure.category == FailureCategory::Cancelled));
-        } else {
-            let Ok(HostReply::Llm(Ok(output))) = result else { panic!("removing the ban must release Echo") };
-            assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["안녕"]);
+        assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "the rejected reply is asked for again");
+        match edit {
+            "clear" => { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
+            "stop" => cancel.cancel(),
+            _ => {}
+        }
+        let HostReply::Llm(reply) = timeout(Duration::from_secs(4), pending).await.expect("no third attempt").unwrap() else { panic!("{edit}: thrown") };
+        match (edit, reply) {
+            ("none", Err(failure)) => assert!(text(failure.sdk_message.as_ref().unwrap()).ends_with(": Hangul"), "{failure:?}"),
+            ("clear", Ok(output)) => assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["안녕"]),
+            ("stop", Err(failure)) => assert_eq!(failure.category, FailureCategory::Cancelled),
+            (_, reply) => panic!("{edit}: {reply:?}"),
         }
     }
 }
@@ -1417,7 +1396,7 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
         let mut request = page_request("cloud-summary", intent.target.expected_revision, "memory",
             &json!([{"role":"system","content":"Brief"},{"role":"user","content":"Summarize the tide."}]), &json!({}));
         request.host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
-        let registration = super::Registration::start("cloud-summary", request.needs_host()).unwrap();
+        let registration = super::Registration::start("cloud-summary", true).unwrap();
         let mut prepared = request.capture(&mut store, AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
         let super::Attempt::Ollama(target) = &mut prepared.plan.targets[0].attempt else { panic!("expected Cloud") };

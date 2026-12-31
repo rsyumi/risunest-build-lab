@@ -17,7 +17,7 @@ use crate::common::replay_kit::{clock_ms, lossy, message, model_descriptor, pair
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{FailureCategory, FailureStage, ProviderCall, ProviderFailure, ToolSpec};
 use risunest_ir::{json, Budget, Error, Text, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 const CASES: [&[u8]; 5] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/anthropic/requests.cases.json"),
@@ -509,7 +509,7 @@ fn stream_outcome(record: &Jv) -> StreamOut {
     }
 }
 
-const STREAM_CASES: usize = 68;
+const STREAM_CASES: usize = 69;
 const STREAM_DECLINED: [&str; 2] = ["text-delta-object-after-text-declines", "text-delta-object-first-declines"];
 
 #[test]
@@ -578,6 +578,18 @@ fn streams_match_the_typescript_snapshots() {
         assert!(failed.is_none(), "{id}: {failed:?}");
         if let Some(text) = session.finish(&b).unwrap() { snapshots.push(s(&text)); }
         assert_eq!(StreamOut::Snapshots(snapshots), stream_outcome(result), "{id}: snapshots");
+        if entry.has("cutEverywhere") {
+            let body = body_of(&first).concat();
+            let texts: BTreeSet<String> = (1..body.len()).map(|cut| {
+                let mut session = StreamSession::new();
+                session.feed(&body[..cut], &b).unwrap();
+                let text = session.feed(&body[cut..], &b).unwrap();
+                s(&session.finish(&b).unwrap().unwrap_or(text))
+            }).collect();
+            let observed: Vec<String> = result.need("cuts").list().iter().map(Jv::string).collect();
+            assert_eq!(observed.len(), 1, "{id}: a cut changes the text");
+            assert_eq!(texts.into_iter().collect::<Vec<_>>(), observed, "{id}: cuts");
+        }
         matched += 1;
     }
     assert_eq!(matched, STREAM_CASES - STREAM_DECLINED.len());

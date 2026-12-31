@@ -25,6 +25,7 @@ export const chatMountProbe = {
     mounts: [] as ChatProbeMount[],
     unmounts: [] as number[],
     streamingUpdates: [] as ChatProbeStreamingUpdate[],
+    liveDisplays: [] as { text: string; layout?: string }[],
     displayUpdates: [] as {
         instanceId: number
         index: number
@@ -51,6 +52,7 @@ export function resetChatMountProbe() {
     chatMountProbe.mounts = []
     chatMountProbe.unmounts = []
     chatMountProbe.streamingUpdates = []
+    chatMountProbe.liveDisplays = []
     chatMountProbe.displayUpdates = []
     chatMountProbe.viewportBindings = []
     chatMountProbe.throwNextMount = false

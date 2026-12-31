@@ -19,6 +19,7 @@ type Voices = { returned: WireText | null } | { threw: WireText }
 const commands = { resume: 'speech_resume', resumeRaw: 'speech_resume_raw' }
 const turn = nativeTurns(3)
 let stopping = new AbortController()
+let latestList = new AbortController()
 
 /** Drops the speeches that have not reached their service yet. */
 export function stopWaitingSpeech(): void {
@@ -36,7 +37,7 @@ async function inSession<T>(session: number, operation: Promise<T>): Promise<T> 
     }
 }
 
-async function speechCommand<T>(request: object): Promise<T> {
+async function speechCommand<T>(request: object, signal?: AbortSignal): Promise<T> {
     let response: ServiceResponse<T>
     try {
         response = await invoke<ServiceResponse<T>>('speech_start', { request })
@@ -45,7 +46,7 @@ async function speechCommand<T>(request: object): Promise<T> {
     }
     while ('need' in response) {
         const { session, need } = response
-        response = await inSession(session, resumeWithAnswer<T>(commands, session, need))
+        response = await inSession(session, resumeWithAnswer<T>(commands, session, need, signal))
     }
     if (!('done' in response)) throw new Error('Speech request failed')
     return response.done
@@ -137,7 +138,10 @@ export async function nativeSpeech(char: character, db: Database, text: string, 
 export async function nativeVoiceList(list: 'elevenlab' | 'voicevox' | 'fishspeech', db: Database) {
     // Read before awaiting so the settings screen tracks key and URL edits.
     const settings = wire(JSON.stringify(voiceSettings(list, db)))
-    const outcome = await speechCommand<Voices>({ kind: 'voices', list, settings })
+    // The settings screen shows one list. A newer one ends the older, whose session a speech may need.
+    latestList.abort()
+    latestList = new AbortController()
+    const outcome = await speechCommand<Voices>({ kind: 'voices', list, settings }, latestList.signal)
     if ('threw' in outcome) throw thrown(read(outcome.threw))
     // ElevenLabs may successfully return a document with no voices member.
     return outcome.returned === null ? undefined : JSON.parse(read(outcome.returned))

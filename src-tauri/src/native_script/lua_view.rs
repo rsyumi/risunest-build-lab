@@ -1402,11 +1402,8 @@ impl Conversation for Overlay {
         let records = OverlayRecords { snapshot: &self.snapshot, state: &state, lists: self.lists.as_ref(), budget };
         let mut input = records.lore()?;
         let max = self.snapshot.root["maxContext"].as_f64().unwrap_or(f64::NAN);
-        let character = records.field("character", "name")?.unwrap_or(Value::Undefined);
-        let speaker = character.stored_text(budget).map_err(ir_error)?.unwrap_or(Text::from_str("", budget).map_err(ir_error)?);
-        let id = records.field("character", "chaId")?.unwrap_or(Value::Undefined);
         if let Some(history) = state.logical() {
-            input.set_history(history.as_source(budget).map_err(history_error)?, id, speaker);
+            input.observe_history(history.as_source(budget).map_err(history_error)?);
             return Ok((input, max, self.snapshot.lore_rng.clone(), budget.reserve_owned(0).map_err(ir_error)?));
         }
         let total = self.total(&state);
@@ -1417,18 +1414,9 @@ impl Conversation for Overlay {
         self.visit_rows(&state, input.history_start, |row| {
             budget.work(1).map_err(ir_error)?;
             let data = lore_text(&row["data"], budget)?;
-            let user = row["role"] == "user";
-            let name = if user {
-                Text::from_str("", budget).map_err(ir_error)?
-            } else if !row["name"].is_null() {
-                lore_text(&row["name"], budget)?
-            } else if !row["saying"].is_null() {
-                let saying = ir_value(&row["saying"], budget)?;
-                if saying.truthy() && !strict_equals(&id, &saying) {
-                    Text::from_str("Unknown Character", budget).map_err(ir_error)?
-                } else { speaker.copy(budget).map_err(ir_error)? }
-            } else { speaker.copy(budget).map_err(ir_error)? };
-            input.messages.push(LoreMessage { data, user, name });
+            // Only a match log names the speaker, and a script gets none.
+            let name = Text::from_str("", budget).map_err(ir_error)?;
+            input.messages.push(LoreMessage { data, user: row["role"] == "user", name });
             Ok(())
         })?;
         Ok((input, max, self.snapshot.lore_rng.clone(), rows))

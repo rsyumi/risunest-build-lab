@@ -43,7 +43,7 @@
   >
     <div class="w-8 h-8 relative">
       <div
-        class="absolute inset-0 border-t-2 border-red-500 rounded-full animate-[spin_1s_steps(30)_infinite]"
+        class="absolute inset-0 border-t-2 border-red-500 rounded-full animate-spin"
       ></div>
       <div
         class="absolute inset-1 flex items-center justify-center text-xs text-gray-300"

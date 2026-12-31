@@ -275,7 +275,7 @@ async fn buffered_gemini_charset_retry_replays_only_the_overloaded_request() {
     let server = serve(vec![reply(&replies[0]), reply(&rejected), reply(&replies[1]), reply(&replies[2])]).await;
     let mut database = buffered_oracle_database(&cases[0]["result"], gemini, &server.origin);
     database["banCharacterset"] = json!(["Hang"]);
-    database["requestRetrys"] = json!(0);
+    database["requestRetrys"] = json!(1);
     database["antiServerOverloads"] = json!(true);
     let mut harness = setup_database(database);
     let mut capture = output_host(false);
@@ -284,10 +284,13 @@ async fn buffered_gemini_charset_retry_replays_only_the_overloaded_request() {
     let (ready, port) = family_ready(&mut harness, "gemini", &server, false).await;
     let task = harness.execute(ready);
     let consumer = uuid::Uuid::new_v4();
+    let mut original = None;
     for (sent, text) in [(0, "Roll."), (2, "Retry.")] {
         let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
         let HostExchange::Call { id, .. } = call else { panic!("missing Gemini beforeRequest: {call:?}") };
-        assert_eq!(serde_json::to_value(&call).unwrap()["call"]["kind"], "replacerBeforeRequest");
+        let wire = serde_json::to_value(&call).unwrap()["call"].clone();
+        assert_eq!(wire["kind"], "replacerBeforeRequest");
+        assert_eq!(wire["messages"], *original.get_or_insert(wire["messages"].clone()));
         assert_eq!(server.requests().len(), sent);
         let result = json!({"ok":true,"value":[{"role":"user","content":text}]});
         let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":result.to_string()})).unwrap();
@@ -461,44 +464,35 @@ async fn anthropic_risu_access(explicit: bool) {
 }
 
 #[tokio::test]
-async fn anthropic_charset_retry_keeps_the_offer_without_repeating_the_tool() {
+async fn anthropic_charset_retry_keeps_the_offer_and_can_repeat_the_tool() {
     let (_, captures) = oracle();
     let cases = captures["cases"].as_array().unwrap();
     let claude = &cases.iter().find(|case| case["id"] == "anthropic").unwrap()["result"];
     let mut rejected = claude["replies"][1].clone();
     rejected["body"]["content"][0]["text"] = json!("거절");
     for repeated in [false, true] {
-        let retry = if repeated { 0 } else { 1 };
-        let server = serve(vec![reply(&claude["replies"][0]), reply(&rejected), reply(&claude["replies"][retry])]).await;
+        let mut script = vec![reply(&claude["replies"][0]), reply(&rejected)];
+        if repeated { script.push(reply(&claude["replies"][0])); }
+        script.push(reply(&claude["replies"][1]));
+        let server = serve(script).await;
         let mut database = buffered_oracle_database(&cases[0]["result"], claude, &server.origin);
         database["banCharacterset"] = json!(["Hang"]);
-        database["requestRetrys"] = json!(0);
+        database["requestRetrys"] = json!(1);
         let mut harness = setup_database(database);
-        let before = harness.messages();
         let (ready, _) = family_ready(&mut harness, "anthropic", &server, false).await;
-        let ticket = ready.ticket().clone();
         let execution = finish(harness.execute(ready)).await;
         let requests = server.requests();
-        assert_eq!(requests.len(), 3, "repeated={repeated}: {execution:?}");
+        assert_eq!(requests.len(), if repeated { 4 } else { 3 }, "repeated={repeated}: {execution:?}");
         assert_eq!(requests[2].body, requests[0].body, "retry must retain the original prompt and tools");
         let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
         let retry: Value = serde_json::from_slice(&requests[2].body).unwrap();
         assert_eq!(first["tools"][0]["name"], "rollDice");
         assert_eq!(retry["tools"], first["tools"]);
         assert_eq!(retry["messages"], first["messages"]);
-        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts, 2);
         assert_eq!(harness.conversation()["toolCalls"], claude["toolCalls"]);
-        if repeated {
-            assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-            assert_eq!(execution.diagnostic.unwrap().failure.detail.as_deref(), Some("unexpected-tool-use"));
-            assert_eq!(harness.messages(), before);
-        } else {
-            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-            let messages = harness.messages();
-            let answer = &messages.last().unwrap()["data"];
-            assert_eq!(answer, &claude["replies"][1]["body"]["content"][0]["text"]);
-            assert_eq!(answer, "You rolled 1.");
-        }
+        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+        let messages = harness.messages();
+        assert_eq!(messages.last().unwrap()["data"], if repeated { claude["text"].clone() } else { json!("You rolled 1.") });
     }
 }
 

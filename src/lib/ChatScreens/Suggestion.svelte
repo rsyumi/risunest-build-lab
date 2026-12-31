@@ -247,7 +247,7 @@
 <style>
     
     .loadmove {
-        animation: spin 1s steps(30) infinite;
+        animation: spin 1s linear infinite;
         border-radius: 50%;
         border: 0.4rem solid rgba(0,0,0,0);
         width: 1rem;

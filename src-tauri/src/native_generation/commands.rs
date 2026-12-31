@@ -132,8 +132,6 @@ pub(crate) enum Reservation {
         page_calls: bool,
         #[serde(rename = "remoteMcp", skip_serializing_if = "std::ops::Not::not")]
         remote_mcp: bool,
-        #[serde(rename = "preparationOnlyBans", skip_serializing_if = "std::ops::Not::not")]
-        preparation_only_bans: bool,
         #[serde(rename = "banCharacterset", skip_serializing_if = "Vec::is_empty")]
         ban_characterset: Vec<String>,
     },
@@ -211,9 +209,6 @@ pub(crate) struct RouteStatus {
     /// Whether the reply comes as a stream, also once it is done. A page can first see it then.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) streamed: bool,
-    /// Only the active list carries the latest accepted buffered retry rules to a new renderer.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) ban_characterset: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,6 +229,9 @@ pub(crate) struct RouteStatus {
     pub(crate) emotion_pending: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) emotion_local_embedding: bool,
+    /// The view asks the page for a part of it, so the page has to serve its port.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) emotion_page_calls: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) image_view: bool,
     /// The cumulative `alertError` texts of tool rounds and of failed start and named triggers, in order, so a missed
@@ -367,8 +365,7 @@ const MAX_SCRIPT_ALERTS: usize = 8;
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     renderer_reset: Arc<AtomicBool>, emotion_view: Option<EmotionView>,
     host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, process_emotions: Vec<String>, emotions: Vec<String>,
-    stream_emotions: Option<StreamEmotions>, unresolved_stream_emotions: Option<StreamEmotions>, tool_alerts: Vec<String>, redraw: Redraws, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher>,
-    active_bans: Option<Vec<String>> }
+    stream_emotions: Option<StreamEmotions>, unresolved_stream_emotions: Option<StreamEmotions>, tool_alerts: Vec<String>, redraw: Redraws, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher> }
 
 struct BanPublisher {
     updates: Option<watch::Sender<Option<Arc<aux_request::BannedScripts>>>>,
@@ -409,7 +406,6 @@ impl PreparationPort {
 impl Operation {
     fn close_host_ports(&mut self) {
         self.ban_updates = None;
-        self.active_bans = None;
         if let Some(port) = &self.host_port { port.close(); }
         if let Some(preparation) = &self.preparation_host_port { preparation.port.close(); }
     }
@@ -454,7 +450,7 @@ impl Registry {
             // A recovered ticket has no initiating document for post-commit calls.
             renderer_reset: Arc::new(AtomicBool::new(true)), emotion_view: None,
             order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), process_emotions: Vec::new(), emotions: Vec::new(),
-            stream_emotions: None, unresolved_stream_emotions: None, tool_alerts: Vec::new(), redraw: Redraws::default(), speech: Arc::default(), ban_updates: None, active_bans: None });
+            stream_emotions: None, unresolved_stream_emotions: None, tool_alerts: Vec::new(), redraw: Redraws::default(), speech: Arc::default(), ban_updates: None });
         Ok(&mut self.operations[index])
     }
 }
@@ -682,8 +678,6 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
         let sdk_message = match descriptor.category.as_str() {
             "network" if live.is_some_and(|live| live.prefix.is_some() || live.sdk_message.is_some()) =>
                 live.and_then(|live| live.sdk_message.clone()),
-            "inlay" if descriptor.detail.as_deref() == Some("banned-after-image") =>
-                Some("The reply contains banned characters. The generated image was saved to the Gallery.".to_owned()),
             "invalid" if descriptor.detail.as_deref() == Some("igp.chatML") =>
                 Some("The IGP prompt must use ChatML after parsing.".to_owned()),
             "network" => Some(NETWORK_MESSAGE.to_owned()),
@@ -756,7 +750,6 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming, streamed: status.streaming,
         regex_timeout_notice: lua_notices.regex_timeout,
         defer_streaming_display: streaming && status.defer_streaming_display,
-        ban_characterset: Vec::new(),
         message_time: streaming.then_some(status.message_time),
         generation_info: None,
         process_emotions,
@@ -764,6 +757,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         emotions,
         emotion_pending: false,
         emotion_local_embedding: false,
+        emotion_page_calls: false,
         image_view: false,
         tool_alerts,
         redraw,
@@ -795,10 +789,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
             if status.phase != Phase::Completed || status.resend_chat || operation.renderer_reset.load(Ordering::Acquire) {
                 operation.emotion_view = None;
             }
-            if let Some(work) = operation.emotion_view.as_ref().and_then(|view| view.pending.as_ref()) {
+            if let Some((view, work)) = operation.emotion_view.as_ref().and_then(|view| Some((view, view.pending.as_ref()?))) {
                 if status.output == RouteOutput::Committed || !work.image() && status.output == RouteOutput::EmptyChoices {
                     status.emotion_pending = true;
                     status.emotion_local_embedding = work.local_embedding();
+                    status.emotion_page_calls = view.port.is_some();
                     status.image_view = work.image();
                 }
             }
@@ -894,7 +889,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, inference, page_calls, remote_mcp, preparation_only_bans, ban_characterset) =
+        let (ticket, streaming, inference, page_calls, remote_mcp, ban_characterset) =
             match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
                 Ok(reservation) => reservation,
                 Err(error) => return reservation_error(error),
@@ -917,7 +912,6 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         // Keep the receiver even if the reserving page leaves before the owner subscribes.
         let (updates, receiver) = watch::channel(None);
         operation.ban_updates = Some(BanPublisher { updates: Some(updates), receiver, renderer_reset: renderer_reset.clone() });
-        operation.active_bans = (!preparation_only_bans).then(|| ban_characterset.clone());
         let service::ReservedInference { local_embedding, local_summary } = inference;
         // A script can add an inlay to a message after reservation.
         let serves_page = intent.host.as_ref().is_some_and(|host| host.page_calls);
@@ -931,7 +925,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         }
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(), local_summary,
             finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls, remote_mcp,
-            preparation_only_bans, ban_characterset, record_keys })
+            ban_characterset, record_keys })
     }).await
 }
 

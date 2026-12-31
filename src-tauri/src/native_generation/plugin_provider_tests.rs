@@ -338,8 +338,8 @@ async fn plugin_stop_before_the_first_delta_recovers_only_after_open() {
 async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_an_open_stream() {
     for outcome in ["empty", "end", "error", "stop", "left-stop", "lost", "open-error"] {
         let overrides = match outcome {
-            "empty" => json!({"banCharacterset":["Hang"]}),
-            "end" => json!({"seperateModelsForAxModels":true,"seperateModels":{"model":"custom"}}),
+            // Only a buffered reply is held against the list.
+            "end" => json!({"banCharacterset":["Latin"],"seperateModelsForAxModels":true,"seperateModels":{"model":"custom"}}),
             "open-error" => json!({"fallbackModels":{"model":["","pluginmodel:::fixture"]}}),
             _ => json!({}),
         };
@@ -359,9 +359,6 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
         assert!(matches!(send(0, true, json!({"kind":"open","provider":named(None)})).await.unwrap(), HostExchange::More));
         assert!(!harness.status(&ticket).await.streaming);
         if outcome == "empty" {
-            // The plugin has opened its stream, even though the page has yet to see a delta.
-            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true, None).await.unwrap();
-            assert_eq!((status.phase, status.cancel_decision), (Phase::Running, None));
             // An empty stream skips per-frame scripts but still has a final row for the card's output trigger.
             install_lua(&harness, r#"
                 listenEdit("editOutput", function(id, text)
@@ -408,7 +405,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
                 assert!(matches!(send(2, true, json!({"kind":"delta","value":" unread"})).await.unwrap(), HostExchange::More));
                 let scope = with_store(harness.state(), |store| owner::scope(store)).unwrap();
                 owner::stream_output(&scope, &ticket).unwrap().wait_for_unread().await;
-                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
+                commands::cancel_on_screen(harness.handle(), ticket.clone(), CancelReason::User, Some(false)).await.unwrap();
             } else {
                 let terminal = if outcome == "end" {
                     assert!(matches!(send(2, true, json!({"kind":"delta","value":" second"})).await.unwrap(), HostExchange::More));
@@ -490,7 +487,7 @@ async fn a_plugin_provider_goes_on_while_an_output_handler_works_on_its_text() {
             if outcome == "stop" {
                 let scope = with_store(harness.state(), |store| owner::scope(store)).unwrap();
                 owner::stream_output(&scope, &ticket).unwrap().wait_for_arrival().await;
-                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, false, Some(false)).await.unwrap();
+                commands::cancel_on_screen(harness.handle(), ticket.clone(), CancelReason::User, Some(false)).await.unwrap();
             } else {
                 let end = if outcome == "end" { json!({"kind":"end"}) } else { json!({"kind":"error","value":"stream error"}) };
                 let (last, receipt) = tokio::join!(send(3, false, end), edited);

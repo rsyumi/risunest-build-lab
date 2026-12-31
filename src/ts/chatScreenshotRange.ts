@@ -85,7 +85,7 @@ export interface ChatScreenshotRenderContext {
     firstParserMessageIndex?: number
     preparedDisplayText?: Record<number, { source: string; text: string }>
     /** The custom HTML around a row, where its CBS needs messages outside the range. */
-    preparedLayout?: Record<number, { source: string; text: string }>
+    preparedLayout?: Record<number, { source: string; text: string; failed?: true }>
     settings: ChatScreenshotRenderSettings
 }
 
@@ -156,6 +156,8 @@ export function snapshotChatParserDatabase(db: Database, source: character, chat
         maxContext: db.maxContext,
         aiModel: db.aiModel,
         subModel: db.subModel,
+        theme: db.theme,
+        guiHTML: db.theme === 'customHTML' ? db.guiHTML : '',
         language: db.language,
         promptTemplate: db.promptTemplate,
         customPromptTemplateToggle: db.customPromptTemplateToggle,

@@ -43,6 +43,8 @@
         name?: string
         role: string|null
         translated: boolean
+        /** `translated` is the choice the row already showed, not one to make anew. */
+        translationChosen?: boolean
         translating: boolean
         retranslate: boolean
         renderRevision?: number
@@ -75,6 +77,7 @@
         name = '',
         role,
         translated = $bindable(false),
+        translationChosen = false,
         translating = $bindable(false),
         retranslate = $bindable(false),
         renderRevision = 0,
@@ -100,8 +103,8 @@
 
     // svelte-ignore non_reactive_update
     let lastParsed = ''
-    let lastCharArg:string|simpleCharacterArgument = null
-    let lastChatId = -10
+    let lastCharArg:string|simpleCharacterArgument = untrack(() => translationChosen ? character : null)
+    let lastChatId = untrack(() => translationChosen ? idx : -10)
     // The `translated` value an automatic choice starts from, until a parse applies the choice. Null once it is made.
     let autoTranslateDueFrom: boolean | null = null
     let thoughtOpenStates: boolean[] = []
@@ -548,7 +551,7 @@
                 job.reads?.markUntracked()
                 const settings = captureContext?.settings ?? DBState.db
                 if (settings.showTranslationLoading && !job.preservePendingContent) {
-                    lastParsed = `<div style="display:flex;justify-content:center;align-items:center;height:48px;"><div style="animation: spin 1s steps(30) infinite; border-radius: 50%; height: 32px; width: 32px; border: 2px solid #3b82f6; border-top: 2px solid transparent;"></div></div><style>@keyframes spin { to { transform: rotate(360deg); } }</style>`
+                    lastParsed = `<div style="display:flex;justify-content:center;align-items:center;height:48px;"><div style="animation: spin 1s linear infinite; border-radius: 50%; height: 32px; width: 32px; border: 2px solid #3b82f6; border-top: 2px solid transparent;"></div></div><style>@keyframes spin { to { transform: rotate(360deg); } }</style>`
                     const pendingMarkup = lastParsed
                     queueMicrotask(() => {
                         if (!destroyed && !job.disposed && activeParseJob === job && !displayedParseJob) {

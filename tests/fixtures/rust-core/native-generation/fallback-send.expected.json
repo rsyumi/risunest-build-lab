@@ -1,19 +1,19 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/fallback-send.oracle.test.ts",
-  "fixtureSha256": "ca6a6d3efca8bd8d312bdfa7f07c67c9b9ce1b3c07f8e75ba4b82d7d6d79a362",
+  "fixtureSha256": "f56ec9a28ff3b159128a039824ca756a958d6a84696e773314f50bf458cdc3d2",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
-    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
+    "src/ts/process/index.svelte.ts": "507f66897fcc13338208c57111a480f87517e104e072210280aa9fe8c76c94d3",
+    "src/ts/process/request/request.ts": "cb0865ac7d01352fc963e2445e0339d04c9a76aa217a2278ae202e0038662383",
     "src/ts/process/request/openAI/requests.ts": "b3aabdde2379a91cae07fe17942e3716b2a77431f3b0ed65600aa35131f3aa2d",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
-    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
+    "src/ts/globalApi.svelte.ts": "c32ae0c47168f15282d6d175bc5dcfe3f8d26e6c7c61b42c452ad270ebb7eda1",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
-    "src/ts/alert.ts": "e5448d97ab5a2b39076c0225d5b739f35e5b2ca16d1bacf9fe64c92b3c118c63",
+    "src/ts/alert.ts": "dd8fd6e8d6dd8c4b97bbbac180d83ce228e335879d90030c22232dd452f7f8fd",
     "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
-    "src/ts/storage/database.svelte.ts": "b09f2c8308eb3aac74c60e721f1ee9ab22f2b690c16792559bca8541e8bd0122",
+    "src/ts/storage/database.svelte.ts": "8bb001313b541bccd29e545e679009f69721fa39833c6a32c1f5dd46e93581a4",
     "src/ts/storage/effectiveIdentityState.ts": "3090d1240687f6cad551ff79801b33c79a4407b02e76f1c4eaea46be88913a18",
     "src/ts/process/generationErrorResponse.ts": "b322dfa07d7b9e1e0f879df4489d7a92d9e9ef5c50ed2d0e85d7d2ccd993618e"
   },
@@ -1145,7 +1145,7 @@
               "content-type": "application/json",
               "authorization": "Bearer synthetic-openai-key"
             },
-            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
             "reply": {
               "status": 400,
               "body": "{\"error\":{\"message\":\"Synthetic openai failure.\"}}"
@@ -1171,7 +1171,7 @@
               "content-type": "application/json",
               "authorization": "Bearer synthetic-cohere-key"
             },
-            "body": "{\"message\":\"Second question.!!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\"}",
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\"}",
             "reply": {
               "status": 200,
               "body": "{\"text\":\"Retried answer.\",\"finish_reason\":\"COMPLETE\"}"
@@ -1186,8 +1186,8 @@
           },
           {
             "mode": "model",
-            "input": "Second question.!",
-            "output": "Second question.!!"
+            "input": "Second question.",
+            "output": "Second question.!"
           },
           {
             "mode": "model",
@@ -1196,8 +1196,8 @@
           },
           {
             "mode": "model",
-            "input": "Second question.!",
-            "output": "Second question.!!"
+            "input": "Second question.",
+            "output": "Second question.!"
           }
         ],
         "returned": true,
@@ -2905,6 +2905,1462 @@
         "returned": false,
         "thrown": "No seperate parameters found for model cohere-command-r in model mode model. Please set parameters for this model",
         "output": null,
+        "alerts": []
+      }
+    },
+    {
+      "id": "banned-once",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-unused.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customProxyRequestModel": "synthetic-default",
+            "fallbackModels": {
+              "model": [
+                "gpt4o"
+              ],
+              "memory": [],
+              "translate": [],
+              "emotion": [],
+              "otherAx": []
+            },
+            "fallbackWhenBlankResponse": false,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "inlayErrorResponse": true,
+              "banCharacterset": [
+                "Thai",
+                "Hang"
+              ]
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          }
+        ],
+        "hooks": [],
+        "returned": false,
+        "output": {
+          "text": "```risuerror\nThe response contains characters selected in \"Auto Regenerate On Characterset\": Hangul\n```",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": false,
+          "promptInfo": null,
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming",
+              "tokenBreakdown"
+            ],
+            "model": "custom-synthetic-default",
+            "inputTokens": 45,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "tokenBreakdown": {
+              "chat": 33,
+              "description": 4,
+              "persona": 4,
+              "prompt": 4
+            },
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        },
+        "alerts": []
+      }
+    },
+    {
+      "id": "banned-accepted",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-unused.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customProxyRequestModel": "synthetic-default",
+            "fallbackModels": {
+              "model": [
+                "gpt4o"
+              ],
+              "memory": [],
+              "translate": [],
+              "emotion": [],
+              "otherAx": []
+            },
+            "fallbackWhenBlankResponse": false,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "type": "request",
+                "comment": "",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2GetRequestState",
+                    "index": "0",
+                    "indexType": "value",
+                    "outputVar": "current",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2ConcatString",
+                    "source1": "current",
+                    "source1Type": "var",
+                    "source2": " [request]",
+                    "source2Type": "value",
+                    "outputVar": "edited",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SetRequestState",
+                    "index": "0",
+                    "indexType": "value",
+                    "value": "edited",
+                    "valueType": "var",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "requestRetrys": 2,
+              "banCharacterset": [
+                "Hang"
+              ]
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Accepted answer.\"},\"finish_reason\":\"stop\"}]}"
+            }
+          }
+        ],
+        "hooks": [],
+        "returned": true,
+        "output": {
+          "text": "Accepted answer.",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "promptInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": true,
+          "promptInfo": {},
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming",
+              "stopReason",
+              "tokenBreakdown",
+              "truncated"
+            ],
+            "model": "gpt4o",
+            "inputTokens": 45,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stopReason": "stop",
+            "truncated": false,
+            "tokenBreakdown": {
+              "chat": 33,
+              "description": 4,
+              "persona": 4,
+              "prompt": 4
+            },
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        },
+        "alerts": []
+      }
+    },
+    {
+      "id": "banned-fallback",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-unused.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customProxyRequestModel": "synthetic-default",
+            "fallbackModels": {
+              "model": [
+                "gpt4o",
+                "cohere-command-r"
+              ],
+              "memory": [],
+              "translate": [],
+              "emotion": [],
+              "otherAx": []
+            },
+            "fallbackWhenBlankResponse": false,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "requestRetrys": 2,
+              "banCharacterset": [
+                "Hang"
+              ],
+              "fallbackModels": {
+                "model": [
+                  "gpt4o",
+                  "cohere-command-r"
+                ],
+                "memory": [],
+                "translate": [],
+                "emotion": [],
+                "otherAx": []
+              }
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 400,
+              "body": "{\"error\":{\"message\":\"Synthetic openai failure.\"}}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"안녕\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"Fallback answer.\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          }
+        ],
+        "hooks": [
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          }
+        ],
+        "returned": true,
+        "output": {
+          "text": "Fallback answer.",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "promptInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": true,
+          "promptInfo": {},
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming",
+              "tokenBreakdown"
+            ],
+            "model": "cohere-command-r",
+            "inputTokens": 45,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "tokenBreakdown": {
+              "chat": 33,
+              "description": 4,
+              "persona": 4,
+              "prompt": 4
+            },
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        },
+        "alerts": []
+      }
+    },
+    {
+      "id": "banned-switch",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-unused.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customProxyRequestModel": "synthetic-default",
+            "fallbackModels": {
+              "model": [
+                "gpt4o",
+                "cohere-command-r"
+              ],
+              "memory": [],
+              "translate": [],
+              "emotion": [],
+              "otherAx": []
+            },
+            "fallbackWhenBlankResponse": false,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "inlayErrorResponse": true,
+              "banCharacterset": [
+                "Hang"
+              ],
+              "fallbackModels": {
+                "model": [
+                  "gpt4o",
+                  "cohere-command-r"
+                ],
+                "memory": [],
+                "translate": [],
+                "emotion": [],
+                "otherAx": []
+              }
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"안녕\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          }
+        ],
+        "hooks": [],
+        "returned": false,
+        "output": {
+          "text": "```risuerror\nThe response contains characters selected in \"Auto Regenerate On Characterset\": Hangul\n```",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": false,
+          "promptInfo": null,
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming",
+              "tokenBreakdown"
+            ],
+            "model": "custom-synthetic-default",
+            "inputTokens": 45,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "tokenBreakdown": {
+              "chat": 33,
+              "description": 4,
+              "persona": 4,
+              "prompt": 4
+            },
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        },
+        "alerts": []
+      }
+    },
+    {
+      "id": "banned-exhausted",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-unused.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customProxyRequestModel": "synthetic-default",
+            "fallbackModels": {
+              "model": [
+                "gpt4o",
+                "cohere-command-r"
+              ],
+              "memory": [],
+              "translate": [],
+              "emotion": [],
+              "otherAx": []
+            },
+            "fallbackWhenBlankResponse": true,
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "type": "request",
+                "comment": "",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2GetRequestState",
+                    "index": "0",
+                    "indexType": "value",
+                    "outputVar": "current",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2ConcatString",
+                    "source1": "current",
+                    "source1Type": "var",
+                    "source2": " [request]",
+                    "source2Type": "value",
+                    "outputVar": "edited",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SetRequestState",
+                    "index": "0",
+                    "indexType": "value",
+                    "value": "edited",
+                    "valueType": "var",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "requestRetrys": 2,
+              "inlayErrorResponse": true,
+              "banCharacterset": [
+                "Hang"
+              ],
+              "fallbackModels": {
+                "model": [
+                  "gpt4o",
+                  "cohere-command-r"
+                ],
+                "memory": [],
+                "translate": [],
+                "emotion": [],
+                "otherAx": []
+              },
+              "fallbackWhenBlankResponse": true
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-openai-key"
+            },
+            "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer.\"},{\"role\":\"user\",\"content\":\"Second question.!\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7}",
+            "reply": {
+              "status": 200,
+              "body": "{\"model\":\"synthetic-upstream\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"안녕\"},\"finish_reason\":\"stop\"}]}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"안녕\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"안녕\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          },
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": {
+              "content-type": "application/json",
+              "authorization": "Bearer synthetic-cohere-key"
+            },
+            "body": "{\"message\":\"Second question.!\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"},{\"role\":\"CHATBOT\",\"message\":\"Synthetic greeting.\"},{\"role\":\"USER\",\"message\":\"First question.\"},{\"role\":\"CHATBOT\",\"message\":\"First answer.\"}],\"temperature\":0.8,\"k\":0,\"p\":1,\"presence_penalty\":0.7,\"frequency_penalty\":0.7,\"safety_mode\":\"NONE\",\"preamble\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona. [request]\\n\\n[Start a new chat]\"}",
+            "reply": {
+              "status": 200,
+              "body": "{\"text\":\"안녕\",\"finish_reason\":\"COMPLETE\"}"
+            }
+          }
+        ],
+        "hooks": [
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          },
+          {
+            "mode": "model",
+            "input": "Second question.",
+            "output": "Second question.!"
+          }
+        ],
+        "returned": false,
+        "output": {
+          "text": "```risuerror\nThe response contains characters selected in \"Auto Regenerate On Characterset\": Hangul\n```",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": false,
+          "promptInfo": null,
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming",
+              "tokenBreakdown"
+            ],
+            "model": "custom-synthetic-default",
+            "inputTokens": 45,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "tokenBreakdown": {
+              "chat": 33,
+              "description": 4,
+              "persona": 4,
+              "prompt": 4
+            },
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        },
         "alerts": []
       }
     }

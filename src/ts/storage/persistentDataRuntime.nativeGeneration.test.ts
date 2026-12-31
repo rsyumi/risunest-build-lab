@@ -104,7 +104,7 @@ function createNativePort(active: readonly NativeGenerationRouteStatus[], takeov
             return { ...proof, ...await takeovers?.answer(takeover, proof.revision) }
         },
         async cancel(value, reason, options) {
-            cancels.push(`${value.sequence}:${reason}${options?.beforeReply ? ':beforeReply' : ''}${options?.onScreen ? ':onScreen' : ''}`)
+            cancels.push(`${value.sequence}:${reason}${options?.onScreen ? ':onScreen' : ''}`)
         },
     }
     return {
@@ -3612,49 +3612,6 @@ describe('native generation guard in the save path', () => {
             expect(requests).toEqual([{ ticket: ticket(), action: 'release' }])
             expect((await read()).value.rerollRecovery?.phase).toBe('generating')
             expect(await selectedRows(runtime)).toEqual([['n1', 'n1 row']])
-        })
-
-        it.each([
-            'before reload', 'while buffered', 'after provider stream', 'before provider stream', 'before buffered provider reply',
-        ] as const)('handles a ban edit %s on a restored ticket', async when => {
-            const { store } = await nativeRuntime()
-            const database = await store.materializeDatabase()
-            database.banCharacterset = when === 'before reload' ? [] : ['Hang']
-            const { revision } = await store.replaceFromDatabase(database)
-            let providerStart: (() => (streaming: boolean) => void) | undefined
-            let hostSignal: AbortSignal | undefined
-            const { runtime, native } = await nativeRuntime({
-                store, initialSelection: false,
-                active: [{ ...routeStatus('running', 'none'), dispatch: 'issued', banCharacterset: ['Hang'] }],
-                prepare(value) {
-                    value.port.handoffRestoredHost = async (_ticket, signal, onStart) => {
-                        providerStart = onStart
-                        hostSignal = signal
-                    }
-                },
-            })
-            try {
-                if (when !== 'before reload') {
-                    expect(native.cancels).toEqual([])
-                    if (when === 'after provider stream') providerStart!()(true)
-                    const pending = when === 'before provider stream' || when === 'before buffered provider reply'
-                    const reply = pending ? providerStart!() : undefined
-                    getDatabase().banCharacterset.splice(0, 1)
-                    await tick()
-                    if (reply) {
-                        expect(native.cancels).toEqual([])
-                        expect(hostSignal?.aborted).toBe(false)
-                        reply(when === 'before provider stream')
-                        expect(hostSignal?.aborted).toBe(when === 'before buffered provider reply')
-                    }
-                }
-                const streamed = when === 'after provider stream' || when === 'before provider stream'
-                expect(native.cancels, 'restored ban edit stops only a buffered request').toEqual(streamed ? [] : ['1:user:beforeReply'])
-            } finally {
-                native.proofs.set('1', proofAt(revision, 'cancelled', []))
-                native.publish(routeStatus('cancelled', 'none', revision))
-                await vi.waitFor(() => expect(runtime.getNativeGenerationGuards()).toEqual([]))
-            }
         })
 
         it('reattaches a running stream on reload and releases it when Stop stored no reply', async () => {

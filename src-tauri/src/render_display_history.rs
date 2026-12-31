@@ -4,15 +4,15 @@
 use super::{records::{RecordTarget, StoredFields}, DisplayReadError, DisplayRecords, DisplayTarget};
 use crate::asset_lists::{AssetList, AssetLists, AssetOwner, KnownLists, ReadFrom, UnsavedLists};
 use crate::native_script::lua_thread::ConversationSnapshot;
-use crate::persistent_store::{ConversationWindowQuery, PersistentStore, StoreError, StoredJson};
+use crate::persistent_store::{generation::projected_fields, ConversationWindowQuery, PersistentStore, StoreError, StoredJson};
 use crate::rule_lists::{self, RuleList, RuleOwner};
-use risunest_cbs_experimental::cbs::processor::{HistoryAccess, HistoryRows, HistorySearch};
-use risunest_cbs_experimental::cbs::units;
+use risunest_cbs_experimental::cbs::processor::HistoryAccess;
+use risunest_ir::history::{HistorySource, Projection};
 use risunest_ir::json::{parse_json, stringify};
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
-use risunest_records::root::{copy, is_text};
+use risunest_records::root::copy;
 use serde::Deserialize;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -58,6 +58,10 @@ const LUA_ROOT: [&str; 6] = ["personas", "selectedPersona", "authorNotePresets",
 
 #[derive(Default)]
 struct Chunks { held: VecDeque<(usize, Arc<Vec<StoredJson>>, usize)>, bytes: usize }
+
+/// The role of a stored message, once something read it.
+#[derive(Clone, Copy)]
+enum StoredRole { Unread, User, Char, Other }
 
 /// The records of one conversation at one revision, as text, which every row of it parses on its own budget.
 struct StoredRecords {
@@ -124,6 +128,8 @@ pub(crate) struct StoredConversation {
     records: Arc<StoredRecords>,
     known: Arc<KnownLists>,
     chunks: Mutex<Chunks>,
+    /// Outlives the messages, so that a search without a match reads a long conversation once for all rows.
+    roles: Mutex<Vec<StoredRole>>,
     /// Why the store last refused a read. The engines only carry that they were stopped.
     failure: Mutex<Option<StoreError>>,
 }
@@ -312,7 +318,7 @@ impl StoredConversation {
                 if store.has_revision_lease(&lease.name) && store.revision()? == revision {
                     store.asset_lists().open(target.character_id.as_deref());
                     return Ok(Self { lease: lease.clone(), records: records.clone(), known: store.asset_lists().clone(),
-                        chunks: Mutex::default(), failure: Mutex::default() });
+                        chunks: Mutex::default(), roles: Mutex::default(), failure: Mutex::default() });
                 }
             }
             // Let the WAL truncate between revisions, unless an earlier row still needs its snapshot.
@@ -344,7 +350,7 @@ impl StoredConversation {
             let known = store.asset_lists().clone();
             known.open(target.character_id.as_deref());
             let lease = Arc::new(Lease { store: access.clone(), name: lease, owner });
-            Ok(Self { lease, records, known, chunks: Mutex::default(), failure: Mutex::default() })
+            Ok(Self { lease, records, known, chunks: Mutex::default(), roles: Mutex::default(), failure: Mutex::default() })
         })
     }
 
@@ -404,7 +410,7 @@ impl StoredConversation {
     // Rows of one conversation read the same recent messages, so a chunk outlives its reader up to the cap.
     fn chunk(&self, start: usize) -> Result<Arc<Vec<StoredJson>>, DisplayReadError> {
         let mut chunks = lock(&self.chunks);
-        if let Some(at) = chunks.held.iter().position(|(held, ..)| *held == start) {
+        if let Some(at) = chunks.held.iter().rposition(|(held, ..)| *held == start) {
             let chunk = chunks.held.remove(at).expect("held chunk");
             let rows = chunk.1.clone();
             chunks.held.push_back(chunk);
@@ -429,6 +435,25 @@ impl StoredConversation {
             chunks.bytes -= bytes;
         }
         Ok(rows)
+    }
+
+    /// The role of the message at `index` when it is one of the two a search asks for.
+    fn role(&self, index: usize) -> Result<Option<&'static str>, DisplayReadError> {
+        let known = lock(&self.roles).get(index).copied().unwrap_or(StoredRole::Unread);
+        let role = if let StoredRole::Unread = known {
+            let start = index - index % CHUNK_ROWS;
+            let rows = self.chunk(start)?;
+            let role = match field(rows[index - start].get(), "role") {
+                Some("\"user\"") => StoredRole::User,
+                Some("\"char\"") => StoredRole::Char,
+                _ => StoredRole::Other,
+            };
+            let mut roles = lock(&self.roles);
+            if roles.is_empty() { roles.resize(self.records.total, StoredRole::Unread); }
+            roles[index] = role;
+            role
+        } else { known };
+        Ok(match role { StoredRole::User => Some("user"), StoredRole::Char => Some("char"), _ => None })
     }
 
     /// The list a reference in the records stands for. The rows share it.
@@ -559,12 +584,20 @@ fn cut(runs: &mut Vec<Run>, at: usize) -> Option<usize> {
     (start == at).then_some(runs.len())
 }
 
+/// Where a message is: at an index of the stored conversation, or here.
+enum Place { Stored(usize), Changed(Arc<str>) }
+
 enum RowText { Stored(Arc<Vec<StoredJson>>, usize), Changed(Arc<str>) }
 
 impl RowText {
     fn get(&self) -> &str {
         match self { Self::Stored(rows, at) => rows[*at].get(), Self::Changed(row) => row }
     }
+}
+
+/// The JSON of one field of `message`, whose other fields stay unread.
+fn field<'a>(message: &'a str, name: &'static str) -> Option<&'a str> {
+    Some(projected_fields(message, Some(name)).ok()?.last()?.1.get())
 }
 
 /// A conversation as one display sees it: the stored messages, the page's unsaved ones and what the display changed.
@@ -575,7 +608,7 @@ pub(crate) struct History {
     /// The stored and unsaved messages, each run with the index after it.
     runs: Arc<Vec<(usize, Run)>>,
     changed: BTreeMap<usize, Arc<str>>,
-    /// Counts the display's changes, so a prepared parse knows when its rows are old.
+    /// Counts the display's changes, so that a parse knows when the messages it has are old.
     version: u64,
 }
 
@@ -638,15 +671,19 @@ impl History {
 
     pub(crate) fn len(&self) -> usize { self.total }
 
-    fn text(&self, index: usize) -> Result<RowText, StageError> {
-        if let Some(row) = self.changed.get(&index) { return Ok(RowText::Changed(row.clone())); }
+    fn place(&self, index: usize) -> Result<Place, StageError> {
+        if let Some(row) = self.changed.get(&index) { return Ok(Place::Changed(row.clone())); }
         let Some((end, run)) = self.runs.get(self.runs.partition_point(|(end, _)| *end <= index)).filter(|_| index < self.total)
             else { return Err(StageError::Invalid("display-row".into())) };
         let at = index - (end - run.len());
-        let index = match run {
-            Run::Stored(rows) => rows.start + at,
-            Run::Unsaved(rows) => return Ok(RowText::Changed(rows[at].clone())),
-        };
+        Ok(match run {
+            Run::Stored(rows) => Place::Stored(rows.start + at),
+            Run::Unsaved(rows) => Place::Changed(rows[at].clone()),
+        })
+    }
+
+    fn text(&self, index: usize) -> Result<RowText, StageError> {
+        let index = match self.place(index)? { Place::Stored(index) => index, Place::Changed(row) => return Ok(RowText::Changed(row)) };
         let start = index - index % CHUNK_ROWS;
         match self.stored.chunk(start) {
             Ok(rows) => Ok(RowText::Stored(rows, index - start)),
@@ -665,9 +702,13 @@ impl History {
 
     /// A message's role without the rest of it.
     pub(crate) fn role(&self, index: usize) -> Result<Option<Json>, StageError> {
-        #[derive(Deserialize)]
-        struct Role { role: Option<Json> }
-        serde_json::from_str::<Role>(self.text(index)?.get()).map(|row| row.role).map_err(|_| StageError::Invalid("record".into()))
+        if let Some(role) = self.known_role(index)? { return Ok(Some(role.into())); }
+        field(self.text(index)?.get(), "role").map(serde_json::from_str).transpose().map_err(|_| StageError::Invalid("record".into()))
+    }
+
+    fn known_role(&self, index: usize) -> Result<Option<&'static str>, StageError> {
+        let Place::Stored(index) = self.place(index)? else { return Ok(None) };
+        self.stored.role(index).map_err(store_failure)
     }
 
     pub(crate) fn values(&self, range: Range<usize>, budget: &Budget) -> Result<Value, StageError> {
@@ -720,92 +761,38 @@ impl History {
     }
 }
 
-/// How many messages each load of a parse holds around its row and at the end. The first load has the length alone and
-/// the one after these every message.
-const WINDOWS: [usize; 3] = [0, 16, 256];
+impl HistorySource for History {
+    fn len(&self) -> usize { self.total }
 
-/// The messages the CBS of one evaluation reads. A parse that names a message outside them loads more and runs again.
+    fn read(&self, index: usize, projection: Projection, budget: &Budget) -> Result<Value, StageError> {
+        budget.check()?;
+        let Projection::Field(name) = projection else { return self.value(index, budget) };
+        if name == "role" {
+            if let Some(role) = self.known_role(index)? { return Ok(Value::Text(Text::from_str(role, budget)?)); }
+        }
+        Ok(match field(self.text(index)?.get(), name) { Some(value) => parse_json(value, budget)?, None => Value::Undefined })
+    }
+}
+
+impl std::fmt::Debug for History {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "History({})", self.total) }
+}
+
+/// The messages the CBS of one evaluation reads, each when a text names it.
 #[derive(Clone)]
 pub(crate) struct CbsHistory {
     pub(crate) rows: History,
-    row: Option<usize>,
-    level: usize,
-    prepared: Option<(u64, usize)>,
-    held: Arc<Vec<Charge>>,
+    /// The version of the messages the processor has.
+    given: Option<u64>,
 }
 
 impl CbsHistory {
-    pub(crate) fn new(rows: History, row: Option<usize>) -> Self { Self { rows, row, level: 0, prepared: None, held: Arc::default() } }
+    pub(crate) fn new(rows: History) -> Self { Self { rows, given: None } }
 
-
-    /// Goes on with a text of the message at `row`, which starts with the length alone unless every message is loaded.
-    pub(crate) fn select(&mut self, row: Option<usize>) {
-        if self.row == row { return; }
-        self.row = row;
-        if self.window() < self.rows.total {
-            self.level = 0;
-            self.prepared = None;
-        }
+    /// The access to the messages, `None` when the processor already has it.
+    pub(crate) fn access(&mut self) -> Option<HistoryAccess> {
+        if self.given == Some(self.rows.version) { return None; }
+        self.given = Some(self.rows.version);
+        Some(HistoryAccess::reading(Arc::new(self.rows.clone())))
     }
-
-    fn window(&self) -> usize { WINDOWS.get(self.level).copied().unwrap_or(usize::MAX) }
-
-    /// Whether more messages can be loaded.
-    pub(crate) fn widen(&mut self) -> bool {
-        let more = self.level < WINDOWS.len() && (self.level == 0 || WINDOWS[self.level] < self.rows.total);
-        if more { self.level += 1; }
-        more
-    }
-
-    /// The access of the current load, `None` when the processor already has it.
-    pub(crate) fn access(&mut self, budget: &Budget) -> Result<Option<HistoryAccess>, StageError> {
-        let wanted = (self.rows.version, self.level);
-        if self.prepared == Some(wanted) { return Ok(None); }
-        let total = self.rows.total;
-        let window = self.window();
-        let mut access = HistoryAccess { length: total, rows: Vec::new(), complete: None, searches: Vec::new() };
-        // The processor keeps these rows in UTF-16 past this budget's values.
-        let mut held = Vec::new();
-        let mut load = |index: usize| -> Result<Value, StageError> {
-            budget.check()?;
-            let text = self.rows.text(index)?;
-            held.push(budget.reserve_owned(text.get().len().saturating_mul(2))?);
-            Ok(parse_json(text.get(), budget)?)
-        };
-        if window >= total {
-            let mut rows = HistoryRows::default();
-            for index in 0..total { rows.push(&load(index)?); }
-            access.complete = Some(rows);
-        } else if window > 0 {
-            let mut rows = BTreeMap::new();
-            // A text can name an index the conversation does not have.
-            let row = self.row.filter(|row| *row < total);
-            let near = row.map_or(0..0, |row| (row + 1).saturating_sub(window)..row + 1);
-            for index in (0..window / 16).chain(near).chain(total - window..total) {
-                if !rows.contains_key(&index) { rows.insert(index, load(index)?); }
-            }
-            let mut wanted = vec![("char", total, 1)];
-            if let Some(row) = row { wanted.extend([("char", row, 1), ("user", row, 1), ("user", row + 1, 2)]); }
-            for (role, before, count) in wanted {
-                let Some(found) = search(&rows, role, before, count, budget)? else { continue };
-                access.searches.push(HistorySearch { role: units(role), before: before as i64, count: count as i64, rows: found });
-            }
-            access.rows = rows.into_iter().collect();
-        }
-        self.held = Arc::new(held);
-        self.prepared = Some(wanted);
-        Ok(Some(access))
-    }
-}
-
-/// `previousHistoryRows(role, before, count)`, `None` when a message it has to look at is not among `rows`.
-fn search(rows: &BTreeMap<usize, Value>, role: &str, before: usize, count: usize, budget: &Budget) -> Result<Option<Vec<Value>>, StageError> {
-    let mut found = Vec::new();
-    for index in (0..before).rev() {
-        let Some(row) = rows.get(&index) else { return Ok(None) };
-        if !is_text(row.get(b"role", budget)?, role) { continue; }
-        found.push(copy(row, budget)?);
-        if found.len() == count { break; }
-    }
-    Ok(Some(found))
 }

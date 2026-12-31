@@ -76,7 +76,7 @@ pub(crate) async fn trim_prepared(ctx: &mut Ctx, rows: &dyn risunest_ir::history
     Ok(Ok(removed))
 }
 
-/// The final token recheck: the array's total and the count of each entry it was given, emptying removable entries from
+/// The final token recheck: the array's total and the count of each entry it was given, removing removable entries from
 /// the front while the total exceeds the context. `Err` carries the required tokens when no removable entry is left.
 pub(crate) async fn recheck(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut Vec<usize>, max_context: f64)
     -> Result<Result<(f64, Vec<f64>), f64>, StageError> {
@@ -95,6 +95,10 @@ pub(crate) async fn recheck(ctx: &mut Ctx, prompt: &mut Prompt, formated: &mut V
             prompt.arena[index].content = risunest_ir::Text::from_str("", &budget)?;
         }
         pointer += 1;
+    }
+    // After the loop, since a message that the request holds twice is counted with its media at both places.
+    for &index in &formated[..pointer] {
+        if prompt.arena[index].removable == Some(true) { prompt.arena[index].multimodals = None; }
     }
     formated.retain(|index| {
         let entry = &prompt.arena[*index];

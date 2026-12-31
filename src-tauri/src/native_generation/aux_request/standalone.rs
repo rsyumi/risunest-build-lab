@@ -16,6 +16,10 @@ pub(crate) struct Request {
     pub(super) conversation_id: Option<String>,
     effective_preset_id: Option<String>,
     pub(super) host: HostCapture,
+    /// Whether the page answers the calls of this request. Only the page decides it, so no call waits for a page that
+    /// does not listen.
+    #[serde(default)]
+    pub(in crate::native_generation) page_serves: bool,
     #[serde(skip)]
     pub(in crate::native_generation) progress: Option<Progress>,
 }
@@ -106,7 +110,7 @@ pub(in crate::native_generation) struct Registration {
 }
 
 impl Registration {
-    pub(in crate::native_generation) fn start(id: &str, needs_host: bool) -> StoreResult<Self> {
+    pub(in crate::native_generation) fn start(id: &str, page_serves: bool) -> StoreResult<Self> {
         let mut requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if id.is_empty() || id.len() > 128 || requests.running.contains_key(id) {
             return Err(StoreError::Validation { message: "native-generation:aux-request-id".into() });
@@ -116,7 +120,7 @@ impl Registration {
             requests.early.remove(index);
             cancel.cancel();
         }
-        let plugin_port = needs_host.then(|| Arc::new(HostPort::default().with_mcp()));
+        let plugin_port = page_serves.then(|| Arc::new(HostPort::default().with_mcp()));
         let (sender, bans) = tokio::sync::watch::channel(None);
         requests.running.insert(id.into(), Running { cancel: cancel.clone(), port: plugin_port.clone(), bans: sender });
         Ok(Self { id: id.into(), cancel, plugin_port, bans })
@@ -177,7 +181,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
     Ok(AuxPlan { guard: None, progress: None, tools: AuxTools::None, mode, direct: true, http_error_prefix, targets: vec![target],
-        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
+        blank_fallback: false, banned: Arc::default(), banned_text: BannedText::default(), before_request: false, after_request: false, body_intercepters, schema: None, rules: RequestRules::None, images: None })
 }
 
 pub(in crate::native_generation) struct Prepared {
@@ -217,11 +221,6 @@ impl Request {
             return Err(invalid_request("multimodals"));
         }
         Ok(())
-    }
-
-    pub(in crate::native_generation) fn needs_host(&self) -> bool {
-        if self.options.direct { self.host.has_body_intercepters() || self.host.has_request_provider() }
-        else { self.options.risu_access || self.options.mcp_tools || self.host.needs_aux_exchange() }
     }
 
     fn read(&mut self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
