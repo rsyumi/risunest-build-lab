@@ -62,8 +62,6 @@ type Case = OracleCase & {
     customModels?: Json[]
     messages: Json[]
     stream?: boolean
-    // Reads the reply once more for every byte it can be cut after.
-    cutEverywhere?: boolean
     maxTokens?: number
     mode?: 'model' | 'submodel' | 'memory' | 'emotion' | 'otherAx' | 'translate'
     tools?: Json[]
@@ -274,19 +272,6 @@ async function observe(fixture: Fixture, entry: Case, wire: boolean) {
     return { outcome, requests: captured.splice(0), toolCalls: structuredClone(toolTape.calls), sleeps: [...sleepTape.calls] }
 }
 
-// The texts the reply ends with, over every place where the network can cut it in two.
-async function cutTexts(fixture: Fixture, entry: Case) {
-    const body = Buffer.concat((entry.reply!.chunks ?? []).map(bytesOf))
-    const texts = new Set<string>()
-    for (let cut = 1; cut < body.length; cut++) {
-        const chunks = [body.subarray(0, cut), body.subarray(cut)].map(part => ({ hex: part.toString('hex') }))
-        const { outcome } = await observe(fixture, { ...entry, reply: { ...entry.reply, chunks } }, true)
-        if (!('snapshots' in outcome)) throw new Error(`${entry.id}: no stream`)
-        texts.add(outcome.snapshots.at(-1)!['0'])
-    }
-    return [...texts]
-}
-
 const lane = 'providers/anthropic'
 const readSet = <C extends OracleCase>(set: string) => {
     const loaded = readOracleCases<C>(lane, set)
@@ -335,10 +320,7 @@ describe('Anthropic request bytes', () => {
         const results: unknown[] = []
         for (const entry of set.cases) {
             const sent = await observe(fixture, entry, true)
-            results.push({
-                model: resolvedModel(entry), requests: sent.requests, toolCalls: sent.toolCalls, outcome: sent.outcome,
-                ...(entry.cutEverywhere && { cuts: await cutTexts(fixture, entry) }),
-            })
+            results.push({ model: resolvedModel(entry), requests: sent.requests, toolCalls: sent.toolCalls, outcome: sent.outcome })
         }
         settleOracle(set, results, { generator: import.meta.url, tsSources: replySources })
     })

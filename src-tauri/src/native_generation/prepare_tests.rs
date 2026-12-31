@@ -2047,7 +2047,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 
 // The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
 // `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
-// in the token total and in the final recheck, which removes removable entries or fails the send. The listener of
+// in the token total and in the final recheck, which empties removable entries or fails the send. The listener of
 // `tokens-request-edit` moves, rewrites, removes, repeats and adds messages, which decides the part of the prompt each
 // token is counted under.
 #[test]
@@ -2110,8 +2110,8 @@ fn lua_edited_requests_count_as_the_recorded_send_counted_them() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Every sent media row carries its media into the request, except the one whose message the recheck removed.
-    assert_eq!((rows, media), (9, 6));
+    // Every sent media row carries its media into the request.
+    assert_eq!((rows, media), (9, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.

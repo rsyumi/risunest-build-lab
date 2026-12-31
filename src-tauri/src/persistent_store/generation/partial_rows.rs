@@ -65,7 +65,7 @@ impl<'de> DeserializeSeed<'de> for Select {
 }
 
 /// Borrow just the requested values. A role lookup never decodes a neighboring body.
-pub(super) fn projected_fields<'a>(text: &'a str, field: Option<&'static str>) -> StoreResult<Vec<(&'static str, &'a RawValue)>> {
+pub(crate) fn projected_fields<'a>(text: &'a str, field: Option<&'static str>) -> StoreResult<Vec<(&'static str, &'a RawValue)>> {
     let mut parser = serde_json::Deserializer::from_str(text);
     let fields = Select(field).deserialize(&mut parser)?.fields;
     parser.end()?;

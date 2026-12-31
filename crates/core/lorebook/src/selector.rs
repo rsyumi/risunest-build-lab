@@ -77,17 +77,16 @@ impl ChatVariables {
     }
 }
 
-/// `chaId` and name of the characters a message can name as its speaker.
 #[derive(Debug)]
-struct Speakers(OwnedVec<(Value, Option<Text>)>);
+enum Speakers {
+    Captured(OwnedVec<(Value, Option<Text>)>),
+    Current(Value),
+}
 
 impl Speakers {
-    /// Reads a stored row, with its speaker when `named`.
-    fn message(&self, row: &Value, character: &Text, named: bool, budget: &Budget) -> Result<LoreMessage, StageError> {
+    fn message(&self, row: &Value, character: &Text, budget: &Budget) -> Result<LoreMessage, StageError> {
         let role = get(row, "role", budget)?;
-        let user = matches!(role, Value::Text(role) if role.equals_ascii(b"user"));
         let data = stored_text(get(row, "data", budget)?, budget)?;
-        if !named { return Ok(LoreMessage { user, data, name: Text::from_str("", budget)? }); }
         let name = get(row, "name", budget)?;
         let saying = get(row, "saying", budget)?;
         let name = if !nullish(name) {
@@ -95,20 +94,26 @@ impl Speakers {
         } else if !saying.truthy() {
             character.copy(budget)?
         } else {
-            let mut found = None;
-            for (id, name) in self.0.as_slice() {
-                budget.work(1)?;
-                if strict_equals(id, saying) {
-                    found = Some(name.as_ref().unwrap_or(character));
-                    break;
+            let found = match self {
+                Self::Current(id) => strict_equals(id, saying).then_some(character),
+                Self::Captured(list) => {
+                    let mut found = None;
+                    for (id, name) in list.as_slice() {
+                        budget.work(1)?;
+                        if strict_equals(id, saying) {
+                            found = Some(name.as_ref().unwrap_or(character));
+                            break;
+                        }
+                    }
+                    found
                 }
-            }
+            };
             match found {
                 Some(name) => name.copy(budget)?,
                 None => Text::from_str("Unknown Character", budget)?,
             }
         };
-        Ok(LoreMessage { user, data, name })
+        Ok(LoreMessage { user: matches!(role, Value::Text(role) if role.equals_ascii(b"user")), data, name })
     }
 }
 
@@ -147,26 +152,29 @@ impl LoreInput {
         self.history.as_ref().map_or_else(|| self.history_start + self.messages.len(), History::len)
     }
 
-    /// Reads the messages of `source` from its visible floor on, instead of the ones loaded with the records.
-    pub fn observe_history(&mut self, source: HistoryRef) {
+    /// Use the script's current conversation, including its visible floor and live speaker.
+    pub fn set_history(&mut self, history: HistoryRef, speaker_id: Value, speaker_name: Text) {
+        self.speakers = Speakers::Current(speaker_id);
+        self.character_name = speaker_name;
+        self.observe_history(history);
+    }
+
+    fn observe_history(&mut self, source: HistoryRef) {
         self.history_start = source.floor();
         self.messages = Vec::new();
         self.history = Some(History::new(source));
     }
 
-    fn message<'a>(&'a self, index: usize, loaded: &'a Option<LoreMessage>) -> Option<&'a LoreMessage> {
-        loaded.as_ref().or_else(|| self.messages.get(index - self.history_start))
+    fn message<'a>(&'a self, index: usize, loaded: &'a Option<LoreMessage>) -> &'a LoreMessage {
+        loaded.as_ref().unwrap_or_else(|| &self.messages[index - self.history_start])
     }
 
-    /// Prepares one row for literal keys. It keeps the message itself for `regex` keys and for a match log, which
-    /// `logged` asks for.
-    fn base_row(&self, index: usize, regex: bool, logged: bool, budget: &Budget) -> Result<BaseRow, StageError> {
+    fn base_row(&self, index: usize, budget: &Budget) -> Result<BaseRow, StageError> {
         let message = match &self.history {
-            Some(history) => Some(self.speakers.message(&history.row(index, Projection::Prompt, budget)?, &self.character_name, logged, budget)?),
+            Some(history) => Some(self.speakers.message(&history.row(index, Projection::Prompt, budget)?, &self.character_name, budget)?),
             None => None,
         };
-        let data = &self.message(index, &message).ok_or_else(|| invalid("lore-row"))?.data;
-        Ok(BaseRow { normalized: Normalized::new(&data.units().collect::<Vec<_>>(), budget)?, message: message.filter(|_| regex || logged) })
+        Ok(BaseRow { normalized: Normalized::new(&self.message(index, &message).data, budget)?, message })
     }
 
     /// Reads the selected conversation of `root.characters[character]` from a stored database.
@@ -183,7 +191,7 @@ impl LoreInput {
     }
 
     /// Reads one conversation from its stored root, character and conversation records. `root.characters`, when
-    /// present, names the speakers of `saying` messages in a match log.
+    /// present, names the speakers of `saying` messages.
     pub fn from_records(root: &Value, character: &Value, conversation: &Value, budget: &Budget) -> Result<Self, StageError> {
         let (entries, counts) = Self::character_entries(character, conversation, budget)?;
         let sources = ModuleSources::for_conversation(root, character, conversation, budget)?;
@@ -256,11 +264,11 @@ impl LoreInput {
             let name = if nullish(name) { None } else { Some(stored_text(name, budget)?) };
             speakers.push((risunest_records::root::copy(id, budget)?, name))?;
         }
-        let speakers = Speakers(speakers);
+        let speakers = Speakers::Captured(speakers);
         let mut messages = Vec::new();
         for message in get(conversation, "message", budget)?.stored_list() {
             budget.work(1)?;
-            messages.push(speakers.message(message, &character_name, true, budget)?);
+            messages.push(speakers.message(message, &character_name, budget)?);
         }
 
         // A chat without a greeting of its own shows the character's.
@@ -384,11 +392,7 @@ pub struct LoreSelection<P, C, E, R> {
     regexes: Vec<(Vec<u16>, Option<Box<dyn Pattern + Send>>)>,
     primary_keys: Vec<Option<Arc<[SearchKey]>>>,
     secondary_keys: Vec<Option<Arc<[SearchKey]>>>,
-    /// Whether `match_log` is kept.
-    logged: bool,
     match_log: Vec<LoreMatch>,
-    /// Whether an entry has regex keys, which read a text as written.
-    regex_keys: bool,
     effects: Vec<Effect>,
     /// One per entry of `actives`.
     planned: Vec<Planned>,
@@ -413,14 +417,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             started: false, index: 0, again: false,
             activated: Vec::new(), actives: Vec::new(), recursive_views: Vec::new(), recursive_index: RecursiveIndex::default(),
             base_rows: HashMap::new(), regexes: Vec::new(), primary_keys: Vec::new(), secondary_keys: Vec::new(),
-            logged: false, match_log: Vec::new(), regex_keys: false, effects: Vec::new(), planned: Vec::new(), counted: 0,
-            failure: None, committed: false,
+            match_log: Vec::new(), effects: Vec::new(), planned: Vec::new(), counted: 0, failure: None, committed: false,
         }
     }
-
-    /// Keeps `matchLog`, a copy of the whole scanned text for each match. Without it the log stays empty, and an
-    /// exclude-all search stops at the first pair that does not match.
-    pub fn with_match_log(self) -> Self { Self { logged: true, ..self } }
 
     /// The first terminal error site, retained after draining; suspended work has no terminal site.
     pub fn failure_site(&self) -> Option<LoreFailureSite> { self.failure_site }
@@ -544,24 +543,15 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         self.processor.apply(self.effects.last().expect("completed variable"), budget)
     }
 
-    /// The content of an activated entry as later searches read it.
-    fn recursive_view(&self, active: &Active, budget: &Budget) -> Result<RecursiveView, StageError> {
-        let content = active.prompt.as_slice();
-        let source = if self.logged {
-            let mut source = Text::from_str("lorebook ", budget)?;
-            source.append(&active.source)?;
-            Some(source)
-        } else { None };
-        Ok(RecursiveView {
-            normalized: Normalized::new(content, budget)?, source,
-            content: if self.regex_keys { Some(Text::from_units(content, budget)?) } else { None },
-        })
-    }
-
     fn activate(&mut self, pending: Pending, mut planned: Planned, budget: &Budget) -> Result<(), StageError> {
         let Pending { index, active, keep, dont, recursive } = pending;
         self.at(LorePhase::Recursive, Some(index));
-        let view = if recursive.unwrap_or(self.input.settings.recursive_scanning) { Some(self.recursive_view(&active, budget)?) } else { None };
+        let view = if recursive.unwrap_or(self.input.settings.recursive_scanning) {
+            let mut source = Text::from_str("lorebook ", budget)?;
+            source.append(&active.source)?;
+            let content = Text::from_units(active.prompt.as_slice(), budget)?;
+            Some(RecursiveView { normalized: Normalized::new(&content, budget)?, source, content })
+        } else { None };
         if keep { self.at(LorePhase::Keep, Some(index)); planned.after.push(self.write_variable("__internal_ka_", index, budget)?); }
         if dont { self.at(LorePhase::Dont, Some(index)); planned.after.push(self.write_variable("__internal_da_", index, budget)?); }
         self.actives.push(active);
@@ -619,7 +609,12 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         if keep { self.at(LorePhase::Keep, Some(index)); self.write_owned("__internal_ka_", index, budget)?; }
         if dont { self.at(LorePhase::Dont, Some(index)); self.write_owned("__internal_da_", index, budget)?; }
         self.at(LorePhase::Recursive, Some(index));
-        let view = if recursive.unwrap_or(self.input.settings.recursive_scanning) { Some(self.recursive_view(&active, budget)?) } else { None };
+        let view = if recursive.unwrap_or(self.input.settings.recursive_scanning) {
+            let mut source = Text::from_str("lorebook ", budget)?;
+            source.append(&active.source)?;
+            let content = Text::from_units(active.prompt.as_slice(), budget)?;
+            Some(RecursiveView { normalized: Normalized::new(&content, budget)?, source, content })
+        } else { None };
         self.actives.push(active);
         self.activated[index] = true;
         if let Some(view) = view { self.again = true; self.recursive_views.push(view); }
@@ -856,39 +851,33 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         let mut patterns = Vec::new();
         if regex {
             for key in keys {
-                match self.regex(&key.raw, budget)? {
+                match self.regex(&key.raw_units, budget)? {
                     Some(index) => patterns.push(index),
                     None => return Ok(false),
                 }
             }
         }
-        // A regex search stops at the first match, exclude-all at the first miss. Its log has every matching pair, also
-        // those after a miss.
+        // Exclude-all records every matching pair, including partial hits. A regex search stops at the first.
         let all = all && !regex;
-        let logged = self.logged;
         let mut all_matched = true;
-        // The result once a text decides it.
-        let mut decide = |data: Option<&Text>, normalized: &Normalized, log: &dyn Fn() -> Result<(Text, Text), StageError>| -> Result<Option<bool>, StageError> {
+        let mut matches = |data: &Text, normalized: &Normalized, log: &dyn Fn() -> Result<(Text, Text), StageError>| -> Result<bool, StageError> {
             for (at, key) in keys.iter().enumerate() {
                 budget.work(1)?;
                 let hit = if regex {
                     let pattern = self.regexes[patterns[at]].1.as_ref().expect("compiled regex");
-                    pattern.exec(data.expect("the text of a regex key"), 0, budget)?.is_some()
+                    pattern.exec(data, 0, budget)?.is_some()
                 } else {
                     normalized.has(key, full_word, budget)?
                 };
                 if hit {
-                    if logged {
-                        let (source, prompt) = log()?;
-                        self.match_log.push(LoreMatch { prompt, source, activated: Text::from_units(&key.raw, budget)? });
-                    }
-                    if !all { return Ok(Some(true)); }
+                    let (source, prompt) = log()?;
+                    self.match_log.push(LoreMatch { prompt, source, activated: key.raw.copy(budget)? });
+                    if !all { return Ok(true); }
                 } else {
-                    if all && !logged { return Ok(Some(false)); }
                     all_matched = false;
                 }
             }
-            Ok(None)
+            Ok(false)
         };
         let input = &self.input;
         let total = input.total_messages();
@@ -901,13 +890,12 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             let row = match self.base_rows.entry(index) {
                 Entry::Occupied(row) => &*row.into_mut(),
                 Entry::Vacant(slot) => {
-                    let row = input.base_row(index, self.regex_keys, logged, budget)?;
+                    let row = input.base_row(index, budget)?;
                     if budget.owned_bytes() <= room { &*slot.insert(row) } else { streamed = row; &streamed }
                 }
             };
             let message = input.message(index, &row.message);
-            let log = || message.expect("the message of a match log").log(offset, &input.username, !regex, budget);
-            if let Some(found) = decide(message.map(|message| &message.data), &row.normalized, &log)? { return Ok(found); }
+            if matches(&message.data, &row.normalized, &|| message.log(offset, &input.username, !regex, budget))? { return Ok(true); }
         }
         let recursive: &[RecursiveView] = if dont_search_recursive { &[] } else { &self.recursive_views };
         for (i, views) in recursive.chunks(BLOCK).enumerate() {
@@ -915,9 +903,9 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
             candidates &= u64::MAX >> (BLOCK - views.len());
             while candidates != 0 {
                 let view = &views[candidates.trailing_zeros() as usize];
-                let log = || Ok((view.source.as_ref().expect("the source of a match log").copy(budget)?,
-                    match &view.content { Some(content) if regex => content.copy(budget)?, _ => Text::from_units(view.normalized.units(), budget)? }));
-                if let Some(found) = decide(view.content.as_ref(), &view.normalized, &log)? { return Ok(found); }
+                let log = || Ok((view.source.copy(budget)?,
+                    if regex { view.content.copy(budget)? } else { Text::from_units(view.normalized.units(), budget)? }));
+                if matches(&view.content, &view.normalized, &log)? { return Ok(true); }
                 candidates &= candidates - 1;
             }
         }
@@ -1034,7 +1022,6 @@ where P: TextProcessor, C: TokenCounter, E: PatternEngine, R: Rng {
         self.activated.resize(count, false);
         self.primary_keys.resize(count, None);
         self.secondary_keys.resize(count, None);
-        self.regex_keys = self.input.entries.as_slice().iter().any(|entry| entry.use_regex);
         if self.policy == LorePolicy::Owned { return self.run_owned(budget).map_err(|error| self.settle(error)); }
         match self.plan(budget) {
             Ok(()) => {}

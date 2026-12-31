@@ -267,7 +267,7 @@ fn select_history(database: &Value, history_start: usize, random: Vec<f64>, patt
     // like this memo.
     let mut counter = Counter::new(TokenizerId::Plugin, ChatAccounting::default());
     if matches!(field(database, "useTokenizerCaching", budget), Some(Value::Bool(true))) { counter = counter.with_plugin_memo(); }
-    let mut selection = LoreSelection::new(input, LiteralText, counter, patterns, Tape::new(random)).with_match_log();
+    let mut selection = LoreSelection::new(input, LiteralText, counter, patterns, Tape::new(random));
     let mut tokenizer = Vec::new();
     let mut step = selection.select(budget);
     let result = loop {
@@ -736,11 +736,6 @@ fn processor(draws: &[f64]) -> Processor<Tape> {
 }
 
 fn owned_case(case: &str, processor: Processor<Tape>, budget: &Budget) -> OwnedSelection {
-    send_case(case, processor, budget).with_match_log()
-}
-
-/// The selection of a send, which reads no match log.
-fn send_case(case: &str, processor: Processor<Tape>, budget: &Budget) -> OwnedSelection {
     let database = case_database(case, budget);
     let input = LoreInput::from_database(&database, 0, budget).unwrap();
     LoreSelection::with_policy(input, processor, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned)
@@ -814,9 +809,8 @@ fn script_history_stops_at_a_hit_but_reports_a_required_oversize_row() {
             {{"key":"{key}","content":"@@activate_only_after 6\n@@scan_depth 5\n@@unrecursive\nFound","insertorder":3}}
         ]}}}}"#);
         let mut input = LoreInput::from_database(&case_database(&case, &b), 0, &b).unwrap();
-        input.observe_history(source.clone());
-        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned)
-            .with_match_log();
+        input.set_history(source.clone(), Value::Text(Text::from_str("live", &b).unwrap()), Text::from_str("Current", &b).unwrap());
+        let mut selection = LoreSelection::with_policy(input, processor(&[]), plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned);
         let limited = Budget::new(Limits { max_owned_bytes: 65_536, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap();
         run_owned(&mut selection, &limited)
     };
@@ -824,27 +818,8 @@ fn script_history_stops_at_a_hit_but_reports_a_required_oversize_row() {
     assert_eq!(output.fragments.len(), 1);
     assert_eq!(string(&output.fragments[0].prompt), "Found");
     assert_eq!(string(&output.match_log[0].source), "message 0 by char");
+    assert_eq!(string(&output.match_log[0].prompt), "\u{1}{{current}}:earlier\u{1}");
     assert_eq!(run("late").unwrap_err(), StageError::Limit("owned-bytes".into()));
-}
-
-#[test]
-fn a_send_copies_no_text_for_a_match_and_leaves_exclude_all_at_the_first_miss() {
-    let b = budget();
-    // Every message has the first excluded key and none has the second.
-    let lore = (0..40).map(|i| format!(r#"{{"key":"row-15","content":"@@exclude_keys_all row,absent\\nFound {i}","insertorder":{i}}}"#)).collect::<Vec<_>>();
-    let rows = (0..16).map(|i| format!(r#"{{"role":"char","data":"{} Row-{i}"}}"#, "x".repeat(1000))).collect::<Vec<_>>();
-    let case = format!(r#"{{"root":{{"loreBookToken":100000,"loreBookDepth":16}},"character":{{"globalLore":[{}]}}}}"#, lore.join(","));
-    let run = |mut selection: OwnedSelection, max_owned_bytes: usize, max_work: usize| {
-        let source = risunest_records::history::stored(parse_json(&format!("[{}]", rows.join(",")), &b).unwrap(), 0);
-        selection.apply_preparation_effect(&Effect::ObservedHistory { source }, &b).unwrap();
-        run_owned(&mut selection, &Budget::new(Limits { max_owned_bytes, max_work, ..*b.limits() }, Arc::new(AtomicBool::new(false))).unwrap())
-    };
-    let logged = || owned_case(&case, processor(&[]), &b);
-    let complete = run(logged(), b.limits().max_owned_bytes, b.limits().max_work).unwrap();
-    assert_eq!((complete.fragments.len(), complete.match_log.len()), (40, 40 * 17));
-    assert_eq!(run(logged(), 1 << 17, b.limits().max_work).unwrap_err(), StageError::Limit("owned-bytes".into()));
-    let sent = run(send_case(&case, processor(&[]), &b), 1 << 17, 1_000_000).unwrap();
-    assert_eq!(actives(&sent, &b), actives(&complete, &b));
 }
 
 #[test]
@@ -886,9 +861,6 @@ fn deep_scans_read_each_row_once_and_agree_past_the_memory_limit() {
         output.match_log.iter().map(|hit| (string(&hit.source), string(&hit.prompt), string(&hit.activated))).collect::<Vec<_>>());
     let complete = shown(&run_owned(&mut owned_case(&case(&rows), processor(&[]), &b), &b).unwrap());
     assert_eq!(complete.0.len(), 3 * 7);
-    let sent = shown(&run_owned(&mut send_case(&case(&rows), processor(&[]), &b), &b).unwrap());
-    assert_eq!(sent.0, complete.0);
-    assert!(sent.1.is_empty(), "a send keeps no match log");
     let paged = |max_owned_bytes: usize| {
         let source = Arc::new(Counted { rows: risunest_records::history::stored(parse_json(&format!("[{rows}]"), &b).unwrap(), 0), reads: AtomicUsize::new(0) });
         let mut selection = owned_case(&case(""), processor(&[]), &b);
@@ -1008,8 +980,7 @@ fn owned_recursion_uses_root_case_and_matches_raw_text_instead_of_counted_cbs() 
         {"key":"expanded","content":"Expanded CBS matched.","comment":"CBS","insertorder":100}]}}"#, &budget);
     let input = LoreInput::from_database(&database, 0, &budget).unwrap();
     let text = Processor::new(Snapshot { user: units("expanded"), ..Snapshot::default() }, Tape::new(Vec::new()));
-    let mut selection = LoreSelection::with_policy(input, text, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned)
-        .with_match_log();
+    let mut selection = LoreSelection::with_policy(input, text, plugin(), JsPatternEngine::default(), Tape::new(Vec::new()), LorePolicy::Owned);
     assert_eq!(requested_text(selection.select(&budget).unwrap()), "expanded I\u{a7d2}");
     assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "Root case matched.");
     assert_eq!(selection.failure_site(), None);

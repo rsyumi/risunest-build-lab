@@ -110,8 +110,9 @@ struct Data {
     local_time: Option<LocalTime>,
 }
 
-// createCbsHistoryAccess over rows converted like the loaded ones.
+// createCbsHistoryAccess over rows converted like the loaded ones, or over a `source` that needs none of them.
 struct Access {
+    source: Option<Arc<History>>,
     length: usize,
     absolute: bool,
     rows: HashMap<usize, Arc<Row>>,
@@ -208,6 +209,10 @@ pub(super) struct Host {
 impl Host {
     fn has_character(&self) -> bool {
         self.data.character.is_some()
+    }
+    // The conversation whose messages are read when a parse names them.
+    fn logical(&self) -> Option<&Arc<History>> {
+        self.call.access.as_ref().and_then(|access| access.source.as_ref()).or(self.logical.as_ref())
     }
     // getChatVar(key): the stored value, else the first default naming the key. No selected character reads none.
     fn chat_var(&self, key: &[u16]) -> Option<&[u16]> {
@@ -397,8 +402,8 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
         let rows = |values: &[Value]| -> Vec<Arc<Row>> { values.iter().map(row).collect() };
         let searches = h.searches.iter().map(|s| ((s.role.clone(), s.before, s.count), rows(&s.rows))).collect();
         let prepared = h.rows.iter().map(|(i, v)| (*i, row(v))).collect();
-        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete: h.complete.map(|rows| rows.0), searches,
-            observer: host.history_observer.clone(), _held: None })
+        Arc::new(Access { source: h.source.map(|source| Arc::new(History::new(source))), length: h.length, absolute: true, rows: prepared,
+            complete: h.complete.map(|rows| rows.0), searches, observer: host.history_observer.clone(), _held: None })
     });
     if access.is_some() { host.history = None; }
     let access = access.or_else(|| host.history.clone());
@@ -670,7 +675,7 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     }
     if let Some((index, row)) = replacement { complete[index] = row; }
     if let Some((_, row)) = inserted { complete.push(row); }
-    let access = Arc::new(Access { length: count, absolute: access.is_some_and(|access| access.absolute),
+    let access = Arc::new(Access { source: None, length: count, absolute: access.is_some_and(|access| access.absolute),
         rows: HashMap::new(), complete: Some(complete), searches: HashMap::new(), observer: host.history_observer.clone(), _held: Some(held) });
     let call = Arc::new(Invocation { access: Some(access.clone()), current_time: host.call.current_time,
         trigger_id: host.call.trigger_id.clone(), _held: Some(call_held) });
