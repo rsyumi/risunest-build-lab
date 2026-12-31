@@ -166,17 +166,17 @@ async fn a_wait_reads_the_messages_before_an_automatic_window_again() {
         alertInput(id, "?"):await()
     end)"#;
     let mut sends = Vec::new();
-    for limited in [false, true] {
-        let case = &format!("limited {limited}");
+    for paged in [false, true] {
+        let case = &format!("paged {paged}");
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""A reply.""#, None))]).await;
-        let mut harness = scripted(&server, vec![lua(script)], false);
-        let ticket = if limited { harness.store.generation_reserve_ollama_limited(&harness.intent, None, 1024).unwrap().0 } else { harness.reserve() };
-        let port = Arc::<HostPort>::default();
+        let mut harness = scripted(&server, vec![lua(script)], paged);
+        let (ticket, port) = (harness.reserve(), Arc::<HostPort>::default());
         let preparing = prepare(&harness, ticket, &port);
         let (consumer, mut delivered) = (uuid::Uuid::new_v4(), None);
         let id = asked(&port, consumer, &mut delivered).await;
-        assert_eq!(harness.store.active_revision_readers(), usize::from(limited), "{case}");
+        assert_eq!(harness.store.active_revision_readers(), usize::from(paged), "{case}");
+        harness.hold_history();
         replace(&mut harness, 0, 38, Vec::new());
         answer(&port, consumer, id, r#"{"ok":true,"value":"yes"}"#).await;
         finish(send(&harness, preparing, &port, &server, &release, case).await).await;
