@@ -5,7 +5,8 @@ use super::{
     inputs::{HistoryWindowRequest, LocalEmbedding, OllamaIntent, PreparationError},
     live_output::{StreamEmotions, StreamUpdate},
     operation::{
-        DispatchState, FollowUp, NormalizationEvidence, NormalizationReceipt, OutputState, OwnerStatus, Phase, Status, Target, Ticket,
+        DispatchState, FollowUp, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
+        NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
     },
     owner::{self, OwnerHost, OwnerLimits, OwnerStore, ReadyOllama},
     redraw::Redraws,
@@ -18,7 +19,6 @@ use crate::native_script::lua_thread::{handler_error, RequestListenerNotice, Req
 use crate::persistent_store::{
     commands::{copy_document, hypa::native_cache::NativeCache, with_store_if_ready},
     generation::{CancelReason, Execution, FailureDescriptor, GenerationRequestPatch, OutputReceipt, RerollAction, RerollDisposition, TerminalDecision},
-    takeover::{TakeoverRequest, WithTakeover},
     PersistentStore, PersistentStoreState, StoreError, StoreResult,
 };
 use risunest_sync_wire::{stamp::DecimalU64, unit::UnitKey};
@@ -307,6 +307,83 @@ impl From<&RouteStatus> for StatusObservation {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Lease {
+    token: String,
+    revision: i64,
+}
+
+impl From<Lease> for GenerationLease {
+    fn from(value: Lease) -> Self { Self { token: value.token, revision: value.revision } }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum IdState { Missing, Null, Present }
+
+impl From<&OriginalIdState> for IdState {
+    fn from(value: &OriginalIdState) -> Self {
+        match value { OriginalIdState::Missing => Self::Missing, OriginalIdState::Null => Self::Null, OriginalIdState::Present => Self::Present }
+    }
+}
+
+impl From<IdState> for OriginalIdState {
+    fn from(value: IdState) -> Self {
+        match value { IdState::Missing => Self::Missing, IdState::Null => Self::Null, IdState::Present => Self::Present }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WitnessIdentity { store_id: String, library_epoch: String, generation: String, selection_epoch: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WitnessRow { original_index: usize, row_hash: String, id_state: IdState }
+
+// Handed back unchanged by the caller; the store revalidates every member against its own record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Witness {
+    ticket: Ticket,
+    target: Target,
+    identity: WitnessIdentity,
+    original_revision: i64,
+    original_count: usize,
+    rows: Vec<WitnessRow>,
+}
+
+impl From<NormalizationWitness> for Witness {
+    fn from(value: NormalizationWitness) -> Self {
+        let ProjectionIdentity { store_id, library_epoch, generation, selection_epoch } = value.identity;
+        Self {
+            ticket: value.ticket, target: value.target, identity: WitnessIdentity { store_id, library_epoch, generation, selection_epoch },
+            original_revision: value.original_revision, original_count: value.original_count,
+            rows: value.rows.iter().map(|row| WitnessRow { original_index: row.original_index, row_hash: row.row_hash.clone(), id_state: (&row.id_state).into() }).collect(),
+        }
+    }
+}
+
+impl From<Witness> for NormalizationWitness {
+    fn from(value: Witness) -> Self {
+        let WitnessIdentity { store_id, library_epoch, generation, selection_epoch } = value.identity;
+        Self {
+            ticket: value.ticket, target: value.target, identity: ProjectionIdentity { store_id, library_epoch, generation, selection_epoch },
+            original_revision: value.original_revision, original_count: value.original_count,
+            rows: value.rows.into_iter().map(|row| OriginalRowWitness { original_index: row.original_index, row_hash: row.row_hash, id_state: row.id_state.into() }).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NormalizationInput {
+    witness: Witness,
+    original: Lease,
+    current: Lease,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NormalizationReceiptProof { request_id: String, intent_digest: String, receipt_revision: i64 }
@@ -325,6 +402,10 @@ pub(crate) struct ProofReceipts {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct IdDelta { original_index: usize, current_index: usize, original_row_hash: String, original_id_state: IdState, assigned_id: String }
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Proof {
     pub(crate) ticket: Ticket,
     pub(crate) revision: i64,
@@ -334,6 +415,8 @@ pub(crate) struct Proof {
     pub(crate) output_record_keys: Vec<String>,
     pub(crate) output_message_id: Option<String>,
     pub(crate) receipts: ProofReceipts,
+    pub(crate) id_deltas: Option<Vec<IdDelta>>,
+    pub(crate) mapping_unavailable: bool,
     pub(crate) failed_with_output: bool,
 }
 

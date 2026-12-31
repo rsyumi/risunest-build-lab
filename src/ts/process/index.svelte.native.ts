@@ -53,7 +53,7 @@ import {
 import { RevisionConflictError } from '../storage/persistentDataStore'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
+import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { MobileGUI } from '../gui/mobileGui'
 import { getPersonaPrompt } from '../util'
@@ -949,6 +949,19 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     },
                     signal: generationSignal.signal, isPreparationTargetCurrent,
                     ...(blockPlugins && { blockPlugins }),
+                    residentNullishIndices: () => {
+                        const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
+                        if (isMetadataOnlySelectedConversation(initialConversation)) {
+                            return (runtime.getActiveConversationViewportSource()?.captureResidentRows?.() ?? [])
+                                .filter(row => needsHistoryId(row.message)).map(row => row.absoluteIndex)
+                                .sort((left, right) => left - right).slice(0, 128)
+                        }
+                        const indices: number[] = []
+                        for (let index = 0; index < initialConversation.message.length && indices.length < 128; index++) {
+                            if (needsHistoryId(initialConversation.message[index])) indices.push(index)
+                        }
+                        return indices
+                    },
                     onProgress: lifecycle.onProgress,
                     rerollDeparture: nativeReroll?.page?.departure,
                     onRerollOwner: ticket => {

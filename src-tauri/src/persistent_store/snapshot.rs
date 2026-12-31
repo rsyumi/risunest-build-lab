@@ -125,11 +125,6 @@ pub(crate) struct RevisionReadLease {
 }
 
 impl RevisionReadLease {
-    /// Renames a lease nothing knows yet.
-    pub(super) fn set_name(&mut self, name: &str) {
-        self.lease = name.to_owned();
-    }
-
     pub(crate) fn active_readers(&self) -> Arc<ActiveReaderRegistry> {
         Arc::clone(&self.active_readers)
     }

@@ -132,7 +132,7 @@ describe('native generation facade', () => {
             ['native_generation_reserve_ollama', { request: { ...request, document: rendererDocument() } }],
             ['native_generation_cancel', { ticket, reason: 'user' }],
             ['native_generation_active'],
-            ['native_generation_proof', { ticket }],
+            ['native_generation_proof', { ticket, normalization: null }],
         ])
     })
 
@@ -168,7 +168,7 @@ describe('native generation facade', () => {
             mocks.invoke.mockImplementation(async (command, args) => {
                 if (command === 'native_generation_active') return [status]
                 if (command === 'native_generation_proof') {
-                    expect(args).toEqual({ ticket })
+                    expect(args).toEqual({ ticket, normalization: null })
                     return proof
                 }
                 expect(command).toBe('native_generation_cancel')

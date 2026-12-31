@@ -20,6 +20,7 @@ import {
     replacerAnswer, textReplacerAnswer, type Exchange,
 } from './nativePluginHostWire'
 import { storeReplyImage } from './nativeReplyImage'
+import type { PluginGeneration, ProviderLogContext } from '../network/generationRequests'
 import type { NativePreviewHost } from './nativePluginHostPreview'
 
 const EMBEDDING_MAX_ROWS = 64
@@ -252,11 +253,21 @@ export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?
 }
 
 export type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
-export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'delta' | 'error'; value: string }
-    | { kind: 'fail'; value: string; noRetry?: true }
+export type ProviderUnit = ({ kind: 'open' | 'end' } | { kind: 'success' | 'delta' | 'error'; value: string }
+    | { kind: 'fail'; value: string; noRetry?: true }) & { provider?: PluginGeneration }
 
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
+    if (!call.generationId) return yield* readProvider(call, signal, buffered, options, preview)
+    const log: ProviderLogContext = { generationId: call.generationId }
+    for await (const unit of readProvider(call, signal, buffered, options, preview, log)) {
+        // The plugin is known once it answers, and it can name its model until a stream ends.
+        yield log.provider && unit.kind !== 'delta' && unit.kind !== 'error' ? { ...unit, provider: { ...log.provider } } : unit
+    }
+}
+
+async function* readProvider(call: ProviderCall, signal: AbortSignal, buffered: boolean,
+    options?: NativePluginHostOptions, preview?: NativePreviewHost, log?: ProviderLogContext): AsyncGenerator<ProviderUnit> {
     const primary = !call.preparing && !preview ? options : undefined
     // A request after the stored reply fails like the reply's own when its provider was replaced.
     const pins = call.followUp ? primary?.preparingProviders : primary?.providerPins
@@ -286,7 +297,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
     } : undefined
     let reader: ReadableStreamDefaultReader<string>
     try {
-        const result = await provider(call.argument, signal, admit)
+        const result = await provider(call.argument, signal, admit, log)
         if (signal.aborted) {
             if (result?.content instanceof ReadableStream) void result.content.cancel(signal.reason).catch(() => {})
             return
