@@ -290,7 +290,8 @@ async fn a_receive_that_refuses_a_script_write_drops_its_effects_but_not_the_rep
 }
 
 // A commit that was held up and went through leaves nothing behind for a later Stop, and neither does one that is held up
-// only after it. A Stop during the hold drops what the listener was writing.
+// only after it. A Stop during the hold drops what the listener was writing. The reply that is held up behind a listener
+// that has ended is stored with all of it.
 #[tokio::test]
 async fn a_stop_drops_what_a_waiting_listener_writes_only_while_a_commit_is_held_up() {
     super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
@@ -300,7 +301,7 @@ async fn a_stop_drops_what_a_waiting_listener_writes_only_while_a_commit_is_held
         setChatVar(id, "busy", "0")
         return value .. "!"
     end)"#;
-    for held in ["never", "before the stop", "after the stop", "during the stop"] {
+    for held in ["never", "before the stop", "after the stop", "during the stop", "behind the listener"] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""A""#, None))]).await;
         let mut harness = output_harness(&server.origin, &json!({"messages":[{"role":"user","data":"U","chatId":"message-a"}],
@@ -327,11 +328,15 @@ async fn a_stop_drops_what_a_waiting_listener_writes_only_while_a_commit_is_held
             let consumer = uuid::Uuid::new_v4();
             let id = open_choice_dialog(&port, consumer, "?").await;
             assert_eq!(harness.conversation()["scriptstate"]["$busy"], "1", "{held}");
-            stop(&mut harness);
-            let receive = (held == "after the stop").then(|| (begin_receive(&mut harness.store), after_segment(&harness, 3)));
+            let behind = held == "behind the listener";
+            if !behind { stop(&mut harness); }
+            // The reply is looked at until the receive ends, so the last of these finds it held up.
+            let receive = (behind || held == "after the stop")
+                .then(|| (begin_receive(&mut harness.store), after_segment(&harness, if behind { 12 } else { 3 })));
             assert!(answer(&port, consumer, id, r#"{"ok":true,"value":""}"#).await.is_none(), "{held}");
             if let Some((receive, waiting)) = receive {
                 waiting.await;
+                if behind { stop(&mut harness); }
                 finish_receive(&harness.store, &receive);
             }
         }
@@ -341,7 +346,7 @@ async fn a_stop_drops_what_a_waiting_listener_writes_only_while_a_commit_is_held
         if held == "during the stop" { assert_eq!(busy, Value::Null); continue; }
         assert_eq!(busy, "0", "{held}");
         let texts: Vec<Value> = harness.messages().iter().map(|row| row["data"].clone()).collect();
-        assert_eq!(texts, ["U"], "{held}");
+        assert_eq!(texts, if held == "behind the listener" { vec!["U", "A!"] } else { vec!["U"] }, "{held}");
     }
 }
 

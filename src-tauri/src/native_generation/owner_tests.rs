@@ -316,6 +316,8 @@ enum Fault {
 struct TestAccess {
     store: Mutex<PersistentStore>,
     faults: Mutex<VecDeque<Option<Fault>>>,
+    // The next segment that stores this value of the variable `waiting` ends once the sender is gone.
+    wait: Mutex<Option<(&'static str, mpsc::Receiver<()>)>>,
     cache_opens: Arc<AtomicUsize>,
 }
 
@@ -365,6 +367,11 @@ impl Drop for PreparingHooks {
         generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_PREPARING_JOURNAL_ADMISSION.with(|hook| hook.borrow_mut().take());
     }
+}
+
+// Whether a script or trigger of the send stored that it waits.
+fn waits_as(store: &PersistentStore, waiting: &str) -> bool {
+    store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] == waiting
 }
 
 impl OwnerStore for TestAccess {
@@ -425,6 +432,8 @@ impl OwnerStore for TestAccess {
             if fail { return Err(StoreError::Validation { message: "synthetic-after-access-error".into() }); }
         }
         if let Some(after) = after { after(&mut store); }
+        let held = self.wait.lock().unwrap().take_if(|(waiting, _)| waits_as(&store, waiting));
+        if let Some((_, release)) = held { let _ = release.recv(); }
         if lose_acknowledgement { return Err(StoreError::Validation { message: "synthetic-lost-acknowledgement".into() }); }
         lww::BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take());
         generation::BEFORE_CHECKPOINT_COMMIT.with(|hook| hook.borrow_mut().take());
@@ -494,7 +503,7 @@ fn setup_database(mut database: Value) -> Harness {
         character_id: "character".into(), conversation_id: "conversation".into(), expected_revision: store.revision().unwrap(),
         library_identity: store.library_identity().unwrap(), binding_authority: store.lww_binding_authority().unwrap() } };
     let access = Arc::new(TestAccess {
-        store: Mutex::new(store.open_native_job_store().unwrap()), faults: Mutex::new(VecDeque::new()), cache_opens: Arc::default(),
+        store: Mutex::new(store.open_native_job_store().unwrap()), faults: Mutex::new(VecDeque::new()), wait: Mutex::default(), cache_opens: Arc::default(),
     });
     Harness { directory, store, intent, access, host: OwnerHost::new(USER_AGENT).unwrap(), message_count }
 }
@@ -544,6 +553,13 @@ impl Harness {
     }
     fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }
+    /// A script that stored `waiting` begins its wait only once the returned sender is dropped. A test that acts before that is
+    /// never too late, however short the wait is.
+    fn hold_wait(&self, waiting: &'static str) -> mpsc::Sender<()> {
+        let (release, held) = mpsc::channel();
+        *self.access.wait.lock().unwrap() = Some((waiting, held));
+        release
+    }
     // Output tapes name dispatch then output; Variables and the fenced context read precede those segments.
     fn output_faults(&self, mut faults: Vec<Option<Fault>>) { faults.insert(1, None); faults.insert(0, None); self.faults(faults); }
     fn execute_with(&self, ready: ReadyOllama, limits: OwnerLimits) -> tokio::task::JoinHandle<OwnerExecution> {

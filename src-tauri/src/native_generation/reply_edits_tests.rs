@@ -150,7 +150,7 @@ pub(super) fn resends(harness: &Harness, ticket: &Ticket) -> bool {
 
 // Until a trigger or listener of the send stored that it waits.
 async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
-    while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != waiting {
+    while !ended() && !waits_as(store, waiting) {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
@@ -213,8 +213,10 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
         let (told, mut updates) = tokio::sync::mpsc::unbounded_channel();
         harness.host = harness.host.with_hypa_progress(Arc::new(move |update| { let _ = told.send(update); }));
         let reserved = harness.store.revision().unwrap();
+        let held = id.ends_with("-late").then(|| harness.hold_wait("yes"));
         let task = harness.preparing(&ticket);
         change_during_wait(id, case, &mut harness.store, || task.is_finished()).await;
+        drop(held);
         let shown = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv()).await;
         assert!(matches!(shown, Ok(Some(Some(owner::HypaProgress::Stored(revision)))) if revision > reserved), "{id}: {shown:?}");
         match prepared(task).await.unwrap() {
@@ -230,6 +232,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
         let ticket = next.ticket().clone();
         let port = case["within"].is_string().then(Arc::<HostPort>::default);
         if let Some(port) = &port { next.attach_host_port(|| Some(port.clone())); }
+        let held = (replying && id.ends_with("-late")).then(|| harness.hold_wait("yes"));
         let task = harness.execute(next);
         if let Some(port) = &port {
             replying = false;
@@ -243,6 +246,7 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
             release.notify_one();
         }
         if std::mem::take(&mut replying) { change_during_wait(id, case, &mut harness.store, || task.is_finished()).await; }
+        drop(held);
         let execution = finish(task).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
@@ -409,9 +413,11 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
         let mut harness = case_harness(&server.origin, &case);
         if id.starts_with("start-") {
             let ticket = harness.reserve();
+            let held = harness.hold_wait("yes");
             let task = harness.preparing(&ticket);
             stored_waiting(&harness.store, "yes", || task.is_finished()).await;
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            drop(held);
             let ended = prepared(task).await;
             assert!(matches!(&ended, Ok(ReadyPreparation::Existing(status)) if status.phase == Phase::Cancelled), "{id}: {ended:?}");
         } else {
@@ -420,12 +426,14 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
             let ticket = ready.ticket().clone();
             let port = case["within"].is_string().then(Arc::<HostPort>::default);
             if let Some(port) = &port { ready.attach_host_port(|| Some(port.clone())); }
+            let held = port.is_none().then(|| harness.hold_wait("yes"));
             let task = harness.execute(ready);
             let consumer = uuid::Uuid::new_v4();
             let mut asked = None;
             if let Some(port) = &port { asked = Some(open_choice_dialog(port, consumer, "name?").await); }
             else { stored_waiting(&harness.store, "yes", || task.is_finished()).await; }
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            drop(held);
             if let (Some(port), Some(call)) = (&port, asked) {
                 let edited = r#"{"ok":true,"value":"Edited."}"#;
                 answer(port, consumer, call, edited).await;
@@ -439,6 +447,49 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
         assert_eq!(stored(&harness, &case), recorded_state(&expected), "{id}");
         assert_eq!(wire(&server).len(), expected["requests"], "{id}");
     }
+}
+
+// The stop comes before each step of the send in turn, also between the end of a script and the commit of its last writes. What
+// a script stored for the time of its wait never outlives a reply that the stop drops.
+#[tokio::test]
+async fn a_stop_before_any_step_leaves_nothing_that_a_script_stored_for_its_wait() {
+    let mut failed = Vec::new();
+    for id in ["start-back-script-stopped", "output-back-listener-stopped", "output-back-choices-stopped"] {
+        let case: Value = serde_json::from_str(&recorded(id).0.to_string().replace("sleep(id, 400)", "sleep(id, 1)")).unwrap();
+        let mut ends = Vec::new();
+        for step in 0.. {
+            let server = serve(tape(&case)).await;
+            let mut harness = case_harness(&server.origin, &case);
+            let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_at = |harness: &Harness, ticket: Ticket| {
+                let reached = reached.clone();
+                harness.faults(at(step, vec![Some(Fault::Before(Box::new(move |store| {
+                    service::cancel_generation(store, &ticket).unwrap();
+                    reached.store(true, std::sync::atomic::Ordering::SeqCst);
+                })))]));
+            };
+            let prepared = if id.starts_with("start-") {
+                let ticket = harness.reserve();
+                stop_at(&harness, ticket.clone());
+                match prepared(harness.preparing(&ticket)).await.unwrap() {
+                    ReadyPreparation::Ready(ready) => Some(ready),
+                    ReadyPreparation::Existing(_) | ReadyPreparation::Failed { .. } => None,
+                }
+            } else {
+                let ready = ready(&mut harness, &server).await;
+                stop_at(&harness, ready.ticket().clone());
+                Some(ready)
+            };
+            if let Some(ready) = prepared { finish(harness.execute(ready)).await; }
+            if !reached.load(std::sync::atomic::Ordering::SeqCst) { break; }
+            let (rows, busy) = (harness.messages().len(), harness.conversation()["scriptstate"]["$busy"].clone());
+            if rows == 3 && busy != "0" { failed.push(format!("{id}, stopped before step {step}: {busy}")); }
+            ends.push(rows);
+        }
+        // The steps go from a send that has not begun to a stored reply.
+        assert!(ends.len() > 4 && ends.first() == Some(&3) && ends.last() == Some(&4), "{id}: {ends:?}");
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[tokio::test]

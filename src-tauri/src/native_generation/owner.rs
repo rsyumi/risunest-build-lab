@@ -386,6 +386,21 @@ impl ReceiveWait {
         }
     }
 
+    /// `work` runs only when nothing holds it up now. Answers nothing when it did not run or found the store busy.
+    pub(super) fn run_now<T>(&self, access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore) -> StoreResult<T>) -> StoreResult<Option<T>> {
+        let (mut work, mut output) = (Some(work), None);
+        access.segment(&mut |store| {
+            let start = store.receive_start();
+            let Some(_turn) = start.commit_turn(None, false) else { return };
+            if self.blocker(store, Instant::now(), false).is_some() { return; }
+            output = work.take().map(|work| store.waiting_for_admission(work));
+        })?;
+        match output.transpose() {
+            Err(error) if error.is_busy() => Ok(None),
+            output => output,
+        }
+    }
+
     pub(super) fn segment<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
         self.segment_held(access, |_| true, work)
