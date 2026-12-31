@@ -358,16 +358,17 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
         for (index, data) in changes { rows[*index]["data"] = json!(data); }
         rows
     };
-    let summaries = json!([{ "text": "First summary.", "chatMemos": (0..12).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false },
-        { "text": "Second summary.", "chatMemos": (12..30).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false }]);
+    let summaries = |end: usize| json!([{ "text": "First summary.", "chatMemos": (0..12).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false },
+        { "text": "Second summary.", "chatMemos": (12..end).map(|index| format!("row-{index}")).collect::<Vec<_>>(), "isImportant": false }]);
     // Messages of an old import. The first summary names the ones without a text, and none names the one without an ID that is text.
-    let mut unusual = chat(40);
-    for index in [1, 33] { unusual[index].as_object_mut().unwrap().remove("data"); }
+    // A page has 128 messages at most, so the ones in the middle share none with them.
+    let mut unusual = chat(300);
+    for index in [1, 293] { unusual[index].as_object_mut().unwrap().remove("data"); }
     unusual[3]["data"] = json!(7);
     unusual[5]["data"] = json!("Row\u{0}5.");
     unusual[7]["chatId"] = json!(7);
-    for index in [9, 35] { unusual[index]["role"] = json!(7); }
-    let mut known = summaries.clone();
+    for index in [9, 295] { unusual[index]["role"] = json!(7); }
+    let mut known = summaries(290);
     known[0]["chatMemos"].as_array_mut().unwrap().remove(7);
     let remembers = |summaries: &Value| json!({
         "root": { "hypaV3": true, "supaModelType": "subModel", "hypaV3Settings": { "summarizationModel": "subModel", "memoryTokensRatio": 0.2,
@@ -389,8 +390,8 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
             "globalLore": [{ "key": "amber", "secondkey": "", "insertorder": 100, "comment": "amber", "content": "@@scan_depth 169\nAmber lore.",
                 "mode": "normal", "alwaysActive": false, "selective": false }],
             "loreSettings": { "tokenBudget": 500, "scanDepth": 2, "recursiveScanning": false } } }), &["Amber lore."], 0..0),
-        ("summary", with(40, &[]), remembers(&summaries), &["First summary.", "Second summary.", "Row 30."], 0..30),
-        ("unusual messages", unusual, remembers(&known), &["First summary.", "Second summary.", "Row 30."], 10..30),
+        ("summary", with(40, &[]), remembers(&summaries(30)), &["First summary.", "Second summary.", "Row 30."], 0..30),
+        ("unusual messages", unusual, remembers(&known), &["First summary.", "Second summary.", "Row 290."], 128..160),
         ("second request", with(40, &[]), json!({
             "root": { "igpPrompt": "<|im_start|>user\nDescribe.<|im_end|>", "subModel": "ollama-hosted" },
             "character": { "triggerscript": [{ "comment": "", "type": "request", "conditions": [], "effect": [

@@ -15771,8 +15771,8 @@
     {
       "path": "src-tauri/src/native_generation/history_modes_tests.rs",
       "mode": "100644",
-      "bytes": 36249,
-      "sha256": "767eed976c26f95b532e56555ae15f797bb0fe84a51b167f6b5d98604d11df5f"
+      "bytes": 36358,
+      "sha256": "88bff5fc796f8a3479c3ffaf808caae1f8edfab373d78d2c4f39aa43c02c8bf3"
     },
     {
       "path": "src-tauri/src/native_generation/horde_transport.rs",
@@ -16569,8 +16569,8 @@
     {
       "path": "src-tauri/src/native_generation/waits_tests.rs",
       "mode": "100644",
-      "bytes": 17099,
-      "sha256": "3a5d41b960d87704e936fa22179d024dfa8f50f6fe872556bce30b2276676233"
+      "bytes": 17132,
+      "sha256": "a4dbb2f42f427adcb3683db02f6c4170a99e1eae3a8db31520336bbed6dd143d"
     },
     {
       "path": "src-tauri/src/native_log/file_export.rs",

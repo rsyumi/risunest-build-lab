@@ -25,7 +25,7 @@ fn scripted(server: &loopback::Server, triggers: Vec<Value>, paged: bool) -> Har
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let mut harness = super::output_harness(&server.origin, &json!({ "messages": chat(40), "character": { "triggerscript": triggers,
         "lowLevelAccess": true } }));
-    if paged { harness.page_history(); }
+    if paged { harness.page_history(); } else { harness.hold_history(); }
     harness
 }
 
