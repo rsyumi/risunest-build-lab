@@ -18,7 +18,7 @@ pub(super) type StoreWaits = Arc<dyn Fn(i64, Option<&WaitedMessages>, &[RecordFe
 pub(super) fn read_wait(store: &StoreWaits, seen: i64, messages: Option<&WaitedMessages>, fences: &[RecordFence])
     -> Result<Option<Waited>, StageError> {
     match store(seen, messages, fences) {
-        Err(error) if past_history_limit(&error) => Err(StageError::Limit("history-limit".into())),
+        Err(error) if past_history_limit(&error) => Err(StageError::Limit("history".into())),
         Err(error) if Waited::left_unread(&error) => Err(StageError::History("history-wait".into())),
         waited => Ok(waited.ok().flatten()),
     }
@@ -468,7 +468,7 @@ mod tests {
         for refused in [StoreError::CommitBusy, invalid("stale-target"), invalid("missing-conversation"), invalid("segment-skipped")] {
             assert_eq!(read(refused.clone()), Ok(false), "{refused:?}");
         }
-        assert_eq!(read(invalid("history-limit")), Err(StageError::Limit("history-limit".into())));
+        assert_eq!(read(invalid("history-limit")), Err(StageError::Limit("history".into())));
         assert_eq!(read(invalid("unread-messages")), Err(StageError::History("history-wait".into())));
     }
 

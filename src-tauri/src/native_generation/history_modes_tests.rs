@@ -384,7 +384,7 @@ async fn older_messages_read_from_the_store_give_the_same_send() {
         ("script", with(40, &[]), json!({ "character": { "triggerscript": [
             { "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": script }] }] } }),
             &["Row 0.Row 39.40Row 8.", "Edited by a script."][..], 0..0),
-        // A page holds at most 64 messages, so the unread ones share theirs with a macro.
+        // A page holds at most 128 messages, so the unread ones share theirs with a macro.
         ("old macro", with(200, &[(1, "{{setvar::mood::calm}}Row 1."), (31, "{{user}}"), (80, "{{char}}"), (190, "The mood is {{getvar::mood}}.")]),
             json!({ "preset": { "maxContext": 400 } }), &["The mood is calm."], 32..80),
         ("deep lore", with(170, &[(3, "An amber key.")]), json!({ "character": {

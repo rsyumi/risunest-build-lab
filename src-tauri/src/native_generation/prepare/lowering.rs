@@ -125,11 +125,7 @@ pub(in crate::native_generation) fn prompt_input(snapshot: &PreparationSnapshot,
     if snapshot.root["supaModelType"].is_null() {
         root.define(Text::from_str("supaModelType", budget)?, Ir::Text(Text::from_str("none", budget)?), budget)?;
     }
-    // A legacy deferred Lua reader can accompany a prompt that intentionally sees only its window.
-    let source = snapshot.history.lua_history.as_ref();
-    let history = if source.is_some_and(|s| s.paged_default() || s.explicit() || s.len() == 0) {
-        snapshot.history.source(budget)?
-    } else { None };
+    let history = snapshot.history.source(budget)?;
     let window = snapshot.history.window.filter(|_| !snapshot.history.paged_default());
     Ok(PromptInput { assets: snapshot.assets.lower(budget)?, root, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
         history, conversation, history_start: window.map(|window| window.start),

@@ -4041,7 +4041,7 @@ describe('ordinary native Send', () => {
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
         part?: 'Lua' | 'MCP' | 'triggerScript' | 'tokenizer' | 'modules'
         execution?: string; ran?: boolean; interrupted?: boolean; busy?: 'begin' | 'preparation'
-        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'storeBusy' | 'newerData' | 'replyLimit' | 'stalledRecovery' }>([
+        message?: 'toomuchtoken' | 'requestTooLarge' | 'readRequestTooLarge' | 'requestHeader' | 'receiveInterrupted' | 'storeBusy' | 'newerData' | 'replyLimit' | 'chatTooLong' | 'stalledRecovery' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' }, part: 'Lua' },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' }, part: 'triggerScript' },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' }, part: 'tokenizer' },
@@ -4057,6 +4057,7 @@ describe('ordinary native Send', () => {
         { name: 'an MCP answer over a limit', failure: { category: 'limit', stage: null, field: 'tools-page' }, ran: true, part: 'MCP' },
         { name: 'a reply over a limit', failure: { category: 'limit', stage: 'body', field: 'work' }, ran: true, message: 'replyLimit' },
         { name: 'output scripts over a limit', failure: { category: 'limit', stage: 'output', field: 'owned-bytes' }, ran: true, message: 'replyLimit' },
+        { name: 'messages that an output script cannot read whole', failure: { category: 'limit', stage: 'output', field: 'history' }, ran: true, message: 'chatTooLong' },
         { name: 'a Lua output script over a limit', failure: { category: 'unsupported-output', stage: 'output', field: 'lua-host-limit' }, ran: true, message: 'replyLimit' },
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, part: 'modules', ran: true },
@@ -4075,7 +4076,7 @@ describe('ordinary native Send', () => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const { title, codeIntentQuarantinedHelp } = language.risuNest.dataHealth
-        const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
+        const expected = message === 'toomuchtoken' || message === 'chatTooLong' ? language.errors[message]
             : message === 'requestTooLarge' ? language.errors.requestTooLarge.replace('{0}', '90')
             : message === 'readRequestTooLarge' ? language.errors.requestTooLarge.replace('{0}', '45')
             : message === 'stalledRecovery' ? `${title}: ${codeIntentQuarantinedHelp}`

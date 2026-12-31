@@ -80,23 +80,12 @@ pub(super) fn history_error(error: GenerationError) -> GenerationError {
 /// Whether a read ended because the messages are larger than its limit.
 pub(crate) fn past_history_limit(error: &StoreError) -> bool { *error == invalid("history-limit") }
 
-/// Whether the store reads `messages` back as a whole history, as a reservation requires of the stored one.
-pub(crate) fn generation_history_fits(messages: &[Value]) -> bool {
-    normalized_history_fits(messages, MAX_HISTORY_BYTES, |_, _| false).is_ok()
-}
-
 // Reserve room for both setup and the empty IDs that prompt history can fill after start.
 pub(super) fn prepared_history_fits(history: &StoredHistory, max_bytes: usize) -> StoreResult<()> {
     let first = first_prompt_row(&history.messages);
-    normalized_history_fits(&history.messages, max_bytes, |index, row| {
-        history.window.is_some() || (index >= first && row["disabled"] != true)
-    })
-}
-
-fn normalized_history_fits(messages: &[Value], max_bytes: usize, include_empty: impl Fn(usize, &Value) -> bool) -> StoreResult<()> {
     let mut bytes = 0usize;
-    for (index, row) in messages.iter().enumerate() {
-        bytes = bytes.saturating_add(row_size(row, include_empty(index, row))?);
+    for (index, row) in history.messages.iter().enumerate() {
+        bytes = bytes.saturating_add(row_size(row, history.window.is_some() || (index >= first && row["disabled"] != true))?);
         if bytes > max_bytes { return Err(invalid("history-limit")); }
     }
     Ok(())
@@ -298,12 +287,10 @@ impl PersistentStore {
                 .map(|(index, row)| (offset + index, row)).collect());
         };
         source.with_history_db(|db| {
-            let (mut rows, mut bytes) = (Vec::new(), 0);
+            let mut rows = Vec::new();
             visit_vacant_history_indices(db, target, usize::MAX, |index| {
-                for row in read_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, index..index + 1, true, MAX_HISTORY_BYTES)? {
-                    count_history_edit(&mut bytes, &row)?;
-                    rows.push((index, row));
-                }
+                let row = read_rows(db, &target.library_identity, &target.character_id, &target.conversation_id, index..index + 1, true, MAX_HISTORY_BYTES)?;
+                rows.extend(row.into_iter().map(|row| (index, row)));
                 Ok(())
             })?;
             Ok(rows)

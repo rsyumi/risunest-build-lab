@@ -1,5 +1,5 @@
 use super::{inputs::{PreparationError, PreparationSnapshot}, root_defaults};
-use crate::persistent_store::generation::{count_history_edit, move_partial_row, remove_field, GenerationScriptVariables, MAX_HISTORY_BYTES};
+use crate::persistent_store::generation::{move_partial_row, remove_field, GenerationScriptVariables};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, MessageEdit};
 use risunest_ir::{Budget, Text, Value as Ir};
@@ -535,20 +535,9 @@ impl PagedEdits {
         }
         if start == end && rows.is_empty() { return Ok(None); }
 
-        let mut bytes = 0;
-        for row in &rows {
-            match row {
-                EditedRow::New { row, .. } => count_history_edit(&mut bytes, row),
-                EditedRow::Stored { changes, .. } => changes.values().try_for_each(|value| count_history_edit(&mut bytes, value)),
-                EditedRow::Reply => Ok(()),
-            }.map_err(|_| invalid_message())?;
-        }
-        let mut id = |index| {
+        let id = |index| {
             b.work(1).map_err(|error| history_error(error.into()))?;
-            let id = source.id_at(index).map_err(|_| invalid_message())?;
-            bytes += std::mem::size_of::<EditedRow>() + id.as_ref().map_or(0, String::len);
-            if bytes > MAX_HISTORY_BYTES { return Err(invalid_message()); }
-            Ok(id)
+            source.id_at(index).map_err(|_| invalid_message())
         };
         let before = if start > floor { id(start - 1)? } else { None };
         let base = (start..end).map(id).collect::<Result<_, _>>()?;
@@ -729,11 +718,7 @@ fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item
             Err(_) => {}
         }
     } else if let Some(edited) = edited {
-        if crate::persistent_store::generation::generation_history_fits(&edited.rows) {
-            plan.messages = edited.replacement(&snapshot.history.messages, snapshot.history.offset());
-        } else if result.is_ok() {
-            result = Err(PreparationError::Invalid("effect.message".into()));
-        }
+        plan.messages = edited.replacement(&snapshot.history.messages, snapshot.history.offset());
     }
     (plan, result)
 }
