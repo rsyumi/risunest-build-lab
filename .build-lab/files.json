@@ -35805,8 +35805,8 @@
     {
       "path": "tests/native/app-run/app.mjs",
       "mode": "100644",
-      "bytes": 24716,
-      "sha256": "ff2b73e3762867a5a09819c3233cce5e0bdfaebe9163841666fb63b5a6335581"
+      "bytes": 24691,
+      "sha256": "4c759cbbe47c5e5b6f4dc60f0ef54fba54e9e666e395091fff413c543823ff9f"
     },
     {
       "path": "tests/native/app-run/apple/app.mjs",
@@ -35845,22 +35845,22 @@
       "sha256": "4b9ffa7202e86bcdcdb58c064dd46c32f6ee53bac02dbf742bf6bf6184d16985"
     },
     {
+      "path": "tests/native/app-run/baselineAndroid.mjs",
+      "mode": "100644",
+      "bytes": 12678,
+      "sha256": "5593784188583d2b38512c992052ddd331e24058796c647c099139678c07e890"
+    },
+    {
       "path": "tests/native/app-run/baselineMeasure.mjs",
       "mode": "100644",
-      "bytes": 34976,
-      "sha256": "490f68fa4b31f3e161904d82511c09895ffe3928e864a23f60837c9017ce16d7"
+      "bytes": 34929,
+      "sha256": "c40b3594d781a6fcdfad59d0907116aa7f11f7cf6a97cc0e2256686b181840e8"
     },
     {
       "path": "tests/native/app-run/baselineScenes.mjs",
       "mode": "100644",
-      "bytes": 13318,
-      "sha256": "73178d3e3b818495e18c74914e7a14f3751e796a7199f061f40de916af30e5e1"
-    },
-    {
-      "path": "tests/native/app-run/callCounts.mjs",
-      "mode": "100644",
-      "bytes": 12273,
-      "sha256": "48564e60a2b0dc289b07020b57eb9f8b16831419866c251d1ae59139683d0eb2"
+      "bytes": 13284,
+      "sha256": "125599b191042a710e478306197ee37029ad7551098b1cf126ac87497b1b62ef"
     },
     {
       "path": "tests/native/app-run/checks.mjs",
@@ -35913,8 +35913,8 @@
     {
       "path": "tests/native/app-run/page.mjs",
       "mode": "100644",
-      "bytes": 12432,
-      "sha256": "e525bf28aca5a3d28f4d8e7baccaab346ef750ce33f3aa4c8afb159609d1808b"
+      "bytes": 12207,
+      "sha256": "6d87da6ef697765137fd626ae604583e626bdfd4bb4dd524b38f0ab217b2ba4f"
     },
     {
       "path": "tests/native/app-run/provider.mjs",

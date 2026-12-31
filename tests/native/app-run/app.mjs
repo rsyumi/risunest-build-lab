@@ -145,7 +145,6 @@ export class App {
         })
         this.child = child
         this.launchedAt = Date.now()
-        this.port = port
         for (const name of ['stdout', 'stderr']) child[name].pipe(createWriteStream(join(this.output, `${name}-${this.launches}.log`)))
         this.exited = new Promise(accept => {
             child.once('error', error => accept({ error: String(error) }))

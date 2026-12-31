@@ -105,14 +105,14 @@ function installScene() {
         },
         /** Presses a button in the last message and waits until the message shows the text. */
         async press({ selector, shown, limitMs = 60_000 }) {
-            const [found] = all(selector).slice(-1), pressed = Date.now(), from = performance.now(), run = beats(from), at = () => Math.round((performance.now() - from) * 10) / 10
+            const [found] = all(selector).slice(-1), from = performance.now(), run = beats(from), at = () => Math.round((performance.now() - from) * 10) / 10
             if (!found) throw new Error(`no ${selector}`)
             found.click()
             return frames(() => {
                 if (at() > limitMs) throw new Error(`${shown} did not come: ${JSON.stringify(rows().at(-1)?.textContent.slice(-120))}`)
                 if (!rows().some(row => row.querySelector('.chattext').textContent.includes(shown))) return undefined
                 run.stop = true
-                return { pressed, ms: at(), gaps: run.gaps }
+                return { ms: at(), gaps: run.gaps }
             })
         },
         /** Opens the editor of a message, writes another text and saves it. `editor` is when the text field was there, `ms` when the message showed the text after the second press. */
@@ -212,7 +212,7 @@ const blockedIn = (gaps, from = -Infinity, to = Infinity) => {
 }
 
 /** One start of one build. */
-export class Run {
+class Run {
     constructor(options, line, run, attempt) {
         const { chat, output, makeApp, SessionType = Session } = options
         this.options = options
@@ -441,7 +441,7 @@ async function readings() {
 
 /** A button of a card, a change between two chats, an edit and typing. */
 async function acts() {
-    const { app, result } = this, { usual, long } = chats, took = ({ gaps, pressed, ...found }) => ({ ...found, blocked: blockedIn(gaps) })
+    const { app, result } = this, { usual, long } = chats, took = ({ gaps, ...found }) => ({ ...found, blocked: blockedIn(gaps) })
     Object.assign(result, { buttons: [], changes: { usual: [], long: [] }, edits: [] })
     await this.open()
     const asked = button(usual)
