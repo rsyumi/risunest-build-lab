@@ -365,30 +365,39 @@ const appearances = [
         await s.at('second', 'second-c')
         await choose(s, framed)
         const { message: before } = await s.conversation('second', 'second-c')
-        const frames = () => s.app.evaluate(() => __appRun.all('.app-run-frame').map(__appRun.text))
-        // Every text that a frame shows from here on starts like this.
-        const named = values => assert.deepEqual(values.filter(text => !text.startsWith('Line of Second:')), [])
-        await until(async () => (await frames()).length > 1, 'the messages in their frames')
-        const from = s.main().length, mark = s.mark(), parts = words('FRAMEDREPLY', 8)
+        /** Waits until a message on the screen has the text and all of them stand in a frame. None shows the HTML unread meanwhile. */
+        const framedAll = async text => {
+            let unread, shown
+            await until(async () => {
+                shown = await s.app.evaluate(() => __appRun.all('.chattext').map(element => __appRun.text(element.closest('.app-run-frame') ?? element)))
+                unread = shown.filter(line => line.includes('{{'))
+                if (unread.length) return true
+                const bare = shown.filter(line => !line.startsWith('Line of Second: '))
+                if (bare.length) throw new Error(`${bare.length} of ${shown.length} messages without a frame: ${bare[0].slice(0, 80)}`)
+                return shown.some(line => line.includes(text))
+            }, `the messages in their frames with ${text}`)
+            assert.deepEqual(unread, [])
+            return shown.length
+        }
+        const stored = await framedAll(token('C', 29))
+        const from = s.main().length, mark = s.mark(), parts = words('FRAMEDREPLY', 8), whole = parts.join('').trim()
         s.plans.push({ parts, holdAfter: 5 })
         await s.submit('Framed one.')
         const request = await s.request(from)
         await until(() => request.held, 'the held stream')
-        const written = await until(async () => {
-            const shown = await frames()
-            return shown.some(text => text.includes('FRAMEDREPLY')) && shown
-        }, 'the reply in its frame')
-        named(written)
-        const reply = written.filter(text => text.includes('FRAMEDREPLY'))
-        assert.equal(reply.length, 1)
+        const written = await framedAll('Line of Second: FRAMEDREPLY')
+        assert.ok(request.held && !request.closed, 'the reply is still written')
         s.provider.release()
         await s.idle()
-        await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.trim() === parts.join('').trim(), 'the whole reply')
-        await until(async () => (await frames()).includes(`Line of Second: ${parts.join('').trim()}`), 'the whole reply in its frame')
-        named(await frames())
+        await s.stored('second', 'second-c', value => value.length === before.length + 2 && last(value).data.trim() === whole, 'the whole reply')
+        await framedAll(`Line of Second: ${whole}`)
+        await jump(s, 'first')
+        const first = await framedAll('Line of Second: Greeting of Second.')
+        await jump(s, 'last')
+        await framedAll(whole)
         const { counts } = await s.ranOnRoute(mark)
         await choose(s, looks[1])
-        return { written: reply[0], frames: written.length, counts }
+        return { stored, written, first, counts }
     }],
 ]
 
