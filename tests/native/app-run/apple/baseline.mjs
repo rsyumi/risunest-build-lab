@@ -1,0 +1,20 @@
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { measureBaseline } from '../baselineMeasure.mjs'
+import { SimulatorApp } from './app.mjs'
+import { PhoneSession } from './phone.mjs'
+
+// `baselineMeasure.mjs` for builds of the iPhone simulator, which share one identifier: each run installs its build anew. On macOS that file runs by itself.
+// node baseline.mjs --lines=main:typescript:<app folder>,rust:native:<app folder> --device=<simulator> --bridge=<library> --chat=short,usual --runs=2 --output=<folder>
+const { values } = parseArgs({ options: {
+    lines: { type: 'string' }, device: { type: 'string' }, bridge: { type: 'string' }, output: { type: 'string' }, chat: { type: 'string' },
+    runs: { type: 'string', default: '2' }, sends: { type: 'string', default: '10' }, later: { type: 'string', default: '60' }, identifier: { type: 'string', default: 'io.github.rsyumi.risunest' },
+} })
+const lines = values.lines.split(',').map(line => { const [name, route, ...binary] = line.split(':'); return { name, route, binary: resolve(binary.join(':')) } })
+let failed = false
+for (const chat of values.chat.split(',')) {
+    const runs = await measureBaseline({ lines, chat, runs: Number(values.runs), sends: Number(values.sends), laterMs: Number(values.later) * 1000, output: join(resolve(values.output), chat), platform: 'ios',
+        SessionType: PhoneSession, makeApp: ({ binary, ...options }) => new SimulatorApp({ ...options, binary: values.identifier, bundle: binary, device: values.device, bridge: resolve(values.bridge) }) })
+    failed ||= runs.some(({ error }) => error)
+}
+process.exit(failed ? 1 : 0)
