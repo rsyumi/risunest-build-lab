@@ -119,6 +119,124 @@
       }
     },
     {
+      "id": "cbs-again",
+      "text": "first {{getvar::outer}} end",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "first",
+            "out": "{{getvar::outer}}",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "calm",
+            "out": "quiet",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "absent",
+            "out": "A",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "end",
+            "out": "{{getvar::loop}}",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "quiet",
+            "out": "@@move_top {{getvar::outer}}",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      },
+      "conversation": {
+        "scriptstate": {
+          "$mood": "calm",
+          "$inner": "{{getvar::mood}}",
+          "$outer": "{{getvar::inner}}",
+          "$loop": "x{{getvar::loop}}"
+        }
+      }
+    },
+    {
+      "id": "toggles-unset",
+      "text": "{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_name}}|{{getglobalvar::toggle_m}}|{{getglobalvar::toggle_own}} rule",
+      "preset": {
+        "customPromptTemplateToggle": "flag=Flag\nname=Name=text"
+      },
+      "root": {
+        "modules": [
+          {
+            "name": "Synthetic module-t",
+            "description": "",
+            "id": "module-t",
+            "regex": [],
+            "lorebook": [],
+            "trigger": [],
+            "customModuleToggle": "m=M=select=A,B"
+          }
+        ],
+        "enabledModules": [
+          "module-t"
+        ]
+      },
+      "character": {
+        "customModuleToggle": "own=Own",
+        "customscript": [
+          {
+            "comment": "",
+            "in": "rule",
+            "out": "{{#when::toggle::flag}}on{{:else}}off{{/when}}",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ],
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. getGlobalVar(id, 'toggle_m') .. getGlobalVar(id, 'toggle_name') end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "order",
       "text": "a b c",
       "preset": {

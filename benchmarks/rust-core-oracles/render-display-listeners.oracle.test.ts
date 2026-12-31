@@ -55,7 +55,7 @@ const tsSources = [
     'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts', 'src/ts/process/triggers.ts',
     'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts',
     'src/ts/displayRecovery.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/cbs.ts',
-    'src/ts/process/streamingDisplayScheduler.ts',
+    'src/ts/process/streamingDisplayScheduler.ts', 'src/ts/parser/cbsSyntax.ts', 'src/ts/toggleDefinitions.ts',
 ]
 
 const listener = (code: string) => ({ comment: 'lua', type: 'start', conditions: [], lowLevelAccess: false, effect: [{ type: 'triggerlua', code }] })

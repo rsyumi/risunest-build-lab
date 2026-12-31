@@ -74,7 +74,7 @@ const file = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base; de
 const tsSources = [
     'src/ts/text/textService.ts', 'src/ts/text/webEngine.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts',
     'src/ts/cbs.ts', 'src/ts/process/scripts.ts', 'src/ts/process/lorebook.svelte.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts',
-    'src/ts/storage/databasePreparation.ts',
+    'src/ts/storage/databasePreparation.ts', 'src/ts/parser/cbsSyntax.ts', 'src/ts/toggleDefinitions.ts',
 ]
 
 /** The records a case stores, once loaded. */

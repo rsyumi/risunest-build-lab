@@ -65,7 +65,6 @@ pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;
-mod later_checkpoint;
 mod snapshot;
 mod snapshot_archive;
 mod stale_owner_heads;
@@ -1265,7 +1264,6 @@ pub(crate) struct PersistentStore {
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
-    closes_later_checkpoint: Option<later_checkpoint::ClosesLaterCheckpoint>,
     history_facts: Arc<generation::history_facts::Cache>,
     pub(crate) history_paging: generation::HistoryPaging,
     connection: Connection,
@@ -2131,7 +2129,6 @@ impl PersistentStore {
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
             active_readers,
-            closes_later_checkpoint: None,
             history_facts: Arc::default(),
             history_paging: generation::HISTORY_PAGING,
             connection,
@@ -2273,7 +2270,6 @@ impl PersistentStore {
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
             active_readers: Arc::clone(&self.active_readers),
-            closes_later_checkpoint: None,
             history_facts: Arc::clone(&self.history_facts),
             history_paging: self.history_paging,
             connection,
@@ -3451,20 +3447,12 @@ impl PersistentStore {
     /// A save path's checkpoint: a truncate kept busy by a reader outside the lease
     /// registry still leaves every commit in the WAL, so it checkpoints passively.
     pub(crate) fn checkpoint_or_passive(&self, mode: CheckpointMode) -> StoreResult<()> {
-        self.active_readers.checkpoint_now(|| without_waiting(&self.connection, || match self.checkpoint(mode) {
+        without_waiting(&self.connection, || match self.checkpoint(mode) {
             Err(error) if mode == CheckpointMode::Truncate && checkpoint_was_busy(&error) => {
                 snapshot::checkpoint(&self.connection, CheckpointMode::Passive)
             }
             result => result,
-        }))
-    }
-
-    /// Lets the releases of this library answer without the checkpoint that follows them, until this store closes.
-    fn run_checkpoints_later(&mut self, admit: later_checkpoint::Admit, pace: Option<later_checkpoint::Pace>) {
-        let later = Arc::new(later_checkpoint::LaterCheckpoint::new(self.database_path.clone(), admit, pace));
-        if self.active_readers.later_checkpoint.set(Arc::clone(&later)).is_ok() {
-            self.closes_later_checkpoint = Some(later_checkpoint::ClosesLaterCheckpoint(later));
-        }
+        })
     }
 
     #[cfg(test)]
@@ -4553,9 +4541,7 @@ impl PersistentStore {
         })
     }
 
-    /// A reader keeps the log from starting again, so its release gives the log back.
     fn checkpoint_after_release(&self) -> StoreResult<()> {
-        if self.active_readers.checkpoint_later() { return Ok(()); }
         self.checkpoint_or_passive(CheckpointMode::Truncate)
     }
 
@@ -4726,7 +4712,6 @@ pub(super) fn checkpoint_after_detached_release(
     database_path: &Path,
     active_readers: &snapshot::ActiveReaderRegistry,
 ) -> StoreResult<()> {
-    if active_readers.checkpoint_later() { return Ok(()); }
     let connection = crate::sqlite_open::open(database_path)?;
     connection.busy_timeout(Duration::ZERO)?;
     if active_readers.active_count() > 0 {
