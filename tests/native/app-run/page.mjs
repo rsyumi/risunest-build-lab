@@ -25,7 +25,9 @@ export function installPageTools() {
             bars.push({ at: Date.now(), text: text(bar) })
         }
     }
-    new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true })
+    const observer = new MutationObserver(scan)
+    const lookForDialogs = on => { if (on) observer.observe(document, { subtree: true, childList: true, characterData: true }); else observer.disconnect() }
+    lookForDialogs(true)
     const failure = (kind, reason) => failures.push({ at: Date.now(), kind,
         text: String(reason?.stack ?? reason?.message ?? reason).slice(0, 1500) })
     // The app leaves these two notices of a browser out as well, by the same rule.
@@ -61,6 +63,8 @@ export function installPageTools() {
     const loading = () => all('[data-chat-initial-loading], .inset-0.z-30 > .loading-progress').length > 0
     globalThis.__appRun = {
         visible, text, all, bars, dialogs, failures, modals, born,
+        /** Without it a change of the page costs nothing for the driver. */
+        lookForDialogs,
         click(selector) { press(one(all(selector).filter(element => !element.disabled), selector)) },
         // The innermost visible elements that show exactly this text.
         clickText(value, root = document) {
