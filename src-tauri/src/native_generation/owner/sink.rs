@@ -780,6 +780,8 @@ impl OutputSink for CheckpointSink {
         self.accept_reply(true);
     }
 
+    fn plugin_provider(&mut self, provider: serde_json::Value) { self.info.plugin_provider = Some(provider); }
+
     async fn batch_created(&mut self) -> Result<(), ConsumerStop> {
         self.accepted = true;
         self.accept_reply(false);

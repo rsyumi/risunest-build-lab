@@ -980,7 +980,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     generationId: info.generationId, model: info.model, inputTokens: info.inputTokens,
                     outputTokens: info.outputTokens, maxContext: info.maxContext,
                     ...(info.tokenBreakdown && { tokenBreakdown: info.tokenBreakdown }),
-                    stageTiming: { stage1: info.stage1, stage2: 0, stage3: 0, stage4: 0 },
+                    ...(info.pluginProvider && { pluginProvider: info.pluginProvider }),
+                    stageTiming: { stage1: info.stage1, stage2: info.stage2, stage3: 0, stage4: 0 },
                 } }),
             }
         }

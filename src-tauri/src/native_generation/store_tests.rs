@@ -245,7 +245,7 @@ fn given_up_reply(kind: &str) -> (tempfile::TempDir, PersistentStore, Vec<Ollama
     let (owner, lifecycle) = issued(&mut store, &intents[0]);
     let mut info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(),
         stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})),
-        tool_calls: if kind == "choices" { tool_output_info().tool_calls } else { Vec::new() }, finish: vec![Some("stop".into()), Some("length".into())], token_breakdown: None, empty: silent };
+        tool_calls: if kind == "choices" { tool_output_info().tool_calls } else { Vec::new() }, finish: vec![Some("stop".into()), Some("length".into())], token_breakdown: None, plugin_provider: Some(json!({"name":"Synthetic provider"})), memory_time: Default::default(), empty: silent };
     let first = (kind == "later-choices").then(|| commit_first_choice(&mut store, &owner, &info));
     // More than the saved reply can hold.
     if kind == "oversized" { info.prompt_info = Some(json!({"promptText":"x".repeat(MAX_PROMPT_INFO_BYTES)})); }
@@ -3245,7 +3245,7 @@ fn untracked_send_commits(recovery: Value) {
     let status = store.generation_status(&owner.ticket).unwrap();
     let before = effects_conversation(&store)["message"].as_array().unwrap().clone();
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let output = checkpoint(1, "Synthetic reply.");
     assert_eq!(store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &info).unwrap().checkpoint.0, 1);
     assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
@@ -3274,7 +3274,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
         {"role":"user","data":"Question.","chatId":"anchor"}
     ]);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let output = checkpoint(1, "Final candidate.");
     for (model, windowed, replaced) in [
         ("ollama-hosted", false, false), ("ollama-hosted", true, false), ("ollama-hosted", true, true),
@@ -3990,7 +3990,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     }));
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let mut owner = issued_reroll(&mut store, &intent);
     let mut text = "Initial.";
     store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
@@ -4115,7 +4115,7 @@ fn assert_response_variants(saved: bool, finish: [Option<&str>; 2]) {
     let (owner, lifecycle) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
         max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new(),
-        finish: finish.map(|reason| reason.map(str::to_owned)).to_vec(), token_breakdown: None, empty: false };
+        finish: finish.map(|reason| reason.map(str::to_owned)).to_vec(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let output = checkpoint(1, "First choice.");
     let plan = PreparedVariablePlan::default();
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
@@ -4243,7 +4243,7 @@ fn multigen_checkpoint_fixture() -> (tempfile::TempDir, PersistentStore, Owner, 
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, _) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     (directory, store, owner, info)
 }
 
@@ -4394,7 +4394,7 @@ fn empty_choices_recover_a_noop_receipt_without_claiming_an_empty_message() {
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, _) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let rows = stored_rows(&store);
     let before = receipt_count(&store);
     let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &checkpoint(1, ""),
@@ -4939,7 +4939,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
         gallery.delete_asset_alias("inlay", &deleted, gallery.revision().unwrap()).unwrap();
     })));
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     for marker in ["inlayeddata", "inlayed", "inlay"] {
         let output = checkpoint(1, &format!("{{{{{marker}::{second}}}}}"));
         let result = store.generation_output_commit_with_inlays(&owner, &output, &PreparedVariablePlan::default(), &info,
@@ -5752,7 +5752,7 @@ fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_
     let prior = effects_conversation(&store);
     assert_eq!(prior["message"][3]["chatId"], continued);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let output = checkpoint(1, "Original. More.");
     let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
     assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
@@ -5848,7 +5848,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         let before = effects_conversation(&store);
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
         let closing = StreamClosing { variables: None, output: Some(ClosingOutput { prepared_inlays: None, text: same_text.into(), info: info.clone() }), tool_calls: Vec::new() };
         let first_store = store.open_native_job_store().unwrap();
         let second_store = store.open_native_job_store().unwrap();
@@ -5928,7 +5928,7 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         let revision = store.revision().unwrap();
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
         let closing = ClosingOutput { prepared_inlays: None, text: same_text.into(), info: info.clone() };
         let checkpoint = checkpoint(1, same_text);
         if lost_acknowledgement {
@@ -5975,7 +5975,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
     let preview = "Last published text.";
     let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
         StreamClosing { variables: None, output: Some(ClosingOutput { prepared_inlays: None, text: preview.into(), info }), tool_calls: Vec::new() }))).unwrap();
@@ -6244,7 +6244,7 @@ fn a_restart_keeps_the_graph_entries_of_the_reply_and_what_another_writer_change
 fn partial_output(text: &str) -> ClosingOutput {
     ClosingOutput { prepared_inlays: None, text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
         input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None,
-        prompt_info: Some(partial_prompt_info()), tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false } }
+        prompt_info: Some(partial_prompt_info()), tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false } }
 }
 
 fn partial_prompt_info() -> Value { json!({"promptName":"Synthetic preset","promptToggles":[{"key":"Flag","value":"ON"}]}) }
@@ -6273,9 +6273,12 @@ fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request()
     intent.mode = SendMode::Continue { used_continue_tokens: 0 };
     let (mut owner, _) = issued(&mut store, &intent);
     let mut requests = std::collections::HashSet::new();
-    for (text, carry, reason) in [("First one", Some(2), Some("length")), ("First one two", Some(4), None), ("First one two three.", None, Some("stop"))] {
+    for (text, carry, reason, memory) in [("First one", Some(2), Some("length"), Some((5, 40))), ("First one two", Some(4), None, None),
+        ("First one two three.", None, Some("stop"), None)] {
         let start = std::time::Instant::now() - std::time::Duration::from_millis(100);
-        let info = OutputInfo { stage4_started: Some(start), finish: vec![reason.map(str::to_owned)], ..partial_output(text).info };
+        let began_at = store.generation_record(&owner.ticket).unwrap().preparation.unwrap().normalized_at.unwrap();
+        let memory_time = memory.map_or(MemoryTime::Unused, |(before, spent)| MemoryTime::Ran { started_at: began_at + before, spent });
+        let info = OutputInfo { stage4_started: Some(start), finish: vec![reason.map(str::to_owned)], memory_time, ..partial_output(text).info };
         let hash = text_hash(text);
         assert!(matches!(store.generation_offer_stream_output(&owner, &checkpoint(1, text), &hash,
             &PreparedVariablePlan::default(), &info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[]).unwrap(),
@@ -6296,8 +6299,9 @@ fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request()
         assert!((100..=u64::try_from(start.elapsed().as_millis()).unwrap()).contains(&timing["stage4"].as_u64().unwrap()));
         rows[1]["data"] = json!(text);
         rows[1]["promptInfo"] = partial_prompt_info();
+        let (stage1, stage2) = memory.map_or((timing["stage1"].clone(), 0), |(before, spent)| (json!(before), spent));
         rows[1]["generationInfo"] = json!({"model":"Synthetic stream model","generationId":settled.message_id,"inputTokens":3,"outputTokens":2,
-            "maxContext":200,"stageTiming":{"stage1":timing["stage1"],"stage2":0,"stage3":13,"stage4":timing["stage4"]}});
+            "maxContext":200,"stageTiming":{"stage1":stage1,"stage2":stage2,"stage3":13,"stage4":timing["stage4"]}});
         if let Some(reason) = reason {
             rows[1]["generationInfo"]["stopReason"] = json!(reason);
             rows[1]["generationInfo"]["truncated"] = json!(reason == "length");
@@ -6343,11 +6347,11 @@ fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_be
             let stored = store.read_conversation("character", conversation, None).unwrap().unwrap().value["message"].clone();
             let mut expected = rows.clone();
             expected[0]["data"] = json!(text);
-            // A saved part of the reply comes with the information of its generation.
+            // A saved part of the reply comes with the information of its generation, but not with the time of its memory.
             if checkpoint == 1 {
                 expected[0]["promptInfo"] = partial_prompt_info();
                 expected[0]["generationInfo"] = json!({"model":"Synthetic stream model","generationId":record.message_id,"inputTokens":3,"outputTokens":2,
-                    "maxContext":200,"stageTiming":{"stage1":stored[0]["generationInfo"]["stageTiming"]["stage1"],"stage2":0,"stage3":13,"stage4":0}});
+                    "maxContext":200,"stageTiming":{"stage1":stored[0]["generationInfo"]["stageTiming"]["stage1"],"stage3":13,"stage4":0}});
             }
             assert_eq!(stored, expected);
         }
@@ -7680,7 +7684,7 @@ fn output_metadata_measures_completion_until_the_store_ownership_check() {
     let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3.into(), output_tokens: serde_json::Number::from_f64(7.5).unwrap(),
         max_context: serde_json::Number::from_f64(100.25).unwrap(),
         stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})), tool_calls: Vec::new(), finish: Vec::new(),
-        token_breakdown: Some(json!({"chat":2,"prompt":1})), empty: false };
+        token_breakdown: Some(json!({"chat":2,"prompt":1})), plugin_provider: None, memory_time: Default::default(), empty: false };
     store.generation_checkpoint_with(&owner, &checkpoint(1, "Synthetic timing output."), Some(&info)).unwrap();
     let end = u64::try_from(start.elapsed().as_millis()).unwrap();
     let row = effects_conversation(&store)["message"].as_array().unwrap().last().unwrap().clone();
@@ -9732,7 +9736,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 }]), ..Default::default() }).unwrap();
         })));
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, memory_time: Default::default(), empty: false };
         let checkpoint = checkpoint(1, "Visible reply.");
         let revision = store.revision().unwrap();
         let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();

@@ -270,6 +270,12 @@ async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
     let next = tokio::time::timeout(wait, socket.next()).await.expect("Mancer socket remained open after stream_end");
     assert!(matches!(next, None | Some(Err(_)) | Some(Ok(Message::Close(_)))), "Mancer sent an extra frame");
     assert_eq!(stored_reply(&harness, &before), (json!("First 🙂 system: second."), json!("mancer")));
+    // The attempt that opened no socket sent nothing.
+    let listed = harness.store.request_history().requests(&harness.store.generation_status(&ticket).unwrap().message_id);
+    assert_eq!(serde_json::to_value(listed).unwrap(), json!([{ "body": frame, "truncated": false,
+        "url": format!("ws://{}/synthetic-private/api/v1/stream", listener.local_addr().unwrap()),
+        "response": concat!(r#"{"event":"status","text":"ignored"}"#, "\n", r#"{"event":"text_stream","text":"First 🙂"}"#, "\n",
+            r#"{"event":"text_stream","text":" system: second."}"#, "\n", r#"{"event":"stream_end"}"#, "\n") }]));
     assert!(!journal(&harness.store).contains(MANCER_KEY));
 }
 
@@ -568,6 +574,15 @@ async fn horde_retries_a_rejected_create_then_polls_one_job_until_it_has_a_gener
     assert_horde_wire(&requests[..1], &rejected);
     assert_horde_wire(&requests[1..], &oracle);
     assert_eq!(stored_reply(&harness, &before), (oracle["outcome"]["result"].clone(), oracle["model"]["id"].clone()));
+    // Each job is one request, answered by its last status.
+    let listed = harness.store.request_history().requests(&harness.store.generation_status(&ticket).unwrap().message_id);
+    let jobs = [(0, 0, json!({"id":"x"})), (1, 3, json!({"is_possible":true,"done":true,"generations":[{"text":"Then."}]}))];
+    assert_eq!(listed.len(), jobs.len());
+    for (listed, (create, last, response)) in listed.iter().zip(jobs) {
+        assert_eq!(listed.body.as_bytes(), requests[create].body);
+        assert_eq!(listed.url, format!("{}{}", server.origin, requests[last].path));
+        assert_eq!(serde_json::from_str::<Value>(&listed.response).unwrap(), response);
+    }
     assert!(!journal(&harness.store).contains(HORDE_KEY));
 }
 
@@ -580,9 +595,12 @@ async fn horde_impossible_job_deletes_without_waiting_or_retrying() {
     let before = harness.messages();
     let mut ready = harness.ready().await;
     ready.set_horde_test_origin(&server.origin);
+    let ticket = ready.ticket().clone();
     let execution = finish(harness.execute(ready)).await;
     assert_eq!(phase(&execution), Phase::Failed);
     assert_eq!(shown(&execution).3, oracle["outcome"]["result"]);
+    let listed = harness.store.request_history().requests(&harness.store.generation_status(&ticket).unwrap().message_id);
+    assert_eq!(listed.iter().map(|request| request.response.as_str()).collect::<Vec<_>>(), [r#"{"is_possible":false}"#]);
     while server.requests().len() < 3 { server.seen().await; }
     assert_horde_wire(&server.requests(), &oracle);
     assert_eq!(harness.messages(), before);
