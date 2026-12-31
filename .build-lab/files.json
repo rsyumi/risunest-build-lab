@@ -19659,8 +19659,8 @@
     {
       "path": "src/lib/ChatScreens/ChatBody.svelte",
       "mode": "100644",
-      "bytes": 47641,
-      "sha256": "d3a57cab86cc675b1b6852ab21ac271bedf818b48f8aadef8e151bd205538f1d"
+      "bytes": 47644,
+      "sha256": "b00125d2309100d6412456d3304d1b3b489e5261296a3a45f39059e1fd8bbf8c"
     },
     {
       "path": "src/lib/ChatScreens/ChatBodyCaptureProbe.test.svelte",
@@ -19947,8 +19947,8 @@
     {
       "path": "src/lib/ChatScreens/Suggestion.svelte",
       "mode": "100644",
-      "bytes": 11037,
-      "sha256": "b3df47ef095193e7c7f027ac50852c7f6864b4ceffe12688b49783fddf930ebc"
+      "bytes": 11040,
+      "sha256": "e59060b9c40612662affbaaaa01634dafd0eed8760572d12157f8371c20d20d4"
     },
     {
       "path": "src/lib/ChatScreens/Suggestion.svelte.test.ts",
@@ -20349,8 +20349,8 @@
     {
       "path": "src/lib/Others/HypaV3Progress.svelte",
       "mode": "100644",
-      "bytes": 1753,
-      "sha256": "0442d59c30a9476f5fdb9c12fe241cbad79fb9351892322cb80250d917a36261"
+      "bytes": 1777,
+      "sha256": "5e88e609974d8656a5a7e86d6cd04454fa2d514835418a2ecd4482dd856eb9f8"
     },
     {
       "path": "src/lib/Others/ImportDropOverlay.svelte",
@@ -22407,8 +22407,8 @@
     {
       "path": "src/lib/UI/GUI/LoadingIndicator.svelte",
       "mode": "100644",
-      "bytes": 2045,
-      "sha256": "833748fe7677c05d06c82434166ad03bad80a0926b0de306e972698827619326"
+      "bytes": 2048,
+      "sha256": "c3fc599b207f7ca824e204d38cb9f8ddde97c5ebe5cc5a0adfad92577d8f7745"
     },
     {
       "path": "src/lib/UI/GUI/LoadingIndicator.test.ts",
@@ -22887,8 +22887,8 @@
     {
       "path": "src/styles.css",
       "mode": "100644",
-      "bytes": 72551,
-      "sha256": "b06074513c60cf9414a07f9ff8ab2434466ce4cc814a9cf9e7e6201eae5e8e11"
+      "bytes": 72671,
+      "sha256": "5ffd5ddd1370b2af7a67e0aca4047fb144f6ca2580b98d2556b9dda80e8b7eff"
     },
     {
       "path": "src/ts/3d/threeload.ts",
@@ -30039,14 +30039,14 @@
     {
       "path": "src/ts/storage/nativeInput.test.ts",
       "mode": "100644",
-      "bytes": 49414,
-      "sha256": "5a8f2d2abaad19253fc71e15bc2bd1d69c85d487613deba0e715c156fc2abf46"
+      "bytes": 50587,
+      "sha256": "01776a57593a19171b2fd97335eab8c2a3b52889c070cb85c1f7d32604cad24f"
     },
     {
       "path": "src/ts/storage/nativeInput.ts",
       "mode": "100644",
-      "bytes": 23589,
-      "sha256": "08409c22fad956518f9624b43548d1b1bc1dfbaea9aa1362f12e09f6774a460a"
+      "bytes": 23947,
+      "sha256": "3b2b125543dca442572b3db94cc2bea4e04cf5b7cb3e5d2fa2caa0694b249319"
     },
     {
       "path": "src/ts/storage/nativeJpegAssetImport.test.ts",
@@ -32823,8 +32823,8 @@
     {
       "path": "tests/browser/chatRendering.browser.spec.ts",
       "mode": "100644",
-      "bytes": 20242,
-      "sha256": "108f02340477171bbe59f9000eb46a48997d5492e40873e0bdd481397ca5a40e"
+      "bytes": 20956,
+      "sha256": "d998ca80fd99e1ea5cc06971a705e50479bfbe32bb3f2216a699c2489c480da6"
     },
     {
       "path": "tests/browser/chatRendering.html",
