@@ -6,8 +6,7 @@
     import { tokenize } from 'src/ts/tokenizer'
     import { modalNavigation } from 'src/ts/ui/modalNavigation'
     import { tick } from 'svelte'
-    import { requestsForGeneration, requestsOfReply } from 'src/ts/network/generationRequests'
-    import { isTauri } from 'src/ts/platform'
+    import { requestsForGeneration } from 'src/ts/network/generationRequests'
     import type { PromptTokenSource } from 'src/ts/storage/database.svelte'
     import InspectorCopy from './InspectorCopy.svelte'
     import GenerationRequestLog from './GenerationRequestLog.svelte'
@@ -185,14 +184,6 @@
             </footer>
         {:else if page === 'prompt' && preset}
             <SavedPrompt preset={{ ...preset, promptToggles: toggles }} />
-        {:else if isTauri}
-            {#await requestsOfReply(gen.generationId, !!plugin)}
-                <p class="m-auto p-5 text-subtext">{language.loading}</p>
-            {:then requests}
-                <GenerationRequestLog {requests} unsupported={plugin?.reportsRequests === false} />
-            {:catch}
-                <p class="m-auto p-5 text-subtext">{language.error}</p>
-            {/await}
         {:else}
             <GenerationRequestLog requests={requestsForGeneration(gen.generationId)} unsupported={plugin?.reportsRequests === false} />
         {/if}

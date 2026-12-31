@@ -304,17 +304,20 @@ test('plugin exchange reports only a bounded delivery summary and returns the or
     assert.deepEqual(inputWitness.end().pluginCalls, { count: 1, delivered: [{ id: '1', kind: 'script', mode: 'editinput' }] })
 })
 
-test('before-execute holds the real witness reply until the driver releases it', async () => {
-    const nativeReply = { rows: [{ rowHash: 'synthetic-private-witness' }] }
+test('before-execute holds the real reservation until the driver releases it, and passes a refused one', async () => {
+    const reservation = { ticket: { epoch: '1', sequence: '2' } }
+    let nativeReply = { unsupported: 'synthetic-refusal' }
     const { witness } = boundary(async () => nativeReply)
     witness.begin()
     witness.arm('before-execute')
+    assert.equal(await witness.invoke('native_generation_reserve_ollama', {}), nativeReply)
+    nativeReply = reservation
     let returned = false
-    const pending = witness.invoke('native_generation_capture_witness', {}).then(value => { returned = true; return value })
+    const pending = witness.invoke('native_generation_reserve_ollama', {}).then(value => { returned = true; return value })
     await Promise.resolve()
     assert.equal(witness.snapshot().blocked, 'before-execute')
     assert.equal(returned, false)
-    assert.equal(JSON.stringify(witness.snapshot()).includes('synthetic-private-witness'), false)
+    assert.deepEqual(witness.snapshot().events.at(-1).result, reservation, 'the driver reads the ticket while Send waits')
     assert.throws(() => witness.end(), /unresolved-barrier/)
     witness.resume()
     assert.equal(await pending, nativeReply)

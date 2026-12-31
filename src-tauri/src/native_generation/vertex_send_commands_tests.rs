@@ -169,7 +169,6 @@ async fn recorded_requests_carry_the_reply_they_were_sent_for() {
     recorder.configure(Settings { enabled: true, ..Default::default() }).unwrap();
     risunest_network_log::install(recorder.clone());
 
-    let token = std::sync::Arc::new(tokio::sync::Notify::new());
     let parts = |parts: Value| Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":parts}}]}).to_string().into_bytes() };
     let server = loopback::serve(vec![
         // The first reply: a token, a failed try, its retry and the fallback model.
@@ -178,8 +177,6 @@ async fn recorded_requests_carry_the_reply_they_were_sent_for() {
         Reply::Respond { status: "200 OK", body: br#"{"message":{"role":"assistant","content":"Fallback."},"done":true}"#.to_vec() },
         // The second reply: a tool round and the round after it.
         parts(json!([{"functionCall":{"id":"first","name":"rollDice","args":{"notation":"1d1"}}}])), parts(json!([{"text":"Done."}])),
-        // The third reply, whose token comes after its library was replaced.
-        Reply::Gated(token.clone(), Box::new(minted(MINTED))), parts(json!([{"text":"Late."}])),
     ]).await;
     let mut root = vertex_root("replies", synthetic_key(), 1);
     root["ollamaURL"] = json!(server.origin);
@@ -196,44 +193,14 @@ async fn recorded_requests_carry_the_reply_they_were_sent_for() {
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         let reply = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
-        let mut found = recorder.list(Query { replies: Replies::All, ..Query::default() }).unwrap().items
-            .into_iter().filter(|item| item.reply_id.as_ref() == Some(&reply)).map(|item| item.source).collect::<Vec<_>>();
+        let mut found = recorder.list(Query { replies: Replies::One(reply.clone()), ..Query::default() }).unwrap().items
+            .into_iter().map(|item| item.source).collect::<Vec<_>>();
         found.sort();
         assert_eq!(found, sources);
         replies.push(reply);
     }
     assert_ne!(replies[0], replies[1]);
-    let requests = server.requests();
-    assert_eq!(requests.len(), 6);
-    // The message view lists every try with its body and its model, but neither the token request nor the error text of Vertex.
-    let vertex = format!("{}/…/models/gemini-2.5-flash:generateContent", server.origin);
-    let ollama = format!("{}/api/chat", server.origin);
-    for (reply, sent) in replies.iter().zip([[(1, &*vertex, "[REDACTED]"), (2, &vertex, "[REDACTED]"), (3, &ollama, "Fallback.")].as_slice(),
-        &[(4, &vertex, "rollDice"), (5, &vertex, "Done.")]]) {
-        let shown = harness.store.request_history().requests(reply);
-        assert_eq!(shown.len(), sent.len());
-        for (shown, &(index, url, response)) in shown.iter().zip(sent) {
-            assert!(shown.body.as_bytes() == requests[index].body && !shown.truncated, "body {index}");
-            assert_eq!(shown.url, url, "{index}");
-            if index < 3 { assert_eq!(shown.response, response, "{index}"); } else { assert!(shown.response.contains(response), "{index}"); }
-        }
-    }
-    // A library takes its requests along when another one replaces it, and its send under way adds none.
-    let mut ready = harness.ready().await;
-    ready.set_vertex_test_origin(&server.origin, NOW + 3_500_001);
-    ready.attach_tools(crate::native_mcp::tests::standard().as_ref().clone());
-    let late = ready.status().message_id.clone();
-    let task = harness.execute(ready);
-    while server.requests().len() < 7 { server.seen().await; }
-    let stage = harness.store.replace_begin().unwrap();
-    harness.store.replace_put_root(&stage.staging_id, &json!({"syntheticReplacement":true})).unwrap();
-    harness.store.replace_put_presets(&stage.staging_id, &[]).unwrap();
-    harness.store.replace_commit(&stage.staging_id, Some(harness.store.revision().unwrap())).unwrap();
-    for reply in &replies { assert_eq!(harness.store.request_history().requests(reply), []); }
-    token.notify_one();
-    finish(task).await;
-    assert_eq!(server.requests().len(), 8, "the send went on");
-    assert_eq!(harness.store.request_history().requests(&late), []);
+    assert_eq!(server.requests().len(), 6);
     recorder.shutdown();
 }
 

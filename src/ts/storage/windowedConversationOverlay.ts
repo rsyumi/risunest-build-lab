@@ -785,11 +785,9 @@ export class WindowedConversationOverlay {
         }
         const occurrences = new Map<string, Occurrence>()
         const collectIntroduced = async (edits: readonly Edit[]) => {
-            for (const edit of edits) for (const { message, previous, target } of edit.after) {
-                const id = message.chatId
-                if (!id || occurrences.has(id)) continue
-                // An ordinary body update to a stored or pending target needs no lookup.
-                if (!edit.append && (target === edit.before[0] || previous && this.bindings.get(previous)?.id === id)) continue
+            for (const edit of edits) for (const output of edit.after) {
+                const id = output.message.chatId
+                if (!id || occurrences.has(id) || !this.introduces(edit, output)) continue
                 const installed = known ? this.collisionProofs.get(id) : undefined
                 occurrences.set(id, installed ?? await lookup(id))
             }
@@ -799,6 +797,20 @@ export class WindowedConversationOverlay {
         const complete = () => [...this.bindings].every(([target, binding]) => !waiting(target, binding))
         return { bindings, occurrences, collect, collectIntroduced, complete,
             evaluate: (edits: readonly Edit[]) => evaluate(count, bindings, edits, occurrences) }
+    }
+
+    /** The IDs that a rebase from here looks up, for a reader that can have their rows ready. */
+    rowIds(): string[] {
+        const ids = new Set([...this.bindings.values()].flatMap((binding) => binding.id ?? []))
+        for (const id of this.unresolved.values()) ids.add(id)
+        for (const edit of this.entries) for (const output of edit.after) if (this.introduces(edit, output)) ids.add(output.message.chatId!)
+        return [...ids]
+    }
+
+    /** Whether an edit brings in an ID that can stand on another row. A body update to a stored or pending target does not. */
+    private introduces(edit: Edit, { message, previous, target }: Output): boolean {
+        return !!message.chatId && (edit.append === true ||
+            target !== edit.before[0] && !(previous && this.bindings.get(previous)?.id === message.chatId))
     }
 
     async plan(prefix: WindowedOverlayPrefix, reader: Reader, storedCount: number): Promise<WindowedOverlayPlan> {

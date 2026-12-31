@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { handleRootBack, modalNavigation } from 'src/ts/ui/modalNavigation'
@@ -11,9 +11,7 @@ const branchMocks = vi.hoisted(() => ({
 }))
 const platform = vi.hoisted(() => ({ current: { runtime: 'web', os: 'windows' } as import('src/ts/platform.testSupport').PlatformShape }))
 const networkLog = vi.hoisted(() => vi.fn())
-const invoke = vi.hoisted(() => vi.fn())
 
-vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke }))
 vi.mock('src/ts/gui/branches', () => branchMocks)
 vi.mock('src/ts/stores.svelte', async () => (await import('./AlertComp.testSupport')).storesModule())
 vi.mock('../../ts/alert', async () => (await import('./AlertComp.testSupport')).alertModule())
@@ -442,51 +440,6 @@ describe('AlertComp branch view', () => {
         await tick()
         expect(target.textContent).toContain('broken-body')
         expect(target.textContent).not.toContain('rules')
-    })
-
-    it('shows in the app what the app and its plugins sent for the message, the request of the answer first', async () => {
-        const { rememberRequestBody } = await import('src/ts/network/generationRequests')
-        const t = language.dialogs.inspector
-        const body = (text: string) => JSON.stringify({ messages: [{ role: 'user', content: text }] })
-        let generationId = crypto.randomUUID()
-        rememberRequestBody(generationId, body('from the plugin'))
-        platform.current = { runtime: 'tauri', os: 'windows' }
-        onTestFinished(() => { platform.current = { runtime: 'web', os: 'windows' } })
-        const target = document.createElement('div')
-        document.body.appendChild(target)
-        const open = async (pluginProvider?: { name: string, plugin: string, reportsRequests: boolean }) => {
-            alertGenerationInfoStore.set({ idx: 8, genInfo: { generationId, pluginProvider }, message: { role: 'char', data: 'reply' } })
-            alertStore.set({ type: 'requestdata', msg: generationId })
-            mounted = mount(AlertComp, { target })
-            await tick()
-            ;[...target.querySelectorAll('button')].find(button => button.textContent?.trim() === t.open)!.click()
-            await tick()
-        }
-        const response = deferred<unknown>()
-        invoke.mockReturnValueOnce(response.promise)
-        await open()
-        expect(target.textContent).toContain(language.loading)
-        response.resolve([{ body: body('from the app'), truncated: false, url: 'https://example.invalid/chat', response: 'app-response' }])
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the app'))
-        expect(invoke).toHaveBeenCalledWith('native_generation_requests', { generationId })
-        expect(target.textContent).toContain('https://example.invalid/chat')
-        expect(target.querySelectorAll(`select[aria-label="${t.request}"] option`)).toHaveLength(2)
-        await unmount(mounted!)
-
-        invoke.mockResolvedValueOnce([{ body: body('from the app'), truncated: false, url: '', response: '' }])
-        await open({ name: 'Shown model', plugin: 'Synthetic plugin', reportsRequests: true })
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the plugin'))
-        await unmount(mounted!)
-
-        invoke.mockRejectedValueOnce(new Error('synthetic'))
-        await open()
-        await vi.waitFor(() => expect(target.querySelector('article')?.textContent).toContain('from the plugin'))
-        await unmount(mounted!)
-
-        generationId = crypto.randomUUID()
-        invoke.mockRejectedValueOnce(new Error('synthetic'))
-        await open()
-        await vi.waitFor(() => expect(target.textContent).toContain(language.error))
     })
 
     it('lists the sources of the input tokens when their row is pressed', async () => {

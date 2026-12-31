@@ -13,6 +13,7 @@ import type {
     NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress, NativeLuaNotice,
 } from '../storage/nativeGeneration'
 import type { BlobStore } from '../storage/blobStore'
+import { holdTakeovers } from '../storage/commitTakeover.testSupport'
 import type { PersistentRevisionLease, WorkingSetCommit } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { conversationPatchKeys } from '../storage/displayedDataChanges'
@@ -124,6 +125,7 @@ beforeEach(() => {
     vi.mocked(tauriFetch).mockReset()
     diagnostics.events.length = 0
 })
+let openTakeovers: ReturnType<typeof holdTakeovers>['open'] | undefined
 afterEach(async () => {
     for (const remove of removeOutputListeners.splice(0)) remove()
     const generation = await import('./generationState')
@@ -145,6 +147,7 @@ afterEach(async () => {
         vi.restoreAllMocks()
     }
     expect(navigationAllowed).toBe(false)
+    expect(openTakeovers?.size ?? 0, 'leases of takeovers that nothing ended').toBe(0)
     expect(refusedExchanges, 'host exchanges that no hook of the test explains').toBe(0)
     for (const result of unmounts) if (result.status === 'rejected') throw result.reason
 })
@@ -213,6 +216,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         return lease
     })
     production.configurePersistentDataRuntime({ nativeGeneration: facade.createNativeGenerationPort() })
+    const takeovers = holdTakeovers(runtime.store)
+    openTakeovers = takeovers.open
     let ticket: NativeGenerationTicket = { epoch: '1', sequence: '1' }
     const initialStatus: NativeGenerationStatus = {
         ...{ characterId, conversationId }, ticket, phase: 'reserved', messageId: 'native-answer',
@@ -315,7 +320,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         const offset = tail!.value.messages.findLastIndex(row => row.chatId === anchor)
         return offset < 0 ? fallback : Math.max(0, count - 20) + offset + (outputCommitted || continuing() ? 0 : 1)
     }
-    boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
+    const answer = async (command: string, args: Record<string, any>) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
         // The MCP registry orders the entries a TypeScript request selects.
@@ -468,20 +473,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const processEmotions = options.processEmotions
                 return args.request.kind === 'prompt' ? { processEmotions, prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
                     : { processEmotions, body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
-            case 'native_generation_capture_witness': {
-                const original = leaseRegistry.get(args.original.token)
-                if (!original || original.store !== fixtureStore || original.revision !== args.original.revision
-                    || original.lease.revision !== original.revision || !leases.hasNativePersistentRevisionLease(original.lease)
-                    || original.lease[leases.nativePersistentRevisionLease] !== args.original.token) {
-                    throw new Error('Synthetic native witness requires its live captured lease')
-                }
-                const metadata = await original.lease.readConversationMetadata(characterId, conversationId)
-                if (leaseRegistry.get(args.original.token) !== original || !metadata || metadata.revision !== original.revision
-                    || metadata.value.characterId !== characterId || metadata.value.conversationId !== conversationId
-                    || metadata.value.conversation.id !== conversationId || !Number.isSafeInteger(metadata.value.totalMessages)
-                    || metadata.value.totalMessages < 0) throw new Error('Synthetic native witness metadata is inconsistent')
-                return { ticket: args.ticket, originalRevision: original.revision, originalCount: metadata.value.totalMessages, rows: [] }
-            }
             case 'native_generation_execute': {
                 if (isHeld(args.ticket)) throw { code: 'validation', message: 'native-generation:target-active' }
                 try {
@@ -565,7 +556,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 if (options.proofFailure) throw new Error('Synthetic unreadable proof')
                 if (isHeld(args.ticket)) return { ticket: held!.ticket, revision: (await current.raw.readRoot()).revision, at: held!.phase,
                     affectedUnitKeys: [], outputMessageId: null, receipts: { normalization: null, effects: [], output: null },
-                    idDeltas: [], mappingUnavailable: false, failedWithOutput: false }
+                    failedWithOutput: false }
                 const affected = new Set(requestPatchKeys)
                 if (effectsCommitted) affected.add('["root","statics"]')
                 if (outputCommitted || listenerEdited) affected.add(JSON.stringify(['messages', characterId, conversationId]))
@@ -576,7 +567,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     affectedUnitKeys: [...affected],
                     outputMessageId: outputCommitted ? status.messageId : null,
                     receipts: { normalization: null, effects: [], output: null },
-                    idDeltas: [], mappingUnavailable: false, failedWithOutput: status.phase === 'failed' && outputCommitted }
+                    failedWithOutput: status.phase === 'failed' && outputCommitted }
                 await options.afterProof?.()
                 return proof
             }
@@ -599,7 +590,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             default: throw new Error(`Unexpected boundary command: ${command}`)
         }
-    })
+    }
+    boundary.invoke.mockImplementation((command: string, args?: Record<string, any>) => takeovers.invoke(rest => answer(command, rest), args))
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
@@ -1212,7 +1204,6 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             expect(h.reserveRequests[0].host.localMiniLM).toBe(true)
-            expect(h.commands.indexOf('native_generation_capture_witness')).toBeLessThan(h.commands.indexOf('native_generation_host_exchange'))
             expect(extract.mock.calls).toEqual(
                 [documentTexts, queryTexts].map(texts => [texts, { pooling: 'mean', normalize: true }]),
             )
@@ -1888,17 +1879,23 @@ describe('ordinary native Send', () => {
         let releaseProof!: () => void
         const heldProof = new Promise<void>(resolve => { releaseProof = resolve })
         let terminalProof = false
+        const takingOver = deferred<void>()
+        h.options.onProof = () => takingOver.promise
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await h.pending()
+            // The text arrives while the page still takes over what the send stored before its request.
+            const first = await read(0)
+            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
+            await new Promise(resolve => setTimeout(resolve, 20))
             expect(preview()).toMatchObject({ sequence: '0', messageId: 'native-answer', mode: 'balanced', deferDisplay: true })
             h.database.streamingDeferDisplayProcessing = false
             expect(h.current.selected().chats[0].isStreaming).not.toBe(true)
             expect(await h.storedReply()).toBeUndefined()
             expect(getNativeLiveReply('other-character', conversationId)).toBeUndefined()
-            const first = await read(0)
             const firstAppliedAt = Date.now()
-            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
+            h.options.onProof = undefined
+            takingOver.resolve()
+            await h.pending()
             await vi.waitFor(() => expect(preview()?.text).toBe('A😀'))
             // Model a bounded display projection that takes longer than the pacing interval.
             const waitingForDisplay = performance.now()
@@ -1972,6 +1969,7 @@ describe('ordinary native Send', () => {
             expect(preview()).toBeUndefined()
             expect(h.cancelReasons).toEqual([])
         } finally {
+            takingOver.resolve()
             releaseImages.resolve()
             shellHidden(false)
             if (reads.length > 0) reads.at(-1)!.resolve({ sequence: '0', keep: 0, append: '', closed: true })
@@ -2272,7 +2270,7 @@ describe('ordinary native Send', () => {
         expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
     })
 
-    it.each(['windowed', 'complete'] as const)('collects native witness rows from malformed legacy history (%s)', async mode => {
+    it.each(['windowed', 'complete'] as const)('sends from malformed legacy history and leaves its rows as they are (%s)', async mode => {
         const h = await fixture()
         // IndexedDB cannot ingest a null row. Simulate the native store's raw JSON reads at their boundary.
         const malformed: unknown[] = mode === 'complete'
@@ -2301,7 +2299,7 @@ describe('ordinary native Send', () => {
         // The change index of the native store: the preparation changes only counts of the library.
         changeLeases(h.runtime.store, lease =>
             Object.assign(lease, { readWorkingSetChangePage: async () => [{ kind: 'root', key1: '', key2: '' }] }))
-        const complete = mode === 'complete' ? await h.runtime.acquireCompleteConversation('native-witness') : undefined
+        const complete = mode === 'complete' ? await h.runtime.acquireCompleteConversation('legacy-history') : undefined
         try {
             expect(h.runtime.getSelectedConversationMode()).toBe(mode)
             const source = h.runtime.getActiveConversationViewportSource()!
@@ -2311,8 +2309,6 @@ describe('ordinary native Send', () => {
             }
             h.options.triggerStop = true
             await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
-            const witness = boundary.invoke.mock.calls.find(([command]) => command === 'native_generation_capture_witness')
-            expect(witness?.[1].indices).toEqual([malformed.length + 1, malformed.length + 2])
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
             if (complete) expect(h.current.selected().chats[0].message.slice(0, legacyRows.length)).toEqual(legacyRows)
             else expect(source.snapshot().rowAt(legacyRows.length - 2)?.message).toEqual(legacyRows.at(-2))
@@ -7545,17 +7541,14 @@ describe('ordinary native Send', () => {
         const { store } = h.runtime
         const [ended, released, reading, read] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
         let answered = false
-        changeLeases(store, lease => {
-            const release = lease.release.bind(lease)
-            lease.release = async () => {
-                // The reply has ended, and the send still holds the conversation.
-                if (answered && get(doingChat) && !isNativeGenerationNavigationAllowed()) {
-                    ended.resolve()
-                    await released.promise
-                }
-                await release()
+        const drain = h.runtime.drainLwwDeferred.bind(h.runtime)
+        vi.spyOn(h.runtime, 'drainLwwDeferred').mockImplementation(async (...args) => {
+            // The reply has ended, and the send still holds the conversation.
+            if (answered && get(doingChat) && !isNativeGenerationNavigationAllowed()) {
+                ended.resolve()
+                await released.promise
             }
-            return lease
+            return drain(...args)
         })
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
@@ -9407,6 +9400,12 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         await h.pending()
     }
 
+    /** The stored reply comes before the page has taken it over. */
+    async function sendsEnded() {
+        const { doingChat } = await import('./generationState')
+        await vi.waitFor(() => expect(get(doingChat)).toBe(false), { timeout: 10_000 })
+    }
+
     it('runs each autopilot entry as an ordinary Send over the conversation the previous send stored', async () => {
         const h = await fixture({ messageCount: 2 })
         const reserved: Awaited<ReturnType<typeof reservedTail>>[] = []
@@ -9416,6 +9415,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         await h.pending()
         await h.finish(false, true, 'Synthetic second reply')
         await vi.waitFor(async () => expect(await storedRowsAfter(h, 2)).toHaveLength(4), { timeout: 10_000 })
+        await sendsEnded()
         expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }, { kind: 'ordinary' }])
         expect(reserved).toMatchObject([
             { atReservedRevision: true, rows: [{ data: 'Synthetic interaction row 1' },
@@ -9484,6 +9484,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         await h.pending()
         await h.finish()
         await vi.waitFor(async () => expect(await storedRowsAfter(h, 2)).toHaveLength(3), { timeout: 10_000 })
+        await sendsEnded()
         expect(await storedRowsAfter(h, 2)).toMatchObject([
             { role: 'user', data: 'Synthetic autopilot first' },
             { role: 'user', data: 'Synthetic autopilot second' }, { role: 'char', data: 'Synthetic native reply' },
@@ -10122,9 +10123,8 @@ describe('failures that a send reports as an error response', () => {
             h.options.failure = reportedReplies[0].failure
         }
         const counts = { model: 'custom-synthetic-model', inputTokens: 45, outputTokens: 64, maxContext: 4096,
-            ...(streaming ? { tokenBreakdown: { prompt: 15, chat: 30 } }
-                : { pluginProvider: { name: 'Shown model', plugin: 'Synthetic plugin', reportsRequests: false } }) }
-        h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, stage2: 34, returnedFailure: true }
+            ...(streaming && { tokenBreakdown: { prompt: 15, chat: 30 } }) }
+        h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, returnedFailure: true }
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: streaming })
         await h.pending()
         await h.finish(true, false)
@@ -10134,7 +10134,7 @@ describe('failures that a send reports as an error response', () => {
         const { language } = await import('../../lang')
         expect(row.data).toBe(fence(streaming ? reportedReplies[0].body : `${language.errors.httpError}Synthetic bad request.`))
         expect(row.generationInfo).toEqual({ ...counts, generationId: 'native-answer',
-            stageTiming: { stage1: 12, stage2: 34, stage3: 0, stage4: 0 } })
+            stageTiming: { stage1: 12, stage2: 0, stage3: 0, stage4: 0 } })
         expect(row.chatId).toBeTruthy()
         expect(row.chatId).not.toBe(row.generationInfo?.generationId)
         expect(row).not.toHaveProperty('promptInfo')

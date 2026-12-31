@@ -70,6 +70,7 @@ mod snapshot_archive;
 mod stale_owner_heads;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
+pub(crate) mod takeover;
 mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
@@ -565,7 +566,7 @@ pub(crate) struct PluginStorageValuePage {
 
 /// Parts of the root one read names: whole fields, the member names of a collection or map,
 /// and members by name.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RootSelection {
     #[serde(default)]
@@ -1263,6 +1264,7 @@ pub(crate) struct PersistentStore {
     gc_instance: String,
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
+    ended_takeovers: takeover::EndedTakeovers,
     active_readers: Arc<snapshot::ActiveReaderRegistry>,
     history_facts: Arc<generation::history_facts::Cache>,
     pub(crate) history_paging: generation::HistoryPaging,
@@ -1278,7 +1280,6 @@ pub(crate) struct PersistentStore {
     checked_representative_images: Arc<std::sync::Mutex<asset_residency::CheckedRepresentativeImages>>,
     asset_lists: Arc<crate::asset_lists::KnownLists>,
     send_assets: Arc<crate::asset_lists::SendAssetCache>,
-    request_history: crate::native_generation::request_history::RequestHistory,
     // The bound `waiting_for_admission` applies, and the one in force while it runs.
     admission_wait: lww::AdmissionWait,
     waiting_admission: Option<lww::AdmissionWait>,
@@ -2129,6 +2130,7 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
+            ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers,
             history_facts: Arc::default(),
             history_paging: generation::HISTORY_PAGING,
@@ -2142,7 +2144,6 @@ impl PersistentStore {
             checked_representative_images: Arc::default(),
             asset_lists: Arc::default(),
             send_assets: Arc::default(),
-            request_history: Default::default(),
             admission_wait: lww::AdmissionWait::DEFAULT,
             waiting_admission: None,
         };
@@ -2271,6 +2272,7 @@ impl PersistentStore {
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
+            ended_takeovers: takeover::EndedTakeovers::default(),
             active_readers: Arc::clone(&self.active_readers),
             history_facts: Arc::clone(&self.history_facts),
             history_paging: self.history_paging,
@@ -2284,7 +2286,6 @@ impl PersistentStore {
             checked_representative_images: Arc::clone(&self.checked_representative_images),
             asset_lists: Arc::default(),
             send_assets: self.send_assets.clone(),
-            request_history: self.request_history.clone(),
             admission_wait: self.admission_wait,
             waiting_admission: None,
         })
@@ -2318,9 +2319,6 @@ impl PersistentStore {
 
     /// The asset lists that were looked up in this opening of the store.
     pub(crate) fn asset_lists(&self) -> &Arc<crate::asset_lists::KnownLists> { &self.asset_lists }
-
-    /// The requests that the sends of this library made last.
-    pub(crate) fn request_history(&self) -> &crate::native_generation::request_history::RequestHistory { &self.request_history }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         self.read_at(lease, |connection, target| query::read_root(connection, target))
@@ -2369,6 +2367,10 @@ impl PersistentStore {
         lease: Option<&str>,
     ) -> StoreResult<Option<Versioned<Value>>> {
         self.read_at(lease, |connection, target| query::read_character(connection, id, target))
+    }
+
+    fn read_character_fields(&self, id: &str, fields: &[String], lease: Option<&str>) -> StoreResult<Option<Versioned<Value>>> {
+        self.read_at(lease, |connection, target| query::read_character_fields(connection, id, fields, target))
     }
 
     pub(crate) fn read_character_summary(
@@ -3054,8 +3056,12 @@ impl PersistentStore {
                 message: "revision lease must be a snapshot lease".to_owned(),
             });
         }
-        if let Some(reader) = self.revision_leases.remove(lease) {
-            snapshot::close_revision(reader)?;
+        let takeover = self.ended_takeovers.note(lease);
+        match self.revision_leases.remove(lease) {
+            Some(reader) => snapshot::close_revision(reader)?,
+            // The page ends every request for a takeover, also one that made no lease.
+            None if takeover => return Ok(()),
+            None => {}
         }
         self.checkpoint_after_release()
     }
