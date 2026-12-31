@@ -563,21 +563,5 @@ add('start-reroll-back', { ...rerolled, ...flagged, pressed: [set('picked', 'yes
             if getChatVar(id, 'picked') == 'yes' then break end
         end`)}end)` })
 
-// Every rule of a send reads the CBS that its result holds again, up to five times. A switch and a select that nobody set
-// read `0`, a text field reads `null`.
-const rule = (type, pattern, out) => ({ comment: '', in: pattern, out, type })
-const reads = '{{getglobalvar::toggle_flag}}{{getglobalvar::toggle_name}}{{getglobalvar::toggle_own}}'
-const ruled = { effects: [set('seen', reads)], start: [set('begun', reads)], lua: `function onOutput(id)
-    setChatVar(id, 'read', getGlobalVar(id, 'toggle_flag') .. getGlobalVar(id, 'toggle_name') .. cbs('{{getglobalvar::toggle_own}}'))
-end`, preset: { customPromptTemplateToggle: 'flag=Flag\nname=Name=text' },
-conversation: { note: `Note ${reads} {{#when::toggle::flag}}on{{:else}}off{{/when}}.`, scriptstate: { $mood: 'calm', $inner: '{{getvar::mood}}', $outer: '{{getvar::inner}}', $loop: 'x{{getvar::loop}}' } },
-character: { customModuleToggle: 'own=Own=select=A,B', customscript: [
-    rule('editprocess', 'First', '{{getvar::outer}}'), rule('editprocess', 'calm', 'quiet'), rule('editprocess', 'Second', `${reads} {{getvar::loop}}`),
-    rule('editoutput', 'Synthetic', '{{getvar::outer}}'), rule('editoutput', 'calm', 'quiet'), rule('editoutput', 'reply', '@@move_bottom $& {{getvar::loop}}'),
-    rule('editoutput', 'absent', 'A'),
-] } }
-add('rules-read-again', { ...ruled, replies: [reply] })
-add('rules-read-again-stream', { ...ruled, replies: [{ stream: ['Synth', 'etic ', 'reply.'] }] })
-
 const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
 writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)

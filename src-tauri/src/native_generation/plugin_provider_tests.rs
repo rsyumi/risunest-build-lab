@@ -45,6 +45,13 @@ fn answer(id: DecimalU64, index: u64, chunk: bool, value: Value) -> HostAnswerPa
     serde_json::from_value(json!({"id":id, "index":index, "last":true, "chunk":chunk, "text":text})).unwrap()
 }
 
+/// What the page says of the plugin that answers.
+fn named(model: Option<&str>) -> Value {
+    let mut provider = json!({"name":"fixture","plugin":"Synthetic plugin","reportsRequests":model.is_some()});
+    if let Some(model) = model { provider["modelId"] = json!(model); }
+    provider
+}
+
 fn call(exchange: HostExchange, kind: &str) -> (DecimalU64, Value) {
     let HostExchange::Call { id, .. } = exchange else { panic!("expected {kind}, received {exchange:?}"); };
     let value = serde_json::to_value(exchange).unwrap()["call"].take();
@@ -156,6 +163,7 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
     let exchange = |held, part| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, held, part, Some(25_000));
     let execute = spawn_execute(&harness, &ticket);
     let mut next = exchange(None, None).await.unwrap();
+    let mut reply_id = None;
     for attempt in 0..2 {
         let (id, before) = call(next, "replacerBeforeRequest");
         if attempt == 1 { assert_eq!(before["messages"][0]["content"], "attempt 0"); }
@@ -168,9 +176,10 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
         assert_eq!(argument["max_tokens"], 64);
         assert_eq!(argument["bias"], json!([]));
         assert_eq!(argument["temperature"], 0.45);
+        reply_id = Some(request["generationId"].clone());
         assert!(!harness.status(&ticket).await.streaming);
         let result = if attempt == 0 { json!({"kind":"fail","value":"try again"}) }
-            else { json!({"kind":"success","value":"buffered"}) };
+            else { json!({"kind":"success","value":"buffered","provider":named(Some("synthetic-model"))}) };
         next = exchange(Some(id), Some(answer(id, 0, false, result))).await.unwrap();
     }
     let (id, after) = call(next, "replacerAfterRequest");
@@ -182,6 +191,9 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
     let row = messages.last().unwrap();
     assert_eq!(row["data"], "edited");
     assert_eq!(row["generationInfo"]["model"], target, "buffered plugin response model");
+    assert_eq!(row["generationInfo"]["pluginProvider"], named(Some("synthetic-model")));
+    assert!(row["generationInfo"]["generationId"].is_string());
+    assert_eq!(Some(&row["generationInfo"]["generationId"]), reply_id.as_ref());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -191,7 +203,7 @@ async fn plugin_exhaustion_ends_the_send_before_the_next_target() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_failure_that_refuses_a_retry_ends_the_send_at_once() {
-    check_plugin_failures(&[json!({"kind":"fail","value":"invalid request","noRetry":true})]).await;
+    check_plugin_failures(&[json!({"kind":"fail","value":"invalid request","noRetry":true,"provider":named(None)})]).await;
 }
 
 async fn check_plugin_failures(answers: &[Value]) {
@@ -217,6 +229,7 @@ async fn check_plugin_failures(answers: &[Value]) {
     let info = status.error_info.unwrap();
     assert!(info.returned_failure);
     assert_eq!(info.model, target);
+    assert_eq!(info.plugin_provider.as_ref(), answers.last().unwrap().get("provider"));
     assert_eq!(harness.messages(), before);
 }
 
@@ -225,10 +238,13 @@ async fn plugin_provider_skips_blocked_fallbacks_for_a_v3_send() {
     let target = "pluginmodel:::answer";
     let registered = json!({"name":"answer","registered":true,"model":{"id":target,"flags":[6]}});
     let ollama = "Ollama Local synthetic-model";
-    for (models, providers, expected) in [
-        (json!(["",target,"","custom"]), json!([registered,{"name":"legacy","registered":true}]), Some(("custom", "Legacy reply."))),
-        (json!(["",target,""]), json!([registered]), None),
-        (json!(["pluginmodel:::missing","","ollama-hosted"]), json!([{"name":"missing","registered":false}]), Some((ollama, "Local reply."))),
+    let legacy = json!({"name":"legacy","registered":true});
+    for (models, providers, plugin, expected) in [
+        (json!(["",target,"","custom"]), json!([registered,legacy]), Some("Legacy reply."), Some(("custom", "Legacy reply."))),
+        (json!(["",target,""]), json!([registered]), None, None),
+        (json!(["pluginmodel:::missing","","ollama-hosted"]), json!([{"name":"missing","registered":false}]), None, Some((ollama, "Local reply."))),
+        // The plugin that left its reply blank did not give the stored one.
+        (json!(["custom","ollama-hosted"]), json!([legacy]), Some(" "), Some((ollama, "Local reply."))),
     ] {
         let content = if models[0] == "" { " " } else { "Local reply." };
         let server = serve("200 OK", &reply(json!(content)), false).await;
@@ -247,10 +263,10 @@ async fn plugin_provider_skips_blocked_fallbacks_for_a_v3_send() {
         let exchange = |held, part| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, held, part, Some(25_000));
         let execute = spawn_execute(&harness, &ticket);
         let mut next = exchange(None, None).await.unwrap();
-        if let Some(("custom", text)) = expected {
+        if let Some(text) = plugin {
             let (id, request) = call(next, "provider");
             assert_eq!(request["name"], "legacy", "{models}");
-            let result = json!({"kind":"success","value":text});
+            let result = json!({"kind":"success","value":text,"provider":named(None)});
             next = exchange(Some(id), Some(answer(id, 0, false, result))).await.unwrap();
         }
         assert!(matches!(next, HostExchange::Closed), "{models}: unexpected callback {next:?}");
@@ -264,6 +280,7 @@ async fn plugin_provider_skips_blocked_fallbacks_for_a_v3_send() {
             let row = messages.last().unwrap();
             assert_eq!(row["data"], text, "{models}");
             assert_eq!(row["generationInfo"]["model"], model, "{models}");
+            assert_eq!(row["generationInfo"].get("pluginProvider"), (model == "custom").then_some(&named(None)), "{models}");
         } else {
             assert_eq!(status.phase, Phase::Failed, "{models}");
             assert_eq!(status.failure.unwrap().sdk_message.as_deref(), Some("Plugin calls are blocked by the caller."));
@@ -339,7 +356,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
         let execute = spawn_execute(&harness, &ticket);
         let (id, _) = call(exchange(None, None).await.unwrap(), "provider");
         let send = |index, chunk, unit| exchange(Some(id), Some(answer(id, index, chunk, unit)));
-        assert!(matches!(send(0, true, json!({"kind":"open"})).await.unwrap(), HostExchange::More));
+        assert!(matches!(send(0, true, json!({"kind":"open","provider":named(None)})).await.unwrap(), HostExchange::More));
         assert!(!harness.status(&ticket).await.streaming);
         if outcome == "empty" {
             // The plugin has opened its stream, even though the page has yet to see a delta.
@@ -356,7 +373,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
                     setChatVar(id, "sawEmpty", "[" .. reply .. "]")
                 end
             "#);
-            let response = send(1, false, json!({"kind":"end"})).await.unwrap();
+            let response = send(1, false, json!({"kind":"end","provider":named(Some("synthetic-model"))})).await.unwrap();
             assert!(matches!(response, HostExchange::Closed), "a stream without snapshots ran an edit hook: {response:?}");
         } else if outcome == "open-error" {
             let response = send(1, false, json!({"kind":"error","value":"disconnect"})).await.unwrap();
@@ -398,7 +415,7 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
                     let have = serde_json::from_value(update["sequence"].clone()).unwrap();
                     let second = commands::stream(harness.handle(), ticket.clone(), Some(have), Some(25_000), Some(1)).await.unwrap();
                     assert_eq!(serde_json::to_value(second).unwrap()["append"], " second");
-                    send(3, false, json!({"kind":"end"})).await.unwrap()
+                    send(3, false, json!({"kind":"end","provider":named(Some("synthetic-model"))})).await.unwrap()
                 } else { send(2, false, json!({"kind":"error","value":"stream error"})).await.unwrap() };
                 assert!(matches!(terminal, HostExchange::Closed), "{outcome}: unexpected call after stream: {terminal:?}");
             }
@@ -414,13 +431,18 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
         }
         if outcome == "open-error" {
             assert!(!status.streaming);
-            assert!(!status.error_info.unwrap().returned_failure);
+            let info = status.error_info.unwrap();
+            assert!(!info.returned_failure);
+            assert_eq!(info.plugin_provider, Some(named(None)));
             assert_eq!(status.output, RouteOutput::None);
         } else if outcome != "lost" {
             let stored = match outcome { "empty" => "", "end" => "first second", "stop" => "visible", "left-stop" => "first unread", _ => "first" };
             let messages = harness.messages();
             let row = messages.last().unwrap();
             assert_eq!(row["data"], stored, "{outcome}");
+            // The plugin can name its model until its stream ends.
+            let model = matches!(outcome, "empty" | "end").then_some("synthetic-model");
+            assert_eq!(row["generationInfo"]["pluginProvider"], named(model), "{outcome}");
             if outcome == "empty" {
                 let conversation = harness.conversation();
                 assert_eq!(conversation["scriptstate"]["$sawEmpty"], "[]");

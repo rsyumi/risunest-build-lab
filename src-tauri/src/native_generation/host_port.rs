@@ -465,20 +465,20 @@ impl HostPort {
         }
     }
 
-    pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation, budget: &'a Budget)
-        -> Result<ProviderReply<'a>, HostAnswer> {
+    pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, generation_id: Option<Text>, cancel: &'a Cancellation,
+        budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
+        let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream, generation_id };
         let (id, first) = self.offer(call, cancel, budget, self.page_bytes(), None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget, _turn: None })
     }
 
     /// [`Self::provider`] once the page has answered the calls of the other open requests, which then wait for this reply.
-    pub(super) async fn provider_in_turn<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation,
-        budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
+    pub(super) async fn provider_in_turn<'a>(&'a self, name: Text, argument: Value, read_stream: bool, generation_id: Option<Text>,
+        cancel: &'a Cancellation, budget: &'a Budget) -> Result<ProviderReply<'a>, HostAnswer> {
         let turn = self.turn(cancel).await?;
         self.image_turn(false, cancel).await?;
-        let mut reply = self.provider(name, argument, read_stream, cancel, budget)?;
+        let mut reply = self.provider(name, argument, read_stream, generation_id, cancel, budget)?;
         reply._turn = turn;
         Ok(reply)
     }
@@ -563,8 +563,9 @@ impl HostPort {
                 ("localSummary", "text", text, "", Value::Undefined)
             }
             HostCall::LocalChat { model, messages } => ("localSummary", "model", model, "messages", messages),
-            HostCall::Provider { name, argument, collect_stream } => {
+            HostCall::Provider { name, argument, collect_stream, generation_id } => {
                 if collect_stream { payload.define(Text::from_str("collectStream", budget)?, Value::Bool(true), budget)?; }
+                if let Some(id) = generation_id { payload.define(Text::from_str("generationId", budget)?, Value::Text(id), budget)?; }
                 ("provider", "name", name, "argument", argument)
             }
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
@@ -846,7 +847,7 @@ mod tests {
         started(observer.as_mut());
         step(&port, DOCUMENT, true, Some(before_id), Some(part(before_id, 0, true, r#"{"ok":true}"#))).await;
         assert!(matches!(before.await, HostAnswer::Unchanged));
-        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
+        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, None, &cancel, &budget).unwrap();
         let (id, _) = take(&port, DOCUMENT).await;
         let unit = |index| {
             let mut value = part(id, index, true, r#"{"ok":true,"value":"delta"}"#);
@@ -906,7 +907,7 @@ mod tests {
         let port = HostPort::default();
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
+        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, None, &cancel, &budget).unwrap();
         let (id, _) = take(&port, DOCUMENT).await;
         let delta = HostAnswerPart { chunk: true, ..part(id, 0, true, r#"{"ok":true,"value":"delta"}"#) };
         step(&port, DOCUMENT, true, Some(id), Some(delta)).await;
@@ -940,7 +941,7 @@ mod tests {
             let port = HostPort::for_page(reset.clone());
             let cancel = Cancellation::new();
             let budget = budget(&cancel);
-            let mut provider = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
+            let mut provider = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, None, &cancel, &budget).unwrap();
             let (id, _) = take(&port, DOCUMENT).await;
             let unit = HostAnswerPart { chunk: true, ..part(id, 0, true, r#"{"ok":true,"value":"delta"}"#) };
             step(&port, DOCUMENT, true, Some(id), Some(unit)).await;
@@ -1054,7 +1055,7 @@ mod tests {
         assert!(matches!(step(&preparing, RELOAD, true, None, None).await, HostExchange::Idle),
             "replacement received a pending preparation call");
         assert!(matches!(before.await, HostAnswer::Lost));
-        let provider = preparing.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, false, &cancel, &budget);
+        let provider = preparing.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, false, None, &cancel, &budget);
         assert!(matches!(provider, Err(HostAnswer::Lost)), "replacement received a later preparation call");
     }
 
@@ -1352,7 +1353,7 @@ mod tests {
             for _ in 0..8 { tokio::time::advance(PARK).await; port.page_runs(); }
             let owner = async {
                 let Some(call) = call else {
-                    let mut reply = port.provider(text("plugin"), Value::Null, false, &cancel, &budget).ok().unwrap();
+                    let mut reply = port.provider(text("plugin"), Value::Null, false, None, &cancel, &budget).ok().unwrap();
                     return reply.next_chunk().await.err().unwrap();
                 };
                 port.call(call, &cancel, &budget).await
@@ -1429,7 +1430,7 @@ mod tests {
             let port = HostPort::default().main_request().follow_up();
             let next = || async {
                 if !provider { return port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await; }
-                match port.provider(text(), Value::Null, false, &cancel, &budget) {
+                match port.provider(text(), Value::Null, false, None, &cancel, &budget) {
                     Ok(mut reply) => reply.next_chunk().await.err().unwrap(),
                     Err(error) => error,
                 }

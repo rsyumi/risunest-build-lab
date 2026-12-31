@@ -270,6 +270,12 @@ async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
     let next = tokio::time::timeout(wait, socket.next()).await.expect("Mancer socket remained open after stream_end");
     assert!(matches!(next, None | Some(Err(_)) | Some(Ok(Message::Close(_)))), "Mancer sent an extra frame");
     assert_eq!(stored_reply(&harness, &before), (json!("First 🙂 system: second."), json!("mancer")));
+    // The attempt that opened no socket sent nothing.
+    let listed = crate::native_generation::request_history::requests(&harness.store.generation_status(&ticket).unwrap().message_id);
+    assert_eq!(serde_json::to_value(listed).unwrap(), json!([{ "body": frame, "truncated": false,
+        "url": format!("ws://{}/synthetic-private/api/v1/stream", listener.local_addr().unwrap()),
+        "response": concat!(r#"{"event":"status","text":"ignored"}"#, "\n", r#"{"event":"text_stream","text":"First 🙂"}"#, "\n",
+            r#"{"event":"text_stream","text":" system: second."}"#, "\n", r#"{"event":"stream_end"}"#, "\n") }]));
     assert!(!journal(&harness.store).contains(MANCER_KEY));
 }
 

@@ -99,9 +99,10 @@ impl PersistentStore {
             text: Cow::Borrowed(text),
             info: Cow::Owned(OutputInfo { model: info["model"].as_str().unwrap_or_default().into(), input_tokens: count("inputTokens"),
                 output_tokens: count("outputTokens"), max_context: count("maxContext"),
-                stage3: info["stageTiming"]["stage3"].as_u64().unwrap_or(0), stage4_started: None,
+                stage3: info["stageTiming"]["stage3"].as_u64().unwrap_or(0), stage4_started: None, memory_time: Default::default(),
                 prompt_info: Some(row["promptInfo"].clone()).filter(Value::is_object), tool_calls, finish,
                 token_breakdown: Some(info["tokenBreakdown"].clone()).filter(Value::is_object),
+                plugin_provider: Some(info["pluginProvider"].clone()).filter(Value::is_object),
                 empty: info["generationId"] != record.message_id.as_str() }),
             choices: if streams { None } else {
                 let role = serde_json::from_value(row["role"].clone()).unwrap_or(MessageRole::Char);
@@ -115,7 +116,7 @@ impl PersistentStore {
             Err(StoreError::Validation { .. }) => {
                 // The text of a stored commit always fits alone.
                 let info = partial.info.to_mut();
-                (info.model, info.prompt_info, info.tool_calls) = (String::new(), None, Vec::new());
+                (info.model, info.prompt_info, info.plugin_provider, info.tool_calls) = (String::new(), None, None, Vec::new());
                 info.finish.truncate(1);
                 if let Some(choices) = &mut partial.choices { choices.variants = Cow::Owned(Vec::new()); }
                 partial.graph = None;

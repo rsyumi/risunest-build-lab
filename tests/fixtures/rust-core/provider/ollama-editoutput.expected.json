@@ -3,12 +3,12 @@
   "generator": "benchmarks/generation-send/ollama-editoutput-oracle.test.ts",
   "fixtureSha256": "9133f0b4342cd2958b510bf32a07c0cee039e0c6700ca96f5247ef2ee6755fed",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "7b9c21ec42e9488c856a1f03194fc1498f2429d5006cd87b5fecf504d45f1595",
-    "src/ts/process/scripts.ts": "192bd76698c7e69a0727bafb458daac308164472919f0266a12df85998add8e9",
+    "src/ts/process/index.svelte.ts": "664cf8db49c9348dc123b1aef7955350cff39e60cb7e0beffc570f8e298a8f91",
+    "src/ts/process/scripts.ts": "b727f440cf194046d6812db7e54fa40dd417d4ce2bf304c33e0f552c6d37d79d",
     "src/ts/process/generationResponseApplication.ts": "2ed8cda188a7430fc62911f738998c915a5b1cf186d1f76fa2b81b3082dd27f6",
-    "src/ts/plugins/plugins.svelte.ts": "ea7254510cc43609234dd0d92c3828ab8ca6815d540f4149df99cd5551217896",
-    "src/ts/plugins/apiV3/v3.svelte.ts": "b14efb344c28949fd807b2addfa1b1e42b1a1c4e93461f6615fe98732693e152",
-    "src/ts/process/request/request.ts": "f697ecc47792ed4c0a23939f863532534c8842e4f9174c76aeaf0e2abb4f3fff"
+    "src/ts/plugins/plugins.svelte.ts": "cb5fbbd02a0079394cbc5e9705ab97bb71e8559eacabbd1a2601e0b490839a92",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "55cc612f765ab10a5f514e6a3468604824c3f68c04f9408586e8be8d840f410e",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
