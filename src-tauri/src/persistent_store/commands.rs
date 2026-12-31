@@ -1071,17 +1071,7 @@ pub(crate) fn with_store_for_read<T>(
     operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
 ) -> StoreResult<T> {
     let guard = state.admit_renderer_operation()?;
-    with_store_for_read_admitted(state, &guard, operation)
-}
-
-/// `with_store_for_read` for a command that is admitted already.
-#[track_caller]
-pub(super) fn with_store_for_read_admitted<T>(
-    state: &PersistentStoreState,
-    operation_guard: &RendererOperationGuard,
-    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
-) -> StoreResult<T> {
-    with_store_admission(state, operation_guard, admit_store_read, operation)
+    with_store_admission(state, &guard, admit_store_read, operation)
 }
 
 #[track_caller]

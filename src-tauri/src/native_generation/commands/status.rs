@@ -251,20 +251,6 @@ pub(crate) async fn finish_reroll<R: Runtime>(app: AppHandle<R>, request: Finish
     result
 }
 
-/// A proof with the reads that its page takes the commits over from.
-pub(crate) async fn proof_for_takeover<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normalization: Option<NormalizationInput>,
-    request: Option<TakeoverRequest>) -> StoreResult<WithTakeover<Proof>> {
-    let proof = proof(app.clone(), ticket, normalization).await?;
-    if request.is_none() { return Ok(WithTakeover::none(proof)); }
-    tokio::task::spawn_blocking(move || {
-        let state = app.state::<PersistentStoreState>();
-        Ok(match state.admit_renderer_operation() {
-            Ok(permit) => WithTakeover::new(&state, &permit, request, proof, |proof| Some((proof.revision, &proof.affected_unit_keys))),
-            Err(_) => WithTakeover::none(proof),
-        })
-    }).await.unwrap_or_else(|_| Err(invalid("worker-stopped")))
-}
-
 // Leases belong to the renderer's own store, so the witness and the projection read that store, not a job store.
 fn with_renderer_store<R: Runtime, T>(app: &AppHandle<R>, work: impl FnOnce(&PersistentStore) -> StoreResult<T>) -> StoreResult<T> {
     with_store_if_ready(&app.state::<PersistentStoreState>(), work)?.ok_or_else(|| invalid("store-unavailable"))

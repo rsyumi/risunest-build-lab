@@ -852,27 +852,6 @@ fn only_the_initial_call_needs_every_plugin_and_handlers_check_their_own_authori
 }
 
 #[test]
-fn a_committed_input_answers_without_the_reads_that_failed() {
-    let (directory, mut store) = fixture();
-    let state = PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap());
-    let request = request(&store, "hello");
-    let reply = run(&mut store, &request).unwrap();
-    let revision = store.revision().unwrap();
-    let answer = |lease: &str, reply: InputReply| {
-        let takeover = serde_json::from_value(json!({ "lease": lease, "document": "page", "reads": [
-            { "read": "conversationMetadata", "characterId": "char-b", "conversationId": "conv-beta" }] })).unwrap();
-        json!(WithTakeover::new(&state, &state.admit_renderer_operation().unwrap(), Some(takeover), reply, InputReply::committed))
-    };
-    let lease = format!("snapshot-{}", uuid::Uuid::new_v4());
-    let mut taken = answer(&lease, reply.clone());
-    let takeover = taken.as_object_mut().unwrap().remove("takeover").unwrap();
-    assert_eq!((taken, &takeover["revision"], &takeover["reads"][0]["value"]["value"]["totalMessages"]), (json!(reply), &json!(revision), &json!(4)));
-    assert_eq!(answer("no lease name", reply.clone()), json!(reply));
-    // Nothing was committed, so there is nothing to take over.
-    assert_eq!(answer(&lease, stale("revision")), json!(stale("revision")));
-}
-
-#[test]
 fn device_maintenance_cancels_before_the_commit() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let state = PersistentStoreState::default();

@@ -541,8 +541,8 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             onBackgroundError: reportBackgroundError,
             getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
             onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event, reportBackgroundError),
-            startNativeLiveReply: (status, read, onEmotions, ready) =>
-                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions, ready),
+            startNativeLiveReply: (status, read, onEmotions) =>
+                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions),
             isNativeLiveReplyOnScreen,
             restoreGeneration: (stop) => restoreGeneration(store, stop),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),

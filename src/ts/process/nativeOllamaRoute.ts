@@ -886,9 +886,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status) && !status.recovering) status = await readStatus()
-        // The first text is read beside the takeover of what the preparation stored, and shows after it. A reply that
-        // does not stream is followed after the takeover, which places unsaved rows as if there were no reply yet.
-        if (status.streaming) runtime.followNativeGenerationStream(status, receiveStreamEmotions)
         const preparation = stopBans()
         if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
@@ -983,6 +980,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     generationId: info.generationId, model: info.model, inputTokens: info.inputTokens,
                     outputTokens: info.outputTokens, maxContext: info.maxContext,
                     ...(info.tokenBreakdown && { tokenBreakdown: info.tokenBreakdown }),
+                    ...(info.pluginProvider && { pluginProvider: info.pluginProvider }),
                     stageTiming: { stage1: info.stage1, stage2: 0, stage3: 0, stage4: 0 },
                 } }),
             }

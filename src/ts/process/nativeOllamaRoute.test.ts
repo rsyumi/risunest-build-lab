@@ -1888,23 +1888,17 @@ describe('ordinary native Send', () => {
         let releaseProof!: () => void
         const heldProof = new Promise<void>(resolve => { releaseProof = resolve })
         let terminalProof = false
-        const takingOver = deferred<void>()
-        h.options.onProof = () => takingOver.promise
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            // The text arrives while the page still takes over what the send stored before its request.
-            const first = await read(0)
-            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
-            await new Promise(resolve => setTimeout(resolve, 20))
+            await h.pending()
             expect(preview()).toMatchObject({ sequence: '0', messageId: 'native-answer', mode: 'balanced', deferDisplay: true })
             h.database.streamingDeferDisplayProcessing = false
             expect(h.current.selected().chats[0].isStreaming).not.toBe(true)
             expect(await h.storedReply()).toBeUndefined()
             expect(getNativeLiveReply('other-character', conversationId)).toBeUndefined()
+            const first = await read(0)
             const firstAppliedAt = Date.now()
-            h.options.onProof = undefined
-            takingOver.resolve()
-            await h.pending()
+            first.resolve({ sequence: '1', keep: 0, append: 'A😀', closed: false })
             await vi.waitFor(() => expect(preview()?.text).toBe('A😀'))
             // Model a bounded display projection that takes longer than the pacing interval.
             const waitingForDisplay = performance.now()
@@ -1978,7 +1972,6 @@ describe('ordinary native Send', () => {
             expect(preview()).toBeUndefined()
             expect(h.cancelReasons).toEqual([])
         } finally {
-            takingOver.resolve()
             releaseImages.resolve()
             shellHidden(false)
             if (reads.length > 0) reads.at(-1)!.resolve({ sequence: '0', keep: 0, append: '', closed: true })
@@ -10129,7 +10122,8 @@ describe('failures that a send reports as an error response', () => {
             h.options.failure = reportedReplies[0].failure
         }
         const counts = { model: 'custom-synthetic-model', inputTokens: 45, outputTokens: 64, maxContext: 4096,
-            ...(streaming && { tokenBreakdown: { prompt: 15, chat: 30 } }) }
+            ...(streaming ? { tokenBreakdown: { prompt: 15, chat: 30 } }
+                : { pluginProvider: { name: 'Shown model', plugin: 'Synthetic plugin', reportsRequests: false } }) }
         h.options.errorInfo = { ...counts, generationId: h.status().messageId, stage1: 12, returnedFailure: true }
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: streaming })
         await h.pending()

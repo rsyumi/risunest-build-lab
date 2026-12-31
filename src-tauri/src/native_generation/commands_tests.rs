@@ -3248,6 +3248,10 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!((status.phase, status.dispatch), (Phase::Completed, RouteDispatch::Issued), "{:?}", status.failure);
         assert_eq!(harness.execute(&ticket).await.ticket, ticket);
         assert_eq!((main.requests(), sub.requests()), (2, 1));
+        // The message view lists the request of the reply, not those of its trigger.
+        let reply_id = harness.messages().last().unwrap()["generationInfo"]["generationId"].as_str().unwrap().to_owned();
+        let shown = crate::native_generation::request_history::requests(&reply_id);
+        assert_eq!(shown.iter().map(|request| request.body.as_bytes()).collect::<Vec<_>>(), [&*main.bodies()[1]]);
         let first: Value = serde_json::from_slice(&main.bodies()[0]).unwrap();
         assert_eq!(first["messages"], json!([{"role":"system","content":"Brief"},{"role":"user","content":"Hello"}]));
         assert_eq!(first["stream"], false);
@@ -5922,29 +5926,6 @@ async fn proof_at_issued_names_only_the_pre_dispatch_units() {
     let unmapped = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     assert_eq!((unmapped.id_deltas, unmapped.mapping_unavailable), (None, true));
 
-    let metadata = json!({ "read": "conversationMetadata", "characterId": "character", "conversationId": "conversation" });
-    let take_over = |document: &str| {
-        let request = json!({ "lease": format!("snapshot-{}", uuid::Uuid::new_v4()), "document": document, "reads": [metadata] });
-        let (request, lease) = (serde_json::from_value(request.clone()).unwrap(), request["lease"].as_str().unwrap().to_owned());
-        let answer = commands::proof_for_takeover(harness.handle(), ticket.clone(), None, Some(request));
-        async move { (json!(answer.await.unwrap()), lease) }
-    };
-    let leased = |lease: &str| with_store(harness.state(), |store| Ok(store.has_revision_lease(lease))).unwrap();
-    harness.state().claim_renderer_document("page").unwrap();
-    let (answer, lease) = take_over("page").await;
-    assert_eq!((&answer["at"], &answer["affectedUnitKeys"]), (&json!("issued"), &json!(affected_keys())));
-    let takeover = &answer["takeover"];
-    assert_eq!((&takeover["lease"], &takeover["revision"]), (&json!(lease), &json!(harness.revision())));
-    let reads: Vec<_> = takeover["reads"].as_array().unwrap().iter().map(|read| read["read"].as_str().unwrap()).collect();
-    assert_eq!(reads, ["conversationMetadata", "rootSelection", "characterFields"]);
-    assert_eq!(takeover["reads"][0]["value"]["value"]["totalMessages"], 3);
-    assert!(leased(&lease));
-    // The page was replaced while its request ran. The proof still answers and leaves no lease.
-    harness.state().claim_renderer_document("next").unwrap();
-    let (answer, lease) = take_over("page").await;
-    assert_eq!((&answer["at"], answer.get("takeover")), (&json!("issued"), None));
-    assert!(!leased(&lease));
-
     server.release();
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
     let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();
@@ -6144,7 +6125,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         })], Some(snapshot.history.total())).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, empty: false };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new(), finish: Vec::new(), token_breakdown: None, plugin_provider: None, empty: false };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
             output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None, resend_chat: false })?;
