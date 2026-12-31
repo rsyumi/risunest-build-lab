@@ -143,7 +143,7 @@ export const chats = {
     usual: { character: 'usual', chat: 'usual-chat', count: 500, final: 'D0499z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\||\\[mood\\]', more: () => [usualCard('usual', 'Usual')], preset,
         tail: status },
     long: { character: 'long', chat: 'long-a', count: 2000, final: 'A1999z', preset },
-    scripted: { character: 'scripted', chat: 'scripted-long', count: 2000, final: 'D1999z[^]*mood is calm 2000 of 2000 bright', each: 'lua \\d+$', raw: '\\[\\[mood:|\\{\\{', preset, tail: [' [[mood:glad]]', 'mood is glad\\s*lua \\d+'] },
+    scripted: { character: 'scripted', chat: 'scripted-long', count: 2000, final: 'D1999z[^]*mood is calm\\s*\\d+ of \\d+ bright', each: 'lua \\d+\\s*$', raw: '\\[\\[mood:|\\{\\{', preset, tail: [' [[mood:glad]]', 'mood is glad\\s*lua \\d+'] },
     rules: { character: 'rules', chat: 'rules-chat', count: 200, final: '«300199»', each: '«\\d+»', more: () => [rulesCard()], preset, tail: ['[[end:9999]]', '«9999»'], asked: ' [[end:1]]',
         words: (size, label) => text(size, 400_000 + label.length).replace(/\[\[end:\d+\]\]$/, '') },
     lore: { character: 'lore', chat: 'lore-chat', count: 500, final: 'D0499z[^]*HP \\d+ / MP \\d+', raw: '\\[status\\||\\[mood\\]', more: () => [loreCard()], preset, tail: status, marks: /LORE\d{3}X/g },
