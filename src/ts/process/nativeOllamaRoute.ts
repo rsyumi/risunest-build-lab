@@ -22,7 +22,6 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { mcpToolsEnabled } from './mcp/toolUse'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmotionHost, startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { newInlayMetadata } from './files/inlays'
@@ -178,7 +177,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         if (history.length > 4) history.shift()
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
-            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local || !plugins ? undefined : { preparingProviders: plugins, target })
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), plugins && { preparingProviders: plugins, target })
             void host.finished.catch(error => {
                 hostFailure = { error }
                 cancel('authority')
@@ -350,7 +349,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const reportedLuaTimeouts = new Set<number>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
-    let viewPlugins: typeof preparingProviders
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let inferenceHost: ReturnType<typeof startNativeInferenceHost> | undefined
     let bans: ReturnType<typeof watchPreparationBans> | undefined
@@ -718,9 +716,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
-                || (mcpToolsEnabled(getDatabase(), 'emotion') && getModuleMcps().length)
-                ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             providerPins = pinNativeProviders(host.plugins)
@@ -935,7 +930,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const owner = ticket
             const local = status.emotionLocalEmbedding === true
             const imageView = status.imageView === true
-            const plugins = viewPlugins
+            // The core opened the view's port, so it alone knows whether something waits there.
+            const plugins = status.emotionPageCalls && !local ? preparingProviders ?? new Map() : undefined
             options.onEmotionPending((run, signal) => finishNativeEmotion(options, owner, local, plugins, imageView, run, signal), imageView)
         }
         assertAuthority()

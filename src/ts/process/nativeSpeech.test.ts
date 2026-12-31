@@ -281,6 +281,48 @@ it('returns the voice and model choices with the settings for the selected list'
     ])
 })
 
+it('ends a voice list that a newer one replaces, so a server that never answers keeps no speech waiting', async () => {
+    const open = new Set<number>()
+    let last = 0
+    core((command, args) => {
+        if (command === 'speech_cancel') open.delete(args.session)
+        if (command === 'speech_resume') {
+            open.delete(args.session)
+            return { done: { returned: '[{"name":"A","list":null}]' } }
+        }
+        if (command !== 'speech_start') return
+        if (args.request.kind === 'say') events.push('spoken')
+        // The app core keeps five sessions of speeches and lists together.
+        if (open.size === 5) return { declined: 'services-sessions' }
+        if (args.request.kind === 'say') return { done: { alerts: [], playback: null, translations: [] } }
+        open.add(++last)
+        return { session: last, need: { kind: 'fetch', method: 'GET', url: JSON.parse(args.request.settings).voicevoxUrl,
+            headers: [], body: null, readBody: 'always', maxResponseBytes: 1024 } }
+    })
+    vi.stubGlobal('fetch', async (url: string, { signal }: RequestInit) => {
+        if (url.endsWith('/6')) return new Response('[]')
+        return new Promise((_, reject) => {
+            const end = () => { reject(signal!.reason) }
+            if (signal?.aborted) end()
+            signal?.addEventListener('abort', end)
+        })
+    })
+    const replaced: Promise<unknown>[] = []
+    for (let edit = 1; edit <= 5; edit++) {
+        getDatabase().voicevoxUrl = `https://voice.example/${edit}`
+        replaced.push(getVOICEVOXVoices().catch(error => error))
+        // Some lists are replaced while they start, the others while the server is silent.
+        if (edit % 2) await vi.waitFor(() => expect(last).toBe(edit))
+    }
+    await vi.waitFor(() => expect([...open]).toEqual([5]))
+    await sayTTS(char('elevenlab'), 'hello')
+    expect(events).toEqual(['spoken'])
+    getDatabase().voicevoxUrl = 'https://voice.example/6'
+    await expect(getVOICEVOXVoices()).resolves.toEqual([{ name: 'A', list: null }])
+    await expect(Promise.all(replaced)).resolves.toEqual(Array(5).fill(expect.any(Error)))
+    expect([...open]).toEqual([])
+})
+
 it('preserves missing ElevenLabs voices and a rejected VOICEVOX list without a second fetch', async () => {
     core((_, { request }) => ({ done: request.list === 'elevenlab' ? { returned: null } : { threw: 'TypeError: Bad voice list' } }))
     expect(await getElevenTTSVoices()).toBeUndefined()
