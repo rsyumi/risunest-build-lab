@@ -1,5 +1,4 @@
 use super::portable::GenerationReader;
-use super::later_checkpoint::LaterCheckpoint;
 use super::record_fields::{RecordFamily, RecordOwner};
 use super::snapshot_archive::Archive;
 use super::{
@@ -16,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -40,24 +39,9 @@ pub(crate) struct ActiveReaderRegistry {
     count: AtomicUsize,
     deferred_asset_inventories: AtomicUsize,
     detached_asset_roots: Mutex<HashMap<String, AssetRootSet>>,
-    /// Set for a library that the app holds open. Every store and reader of it shares this registry.
-    pub(super) later_checkpoint: OnceLock<Arc<LaterCheckpoint>>,
 }
 
 impl ActiveReaderRegistry {
-    /// Leaves the checkpoint after a release to a later moment, where the library has one.
-    pub(super) fn checkpoint_later(&self) -> bool {
-        self.later_checkpoint.get().map(LaterCheckpoint::note).is_some()
-    }
-
-    /// Runs a checkpoint that its caller waits for, in place of a later one.
-    pub(super) fn checkpoint_now<T>(&self, checkpoint: impl FnOnce() -> T) -> T {
-        match self.later_checkpoint.get() {
-            Some(later) => later.replaced_by(checkpoint),
-            None => checkpoint(),
-        }
-    }
-
     /// Short local captures pin their referenced objects incrementally. During
     /// that interval GC/eviction must defer instead of rescanning the full asset
     /// library on every small edit. Register under the repository mutation lock.

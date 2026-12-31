@@ -51,6 +51,7 @@ mod hypa_http_tests;
 pub(crate) mod ollama_decode;
 pub(crate) mod ollama_transport;
 mod provider_http;
+pub(crate) mod request_history;
 mod anthropic_transport;
 mod anthropic_batch;
 mod anthropic_keepalive;

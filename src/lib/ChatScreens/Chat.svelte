@@ -1274,13 +1274,14 @@
                         alertRequestData({
                             genInfo: currentGenerationInfo,
                             idx: idx,
+                            speaker: currentMessage.role === 'user' ? getUserName() : name,
                             message: safeStructuredClone(currentMessage) as Message,
                         })
                     }}
             >
                 <BotIcon size={20} />
                 <span class="ml-1">
-                    {capitalize(getModelInfo(messageGenerationInfo.model).shortName)}
+                    {messageGenerationInfo.pluginProvider?.name ?? capitalize(getModelInfo(messageGenerationInfo.model).shortName)}
                 </span>
             </button>
         {/if}
@@ -1375,7 +1376,7 @@
                     renderRevision={chatBodyRevision}
                     {isStreaming}
                     modelShortName={
-                        messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
+                        messageGenerationInfo ? messageGenerationInfo.pluginProvider?.name ?? getModelInfo(messageGenerationInfo.model).shortName : ''
                     }
                     role={role ?? null}
                     bind:translated={translated}
@@ -1615,7 +1616,7 @@
 
                 const isUserMessage = role === 'user'
                 const displayName = isUserMessage ? getUserName() : name
-                const modelInfo = messageGenerationInfo ? capitalize(getModelInfo(messageGenerationInfo.model).shortName) : (isUserMessage ? 'User' : 'AI')
+                const modelInfo = messageGenerationInfo ? messageGenerationInfo.pluginProvider?.name ?? capitalize(getModelInfo(messageGenerationInfo.model).shortName) : (isUserMessage ? 'User' : 'AI')
                 
                 let finalIconDataUrl = iconDataUrl
                 let finalHasValidImage = hasValidImage
