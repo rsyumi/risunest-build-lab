@@ -816,7 +816,7 @@
       }
     },
     {
-      "id": "thinking-chunk-ends-after-data-line",
+      "id": "thinking-open-tag-lost-on-replay",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -889,29 +889,6 @@
           },
           {
             "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"C\"}}\n\n"
-          }
-        ]
-      }
-    },
-    {
-      "id": "thinking-cut-at-every-byte",
-      "model": "claude-opus-4-6",
-      "stream": true,
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "cutEverywhere": true,
-      "reply": {
-        "chunks": [
-          {
-            "utf8": "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":3}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"가 plan\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"redacted_thinking\",\"data\":\"x\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"é😀\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" B\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"redacted_thinking\",\"data\":\"x\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Boom.\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"C\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"D\"}}\n"
           }
         ]
       }

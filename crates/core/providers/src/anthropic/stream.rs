@@ -1,4 +1,5 @@
-//! The event-stream reader of `requestClaudeHTTP` (`anthropic.ts:870-1010`), which reads every complete line once.
+//! The event-stream reader of `requestClaudeHTTP` (`anthropic.ts:870-1010`), including its replay of the last complete line
+//! on every chunk and the `thinking` flag that survives that replay.
 
 use super::BuildError;
 use crate::common::js;
@@ -9,8 +10,14 @@ use risunest_ir::{json, Budget, Error, Text, Utf8Decoder, Value};
 pub struct StreamSession {
     decoder: Utf8Decoder,
     text: Vec<u16>,
-    /// The line that has not ended yet.
-    line: String,
+    /// `text` before the line processed last, which every chunk restores.
+    previous_len: usize,
+    parser_data: Vec<u16>,
+    /// Offsets of the `\n` units in `parser_data`.
+    newlines: Vec<usize>,
+    /// Index into the lines, which starts at zero and is stepped back once per chunk.
+    next_line: isize,
+    pending_line_bytes: usize,
     thinking: bool,
     retry_overload: bool,
     overloaded: bool,
@@ -51,19 +58,14 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn append_line(line: &mut String, part: &str, max_bytes: usize) -> Result<(), Error> {
-    if line.len().checked_add(part.len()).is_none_or(|bytes| bytes > max_bytes) { return Err(Error::Limit("stream-line-bytes")); }
-    line.push_str(part);
-    Ok(())
-}
-
 impl Default for StreamSession {
     fn default() -> Self { Self::new() }
 }
 
 impl StreamSession {
     pub fn new() -> Self {
-        Self { decoder: Utf8Decoder::new(), text: Vec::new(), line: String::new(), thinking: false, retry_overload: false, overloaded: false }
+        Self { decoder: Utf8Decoder::new(), text: Vec::new(), previous_len: 0, parser_data: Vec::new(), newlines: Vec::new(),
+            next_line: 0, pending_line_bytes: 0, thinking: false, retry_overload: false, overloaded: false }
     }
 
     /// Stop at an overload error instead of showing it.
@@ -122,6 +124,11 @@ impl StreamSession {
         Ok(())
     }
 
+    fn line(&self, index: usize) -> &[u16] {
+        let start = if index == 0 { 0 } else { self.newlines[index - 1] + 1 };
+        &self.parser_data[start..self.newlines[index]]
+    }
+
     pub fn snapshot(&self, budget: &Budget) -> Result<Text, Error> { Text::from_units(&self.text, budget) }
 
     /// One chunk of the body. The decoder keeps incomplete UTF-8 until the next chunk.
@@ -144,21 +151,44 @@ impl StreamSession {
 
     fn push_chunk(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<(), BuildError> {
         let decoded = self.decoder.decode(chunk, false, budget)?;
-        let mut rest = decoded.as_unicode().expect("network decoder emits Unicode");
-        while let Some(end) = rest.find('\n') {
-            let mut line = std::mem::take(&mut self.line);
-            append_line(&mut line, &rest[..end], max_line_bytes)?;
-            rest = &rest[end + 1..];
-            if let Some(source) = line.strip_prefix("data: ") {
-                self.event(source, budget)?;
-                if self.overloaded {
-                    *self = Self { overloaded: true, ..Self::new() };
-                    return Ok(());
+        for ch in decoded.as_unicode().expect("network decoder emits Unicode").chars() {
+            if ch == '\n' {
+                self.newlines.push(self.parser_data.len());
+                self.pending_line_bytes = 0;
+            } else {
+                self.pending_line_bytes = self.pending_line_bytes.checked_add(ch.len_utf8()).filter(|&value| value <= max_line_bytes)
+                    .ok_or(Error::Limit("stream-line-bytes"))?;
+            }
+            self.parser_data.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+        }
+        let complete = self.newlines.len() as isize;
+        while self.next_line < complete {
+            self.previous_len = self.text.len();
+            if self.next_line >= 0 {
+                let line = self.line(self.next_line as usize);
+                if line.starts_with(&js::utf16("data: ")) {
+                    let source = String::from_utf16_lossy(&line[6..]);
+                    self.event(&source, budget)?;
+                    if self.overloaded {
+                        *self = Self { overloaded: true, ..Self::new() };
+                        return Ok(());
+                    }
                 }
             }
+            self.next_line += 1;
         }
-        append_line(&mut self.line, rest, max_line_bytes)?;
+        self.next_line -= 1;
+        self.text.truncate(self.previous_len);
         if self.text.len() > max_output_units { return Err(Error::Limit("output-value-units").into()); }
+        if self.next_line > 0 {
+            // Future chunks replay only the last complete line. Keep it and the unfinished tail.
+            let keep = self.next_line as usize;
+            let start = self.newlines[keep - 1] + 1;
+            self.parser_data.drain(..start);
+            self.newlines.drain(..keep);
+            for end in &mut self.newlines { *end -= start; }
+            self.next_line = 0;
+        }
         Ok(())
     }
 
@@ -188,6 +218,7 @@ mod tests {
         stream.push(delta, 128, 128, &budget).unwrap();
         for _ in 0..100 { stream.push(b": ping\n\n", 128, 128, &budget).unwrap(); }
         assert_eq!(stream.snapshot(&budget).unwrap().as_unicode(), Some("<Thoughts>\nSynthetic thought"));
+        assert_eq!(stream.parser_data, [10]);
         let reply = br#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Too much output"}}
 
 "#;

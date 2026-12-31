@@ -125,13 +125,10 @@ export async function prepareLiveDisplay(
     return prepare(projection, message.data, false, signal)
 }
 
-/**
- * `evaluate` runs the CBS in the page, where the page has a CBS engine. It throws `CbsHistoryAccessError` where the page
- * does not have the messages.
- */
+/** `evaluate` runs the CBS in the page. It throws `CbsHistoryAccessError` where the page does not have the messages. */
 export async function prepareDisplaySource(
     projection: BoundedLiveChatParserProjection, source: string, markup: boolean, signal: AbortSignal | undefined,
-    evaluate?: (cbsConditions: CbsConditions) => string,
+    evaluate: (cbsConditions: CbsConditions) => string,
 ): Promise<PreparedDisplaySource> {
     const { chatID, projectedChatID, context: scriptContext } = projection
     const renderContext = { parserProjection: projection, scriptContext }
@@ -148,12 +145,11 @@ export async function prepareDisplaySource(
         return { source, text: prepared.text, reads }
     }
     reads.markUntracked()
-    if (!evaluate) return { source, text: source, reads, failed: true }
     try {
         return { source, text: untrack(() => evaluate(cbsConditions)), reads }
     } catch (error) {
         if (!(error instanceof CbsHistoryAccessError)) throw error
-        return { source, text: source, reads, failed: true }
+        return { source, text: source, reads }
     }
 }
 

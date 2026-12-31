@@ -1043,27 +1043,6 @@ describe('selected conversation live parser projection', () => {
             expect(h.acquire).not.toHaveBeenCalled()
         })
 
-        test.each([
-            ['{{char}}', false], ['{{messagetime}} {{role}}', false], ['{{getvar::hp}}', false], ['{{previouschatlog::3}}', false],
-            ['{{lastmessage}}', true], ['{{previouschatlog::8}}', true], ['{{history}}', true],
-        ])('tells whether the custom HTML %s around a running reply can show its text', async (guiHTML, reads) => {
-            app.runtime = 'tauri'
-            const h = harness({ whole: true })
-            h.dependencies.parserSource = () => ({ guiHTML })
-            const createSeed = h.dependencies.createBoundedContextSeed
-            h.dependencies.createBoundedContextSeed = (current) => {
-                const seed = createSeed(current)
-                Object.assign(seed.parserContext.database, { theme: 'customHTML', guiHTML })
-                return seed
-            }
-            const tail = await h.resolver.resolveTransientTail!({
-                message: message(8), storedTotalMessages: 8, signal: new AbortController().signal, onStale() {},
-            })
-            // The app core reports what it read of the messages.
-            if (guiHTML === '{{history}}') tail.context.parserContext.historyAccess!.dependencies!.all = true
-            expect([tail.preparedLayout?.source, tail.layoutReadsReply?.()]).toEqual([guiHTML, reads])
-        })
-
         test('loads the conversation for scripts that run in the page', async () => {
             app.runtime = 'web'
             const h = await cachedHarness({ unsafeDependencies: () => ['lua'] })

@@ -150,7 +150,7 @@ pub(super) fn resends(harness: &Harness, ticket: &Ticket) -> bool {
 
 // Until a trigger or listener of the send stored that it waits.
 async fn stored_waiting(store: &PersistentStore, waiting: &str, ended: impl Fn() -> bool) {
-    while !ended() && !waits_as(store, waiting) {
+    while !ended() && store.read_conversation("character", "conversation", None).unwrap().unwrap().value["scriptstate"]["$waiting"] != waiting {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
@@ -213,10 +213,8 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
         let (told, mut updates) = tokio::sync::mpsc::unbounded_channel();
         harness.host = harness.host.with_hypa_progress(Arc::new(move |update| { let _ = told.send(update); }));
         let reserved = harness.store.revision().unwrap();
-        let held = id.ends_with("-late").then(|| harness.hold_wait("yes"));
         let task = harness.preparing(&ticket);
         change_during_wait(id, case, &mut harness.store, || task.is_finished()).await;
-        drop(held);
         let shown = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv()).await;
         assert!(matches!(shown, Ok(Some(Some(owner::HypaProgress::Stored(revision)))) if revision > reserved), "{id}: {shown:?}");
         match prepared(task).await.unwrap() {
@@ -232,7 +230,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
         let ticket = next.ticket().clone();
         let port = case["within"].is_string().then(Arc::<HostPort>::default);
         if let Some(port) = &port { next.attach_host_port(|| Some(port.clone())); }
-        let held = (replying && id.ends_with("-late")).then(|| harness.hold_wait("yes"));
         let task = harness.execute(next);
         if let Some(port) = &port {
             replying = false;
@@ -246,7 +243,6 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, read: Read) -> (H
             release.notify_one();
         }
         if std::mem::take(&mut replying) { change_during_wait(id, case, &mut harness.store, || task.is_finished()).await; }
-        drop(held);
         let execution = finish(task).await;
         let follow_up = execution.result.as_ref().ok().and_then(|status| status.follow_up.clone());
         if let Some(crate::native_generation::operation::FollowUp::Continue { used_continue_tokens, .. }) = follow_up {
@@ -413,11 +409,9 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
         let mut harness = case_harness(&server.origin, &case);
         if id.starts_with("start-") {
             let ticket = harness.reserve();
-            let held = harness.hold_wait("yes");
             let task = harness.preparing(&ticket);
             stored_waiting(&harness.store, "yes", || task.is_finished()).await;
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            drop(held);
             let ended = prepared(task).await;
             assert!(matches!(&ended, Ok(ReadyPreparation::Existing(status)) if status.phase == Phase::Cancelled), "{id}: {ended:?}");
         } else {
@@ -426,14 +420,12 @@ async fn a_script_that_waits_during_a_stop_puts_the_earlier_values_back() {
             let ticket = ready.ticket().clone();
             let port = case["within"].is_string().then(Arc::<HostPort>::default);
             if let Some(port) = &port { ready.attach_host_port(|| Some(port.clone())); }
-            let held = port.is_none().then(|| harness.hold_wait("yes"));
             let task = harness.execute(ready);
             let consumer = uuid::Uuid::new_v4();
             let mut asked = None;
             if let Some(port) = &port { asked = Some(open_choice_dialog(port, consumer, "name?").await); }
             else { stored_waiting(&harness.store, "yes", || task.is_finished()).await; }
             service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            drop(held);
             if let (Some(port), Some(call)) = (&port, asked) {
                 let edited = r#"{"ok":true,"value":"Edited."}"#;
                 answer(port, consumer, call, edited).await;

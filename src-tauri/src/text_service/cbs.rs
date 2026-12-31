@@ -100,6 +100,7 @@ impl<R: Rng> Draws<R> {
     fn state(&self) -> std::sync::MutexGuard<'_, DrawState<R>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
     pub(super) fn position(&self) -> usize { self.state().position }
     pub(super) fn values(&self) -> Vec<f64> { self.state().values.clone() }
+    fn rewind(&self, position: usize) { self.state().position = position; }
 }
 
 impl<R: Rng> Rng for Draws<R> {
@@ -167,15 +168,23 @@ impl<R: Rng + Send> TextCbs<R> {
         let reads = Arc::new(Mutex::new(VariableReads::default()));
         let noted = reads.clone();
         processor.observe_variables(move |key| noted.lock().unwrap_or_else(PoisonError::into_inner).note(key));
-        Ok(Self { processor, history: CbsHistory::new(records.history.clone()), draws, reads, needs_locale_time: false })
+        Ok(Self { processor, history: CbsHistory::new(records.history.clone(), None), draws, reads, needs_locale_time: false })
     }
 
-    // The processor with the conversation as the texts so far left it.
-    fn parser(&mut self) -> &mut Processor<Draws<R>> {
-        if let Some(access) = self.history.access() {
-            self.processor.set_call(CallArgs { history_access: Some(access), ..CallArgs::default() });
+    // A parse that names a message not loaded yet keeps nothing, and runs again with more of them and the same draws.
+    fn parse<T>(&mut self, chat_index: i64, budget: &Budget, mut call: impl FnMut(&mut Processor<Draws<R>>) -> Result<T, StageError>)
+        -> Result<T, StageError> {
+        self.history.select(usize::try_from(chat_index).ok());
+        let position = self.draws.position();
+        loop {
+            if let Some(access) = self.history.access(budget)? {
+                self.processor.set_call(CallArgs { history_access: Some(access), ..CallArgs::default() });
+            }
+            match call(&mut self.processor) {
+                Err(StageError::Unsupported(name)) if name == "history-unprepared" && self.history.widen() => self.draws.rewind(position),
+                result => return result,
+            }
         }
-        &mut self.processor
     }
 
     /// The conversation as the texts so far left it.
@@ -195,7 +204,7 @@ impl<R: Rng + Send> TextCbs<R> {
 
 impl<R: Rng + Send> TextProcessor for TextCbs<R> {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-        let result = self.parser().process(input, context, budget);
+        let result = self.parse(context.chat_index, budget, |processor| processor.process(input, context, budget));
         self.needs_locale_time |= matches!(&result, Err(StageError::Unsupported(name)) if name == "locale-format");
         result
     }
@@ -224,7 +233,10 @@ impl<R: Rng + Send> TextProcessor for TriggerText<'_, R> {
 
 impl<R: Rng + Send> ScopedTextProcessor for TriggerText<'_, R> {
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        self.0.parser().process_scoped(input, context, scope, budget)
+        let TextScope { variables, trigger_id } = scope;
+        self.0.parse(context.chat_index, budget, |processor| {
+            processor.process_scoped(input, context, TextScope { variables: &mut *variables, trigger_id }, budget)
+        })
     }
 }
 

@@ -231,8 +231,6 @@ export interface ChatRenderSignatureInput {
     displayName: string
     parserCharacter: ChatParserCharacterDependencies | null
     parserCharacterStamp: string | null
-    /** The custom chat HTML that is prepared for the row before it is shown. */
-    layoutSource?: string
 }
 
 export interface ChatRenderSignature {
@@ -259,7 +257,6 @@ export interface ChatRenderSignature {
     displayName: string
     parserCharacter: ChatParserCharacterDependencies | null
     parserCharacterStamp: string | null
-    layoutSource?: string
 }
 
 const PARSER_STRING_CACHE_MIN_LENGTH = 256
@@ -386,7 +383,6 @@ export function createChatRenderSignature(input: ChatRenderSignatureInput): Chat
         displayName: input.displayName,
         parserCharacter: input.parserCharacter,
         parserCharacterStamp: input.parserCharacterStamp,
-        layoutSource: input.layoutSource,
     }
 }
 
@@ -431,7 +427,6 @@ export function areChatRenderSignaturesEqual(
         && left.displayName === right.displayName
         && sameParserCharacter(left.parserCharacter, right.parserCharacter)
         && left.parserCharacterStamp === right.parserCharacterStamp
-        && left.layoutSource === right.layoutSource
 }
 
 /** The caller must keep the same row and conversation owner. */
@@ -451,7 +446,6 @@ export function canRefreshChatRenderInPlace(
                 displayName: right.displayName,
                 parserCharacter: right.parserCharacter,
                 parserCharacterStamp: right.parserCharacterStamp,
-                layoutSource: right.layoutSource,
                 liveTailLengthRevision: right.liveTailLengthRevision,
                 reloadPointer: right.reloadPointer,
                 globalReloadPointer: right.globalReloadPointer,

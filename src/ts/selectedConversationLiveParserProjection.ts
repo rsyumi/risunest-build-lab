@@ -85,8 +85,6 @@ export interface PreparedDisplaySource {
     readonly source: string
     readonly text: string
     readonly reads: DisplayReadRecord
-    /** Nothing ran the CBS, and `text` is the source. */
-    readonly failed?: true
 }
 
 export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection & {
@@ -94,8 +92,6 @@ export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection
     readonly preparedText?: PreparedDisplaySource
     /** The same for the custom HTML around the row. */
     readonly preparedLayout?: PreparedDisplaySource
-    /** Whether that HTML can show the text of the running reply it is around. */
-    readonly layoutReadsReply?: () => boolean
     readonly liveDelivery?: {
         readonly ticket: NativeGenerationTicket
         readonly sequence: string
@@ -290,13 +286,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
         })
         const prepared = await prepareNativeSources(projection, undefined, signal)
         checkCurrent()
-        const layout = prepared.preparedLayout?.source
-        return layout === undefined ? prepared : { ...prepared, layoutReadsReply: () => {
-            if (!historyDependencies.affectedBy([{ start: chatID, end: chatID + 1, countChanged: false }])) return false
-            // The other CBS that read this row take its role or its time.
-            const read = planChatParserHistory({ source: layout, indirections: parserIndirections })
-            return read.requiresFullHistory || read.requirements.includes('tail') || read.absoluteMessageIndices.includes(chatID)
-        } }
+        return prepared
     }
 
     return {

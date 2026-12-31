@@ -6,6 +6,7 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('./persistentDataRuntime.svelte', () => ({ getPersistentDataRuntime: vi.fn() }))
+import { BaseDirectory } from '@tauri-apps/api/path'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import { exportNativePresetFromPicker } from './nativePresetExportRoute'
@@ -184,29 +185,28 @@ it('binds one real Android reservation only after the successful fallback job is
     expect(associations).toEqual([['fallback-job', picker.bridge.reserveExport.mock.calls[0][0]]])
 })
 
-it.each([
-    ['risup', 'Risu preset', 'C:/synthetic/Exports/Renamed.risup'],
-    ['json', 'JSON preset', 'C:/synthetic/Exports/Renamed.json'],
-    ['risup', 'Risu preset', null],
-] as const)('asks where to save the desktop %s preset under its normalized filename', async (format, name, chosen) => {
+it('uses the production Downloads destination and normalized filename without opening a desktop dialog', async () => {
     const selected = { ...preset, name: 'A/B:Name' }
     const storage = await createPersistentStoreHarness({ characters: [], botPresets: [selected], botPresetsId: 0 } as never)
     vi.mocked(getPersistentDataRuntime).mockReturnValue({ revision: storage.revision, store: storage.store, flushPendingData: async () => {} } as never)
-    const calls: unknown[] = []
+    const commands: string[] = []
+    const destination = 'C:/synthetic/Downloads/A_B_Name_preset.risup'
     native.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-        if (command === 'plugin:dialog|save') { calls.push(['dialog', args?.options]); return chosen }
-        if (command === 'native_file_job_start') { calls.push(['start', args?.request]); return { jobId: 'desktop-preset' } }
+        commands.push(command)
+        if (command === 'plugin:path|resolve_directory') { expect(args).toEqual({ directory: BaseDirectory.Download }); return 'C:/synthetic/Downloads' }
+        if (command === 'plugin:path|join') { expect(args).toEqual({ paths: ['C:/synthetic/Downloads', 'A_B_Name_preset.risup'] }); return destination }
+        if (command === 'native_file_job_start') {
+            expect(args).toEqual({ request: { kind: 'export-preset', presetIndex: 0, presetId: selected.id, format: 'risup', destination } })
+            return { jobId: 'desktop-preset' }
+        }
         if (command === 'native_file_job_status') return { jobId: 'desktop-preset', kind: 'export-preset', state: 'succeeded', phase: 'complete', progress: { completedBytes: 2, completedItems: 1 }, result: { ...result, revision: storage.revision } }
         if (command === 'native_file_job_forget') return true
-        throw new Error(command)
+        throw new Error(`No desktop picker is allowed: ${command}`)
     })
     vi.stubGlobal('window', Object.assign(new EventTarget(), { __TAURI_INTERNALS__: { invoke: native.invoke } }))
     try {
-        await expect(exportNativePresetFromPicker({ presetIndex: 0, preset: selected, format, assertIdentity: () => {}, encodeFallback: async () => { throw new Error('No fallback') } })).resolves.toMatchObject({ published: chosen !== null })
-        expect(calls).toEqual([
-            ['dialog', { defaultPath: `A_B_Name_preset.${format}`, filters: [{ name, extensions: [format] }] }],
-            ...(chosen === null ? [] : [['start', { kind: 'export-preset', presetIndex: 0, presetId: selected.id, format, destination: chosen }]]),
-        ])
+        await expect(exportNativePresetFromPicker({ presetIndex: 0, preset: selected, format: 'risup', assertIdentity: () => {}, encodeFallback: async () => { throw new Error('No fallback') } })).resolves.toMatchObject({ published: true })
+        expect(commands).toEqual(['plugin:path|resolve_directory', 'plugin:path|join', 'native_file_job_start', 'native_file_job_status', 'native_file_job_forget'])
     } finally { vi.unstubAllGlobals() }
 })
 

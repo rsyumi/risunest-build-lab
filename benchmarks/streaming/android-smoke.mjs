@@ -130,7 +130,7 @@ async function connect(onProgress) {
     await call("Network.setBlockedURLs", {
       urls: [
         ...REALM_BLOCKED_URL_PATTERNS,
-        "*update.rsyumi.*/*/prompt-presets.json*",
+        "*update.rsyumi.workers.dev/translator/prompt-presets.json*",
       ],
     });
     await call("Page.enable");

@@ -2,7 +2,6 @@ import { runUnicodePersistenceProbe, verifyUnicodePersistenceProbe } from "../un
 import { invoke } from "@tauri-apps/api/core";
 import { getIdentifier } from "@tauri-apps/api/app";
 import { platform } from "@tauri-apps/plugin-os";
-import { DEFAULT_PLUGIN_NAMES } from "../../src/ts/plugins/defaultPlugins";
 import {
   NativeCommitTransport,
   encodeNativeCommit,
@@ -27,7 +26,7 @@ async function initialize() {
   // Keep the synthetic profile free of downloaded defaults and their permission dialogs.
   await invoke("pds_set_device_setting", {
     key: "risuNestDefaultPluginsAttempted",
-    value: JSON.stringify(DEFAULT_PLUGIN_NAMES),
+    value: JSON.stringify(["provider-manager", "yumi-translator"]),
   });
   const { stagingId } = await invoke<{ stagingId: string }>(
     "pds_replace_begin",

@@ -17,7 +17,8 @@ const SPACE: u16 = b' ' as u16;
 #[derive(Debug)]
 pub struct SearchKey {
     /// The trimmed key as written.
-    pub raw: Vec<u16>,
+    pub raw: Text,
+    pub raw_units: Vec<u16>,
     pub lower: Vec<u16>,
     pub no_space: Vec<u16>,
 }
@@ -31,7 +32,7 @@ pub fn parse_search_keys(keys: &[Vec<u16>], budget: &Budget) -> Result<Vec<Searc
         if raw.is_empty() { continue; }
         let lower = lowercase(raw, budget)?;
         let no_space = lower.iter().copied().filter(|unit| *unit != SPACE).collect();
-        parsed.push(SearchKey { raw: raw.to_vec(), lower, no_space });
+        parsed.push(SearchKey { raw: Text::from_units(raw, budget)?, raw_units: raw.to_vec(), lower, no_space });
     }
     Ok(parsed)
 }
@@ -140,8 +141,8 @@ pub fn normalize(units: &[u16], budget: &Budget) -> Result<Vec<u16>, StageError>
 pub struct Normalized { units: Vec<u16>, _charge: Charge }
 
 impl Normalized {
-    pub fn new(text: &[u16], budget: &Budget) -> Result<Self, StageError> {
-        let units = normalize(text, budget)?;
+    pub fn new(text: &Text, budget: &Budget) -> Result<Self, StageError> {
+        let units = normalize(&text.units().collect::<Vec<_>>(), budget)?;
         let charge = budget.reserve_owned(units.capacity().saturating_mul(size_of::<u16>()))?;
         Ok(Self { units, _charge: charge })
     }
@@ -159,10 +160,8 @@ impl Normalized {
 /// The content of an activated entry that later entries scan.
 #[derive(Debug)]
 pub struct RecursiveView {
-    /// The label of a match log, `None` when none is kept.
-    pub source: Option<Text>,
-    /// The content as written, which only regex keys read; `None` without one.
-    pub content: Option<Text>,
+    pub source: Text,
+    pub content: Text,
     pub normalized: Normalized,
 }
 
@@ -326,7 +325,7 @@ mod tests {
     #[test]
     fn a_normalized_text_is_charged_while_it_lives() {
         let budget = budget();
-        let text = units(&"Word ".repeat(1000));
+        let text = Text::from_str(&"Word ".repeat(1000), &budget).unwrap();
         let before = budget.owned_bytes();
         let normalized = Normalized::new(&text, &budget).unwrap();
         assert!(budget.owned_bytes() - before >= 2 * 5000);

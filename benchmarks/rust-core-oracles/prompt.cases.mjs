@@ -375,8 +375,8 @@ function writeSend() {
         mediaCase('multimodal-no-image-input', { root: high, preset: proxy, character: allMedia }),
         mediaCase('multimodal-gpt-image-high', { root: high, preset: { aiModel: 'gpt4o' }, character: allMedia }),
         mediaCase('multimodal-gpt-no-image-input', { root: high, preset: { aiModel: 'gpt4_turbo' }, character: allMedia }),
-        // Only the media exceed the context. The recheck removes removable entries from the front, each with its media;
-        // media on the last chat cannot be removed.
+        // Only the media exceed the context. The recheck empties removable entries from the front, subtracting the media
+        // of a history entry, which stays with empty content; media on the last chat cannot be removed.
         mediaCase('multimodal-recheck-trim', { root: high, preset: recheck, character: media('first', wide) }),
         mediaCase('multimodal-recheck-failure', { root: high, preset: recheck, character: media('last', wide) }),
     )
@@ -401,12 +401,6 @@ function writeSend() {
             ['user', '{{inlay::sig}}{{inlay::a}}'],
             ['user', '{{inlay::a}}{{inlay::sig}}'],
         ]),
-        // The depth prompt exceeds the context after the trim. The first message goes with its image, and the message that
-        // is only an image stays. A prompt that holds the chats twice counts the images of a removed message at both places.
-        ...['', '-repeated'].map(repeated => inlays('recheck' + repeated, [
-            ['user', 'Oldest {{inlay::ab}}'], ['user', '{{inlay::k}}'], ['user', 'Newest.'],
-        ], { preset: { maxContext: 300, maxResponse: 0, ...(repeated && { formatingOrder: ['main', 'chats', 'chats', 'lastChat'] }) },
-            character: { firstMessage: '', depth_prompt: { depth: 0, prompt: 'Depth note. '.repeat(30) } } })),
         inlays('captions', [
             ['char', 'Caption {{inlayeddata::ab}}'],
             ['user', 'Before {{inlay::ab}} and {{inlay::k}} then {{inlay::v}}.'],

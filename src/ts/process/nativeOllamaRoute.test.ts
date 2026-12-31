@@ -276,7 +276,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         processEmotions: undefined as string[] | undefined,
         onEmotion: undefined as undefined | ((ticket: NativeGenerationTicket, names: string[] | null) => Promise<unknown>),
         emotionLocalEmbedding: false,
-        emotionPageCalls: false,
         imageView: false,
         onImage: undefined as undefined | ((request: Record<string, unknown>) => Promise<unknown>),
         /** The `alertError` texts of the tool rounds a terminal status carries. */
@@ -702,8 +701,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     ...(withOutput && options.emotions && { emotions: options.emotions }),
                     ...(withOutput && options.onEmotion && { emotionPending: true as const }),
                     ...(withOutput && options.imageView && { imageView: true as const }),
-                    ...(options.emotionLocalEmbedding && { emotionLocalEmbedding: true as const, emotionPageCalls: true as const }),
-                    ...(options.emotionPageCalls && { emotionPageCalls: true as const }),
+                    ...(options.emotionLocalEmbedding && { emotionLocalEmbedding: true as const }),
                     ...(options.toolAlerts && { toolAlerts: options.toolAlerts }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
@@ -8332,11 +8330,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
-    it.each([
-        { kind: 'replacer', waits: true }, { kind: 'provider', waits: true }, { kind: 'none', waits: false },
-        // The core alone decides whether the page has a part in the view.
-        { kind: 'none', waits: true }, { kind: 'replacer', waits: false },
-    ] as const)('serves the plugins of a native emotion view on its own port after adoption ($kind, waits=$waits)', async ({ kind, waits }) => {
+    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
         const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
         const name = 'synthetic-view'
         const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
@@ -8350,9 +8344,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
         }
         if (plugin) settlePlugin()
-        h.options.emotionPageCalls = waits
         h.options.onEmotion = async () => {
-            if (waits) await answered.promise
+            if (plugin) await answered.promise
             return { name: 'happy' }
         }
         h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
@@ -8363,7 +8356,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { state: 'closed' }
             }
             ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
-            return { state: 'call', id: '1', call: { followUp: true, ...(kind !== 'provider'
+            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
                 ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
                 : { kind: 'provider', name, argument: {
                     prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
@@ -8375,9 +8368,9 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await h.pending()
             await h.finish()
             await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(waits ? [{ preparation: false, guards: [] }] : [])
-            if (waits) expect(await answered.promise).toEqual({ ok: true, ...(plugin && { value: kind === 'provider'
-                ? { kind: 'success', value: 'happy' } : [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] }) })
+            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
+            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
+                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
             expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
         } finally {
             answered.resolve(undefined)
@@ -9523,7 +9516,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const editAt = (index: number, data: string) => (rows: Message[]) => rows.map((row, at) => at === index ? { ...row, data } : row)
 
         /** Presses a button of the chat. The app core runs its script and stores the change on the revision the page holds. */
-        async function pressButton(h: Harness, change: (rows: Message[]) => Message[], press?: () => Promise<unknown>) {
+        async function pressButton(h: Harness, change: (rows: Message[]) => Message[]) {
             const { runChatInteraction } = await import('./nativeInteraction')
             const invoke = boundary.invoke.getMockImplementation()!
             boundary.invoke.mockImplementation(async (command, args) => {
@@ -9538,7 +9531,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { kind: 'committed', revision: commit.revision, affectedUnitKeys: [messagesKey, variablesKey],
                     end: { ran: true, stopped: false, timedOut: false } }
             })
-            try { await (press?.() ?? runChatInteraction({ kind: 'button', data: 'press' }, () => 0, undefined)) }
+            try { await runChatInteraction({ kind: 'button', data: 'press' }, () => 0, undefined) }
             finally { boundary.invoke.mockImplementation(invoke) }
         }
 
@@ -9609,8 +9602,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
         it.each([
             { route: 'Send', streaming: true }, { route: 'Continue', streaming: true }, { route: 'automatic Continue', streaming: false },
-            { route: 'Send', streaming: true, inReply: true }, { route: 'Continue', streaming: true, inReply: true },
-        ] as { route: 'Send' | 'Continue' | 'automatic Continue'; streaming: boolean; inReply?: boolean }[])('keeps the place of a reply that began before a pressed button adds a message ($route, streaming=$streaming, inReply=$inReply)', async ({ route, streaming, inReply }) => {
+        ] as const)('keeps the place of a reply that began before a pressed button adds a message ($route, streaming=$streaming)', async ({ route, streaming }) => {
             const h = await fixture({ messageCount: 2, realChat: streaming })
             h.database.useSayNothing = false
             h.database.useStreaming = streaming
@@ -9618,13 +9610,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             const begun = deferred<void>()
             const closed = deferred<NativeGenerationStreamUpdate>()
             if (streaming) h.options.onStream = async have => {
-                if (!have) return { sequence: '1', keep: 0, append: inReply ? '<p><button risu-btn="press">Press</button></p>' : 'Synthetic', closed: false }
+                if (!have) return { sequence: '1', keep: 0, append: 'Synthetic', closed: false }
                 begun.resolve()
                 return closed.promise
             }
-            const invoke = boundary.invoke.getMockImplementation()!
-            boundary.invoke.mockImplementation(async (command, args) => command === 'text_markdown'
-                ? args.request.texts.map(({ text }: { text: string }) => ({ kind: 'html', html: text })) : invoke(command, args))
             if (route === 'automatic Continue') h.database.autoContinueChat = true
             const [first, last] = await storedData(h)
             const sending = h.sendChat({ nativeIntent: 'ordinary', continue: route === 'Continue' })
@@ -9635,10 +9624,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                     await Promise.race([h.pending(), sending])
                 }
                 if (streaming) await begun.promise
-                await pressButton(h, append, inReply ? async () => {
-                    target!.querySelector<HTMLElement>('[data-native-live-reply] [risu-btn]')!.click()
-                    await vi.waitFor(() => expect(target!.querySelector('[data-chat-id="added-row"]')).not.toBeNull())
-                } : undefined)
+                await pressButton(h, append)
                 expect((await storedData(h)).at(-1)).toBe(added)
                 if (target) {
                     // The screen lists the newest row first.
@@ -9658,136 +9644,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 expect(h.cancelReasons).toEqual([])
             } finally {
                 closed.resolve({ sequence: '1', keep: 0, append: '', closed: true })
-                if (h.status().phase === 'running') await h.finish(true, false)
-                await sending.catch(() => {})
-            }
-        })
-
-        it.each([
-            { route: 'Send', stored: 'one two three edited by a script' }, { route: 'Continue' },
-            { route: 'Continue', translate: 'by its button' }, { route: 'Continue', translate: 'not, by its button' },
-            { route: 'reroll' }, { route: 'Send', end: 'fails' }, { route: 'Send', end: 'is stopped' }, { route: 'Send', translate: 'during the reply' },
-        ] as { route: 'Send' | 'Continue' | 'reroll'; stored?: string; end?: 'fails' | 'is stopped'; translate?: 'by its button' | 'not, by its button' | 'during the reply' }[])(
-            'translates a streamed reply once, after it has ended ($route, end=$end, translate=$translate)', async ({ route, stored = 'one two three', end, translate }) => {
-                const h = await fixture({ messageCount: 2, realChat: true })
-                const auto = !translate || translate === 'not, by its button'
-                Object.assign(h.database, { useStreaming: true, autoTranslate: auto, translator: 'ko', translatorInputLanguage: 'en', translatorType: 'google' })
-                const { doingChat } = await import('./generationState')
-                const asked: string[] = []
-                const invoke = boundary.invoke.getMockImplementation()!
-                boundary.invoke.mockImplementation(async (command, args) => {
-                    if (command === 'text_markdown') return args.request.texts.map(({ text }: { text: string }) => ({ kind: 'html', html: `<p>${text}</p>` }))
-                    if (command !== 'translation_start') return invoke(command, args)
-                    asked.push(args.request.text)
-                    return { done: { returned: `Translated ${args.request.text}`, alert: null } }
-                })
-                const target = await showChat(h)
-                const last = () => target.querySelector<HTMLElement>('.risu-chat')!
-                const original = 'Synthetic interaction row 1'
-                await vi.waitFor(() => {
-                    expect(last().textContent).toContain(auto ? `Translated ${original}` : original)
-                    expect(asked).toHaveLength(auto ? 2 : 0)
-                })
-                const translated = translate !== 'not, by its button'
-                if (translate?.endsWith('by its button')) {
-                    last().querySelector<HTMLElement>('.button-icon-translate')!.click()
-                    await vi.waitFor(() => expect(last().textContent!.includes(`Translated ${original}`)).toBe(translated))
-                }
-                asked.length = 0
-                const parts = ['one', ' two', ' three']
-                const read = deferred<void>()
-                const closed = deferred<NativeGenerationStreamUpdate>()
-                h.options.onStream = async have => {
-                    const next = Number(have ?? 0)
-                    if (next === 1 && translate === 'during the reply') h.database.autoTranslate = true
-                    if (next < parts.length) return { sequence: `${next + 1}`, keep: parts.slice(0, next).join('').length, append: parts[next], closed: false }
-                    read.resolve()
-                    return closed.promise
-                }
-                const controller = new AbortController()
-                if (route === 'reroll') last().querySelector<HTMLElement>('.button-icon-reroll')!.click()
-                const sending = route === 'reroll' ? undefined
-                    : h.sendChat({ nativeIntent: 'ordinary', continue: route === 'Continue', signal: controller.signal })
-                try {
-                    await h.pending()
-                    await read.promise
-                    expect(target.querySelector('[data-native-live-reply]')?.textContent).toContain('one two three')
-                    expect(asked).toEqual([])
-                    closed.resolve({ sequence: '3', keep: 0, append: '', closed: true })
-                    if (end === 'is stopped') {
-                        await h.finish('checkpoint', true, stored)
-                        controller.abort()
-                    } else await h.finish(end === 'fails', true, stored)
-                    await sending?.catch(() => {})
-                    await vi.waitFor(() => {
-                        expect(get(doingChat)).toBe(false)
-                        expect(target.querySelector('[data-native-live-reply]')).toBeNull()
-                        expect(last().textContent).toContain(translated ? `Translated ${stored}` : stored)
-                    })
-                    expect(asked).toEqual(translated ? [stored] : [])
-                } finally {
-                    closed.resolve({ sequence: '3', keep: 0, append: '', closed: true })
-                    if (h.status().phase === 'running') await h.finish(true, false)
-                    await sending?.catch(() => {})
-                    h.current.stores.alertStore.set({ type: 'none', msg: '' })
-                }
-            })
-
-        it.each([
-            { route: 'Send', defer: true, passes: 1 }, { route: 'Continue', defer: true, passes: 1 }, { route: 'Send', defer: false, passes: 3 },
-        ] as const)('evaluates custom HTML that is chosen in an open chat, and $passes time(s) around a reply of three parts ($route, defer=$defer)', async ({ route, defer, passes }) => {
-            const h = await fixture({ messageCount: 2, realChat: true })
-            Object.assign(h.database, { useStreaming: true, streamingDeferDisplayProcessing: defer })
-            h.database.characters[0].firstMessage = 'Synthetic greeting'
-            const layouts: (number | 'reply')[] = []
-            const invoke = boundary.invoke.getMockImplementation()!
-            boundary.invoke.mockImplementation(async (command, args) => {
-                if (command === 'render_display_epoch') return 17
-                if (command === 'text_markdown') return args.request.texts.map(({ text }: { text: string }) => ({ kind: 'html', html: `<p>${text}</p>` }))
-                if (command !== 'render_display_prepare') return invoke(command, args)
-                const { markup, context } = args.request
-                if (markup) layouts.push(context.transient || context.live ? 'reply' : context.index)
-                return { text: args.request.text.replace('{{char}}', 'Synthetic speaker'), reads: [], untracked: false }
-            })
-            const target = await showChat(h)
-            const shown = () => [...target.querySelectorAll<HTMLElement>('.risu-chat')].map(row => row.textContent!.replace(/\s+/g, ' ').trim())
-            const stored = ['Synthetic interaction row 1', 'Synthetic interaction row 0', 'Synthetic greeting']
-            await vi.waitFor(() => expect(shown()).toEqual(stored.map(text => expect.stringContaining(text))))
-            expect(layouts, 'without custom HTML').toEqual([])
-            const raw: string[] = []
-            const watch = new MutationObserver(() => { if (target.textContent!.includes('{{char}}')) raw.push(target.textContent!) })
-            watch.observe(target, { childList: true, characterData: true, subtree: true })
-            Object.assign(h.database, { theme: 'customHTML', guiHTML: '<div>{{char}} says: <risutextbox></risutextbox></div>' })
-            await vi.waitFor(() => expect(shown()).toEqual(stored.map(text => `Synthetic speaker says: ${text}`)))
-
-            const parts = ['one', ' two', ' three']
-            const read = deferred<void>()
-            const closed = deferred<NativeGenerationStreamUpdate>()
-            h.options.onStream = async have => {
-                const next = Number(have ?? 0)
-                if (next < parts.length) return { sequence: `${next + 1}`, keep: parts.slice(0, next).join('').length, append: parts[next], closed: false }
-                read.resolve()
-                return closed.promise
-            }
-            const sending = h.sendChat({ nativeIntent: 'ordinary', continue: route === 'Continue' })
-            try {
-                await h.pending()
-                await read.promise
-                const reply = target.querySelector('[data-native-live-reply]')!
-                expect(reply.textContent!.replace(/\s+/g, ' ').trim()).toBe('Synthetic speaker says: one two three')
-                expect(layouts.filter(row => row === 'reply')).toHaveLength(passes)
-                h.database.guiHTML = '<div>{{char}} wrote: <risutextbox></risutextbox></div>'
-                const others = route === 'Send' ? stored : stored.slice(1)
-                await vi.waitFor(() => expect(shown()).toEqual(['one two three', ...others].map(text => `Synthetic speaker wrote: ${text}`)))
-                closed.resolve({ sequence: '3', keep: 0, append: '', closed: true })
-                await h.finish(false, true, 'one two three')
-                await sending
-                await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).toBeNull())
-                expect(shown()[0]).toBe('Synthetic speaker wrote: one two three')
-                expect(raw).toEqual([])
-            } finally {
-                watch.disconnect()
-                closed.resolve({ sequence: '3', keep: 0, append: '', closed: true })
                 if (h.status().phase === 'running') await h.finish(true, false)
                 await sending.catch(() => {})
             }

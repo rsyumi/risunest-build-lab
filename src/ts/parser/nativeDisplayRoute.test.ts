@@ -427,17 +427,17 @@ it('runs CBS over the whole conversation in the app core, and shows the source w
     const { projection, prepareHistory } = lastRow('row')
     const prepare = async (source: string, answer: unknown) => {
         serve([answer])
-        const { text, reads, failed } = await prepareNativeDisplaySource(projection, source, true)
+        const { text, reads } = await prepareNativeDisplaySource(projection, source, true)
         // The app build has no page engine to ask when the app core does not answer.
         serve([answer])
         const inApp = await native.prepareNativeDisplaySource(projection, source, true)
-        expect(inApp).toEqual('text' in (answer as object) ? { source, text, reads } : { source, text: source, reads, failed: true })
-        return { text, untracked: reads.untracked, keys: [...reads.keys], failed }
+        expect(inApp).toEqual({ source, text: 'text' in (answer as object) ? text : source, reads })
+        return { text, untracked: reads.untracked, keys: [...reads.keys] }
     }
     expect(await prepare('{{history}}', { text: 'eight messages', reads: ['mood'], untracked: false }))
         .toEqual({ text: 'eight messages', untracked: false, keys: ['mood'] })
-    expect(await prepare('{{getvar::mood}}', { declined: 'cbs-x' })).toMatchObject({ text: 'calm', untracked: true, failed: undefined })
-    expect(await prepare('{{history}}', { declined: 'cbs-x' })).toMatchObject({ text: '{{history}}', untracked: true, failed: true })
+    expect(await prepare('{{getvar::mood}}', { declined: 'cbs-x' })).toMatchObject({ text: 'calm', untracked: true })
+    expect(await prepare('{{history}}', { declined: 'cbs-x' })).toMatchObject({ text: '{{history}}', untracked: true })
     expect(prepareHistory).not.toHaveBeenCalled()
 })
 

@@ -63,7 +63,7 @@
     import { holdsShownText } from 'src/ts/shownMessage'
     import type { ConversationViewportRow } from 'src/ts/conversationViewportSource'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
-    import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from 'src/ts/selectedConversationLiveParserProjection'
+    import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import type {
         SelectedConversationMessageEditIntent,
         SelectedConversationOperations,
@@ -124,8 +124,6 @@
         isComment?: boolean
         disabled?: boolean | 'allBefore'
         isStreaming?: boolean
-        /** What was chosen in the row that showed this message before this one, if anything was. */
-        translationChoice?: boolean
         isOptimizedStreamingMessage?: boolean
         streamingOptimizationMode?: StreamingDisplayOptimizationMode
         rawStreamingText?: string
@@ -135,8 +133,6 @@
         captureMessage?: DeepReadonly<Message>
         liveReplyMessage?: Message
         liveReplyDeferDisplay?: boolean
-        /** The custom HTML around a live reply that is shown as delivered, which comes without a projection. */
-        liveReplyLayout?: PreparedDisplaySource
         captureParserIndex?: number
         viewportRow?: ConversationViewportRow
         viewportSourceToken?: string
@@ -176,7 +172,6 @@
         isComment = false,
         disabled = false,
         isStreaming = false,
-        translationChoice,
         isOptimizedStreamingMessage = false,
         streamingOptimizationMode = 'off',
         rawStreamingText = message,
@@ -186,7 +181,6 @@
         captureMessage,
         liveReplyMessage,
         liveReplyDeferDisplay = false,
-        liveReplyLayout,
         captureParserIndex = idx,
         viewportRow,
         viewportSourceToken,
@@ -209,20 +203,15 @@
     let captureCharacter = $derived(captureContext?.parserContext.character)
     let captureChat = $derived(captureCharacter?.chats[captureCharacter.chatPage])
     let retainedLayout: { theme: string; gui: HTMLElement | null } | undefined
-    // Each part of a live reply is another display with the same layout.
-    let deliveredLayout = $derived(liveReplyLayout)
     let presentedLayout = $derived.by(() => {
         if (hasActiveEditor() && retainedLayout) return retainedLayout
         const theme = captureSettings?.theme ?? DBState.db.theme
         const gui = theme === 'customHTML' ? RenderGUIHtml(captureSettings?.guiHTML ?? DBState.db.guiHTML) : null
-        // The CBS of the custom HTML is not evaluated. The row keeps its look, or has the standard one.
-        if (theme === 'customHTML' && !gui) return retainedLayout ?? { theme: '', gui: null }
         if (!gui && retainedLayout?.gui) displayRow?.track('layout', new DisplayReadRecord())
         retainedLayout = { theme, gui }
         return retainedLayout
     })
     let captureTheme = $derived(presentedLayout.theme)
-    let customWithoutTextBox = $derived(!!presentedLayout.gui && !presentedLayout.gui.querySelector('risutextbox'))
     // Without the message buttons a long press on the inline editor is the only way to finish editing.
     let editButtonShown = $derived(captureTheme === 'customHTML'
         ? !!presentedLayout.gui?.querySelector('risubuttons')
@@ -300,17 +289,11 @@
     const evaluateDisplay = latestEvaluation()
     // Settles once `msgDisplay` belongs to the message of the row.
     let displayEvaluated: Promise<void> = Promise.resolve()
-    let translated = $state(untrack(() => translationChoice ?? false))
-    let translationToggled = untrack(() => translationChoice !== undefined)
+    let translated = $state(false)
     let partialEditEnabled = $state(true)
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit)
     let originalEditControlDisabled = $derived(editTranslationMode || loadingTranslationEdit)
     let translationEditControlDisabled = $derived(editMode || loadingTranslationEdit)
-
-    /** Whether the row shows its translation, or undefined where that was left to automatic translation. */
-    export function chosenTranslation(): boolean | undefined {
-        return translated || translationToggled ? translated : undefined
-    }
 
     export function updateCandidatePosition(page: number, total: number) {
         currentPage = page
@@ -716,7 +699,6 @@
     function toggleTranslation() {
         if (translationViewControlsDisabled) return
         translated = !translated
-        translationToggled = true
     }
 
     function requestRetranslation() {
@@ -1111,21 +1093,19 @@
         untrack(() => onBodyRendered?.())
     })
 
-    /** The custom HTML with its CBS evaluated, or null while the app core has not evaluated it. */
-    function layoutMarkup(html: string): string | null {
+    function layoutMarkup(html: string): string {
         const captured = captureContext?.preparedLayout?.[idx]
-        if (captured?.source === html) return captured.failed ? null : captured.text
-        const prepared = captured ? undefined : deliveredLayout ?? parserProjection?.preparedLayout
+        if (captured?.source === html) return captured.text
+        const prepared = captured ? undefined : parserProjection?.preparedLayout
         const native = routesDisplayNatively(html)
         // A live row keeps its prepared layout and its reads until the new markup is prepared.
         if (prepared && (prepared.source === html || (native && !captureContext && hasCbsSyntax(html)))) {
             displayRow?.track('layout', prepared.reads)
-            return prepared.failed ? null : prepared.text
+            return prepared.text
         }
         const reads = new DisplayReadRecord()
         displayRow?.track('layout', reads)
-        if (native && !hasCbsSyntax(html)) return html
-        if (native && !captureContext) return null
+        if (native && (!captureContext || !hasCbsSyntax(html))) return html
         // A greeting or a complete-history row can refresh without a new projection.
         void displayRequest
         return recordChatVariableReads(reads, () => risuChatParser(html, {
@@ -1136,10 +1116,8 @@
 
     function RenderGUIHtml(html:string){
         try {
-            const markup = layoutMarkup(html ?? '')
-            if (markup === null) return null
             const parser = new DOMParser()
-            const doc = parser.parseFromString(markup, 'text/html')
+            const doc = parser.parseFromString(layoutMarkup(html ?? ''), 'text/html')
             return doc.body   
         } catch (error) {
             if (error instanceof CbsHistoryAccessError) throw error
@@ -1152,6 +1130,10 @@
         const target = event.target as HTMLElement
         const origin = target.closest('[risu-trigger], [risu-btn]')
         if (!origin) {
+            return
+        }
+        if (liveReplyMessage) {
+            event.preventDefault()
             return
         }
 
@@ -1175,6 +1157,7 @@
     async function handleFormTriggerWithin(event: SubmitEvent) {
         // Regardless of attribute presence, prevent undesirable site exits via form submission
         event.preventDefault()
+        if (liveReplyMessage) return
 
         const target = event.target as HTMLFormElement
         const formEvent = target.getAttribute('risu-form')
@@ -1212,11 +1195,15 @@
 
     let staticCaptureSettled = false
     $effect(() => {
+        const customWithoutTextBox = captureTheme === 'customHTML' &&
+            !(captureSettings?.guiHTML ?? DBState.db.guiHTML)?.toLocaleLowerCase().includes('<risutextbox')
         if (!blankMessage && !inlineEditMode && !customWithoutTextBox) return
         const settled = onDisplaySettled
         void domSettled().then(() => settled?.())
     })
     $effect(() => {
+        const customWithoutTextBox = captureTheme === 'customHTML' &&
+            !captureSettings?.guiHTML?.toLocaleLowerCase().includes('<risutextbox')
         if (!captureContext || staticCaptureSettled || (!blankMessage && !customWithoutTextBox)) return
         staticCaptureSettled = true
         domSettled().then(() => onCaptureSettled?.(0))
@@ -1393,7 +1380,6 @@
                     }
                     role={role ?? null}
                     bind:translated={translated}
-                    translationChosen={translationChoice !== undefined}
                     bind:translating={translating}
                     bind:retranslate={retranslate}
                     {renderRawStreaming}

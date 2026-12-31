@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "1b2a54a3c81f92df8d8cb7d27e3ca54abae0e84af76fb066e7ec680553b3de24",
+  "fixtureSha256": "39e8c013eb93c6383d24759032ae25a4439be991ffc4b2b2c0f4ca8295df7d98",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "f697ecc47792ed4c0a23939f863532534c8842e4f9174c76aeaf0e2abb4f3fff",
+    "src/ts/process/request/request.ts": "7434f7845c474f396ac53165807193edaebdb3344d2183947cae817b63177b60",
     "src/ts/process/request/shared.ts": "fb0088be2ad633fdbbd68ce1ccbe2f0c49309f12ca50b8dedd852ea3ec940194",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "5d11f11b48058ffdeed839552e849fe8b4edcc29a19cabc6088ccb33bee7a48e",
+    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
     "src/ts/util.ts": "09dd831fbe3f824398644e4a40ef7983bd3bd732e65355388efda76dcb728cf3",
-    "src/ts/globalApi.svelte.ts": "c32ae0c47168f15282d6d175bc5dcfe3f8d26e6c7c61b42c452ad270ebb7eda1",
+    "src/ts/globalApi.svelte.ts": "fb6faa17a1e87905c1835d8f97be7cd6bd46222cfd302b341b8bd3b8c12c18bb",
     "src/ts/model/types.ts": "07b89dabeefaa051a7b90b43bbd69c597867d82610867b106f88c251b6a0cfbe",
     "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
@@ -285,7 +285,7 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": "A"
+              "0": ""
             },
             {
               "0": "A"
@@ -1934,7 +1934,7 @@
       }
     },
     {
-      "id": "thinking-chunk-ends-after-data-line",
+      "id": "thinking-open-tag-lost-on-replay",
       "result": {
         "model": {
           "id": "claude-opus-4-6",
@@ -1992,7 +1992,7 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": "<Thoughts>\nAB"
+              "0": "<Thoughts>\nA"
             },
             {
               "0": "<Thoughts>\nAB"
@@ -2063,10 +2063,10 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": "<Thoughts>\nA"
+              "0": ""
             },
             {
-              "0": "<Thoughts>\nA</Thoughts>\n\n"
+              "0": "</Thoughts>\n\n"
             }
           ]
         }
@@ -2144,77 +2144,6 @@
             }
           ]
         }
-      }
-    },
-    {
-      "id": "thinking-cut-at-every-byte",
-      "result": {
-        "model": {
-          "id": "claude-opus-4-6",
-          "internalID": "claude-opus-4-6",
-          "format": 2,
-          "flags": [
-            "hasImageInput",
-            "hasFirstSystemPrompt",
-            "hasStreaming",
-            "claudeThinking",
-            "claudeAdaptiveThinking"
-          ],
-          "parameters": [
-            "temperature",
-            "top_k",
-            "top_p",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 1,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.anthropic.com/v1/messages",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "x-api-key",
-                "sk-ant-synthetic"
-              ],
-              [
-                "anthropic-version",
-                "2023-06-01"
-              ],
-              [
-                "accept",
-                "application/json"
-              ],
-              [
-                "anthropic-dangerous-direct-browser-access",
-                "true"
-              ]
-            ],
-            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "streaming",
-          "snapshots": [
-            {
-              "0": "<Thoughts>\n가 plan\n{{redacted_thinking}}\n</Thoughts>\n\né😀 B<Thoughts>\n\n{{redacted_thinking}}\nError:Boom.</Thoughts>\n\nC<Thoughts>\nD"
-            },
-            {
-              "0": "<Thoughts>\n가 plan\n{{redacted_thinking}}\n</Thoughts>\n\né😀 B<Thoughts>\n\n{{redacted_thinking}}\nError:Boom.</Thoughts>\n\nC<Thoughts>\nD</Thoughts>\n\n"
-            }
-          ]
-        },
-        "cuts": [
-          "<Thoughts>\n가 plan\n{{redacted_thinking}}\n</Thoughts>\n\né😀 B<Thoughts>\n\n{{redacted_thinking}}\nError:Boom.</Thoughts>\n\nC<Thoughts>\nD</Thoughts>\n\n"
-        ]
       }
     },
     {

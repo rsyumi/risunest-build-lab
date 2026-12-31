@@ -28,7 +28,7 @@ const delay = (milliseconds) =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 const blockedUrls = [
   ...REALM_BLOCKED_URL_PATTERNS,
-  "*://update.rsyumi.*/*/prompt-presets.json*",
+  "*://update.rsyumi.workers.dev/translator/prompt-presets.json*",
 ];
 
 class Cdp {

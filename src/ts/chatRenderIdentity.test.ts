@@ -63,9 +63,6 @@ describe('ChatRenderIdentityRegistry', () => {
                 signatureFor(message('id', 'after'), { totalLength: 4 }),
             ),
         ).toBe(true)
-        const withLayout = signatureFor(message('id', 'before'), { layoutSource: '<b>{{char}}</b>' })
-        expect(sameSignature(before, withLayout)).toBe(false)
-        expect(canRefreshChatRenderInPlace(before, withLayout)).toBe(true)
         expect(
             canRefreshChatRenderInPlace(
                 before,

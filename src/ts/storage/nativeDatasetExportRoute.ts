@@ -1,4 +1,4 @@
-import { save } from './fileSelection'
+import { downloadDir, join } from '@tauri-apps/api/path'
 
 import { isTauriIOS, isTauriAndroid, isTauriDesktop } from '../platform'
 import {
@@ -20,7 +20,7 @@ export const DATASET_EXPORT_FILE_NAME = 'dataset.json'
 
 interface NativeDatasetExportRouteDependencies
     extends NativeContentExportPickerDependencies {
-    desktopDestination(fileName: string): Promise<string | null>
+    desktopDestination(fileName: string): Promise<string>
     runExport(
         input: NativeDatasetExportInput,
         options?: NativeFileJobOptions,
@@ -32,10 +32,9 @@ const productionDependencies: NativeDatasetExportRouteDependencies = {
     isAndroid: () => isTauriAndroid,
     isIOS: () => isTauriIOS,
     runtime: getPersistentDataRuntime,
-    desktopDestination: fileName => save({
-        defaultPath: fileName,
-        filters: [{ name: 'JSON dataset', extensions: ['json'] }],
-    }),
+    // The desktop export lands in Downloads without a dialog, as the
+    // renderer download did.
+    desktopDestination: async (fileName) => join(await downloadDir(), fileName),
     runExport: runNativeDatasetExport,
 }
 
@@ -71,7 +70,11 @@ export async function exportNativeDataset(
                     chooseDestination: () => dependencies.desktopDestination(DATASET_EXPORT_FILE_NAME),
                 }, sharedOptions, dependencies)
                 if (flow.kind === 'unsupported') throw new Error('Native dataset export is unavailable')
-                if (flow.kind === 'cancelled') return null
+                if (flow.kind === 'cancelled') {
+                    // Desktop writes into Downloads without a picker, so only Android can be backed out of.
+                    if (dependencies.isDesktop()) throw new Error('The Downloads folder is unavailable')
+                    return null
+                }
                 // The save picker has returned, so only the export holds the background task.
                 context.protect()
                 return await withNativeContentExportDestination(flow.destination, () => dependencies.runExport({

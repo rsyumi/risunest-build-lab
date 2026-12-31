@@ -11,7 +11,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
-import { DEFAULT_PLUGIN_NAMES } from '../../../src/ts/plugins/defaultPlugins.ts'
 import { languageEnglish } from './language.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { UiDriver, until } from './driver.mjs'
@@ -228,7 +227,7 @@ async function seedEmpty(driver, origin) {
     await driver.invoke('pds_replace_put_root', { stagingId, root: rootValue })
     await driver.invoke('pds_replace_put_presets', { stagingId, presets: [fixture.preset] })
     await driver.invoke('pds_replace_commit', { stagingId, expectedRevision: 0 })
-    await driver.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(DEFAULT_PLUGIN_NAMES) })
+    await driver.invoke('pds_set_device_setting', { key: 'risuNestDefaultPluginsAttempted', value: JSON.stringify(['provider-manager', 'yumi-translator']) })
 }
 
 // Accepts only RisuNest's own English terms dialog in this synthetic profile, as `UiDriver.startApp` does.

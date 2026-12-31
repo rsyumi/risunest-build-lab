@@ -139,7 +139,7 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let untold = Untold::default();
     let patterns = KeyPatterns::new(run_limits(None)).with_untold(&untold);
     let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, patterns,
-        draws.clone(), LorePolicy::Owned).with_match_log();
+        draws.clone(), LorePolicy::Owned);
     let step = selection.select(budget);
     let (_, counts, ..) = selection.into_parts();
     let Step::Done(output) = step? else { return Err(invalid("lore-host").into()) };

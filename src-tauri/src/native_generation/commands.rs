@@ -234,9 +234,6 @@ pub(crate) struct RouteStatus {
     pub(crate) emotion_pending: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) emotion_local_embedding: bool,
-    /// The view asks the page for a part of it, so the page has to serve its port.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) emotion_page_calls: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) image_view: bool,
     /// The cumulative `alertError` texts of tool rounds and of failed start and named triggers, in order, so a missed
@@ -767,7 +764,6 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         emotions,
         emotion_pending: false,
         emotion_local_embedding: false,
-        emotion_page_calls: false,
         image_view: false,
         tool_alerts,
         redraw,
@@ -799,11 +795,10 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
             if status.phase != Phase::Completed || status.resend_chat || operation.renderer_reset.load(Ordering::Acquire) {
                 operation.emotion_view = None;
             }
-            if let Some((view, work)) = operation.emotion_view.as_ref().and_then(|view| Some((view, view.pending.as_ref()?))) {
+            if let Some(work) = operation.emotion_view.as_ref().and_then(|view| view.pending.as_ref()) {
                 if status.output == RouteOutput::Committed || !work.image() && status.output == RouteOutput::EmptyChoices {
                     status.emotion_pending = true;
                     status.emotion_local_embedding = work.local_embedding();
-                    status.emotion_page_calls = view.port.is_some();
                     status.image_view = work.image();
                 }
             }

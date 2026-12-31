@@ -44,8 +44,7 @@ import { onboardingHold } from '../../lib/Others/Onboarding/onboardingGate'
 import { persistentWorkingSetInputBlocked } from '../storage/persistentDataRuntime.svelte'
 
 const key = 'risuNestDefaultPluginsAttempted'
-const previousNames = ['provider-manager', 'yumi-translator']
-const names = [...previousNames, 'yumi-assistant']
+const names = ['provider-manager', 'yumi-translator']
 let stored: Map<string, unknown>
 let write: Mock<(name: string, value: unknown) => Promise<void>>
 let fetcher: Mock<(url: string, options: RequestInit) => Promise<Response>>
@@ -161,7 +160,7 @@ describe('default plugins attempted once per ID', () => {
         commit()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
         expect(stored.get(key)).toBe(JSON.stringify(names))
-        expect(fetcher.mock.calls.map(([url]) => url)).toEqual(names.map(name => `https://update.rsyumi.com/${name}.js`))
+        expect(fetcher.mock.calls.map(([url]) => url)).toEqual(names.map(name => `https://update.rsyumi.workers.dev/${name}.js`))
         expect(state.db.plugins.map(plugin => plugin.name)).toEqual(names)
         expect(state.flush).toHaveBeenCalledWith('default-plugin-install')
         expect(state.flush.mock.invocationCallOrder[0]).toBeLessThan(state.loadPlugins.mock.invocationCallOrder[0])
@@ -173,26 +172,26 @@ describe('default plugins attempted once per ID', () => {
         await start()
         await vi.waitFor(() => expect(stored.get(key)).toBe(JSON.stringify(names)))
         if (existing.length === 1) await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(fetcher).toHaveBeenCalledTimes(names.length - existing.length)
+        expect(fetcher).toHaveBeenCalledTimes(2 - existing.length)
         expect(state.db.plugins.slice(0, existing.length)).toEqual(existing.map(name => ({ name, enabled: false, version: '2.1' })))
     })
 
     it('never retries after offline failure, another startup call, restart, or deletion', async () => {
         fetcher.mockRejectedValue(new Error('offline'))
         const module = await start()
-        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(names.length))
+        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
         module.startDefaultPluginBootstrap()
         vi.resetModules()
         loadMarkers()
         state.db.plugins = []
         await start()
         await state.markers.flush()
-        expect(fetcher).toHaveBeenCalledTimes(names.length)
+        expect(fetcher).toHaveBeenCalledTimes(2)
         expect(state.loadPlugins).not.toHaveBeenCalled()
         expect(write).toHaveBeenCalledOnce()
     })
 
-    it('keeps the attempts when all defaults were present and later removed', async () => {
+    it('keeps the attempt when both plugins were present and one is later removed', async () => {
         state.db.plugins = names.map(name => ({ name }))
         await start()
         await vi.waitFor(() => expect(stored.get(key)).toBe(JSON.stringify(names)))
@@ -203,15 +202,15 @@ describe('default plugins attempted once per ID', () => {
         expect(fetcher).not.toHaveBeenCalled()
     })
 
-    it('installs only yumi-assistant on upgrade and retains previous IDs', async () => {
-        const previous = ['retired-default', ...previousNames]
+    it('installs a newly added default on normal startup and retains previous IDs', async () => {
+        const previous = ['retired-default', 'provider-manager']
         stored.set(key, JSON.stringify(previous))
         loadMarkers()
         const module = await start()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://update.rsyumi.com/yumi-assistant.js'])
-        expect(state.db.plugins.map(plugin => plugin.name)).toEqual(['yumi-assistant'])
-        expect(stored.get(key)).toBe(JSON.stringify([...previous, 'yumi-assistant']))
+        expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://update.rsyumi.workers.dev/yumi-translator.js'])
+        expect(state.db.plugins.map(plugin => plugin.name)).toEqual(['yumi-translator'])
+        expect(stored.get(key)).toBe(JSON.stringify([...previous, 'yumi-translator']))
 
         // A later restore or sync does not start another pass in the running app.
         const blocked = persistentWorkingSetInputBlocked as ReturnType<typeof writable<boolean>>
@@ -238,12 +237,12 @@ describe('default plugins attempted once per ID', () => {
         state.db.plugins = [existing]
         await start()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(fetcher).toHaveBeenCalledTimes(2)
-        expect(state.db.plugins).toEqual([existing, { name: 'yumi-translator' }, { name: 'yumi-assistant' }])
+        expect(fetcher).toHaveBeenCalledOnce()
+        expect(state.db.plugins).toEqual([existing, { name: 'yumi-translator' }])
     })
 
     it('does not retry a newly added default after an offline failure', async () => {
-        stored.set(key, JSON.stringify(previousNames))
+        stored.set(key, JSON.stringify(['provider-manager']))
         loadMarkers()
         fetcher.mockRejectedValue(new Error('offline'))
         await start()
@@ -257,17 +256,17 @@ describe('default plugins attempted once per ID', () => {
         expect(state.loadPlugins).not.toHaveBeenCalled()
     })
 
-    it('continues to the remaining plugins after an HTTP failure', async () => {
+    it('continues to the other plugin after an HTTP failure', async () => {
         fetcher.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
         await start()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(state.db.plugins.map(plugin => plugin.name)).toEqual(['yumi-translator', 'yumi-assistant'])
+        expect(state.db.plugins.map(plugin => plugin.name)).toEqual(['yumi-translator'])
     })
 
     it('does not pass an empty response to the file-picker importer', async () => {
         fetcher.mockResolvedValue(new Response('  '))
         await start()
-        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(names.length))
+        await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
         expect(state.importPlugin).not.toHaveBeenCalled()
     })
 
@@ -321,13 +320,11 @@ describe('default plugins attempted once per ID', () => {
         }))
         const module = await start()
         await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
-        for (let count = 2; count <= names.length; count++) {
-            await vi.advanceTimersByTimeAsync(30_000)
-            expect(fetcher).toHaveBeenCalledTimes(count)
-        }
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(fetcher).toHaveBeenCalledTimes(2)
         await vi.advanceTimersByTimeAsync(30_000)
         module.startDefaultPluginBootstrap()
-        expect(fetcher).toHaveBeenCalledTimes(names.length)
+        expect(fetcher).toHaveBeenCalledTimes(2)
         expect(state.loadPlugins).not.toHaveBeenCalled()
         expect(stored.get(key)).toBe(JSON.stringify(names))
     })
@@ -342,7 +339,7 @@ describe('default plugins attempted once per ID', () => {
         loadMarkers()
         await start()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(fetcher).toHaveBeenCalledTimes(names.length)
+        expect(fetcher).toHaveBeenCalledTimes(2)
     })
 
     it('does not apply downloads after a library replacement', async () => {
@@ -364,7 +361,7 @@ describe('default plugins attempted once per ID', () => {
         })
         await start()
         await vi.waitFor(() => expect(state.loadPlugins).toHaveBeenCalledOnce())
-        expect(state.db.plugins).toEqual([{ name: 'provider-manager', enabled: false }, { name: 'yumi-translator' }, { name: 'yumi-assistant' }])
+        expect(state.db.plugins).toEqual([{ name: 'provider-manager', enabled: false }, { name: 'yumi-translator' }])
     })
 
     it.each(['web', 'recovery'])('does not consume an attempt during %s startup', async mode => {

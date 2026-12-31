@@ -27,7 +27,7 @@ async fn emotion_only_minilm_uses_the_page_after_commit() {
         harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase, status.output), (Phase::Completed, RouteOutput::Committed));
-        assert!(status.emotion_pending && status.emotion_local_embedding && status.emotion_page_calls, "missing post-output MiniLM exchange");
+        assert!(status.emotion_pending && status.emotion_local_embedding, "missing post-output MiniLM exchange");
         let committed = harness.messages();
         assert_eq!(committed.last().unwrap()["data"], "I smile.");
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -222,7 +222,7 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         let status = harness.settled(&ticket).await;
         assert_eq!(status.phase, Phase::Completed, "{outcome}: {:?}", status.failure);
         assert_eq!(status.output, if empty { RouteOutput::EmptyChoices } else { RouteOutput::Committed });
-        assert!(status.emotion_pending && !status.emotion_page_calls, "{outcome}: classifier should be pending");
+        assert!(status.emotion_pending, "{outcome}: classifier should be pending");
         assert_eq!(classifier.requests(), 0, "{outcome}");
         let committed = harness.messages();
         if empty { assert_eq!(committed, before); } else {

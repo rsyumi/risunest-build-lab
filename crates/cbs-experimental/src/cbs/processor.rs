@@ -178,8 +178,6 @@ pub struct CallArgs {
 /// parse, which declines as `history-unprepared`.
 #[derive(Debug, Default)]
 pub struct HistoryAccess {
-    /// The complete conversation, of which a parse reads each message when it names one. It needs no prepared rows.
-    pub source: Option<HistoryRef>,
     pub length: usize,
     /// `rows`: absolute index and message.
     pub rows: Vec<(usize, Value)>,
@@ -187,10 +185,6 @@ pub struct HistoryAccess {
     pub complete: Option<HistoryRows>,
     /// `searches`: the messages `previous(role, before, count)` returns.
     pub searches: Vec<HistorySearch>,
-}
-
-impl HistoryAccess {
-    pub fn reading(source: HistoryRef) -> Self { Self { length: source.len(), source: Some(source), ..Self::default() } }
 }
 
 /// Messages in the form the registrations read. Collecting them one at a time keeps a long history from being held twice.
@@ -207,7 +201,7 @@ impl std::fmt::Debug for HistoryRows {
 }
 
 /// What a parse reads of a [`HistoryAccess`]: the message count, every message, or messages by absolute index. A search
-/// back from a message reads up to the one it finds in a [`HistoryAccess::source`], else everything before it.
+/// back from a message reads everything before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryRead { Count, All, Rows(std::ops::Range<usize>) }
 
@@ -589,7 +583,6 @@ impl<R: Rng + Send> TextProcessor for Processor<R> {
 mod tests {
     use super::*;
     use risunest_ir::chat::MessageRole;
-    use risunest_ir::history::{HistorySource, Projection};
     use risunest_ir::rng::Tape;
     use risunest_ir::stage::{MessageEdit, TextVariables};
     use risunest_ir::OwnedVec;
@@ -1219,7 +1212,7 @@ mod tests {
         let rows = [r#"{"role":"user","data":"one","time":1000}"#, r#"{"role":"char","data":"two","time":2000}"#,
             r#"{"role":"user","data":"three","time":63000}"#].map(|s| risunest_ir::parse_json(s, &b).unwrap());
         p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 3,
-            complete: Some(rows.iter().collect()), rows: rows.into_iter().enumerate().collect(), ..HistoryAccess::default() }),
+            complete: Some(rows.iter().collect()), rows: rows.into_iter().enumerate().collect(), searches: Vec::new() }),
             ..CallArgs::default() });
         for (text, expected) in [("{{previoususerchat}}", "three"), ("{{previouscharchat}}", "two"), ("{{messageidleduration}}", "0:01:02")] {
             assert_eq!(process(&mut p, text, &context, &b).unwrap(), expected, "{text}");
@@ -1234,7 +1227,7 @@ mod tests {
         db.character.as_mut().unwrap().chat.window_start = Some(8);
         let mut p = Processor::new(source, Tape::new(Vec::new()));
         let row = |s: &str| risunest_ir::parse_json(&format!(r#"{{"role":"user","data":"{s}"}}"#), &b).unwrap();
-        p.set_call(CallArgs { history_access: Some(HistoryAccess { source: None, length: 1, rows: vec![(0, row("prepared"))],
+        p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 1, rows: vec![(0, row("prepared"))],
             complete: Some([row("complete")].iter().collect()), searches: vec![HistorySearch { role: units("user"), before: 1, count: 1,
                 rows: vec![row("stale")] }] }), ..CallArgs::default() });
         p.apply(&Effect::Message(MessageEdit::SetData { index: f64::NAN, data: Value::Text(Text::from_str("new", &b).unwrap()) }), &b).unwrap();
@@ -1259,69 +1252,10 @@ mod tests {
             ("{{previouscharchat}}", vec![HistoryRead::Rows(0..4)]),
             ("{{userhistory}}", vec![HistoryRead::All]),
         ] {
-            p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, ..HistoryAccess::default() }),
+            p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, rows: Vec::new(), complete: None, searches: Vec::new() }),
                 ..CallArgs::default() });
             let _ = process(&mut p, text, &context, &b);
             assert_eq!(std::mem::take(&mut *reads.lock().unwrap()), expected, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_parse_reads_from_a_history_source_only_what_it_names() {
-        #[derive(Debug)]
-        struct Rows(std::sync::Mutex<Vec<(usize, Projection)>>);
-        impl HistorySource for Rows {
-            fn len(&self) -> usize { 10 }
-            fn read(&self, index: usize, projection: Projection, b: &StageBudget) -> Result<Value, StageError> {
-                self.0.lock().unwrap().push((index, projection));
-                let Projection::Field(name) = projection else { panic!("a whole message") };
-                let text = if name != "role" { format!("text {index}") } else { if index == 2 { "char" } else { "user" }.into() };
-                Ok(Value::Text(Text::from_str(&text, b)?))
-            }
-        }
-        let (b, _) = budget(limits());
-        let (notes, rows) = (Arc::new(std::sync::Mutex::new(Vec::new())), Arc::new(Rows(Default::default())));
-        let seen = notes.clone();
-        let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));
-        p.observe_history(move |read| seen.lock().unwrap().push(read));
-        p.set_call(CallArgs { history_access: Some(HistoryAccess::reading(rows.clone())), ..CallArgs::default() });
-        let (role, data) = (Projection::Field("role"), Projection::Field("data"));
-        for (index, text, output, reads, noted) in [
-            (5, "{{lastmessageid}}", "9", vec![], vec![HistoryRead::Count]),
-            (5, "{{previouschatlog::7}}", "text 7", vec![(7, data)], vec![HistoryRead::Rows(7..8)]),
-            (5, "{{previouschatlog::-1}}", "Out of range", vec![], vec![]),
-            // It shows the message once there is one.
-            (5, "{{previouschatlog::10}}", "Out of range", vec![], vec![HistoryRead::Rows(10..11)]),
-            (5, "{{previouscharchat}}", "text 2", vec![(4, role), (3, role), (2, role), (2, data)],
-                vec![HistoryRead::Rows(2..5), HistoryRead::Rows(2..3)]),
-            (2, "{{previouscharchat}}", "greeting", vec![(1, role), (0, role)], vec![HistoryRead::Rows(0..2)]),
-        ] {
-            let context = TextContext { chat_index: index, ..TextContext::default() };
-            assert_eq!(process(&mut p, text, &context, &b).unwrap(), output, "{text}");
-            assert_eq!(std::mem::take(&mut *rows.0.lock().unwrap()), reads, "{text}");
-            assert_eq!(std::mem::take(&mut *notes.lock().unwrap()), noted, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_history_source_read_again_uses_up_no_budget() {
-        #[derive(Debug)]
-        struct Rows(String);
-        impl HistorySource for Rows {
-            fn len(&self) -> usize { 10 }
-            fn read(&self, _: usize, projection: Projection, b: &StageBudget) -> Result<Value, StageError> {
-                let row = risunest_ir::parse_json(&self.0, b)?;
-                let Projection::Field(name) = projection else { return Ok(row) };
-                Ok(match row.get(name.as_bytes(), b)? { Some(value) => risunest_records::root::copy(value, b)?, None => Value::Undefined })
-            }
-        }
-        let (setup, _) = budget(limits());
-        let rows = Rows(format!(r#"{{"role":"user","data":"{}","extra":[{}1]}}"#, "x".repeat(1000), "1,".repeat(100)));
-        let mut p = Processor::new(history_snapshot(&setup), Tape::new(Vec::new()));
-        p.set_call(CallArgs { history_access: Some(HistoryAccess::reading(Arc::new(rows))), ..CallArgs::default() });
-        let (b, _) = budget(Limits { max_work: 1 << 16, max_values: 1 << 10, ..limits() });
-        for _ in 0..12 {
-            assert_eq!(process(&mut p, "{{arraylength::{{history}}}}", &TextContext::default(), &b).unwrap(), "11");
         }
     }
 
@@ -1356,7 +1290,7 @@ mod tests {
         assert_eq!(p.apply(&edit, &small), Err(StageError::Limit("owned-bytes".into())));
         assert_eq!(process(&mut p, "{{previouschatlog::0}}", &TextContext::default(), &b).unwrap(), "first");
         let replaced = |json: &str| Effect::Message(MessageEdit::Replace { messages: risunest_ir::parse_json(json, &b).unwrap() });
-        p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 2, ..HistoryAccess::default() }),
+        p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 2, rows: Vec::new(), complete: None, searches: Vec::new() }),
             ..CallArgs::default() });
         assert_eq!(p.apply(&edit, &b), Err(StageError::Unsupported("history-unprepared".into())));
 
@@ -1366,7 +1300,8 @@ mod tests {
         let mut windowed = Processor::new(source, Tape::new(Vec::new()));
         windowed.apply(&edit, &b).unwrap();
         assert_eq!(process(&mut windowed, "{{previouschatlog::8}}", &TextContext::default(), &b).unwrap(), "first");
-        windowed.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, ..HistoryAccess::default() }), ..CallArgs::default() });
+        windowed.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, rows: Vec::new(), complete: None,
+            searches: Vec::new() }), ..CallArgs::default() });
         assert_eq!(windowed.apply(&edit, &b), Err(StageError::Unsupported("history-unprepared".into())));
 
         let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));

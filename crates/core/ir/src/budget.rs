@@ -76,17 +76,6 @@ impl Budget {
         Ok(())
     }
 
-    /// Runs `read` and forgets the work and the JSON values it was charged, for input that a caller reads again each
-    /// time instead of holding it. Both limits apply to one call, and owned memory and cancellation as always. No
-    /// metering lease may be held.
-    pub fn uncounted<T>(&self, read: impl FnOnce() -> T) -> T {
-        let (work, values) = (self.0.work.load(Ordering::Relaxed), self.0.values.load(Ordering::Relaxed));
-        let result = read();
-        self.0.work.store(work, Ordering::Relaxed);
-        self.0.values.store(values, Ordering::Relaxed);
-        result
-    }
-
     // The reference parser's per-value charge, which `Meter::value` makes in blocks.
     #[cfg(test)]
     pub(crate) fn value(&self) -> Result<(), Error> {

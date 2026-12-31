@@ -225,7 +225,6 @@ async fn plugins_and_request_triggers_take_part_in_nested_requests_like_the_type
         } else {
             assert!(status.emotion_pending && !status.emotion_local_embedding, "{id}: missing view");
             assert_eq!(status.image_view, case["view"] == "image", "{id}");
-            assert_eq!(status.emotion_page_calls, case["plugin"].is_string(), "{id}: whether the page serves the view");
             let view = page.view();
             replay(&page, true, &mut tape, nested, &unknown).await;
             let shown = match (images.first(), result.get("thrown"), result["alerts"].get(0)) {

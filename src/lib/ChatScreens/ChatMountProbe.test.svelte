@@ -1,9 +1,9 @@
 <script lang="ts">
     import { onDestroy, onMount, settled as domSettled, untrack } from 'svelte'
-    import type { Message, MessageGenerationInfo, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte'
+    import type { MessageGenerationInfo, StreamingDisplayOptimizationMode } from 'src/ts/storage/database.svelte'
     import { chatMountProbe } from './chatMountProbe.testSupport'
     import ChatWindowLayer from './ChatWindowLayer.svelte'
-    import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from 'src/ts/selectedConversationLiveParserProjection'
+    import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { ChatEditorDraft } from 'src/ts/chatEditorDrafts'
     import { registerDisplayRefreshTarget } from 'src/ts/process/displayRenderActivity'
@@ -22,8 +22,6 @@
         parserProjection,
         parserAbortSignal,
         onDisplaySettled,
-        liveReplyMessage,
-        liveReplyLayout,
         restoredEditor,
         onEditorClose,
     }: {
@@ -40,8 +38,6 @@
         parserProjection?: BoundedLiveChatParserProjection
         parserAbortSignal?: AbortSignal
         onDisplaySettled?: () => void
-        liveReplyMessage?: Message
-        liveReplyLayout?: PreparedDisplaySource
         restoredEditor?: ChatEditorDraft
         onEditorClose?: () => void
     } = $props()
@@ -160,13 +156,6 @@
             projectedChatID: parserProjection?.projectedChatID,
             parserAbortSignal,
         })
-    })
-
-    $effect(() => {
-        if (!liveReplyMessage) return
-        const settled = onDisplaySettled
-        chatMountProbe.liveDisplays.push({ text: liveReplyMessage.data, layout: liveReplyLayout?.text })
-        void domSettled().then(() => reportDisplay(settled))
     })
 
     onDestroy(registerDisplayRefreshTarget(() => idx, () => {}))
